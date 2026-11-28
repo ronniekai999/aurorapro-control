@@ -155,9 +155,10 @@ How the page is built (decided Nov 28, see the decision log):
   browser's `Remote-User` through when Tinyauth answers without one, GHSA-7r4p-vjf4-gxv4.
   The server runs 2.11.9.) This rests on 2.0 and 2.0b: until Caddy's admin API is off
   localhost and the Docker proxies stop handing out container files, any host process
-  could rewrite this route or copy Ronnie's Tinyauth session. Root, and the two
-  containers that hold the raw Docker socket (`socket-proxy`, `mon-socket-proxy`;
-  checked Nov 28), stay trusted.
+  could rewrite this route or copy Ronnie's Tinyauth session. Trusted still: root; the
+  two containers that hold the raw Docker socket (`socket-proxy`, `mon-socket-proxy`;
+  checked Nov 28); Homepage, whose proxy shows it every container's environment; and
+  uid 999 (`media`), which owns Tinyauth's files.
 - Who may use it: only the Tinyauth names in the page's settings (Ronnie's, typed on the
   server at install); any other name, or none, gets a 403. Tinyauth's `Remote-User` is
   the same for local, LDAP and OAuth logins, so this needs local users only. The server's
@@ -168,8 +169,10 @@ How the page is built (decided Nov 28, see the decision log):
 - Settings: a root-only file the unit reads with `LoadCredential=` (allowed names, the
   token key); the page never sees the file itself. The page runs as a static system user
   (not `DynamicUser=`); install.sh creates it and its socket folder
-  `/var/lib/aurora-store-page/sock` (0700, that user), which is never removed and made
-  again, since Caddy's bind mount would keep the old one.
+  `/var/lib/aurora-store-page/sock`: Docker will already have made it (root, 0755)
+  when 2.0 recreated Caddy, so install.sh gives the existing folder to that user with
+  mode 0700, and never removes and remakes it, since Caddy's bind mount would keep the
+  old one.
 - Forms: every POST needs the page's own Origin and a token: HMAC of the signed-in name
   and the day (today's or yesterday's, so a form left open past midnight still works),
   with the key from the settings; a GET never changes anything. Every
@@ -202,7 +205,9 @@ How the page is built (decided Nov 28, see the decision log):
   request on, and keeps each app's own cookies: the main Caddyfile, `stack`'s plex and
   dockge routes, Store routes (`store/render`), and the server's other route files
   (`_about.caddy`, `seerr.caddy`), which come into `server/caddy-apps/` first (proven by
-  their sha256). Bazarr's installed route is renewed by an undo and reinstall. Caddy's
+  their sha256; CLAUDE.md's `server/` section gains their deploy rule, and says that
+  re-running the installers that wrote them would undo the strip). Bazarr's installed
+  route is renewed by an undo and reinstall. Caddy's
   container gets `/var/lib/aurora-store-page/sock` mounted read-only (empty until 2.1).
   Known gap: kuma.aurorapro.app and beszel.aurorapro.app point at the AlertNotify server,
   whose proxy still receives the domain-wide cookie.
@@ -216,19 +221,29 @@ How the page is built (decided Nov 28, see the decision log):
 - Blocked by: 1.4.
 
 #### Step 2.0b: the Docker proxies (stack, Size: M)
-- Acceptance: no host process can read a container's settings, files or logs through a
-  Docker proxy. The monitoring project's `mon-socket-proxy` (tecnativa, published on
-  127.0.0.1:2376 for the Beszel agent) becomes an allowlisting proxy
-  (wollomatic/socket-proxy) that answers only what AutoKuma, Diun and the Beszel agent
-  use (container list, stats, events, image details, version, ping; found in their
-  source and confirmed from the proxy's refusals after deploy), never `/containers/<id>/json`,
-  `/archive`, `/export`, `/logs` or `/attach`. Homepage's `socket-proxy` answers only
-  Homepage (`-allowfrom`), so the host can't use it by address. The monitoring compose
-  comes into `server/monitoring/` first (proven by its sha256).
-- Verification: on the server, the Beszel dashboard's container stats, AutoKuma's
-  checks, Diun's watch and Homepage's container list all still work; from the host,
-  inspect and archive calls through either proxy are refused.
-- Test seams: the deploy steps' checks.
+- Acceptance: no host process can read a container's environment, files or logs through
+  a Docker proxy. Both proxies become wollomatic/socket-proxy, which refuses any method
+  or path not allowed (patterns are anchored; each takes an optional `/v1.NN` prefix):
+  - `mon-socket-proxy` (published on 127.0.0.1:2376 for the Beszel agent; every caller
+    there comes from the bridge gateway, so the path list is the only control) allows
+    GET for what AutoKuma, Diun and the Beszel agent call: `/containers/json`,
+    `/containers/<id>/stats`, `/images/<name>/json`, `/info`, `/version`, `/_ping`.
+    Not container inspect, `/archive`, `/export`, `/logs`, `/attach` or `/images/…/get`.
+  - `socket-proxy` allows GET from Homepage only (`-allowfrom`) for what Homepage calls:
+    `/containers/json`, `/containers/<id>/json` (its status dots), `/containers/<id>/stats`,
+    `/version`, `/_ping`.
+  The monitoring compose comes into `server/monitoring/` first (proven by its sha256),
+  and CLAUDE.md's `server/` section gains its deploy rule (its own project and
+  config-hash check). Labels, commands and mounts in the container list stay readable to
+  host processes (Bazarr's tile key among them), as do the apps' own 127.0.0.1 ports.
+- Verification: on the server, Beszel's container stats, AutoKuma's checks, Diun's watch
+  and Homepage's container list and status dots still work; from the host, inspect,
+  archive and logs through either proxy are refused; no host process outside a container
+  runs as `media`, and no container but Tinyauth mounts `/srv/appdata/tinyauth` or a
+  folder above it. Expected and not a failure: Beszel's container info and logs views
+  stop working, and Diun skips a container whose newer image is pulled but not yet
+  applied ("Cannot inspect container image reference").
+- Test seams: the deploy steps' checks; the proxies' refusal logs.
 - Blocked by: 2.0.
 
 #### Step 2.1: page skeleton (Size: M)
@@ -298,7 +313,7 @@ Dozzle shows logs and can't stop or start anything.
 | Store page: trust | A Unix socket only Caddy can open, plus Tinyauth's name with browser-sent `Remote-*` stripped (Nov 28) | A 127.0.0.1 port and a shared key are open to any host process that reads Caddy's config |
 | Caddy's admin API | Moved off localhost:2019 to a socket inside Caddy's container, before S2 (Nov 28, Ronnie) | Any host process could rewrite every route, taking Tinyauth off any app |
 | Tinyauth's cookie | Stripped before every app, not only Store routes (Nov 28, Ronnie) | An app that saw it could replay it as Ronnie on every other app |
-| Docker proxies | Narrowed before S2: an allowlisting monitoring proxy, Homepage's proxy for Homepage only (Nov 28, Ronnie) | Any host process could copy Tinyauth's session file through them and act as Ronnie |
+| Docker proxies | Narrowed before S2: both become allowlisting proxies; the monitoring one without container inspect, files or logs, Homepage's for Homepage only (Nov 28, Ronnie) | Any host process could copy Tinyauth's session file through them and act as Ronnie |
 
 ## Not yet specified
 - S3: Speedtest Tracker's settings for the first admin and the schedule, and Dozzle's

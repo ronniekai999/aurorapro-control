@@ -43,7 +43,8 @@ ClickUp (AuroraPro › Lumi › Server).
   Caddyfile, `docker-compose.yml` or `.env`.
 - Once steps 2.0 and 2.0b are deployed: Caddy's admin API is a socket inside its own
   container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and no
-  Docker proxy hands a host process a container's settings, files or logs.
+  Docker proxy hands a host process a container's environment, files or logs (the
+  container list, labels included, stays readable).
 - Every Store app is behind Tinyauth, publishes its port on 127.0.0.1 only (Caddy runs
   on the host network and reaches it there), and never gets the raw Docker socket. The
   one exception to Tinyauth: an app's own health path, when the catalog marks it public
