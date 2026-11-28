@@ -149,7 +149,8 @@ How the page is built (decided Nov 28, see the decision log):
   port, no shared key. Caddy serves `store.{$DOMAIN}` (route `caddy-apps/store.caddy`,
   written by install.sh, not the engine) inside one `route` block: remove every
   `Remote-*` header the browser sent, Tinyauth's forward_auth with
-  `copy_headers Remote-User Remote-Email`, remove Tinyauth's cookie, then
+  `copy_headers Remote-User Remote-Email Remote-Sub Remote-Groups`, remove Tinyauth's
+  cookie, then
   `reverse_proxy unix//…`. (In a plain Caddyfile `forward_auth` sorts before
   `request_header`, so the order needs the `route`; and Caddy 2.10.0 to 2.11.1 pass a
   browser's `Remote-User` through when Tinyauth answers without one, GHSA-7r4p-vjf4-gxv4.
@@ -163,9 +164,9 @@ How the page is built (decided Nov 28, see the decision log):
   server at install); any other name, or none, gets a 403. Tinyauth's `Remote-User` is
   the same for local, LDAP and OAuth logins, so this needs local users only. The server's
   Tinyauth (v5) has no OAuth or LDAP setting (checked Nov 28), install.sh checks that
-  again by setting names, and the route also copies `Remote-Sub` (sent only for OAuth)
-  and `Remote-Groups` (LDAP and OAuth; Tinyauth `proxy_controller.go`), so the page
-  refuses any request that carries either.
+  again by setting names, and the page refuses any request that carries `Remote-Sub`
+  (sent only for OAuth) or `Remote-Groups` (LDAP and OAuth; Tinyauth
+  `proxy_controller.go`), which the route copies for that reason.
 - Settings: a root-only file the unit reads with `LoadCredential=` (allowed names, the
   token key); the page never sees the file itself. The page runs as a static system user
   (not `DynamicUser=`); install.sh creates it and its socket folder
@@ -227,11 +228,16 @@ How the page is built (decided Nov 28, see the decision log):
   - `mon-socket-proxy` (published on 127.0.0.1:2376 for the Beszel agent; every caller
     there comes from the bridge gateway, so the path list is the only control) allows
     GET for what AutoKuma, Diun and the Beszel agent call: `/containers/json`,
-    `/containers/<id>/stats`, `/images/<name>/json`, `/info`, `/version`, `/_ping`.
-    Not container inspect, `/archive`, `/export`, `/logs`, `/attach` or `/images/…/get`.
+    `/containers/<id>/stats` (`<id>` has no slash), `/images/<reference>/json` (`.+`:
+    Diun inspects by full reference, slashes included; only inspect ends in `/json`),
+    `/info`, `/version`, `/_ping`. Not container inspect, `/archive`, `/export`, `/logs`,
+    `/attach` or `/images/…/get`.
   - `socket-proxy` allows GET from Homepage only (`-allowfrom`) for what Homepage calls:
     `/containers/json`, `/containers/<id>/json` (its status dots), `/containers/<id>/stats`,
     `/version`, `/_ping`.
+  Both run with `-listenip=0.0.0.0` (inside their containers; the default is 127.0.0.1)
+  and as `65534:<the docker group's id>`, so they can open the socket unprivileged; both
+  also allow `HEAD /_ping`, which Docker clients try first.
   The monitoring compose comes into `server/monitoring/` first (proven by its sha256),
   and CLAUDE.md's `server/` section gains its deploy rule (its own project and
   config-hash check). Labels, commands and mounts in the container list stay readable to
