@@ -40,10 +40,12 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
   root:<page group> 0660). Also the CLI `stack` hands catalog apps to.
 - **Page** (same binary, `aurora-store page`, unprivileged container in its own `store`
   project): serves store.aurorapro.app behind Tinyauth, talks only to the socket. It can
-  send "review / install / remove this catalog app with these settings" and read status;
-  never an image, a path or a compose file.
+  send "review / install / remove (undo) this catalog app with these settings", read
+  status and activity, and save a key an app's tile needs; never an image, a path or a
+  compose file.
 - **What an install writes:** `/opt/mediastack/apps/<app>/compose.yaml` (its own compose
-  project, joined to `mediastack_default` when it needs the arrs, like Seerr),
+  project, joined to `mediastack_default` when it needs the arrs or a dashboard widget,
+  like Seerr),
   `apps/<app>/.env` (0600, generated secrets and tile keys), `caddy-apps/<app>.caddy`
   (subdomain, Tinyauth, `reverse_proxy 127.0.0.1:<port>`), `/srv/appdata/<app>`.
   Homepage tile, widget and Uptime Kuma check come from the container's labels.
@@ -84,13 +86,16 @@ Files: `go.mod`, `store/{catalog,stack,render,engine,api}`, `cmd/aurora-store`,
   passes `App.Check`) renders a compose file, a Caddy route and labels; settings (subdomain, dashboard group, Kuma check) are
   validated (subdomain pattern; reserved and taken names refused).
 - Verification: `go test ./store/...` (golden files for Bazarr's compose and route).
-- Test seams: `catalog.Render` with a fixed stack environment.
+- Test seams: `catalog.App.Check`; `render.Compose` and `render.Caddy` with a fixed
+  stack environment.
 - Blocked by: R.1.
 
 #### Step 1.2: review (Size: M)
 - Acceptance: a review lists every file it would write with its diff, every check
   (port free, name free, subdomain free, not installed, compose config valid, Caddy
-  config with the route valid), and a hash; nothing on the server changes.
+  config with the route valid), and a hash; nothing the server serves changes (its
+  scratch copies, in the engine's state folder and `caddy-apps/.aurora-store-check/`,
+  are removed after, and Caddy's `*.caddy` import doesn't reach that subfolder).
 - Verification: `go test ./store/...`; on the server `stack install bazarr --dry-run`.
 - Test seams: `engine.Review` over a temp stack folder and a fake command runner.
 - Blocked by: 1.1.
@@ -175,8 +180,6 @@ Dozzle shows logs and can't stop or start anything.
 | App data | Never deleted by the Store (assumed Nov 28) | Matches `stack remove` |
 
 ## Not yet specified
-- S1: how to validate the Caddy config with the new route staged before writing it (a
-  throwaway Caddy container with the stack's environment, or the running one): probe in 1.2.
 - S1: Bazarr's health endpoint and where the linuxserver image keeps its key
   (`/config/config/config.yaml` per its docs): check against the image in 1.1.
 - S3: Speedtest Tracker's settings for the first admin and the schedule, and Dozzle's
@@ -185,7 +188,8 @@ Dozzle shows logs and can't stop or start anything.
 - The stack's socket proxy answers more than the list (see What S0 showed). Narrowing it
   (its own network shared with Homepage only, or an allowlist of the endpoints Homepage
   uses) is a change to the main `docker-compose.yml`, outside the Store: Ronnie's call,
-  raised with S1.
+  raised with S1. Tile keys in labels show in the container list Homepage itself reads,
+  so only the own-network option keeps them from other containers.
 - S3: Homepage reaches a tile's widget by container name on `mediastack_default`, so
   Speedtest Tracker joins it for its tile though it needs no arrs; through its address
   the API sits behind Tinyauth.
@@ -193,7 +197,7 @@ Dozzle shows logs and can't stop or start anything.
 ## Always / Never
 - Always: catalog apps only; Tinyauth in front; 127.0.0.1 ports; back up before writing;
   prove each step or put everything back; print and log names, never secret values;
-  an independent Opus review before each PR ships.
+  an independent Opus review before each PR ships (the one exemption is in CLAUDE.md).
 - Never: change the main Caddyfile, docker-compose.yml or .env; give a Store app the raw
   Docker socket; take an image, path or compose text from the page; run two operations
   at once; delete app data.

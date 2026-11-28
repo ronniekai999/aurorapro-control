@@ -14,8 +14,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: shell syntax
         run: |
+          set -o pipefail
           apk add --no-cache bash >/dev/null
-          # Every shell script in the repo: the stack's two, and any *.sh.
+          # Shell scripts: every *.sh, and server/stack (the one without .sh).
           find . -path ./.git -prune -o -type f \( -name '*.sh' -o -path ./server/stack \) -print |
             while IFS= read -r f; do echo "bash -n $f"; bash -n "$f" || exit 1; done
       - name: go vet and test

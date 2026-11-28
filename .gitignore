@@ -4,6 +4,8 @@
 .env.*
 !.env.example
 wg-easy-init.env
+aurora.env
+wg-easy.db
 *-login.txt
 *.pem
 *.key
@@ -16,3 +18,5 @@ sabnzbd.ini
 /*.bak*
 /server/*.bak*
 *.log
+# Build output
+/aurora-store

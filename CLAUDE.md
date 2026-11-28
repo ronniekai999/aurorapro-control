@@ -52,6 +52,10 @@ ClickUp (AuroraPro › Lumi › Server).
   `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026). The live Caddyfile is also
   edited in place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's
   README and `docker-compose.override.yml` stay on the server only.
-- A change here changes the live server's scripts. Deploy one by copying the file into
-  `/opt/mediastack` (with a backup), never by running `setup.sh` from a checkout, which
-  overwrites `/opt/mediastack/setup.sh` and `stack` without one.
+- A change here changes the live server's scripts. Deploy only from merged `main`, by
+  copying the file over the existing one in `/opt/mediastack` with `cp` (after a
+  backup), never by running `setup.sh` from a checkout, which overwrites
+  `/opt/mediastack/setup.sh` and `stack` without one. The Caddyfile and
+  `docker-compose.yml` are read when their containers start: validate the Caddyfile,
+  then `docker compose up -d --force-recreate caddy` (or `docker compose up -d` for the
+  compose file).
