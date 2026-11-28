@@ -1,0 +1,121 @@
+package system
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func port(t *testing.T, url string) int {
+	t.Helper()
+	p, err := strconv.Atoi(url[strings.LastIndex(url, ":")+1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestHealth(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			w.WriteHeader(200)
+		case "/moved":
+			http.Redirect(w, r, "/ok", http.StatusFound)
+		default:
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	h := HTTP{}
+	p := port(t, srv.URL)
+	if err := h.Health(context.Background(), p, "/ok"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/moved", "/broken"} {
+		if err := h.Health(context.Background(), p, path); err == nil {
+			t.Errorf("%s passed", path)
+		}
+	}
+}
+
+// Address must see Tinyauth's answer at the root (a redirect to auth.* or a
+// 401), never the app's, and the app's 200 at the public health path.
+func TestAddress(t *testing.T) {
+	cases := map[string]struct {
+		root   func(w http.ResponseWriter, r *http.Request)
+		health int
+		public bool
+		ok     bool
+	}{
+		"tinyauth redirect": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusTemporaryRedirect)
+		}, 200, true, true},
+		"tinyauth on another host": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://login.example.net/login?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusFound)
+		}, 200, true, true},
+		"another page naming this address": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/signup?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusFound)
+		}, 200, true, false},
+		"tinyauth's error page": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/error", http.StatusFound)
+		}, 200, true, false},
+		"login for another address": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fother.example.com%2F", http.StatusFound)
+		}, 200, true, false},
+		"tinyauth 401": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Tinyauth-Location", "https://auth.example.org/login")
+			w.WriteHeader(401)
+		}, 200, true, true},
+		"some other 401 (an app's own login)": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }, 200, true, false},
+		"the app itself":                      {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }, 200, true, false},
+		"redirect elsewhere": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://evil.example.net/", http.StatusFound)
+		}, 200, true, false},
+		"health behind the login": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusFound)
+		}, 401, true, false},
+		"no public health": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusFound)
+		}, 500, false, true},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			var sawHost string
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sawHost = r.Host
+				if r.URL.Path == "/api/system/ping" {
+					w.WriteHeader(c.health)
+					return
+				}
+				if !strings.Contains(r.UserAgent(), "Mozilla/5.0") {
+					w.WriteHeader(418) // Tinyauth answers browsers with its login page; the check must ask as one
+					return
+				}
+				c.root(w, r)
+			}))
+			defer srv.Close()
+			pool := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+			// httptest's certificate is for example.com.
+			h := HTTP{CaddyAddr: srv.Listener.Addr().String(), RootCAs: pool}
+			err := h.Address(context.Background(), "example.com", "/api/system/ping", c.public)
+			if (err == nil) != c.ok {
+				t.Fatalf("got %v, want ok=%v", err, c.ok)
+			}
+			if sawHost != "" && sawHost != "example.com" {
+				t.Fatalf("asked for host %q", sawHost)
+			}
+		})
+	}
+	// A certificate that isn't for the name fails.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }))
+	defer srv.Close()
+	pool := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	h := HTTP{CaddyAddr: srv.Listener.Addr().String(), RootCAs: pool}
+	if err := h.Address(context.Background(), "bazarr.aurorapro.app", "/", false); err == nil {
+		t.Fatal("a wrong certificate passed")
+	}
+}

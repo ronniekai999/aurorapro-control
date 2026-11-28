@@ -10,8 +10,49 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   `docker-compose.override.yml` (the HUD theme) is managed by its own install script and
   stays on the server.
 - `plans/`: the plans this work follows (`store-plan.md` for the Store).
-- The Store, once built: a root engine on the server (`aurora-store`), the Store page
-  behind Tinyauth, and the catalog of apps it can install.
+- The Store (`store/`, `cmd/aurora-store`, `deploy/`): a root engine on the server
+  that reviews, installs and removes apps from a built-in catalog (Bazarr so far), and,
+  from S2, the Store page behind Tinyauth.
+
+## The Store on the server
+
+```
+stack list              the built-in apps and the Store's catalog
+stack review bazarr     what an install would do: files, checks (changes nothing)
+stack install bazarr    the same review, then the install once you say yes
+stack undo bazarr       take it out again (its settings folder and .env are kept)
+```
+
+Settings: `--subdomain <name>` (its address is `<name>.<DOMAIN>`), `--group <dashboard
+group>`, `--no-kuma` (no Uptime Kuma check), `--yes` (don't ask).
+
+An install writes `apps/<app>/` and `caddy-apps/<app>.caddy` in `/opt/mediastack`, and
+`APPDATA/<app>` for its settings. It checks each step (the app answers, Caddy serves
+its address behind Tinyauth) and puts everything back if one fails. Every Store app is
+behind Tinyauth and listens on 127.0.0.1 only. An app that joins the stack's network (to
+reach the arrs) is refused while the stack's Docker proxy is on that network too; the
+stack's `docker-compose.yml` keeps it on a network only Homepage shares. `aurora-store activity` lists what was
+done; the journal is in `/var/lib/aurora-store/journal`. An operation that didn't end
+cleanly (the engine stopped, or a put-back failed) stops new ones until `aurora-store
+recover` puts it back (a retry runs only what's left), or, once you've looked at what it
+left, `aurora-store abandon <op> <note>` sets it aside; that changes nothing on the
+server.
+
+Known gaps:
+- If Tinyauth lets 127.0.0.1 through without a login (an IP bypass rule), the address
+  check sees the app instead of Tinyauth's login and every install is put back.
+- If the journal can't record how an operation ended (a full disk), the engine refuses
+  new ones until `aurora-store recover` can record it; after a restart it puts that
+  operation back instead, since it can't tell how it ended.
+- The address check knows Tinyauth by its login redirect
+  (`/login?redirect_uri=https://<address>/`) or a 401 carrying `X-Tinyauth-Location`. A
+  Tinyauth version that answers some other way fails every install, which is put back.
+- `stack update` doesn't update Store apps; Diun still says when one has a new image.
+- An app's settings folder and `.env` are never deleted by the Store; delete them by hand
+  to start an app from scratch.
+
+Install or update the engine: unpack the source into `/opt/mediastack/store/src`, then
+`cd /opt/mediastack/store && cp src/deploy/install.sh . && sudo bash install.sh`.
 
 ## Rules
 

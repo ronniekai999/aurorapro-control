@@ -19,9 +19,14 @@ jobs:
           # The list goes through a file, so a find error fails the step (sh -e).
           find . -path ./.git -prune -o -type f \( -name '*.sh' -o -path ./server/stack \) -print > /tmp/scripts
           while IFS= read -r f; do echo "bash -n $f"; bash -n "$f"; done < /tmp/scripts
+      - name: stack hand-off
+        run: bash tests/stack-store.sh
+      - name: the stack command's version is listed for install.sh
+        run: |
+          sum="$(sha256sum server/stack | cut -d' ' -f1)"
+          grep -q "^$sum " deploy/stack.known.sha256 || { echo "add server/stack's sha256 ($sum) to deploy/stack.known.sha256"; exit 1; }
       - name: go vet and test
         run: |
           # One module at the repo root (go.mod); every package under it.
-          test -f go.mod || { echo "no go.mod yet"; exit 0; }
           go vet ./...
           go test -count=1 ./...

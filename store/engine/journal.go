@@ -1,0 +1,453 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
+)
+
+// Record is apps/<id>/store.json: an app the Store installed, and how.
+type Record struct {
+	App       string           `json:"app"`
+	Settings  catalog.Settings `json:"settings"`
+	Image     string           `json:"image"`
+	Installed time.Time        `json:"installed"`
+	Op        string           `json:"op"`   // the install's journal ID
+	Tile      bool             `json:"tile"` // its tile shows numbers (the key is in its .env)
+}
+
+// records lists the Store's installed apps.
+func (e *Engine) records() ([]Record, error) {
+	files, err := filepath.Glob(filepath.Join(e.appsDir(), "*", "store.json"))
+	if err != nil {
+		return nil, err
+	}
+	var out []Record
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, err
+		}
+		var r Record
+		if err := json.Unmarshal(b, &r); err != nil {
+			return nil, fmt.Errorf("%s: %v", f, err)
+		}
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].App < out[j].App })
+	return out, nil
+}
+
+// Installed lists the Store's installed apps.
+func (e *Engine) Installed() ([]Record, error) { return e.records() }
+
+// Op is one journaled operation: what it set out to do, the steps it did,
+// and how to take each one back. It is saved after every step, so a crash
+// leaves enough to put things back at the next start.
+type Op struct {
+	ID       string           `json:"id"`
+	Kind     string           `json:"kind"` // install or remove
+	App      string           `json:"app"`
+	Settings catalog.Settings `json:"settings"`
+	State    string           `json:"state"` // running, done, rolled_back, rollback_failed
+	Started  time.Time        `json:"started"`
+	Ended    time.Time        `json:"ended,omitzero"`
+	Steps    []Step           `json:"steps"`
+	Undo     []Undo           `json:"undo"` // taken back last first
+	Error    string           `json:"error,omitempty"`
+	Warnings []string         `json:"warnings,omitempty"`
+	// Left is what a failed put-back couldn't take back yet. A retry
+	// replaces it, and clears it once everything is back.
+	Left []string `json:"left,omitempty"`
+}
+
+// Step is one finished step.
+type Step struct {
+	Name string    `json:"name"`
+	At   time.Time `json:"at"`
+}
+
+// Undo is how to take one change back.
+type Undo struct {
+	Kind   string `json:"kind"`             // remove_file, restore_file, remove_dir, compose_down, compose_up, caddy_reload
+	Path   string `json:"path,omitempty"`   // the file or folder
+	Backup string `json:"backup,omitempty"` // restore_file: the copy in the op's folder
+	App    string `json:"app,omitempty"`    // compose_down, compose_up
+	// Done is set (and saved) as soon as this undo has run, so a put-back
+	// that's retried, or that a crash cut off, runs only what's left.
+	Done bool `json:"done,omitempty"`
+}
+
+func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), id) }
+
+func (e *Engine) newOp(kind, app string, s catalog.Settings) (*Op, error) {
+	now := e.Now().UTC()
+	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + kind + "-" + app
+	op := &Op{ID: base, Kind: kind, App: app, Settings: s, State: "running", Started: now}
+	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
+		return nil, err
+	}
+	// The folder is made with Mkdir, so two ops never share one.
+	for i := 2; ; i++ {
+		err := os.Mkdir(e.opDir(op.ID), 0o700)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) || i > 1000 {
+			return nil, err
+		}
+		op.ID = fmt.Sprintf("%s-%d", base, i)
+	}
+	return op, e.save(op)
+}
+
+// save writes the op's record atomically.
+func (e *Engine) save(op *Op) error {
+	if e.failSave != nil {
+		if err := e.failSave(op); err != nil {
+			return err
+		}
+	}
+	b, err := json.MarshalIndent(op, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writeAtomic(filepath.Join(e.opDir(op.ID), "op.json"), b, 0o600)
+}
+
+func (e *Engine) step(op *Op, name string) error {
+	if e.crash != nil && e.crash(name) {
+		return errCrash
+	}
+	op.Steps = append(op.Steps, Step{Name: name, At: e.Now().UTC()})
+	e.logf(op.ID, "✓ %s", name)
+	return e.save(op)
+}
+
+func (e *Engine) push(op *Op, u Undo) error {
+	op.Undo = append(op.Undo, u)
+	return e.save(op)
+}
+
+// backup copies path into the op's folder and returns the copy's path.
+func (e *Engine) backup(op *Op, path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	name := strings.ReplaceAll(strings.TrimPrefix(path, "/"), "/", "__")
+	dst := filepath.Join(e.opDir(op.ID), "backup", name)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return "", err
+	}
+	return dst, writeAtomic(dst, b, 0o600)
+}
+
+// rollback takes the op's changes back, last first. It goes on past a
+// failure, so as much as possible is put back, and reports every failure.
+func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
+	if op.Error == "" {
+		op.Error = cause.Error() // a retry keeps the first cause
+	}
+	e.logf(op.ID, "✗ %s", cause)
+	e.logf(op.ID, "→ putting things back")
+	var failed []string
+	for i := len(op.Undo) - 1; i >= 0; i-- {
+		u := op.Undo[i]
+		if u.Done {
+			continue // ran before this retry, or before a crash
+		}
+		if e.crashUndo != nil && e.crashUndo(u) {
+			return errCrash
+		}
+		if err := e.undo(ctx, u); err != nil {
+			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.Path+u.App, err))
+			e.logf(op.ID, "✗ couldn't %s %s: %v", strings.ReplaceAll(u.Kind, "_", " "), u.Path+u.App, err)
+			continue
+		}
+		op.Undo[i].Done = true
+		if err := e.save(op); err != nil {
+			e.setUnsaved(op, err)
+			return fmt.Errorf("%v; and the journal couldn't be saved while putting things back: %v", cause, err)
+		}
+		e.logf(op.ID, "✓ %s %s", strings.ReplaceAll(u.Kind, "_", " "), u.Path+u.App)
+	}
+	op.Ended = e.Now().UTC()
+	op.State = "rolled_back"
+	op.Left = failed
+	var err error
+	if len(failed) > 0 {
+		op.State = "rollback_failed"
+		err = fmt.Errorf("%v; and putting things back failed: %s", cause, strings.Join(failed, "; "))
+	} else {
+		err = fmt.Errorf("%v (everything was put back)", cause)
+	}
+	if serr := e.save(op); serr != nil {
+		e.setUnsaved(op, serr)
+		return fmt.Errorf("%v; and the journal couldn't be saved: %v", err, serr)
+	}
+	return err
+}
+
+// finish records an op that ended well.
+func (e *Engine) finish(op *Op) error {
+	op.State = "done"
+	op.Ended = e.Now().UTC()
+	if err := e.save(op); err != nil {
+		e.setUnsaved(op, err)
+		return fmt.Errorf("it worked, but the journal couldn't record that (%v); no new operation starts until aurora-store recover can record it", err)
+	}
+	return nil
+}
+
+func (e *Engine) undo(ctx context.Context, u Undo) error {
+	switch u.Kind {
+	case "remove_file":
+		if err := os.Remove(u.Path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	case "restore_file":
+		b, err := os.ReadFile(u.Backup)
+		if err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if filepath.Base(u.Path) == ".env" {
+			mode = 0o600
+		}
+		return writeAtomic(u.Path, b, mode)
+	case "remove_dir":
+		// Only an empty folder: the Store never deletes what's inside one.
+		if err := os.Remove(u.Path); err != nil && !os.IsNotExist(err) {
+			if entries, rerr := os.ReadDir(u.Path); rerr == nil && len(entries) > 0 {
+				return nil // something else is in it now; leave it
+			}
+			return err
+		}
+		return nil
+	case "compose_down":
+		if _, err := os.Stat(e.composePath(u.App)); err == nil {
+			if _, err := e.compose(ctx, u.App, "down"); err == nil {
+				return nil
+			}
+		}
+		// No compose file (a crash came between), or compose couldn't take
+		// it down: remove the container by name, so none is left running
+		// once its files are gone.
+		out, err := e.Run.Run(ctx, "docker", "rm", "-f", u.App)
+		if err != nil && !strings.Contains(out, "No such container") {
+			return fmt.Errorf("%s", firstLine(out, err))
+		}
+		return nil
+	case "compose_up":
+		out, err := e.compose(ctx, u.App, "up", "-d")
+		if err != nil {
+			return fmt.Errorf("%s", lastLine(out, err))
+		}
+		return nil
+	case "caddy_reload":
+		return e.reloadCaddy(ctx)
+	}
+	return fmt.Errorf("unknown undo %q", u.Kind)
+}
+
+// Recover puts back what didn't end cleanly: an op still "running" (the
+// engine stopped during it) and one whose put-back failed earlier (each undo
+// is safe to run again). Only an app's newest op is replayed: an older one
+// never runs over what came after it. The engine calls it once at start,
+// before it takes requests; "aurora-store recover" calls it again.
+func (e *Engine) Recover(ctx context.Context) []error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.recoverLocked(ctx)
+}
+
+// RecoverNow is Recover for a request: it doesn't wait behind a running op.
+func (e *Engine) RecoverNow(ctx context.Context) []error {
+	if !e.mu.TryLock() {
+		return []error{ErrBusy}
+	}
+	defer e.mu.Unlock()
+	return e.recoverLocked(ctx)
+}
+
+func (e *Engine) recoverLocked(ctx context.Context) []error {
+	// First, the ending this engine couldn't save: the engine knows how that
+	// op ended, so it records it rather than putting it back.
+	if e.unsaved != nil {
+		if err := e.save(e.unsaved); err != nil {
+			return []error{fmt.Errorf("the journal still can't be saved: %v", err)}
+		}
+		e.clearUnsaved()
+	}
+	// An op the journal still shows as running after a restart is put back:
+	// the engine can't tell whether it ended well, so it takes the safe side.
+	ops, err := e.ops()
+	if err != nil {
+		return []error{err}
+	}
+	newest := map[string]string{}
+	for _, op := range ops {
+		newest[op.App] = op.ID // ops are oldest first
+	}
+	var errs []error
+	for _, op := range ops {
+		if op.State != "running" && op.State != "rollback_failed" {
+			continue
+		}
+		if newest[op.App] != op.ID {
+			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
+			continue
+		}
+		cause := fmt.Errorf("the engine stopped during %s %s", op.Kind, op.App)
+		if op.State == "rollback_failed" {
+			cause = fmt.Errorf("putting back %s %s again", op.Kind, op.App)
+		}
+		e.logf(op.ID, "→ %v", cause)
+		err := e.rollback(ctx, op, cause)
+		// Reported unless everything went back and the journal says so: a
+		// put-back that failed, or one that stopped because the journal
+		// couldn't be saved (the op still reads as running).
+		if err != nil && (op.State != "rolled_back" || e.unsavedIs(op.ID)) {
+			errs = append(errs, err)
+		}
+	}
+	return errs
+}
+
+// ops reads every journaled op, oldest first.
+func (e *Engine) ops() ([]*Op, error) {
+	dirs, err := os.ReadDir(e.journalDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []*Op
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(e.journalDir(), d.Name(), "op.json"))
+		if err != nil {
+			continue // an op folder whose record was never written has nothing to undo
+		}
+		var op Op
+		if err := json.Unmarshal(b, &op); err != nil {
+			return nil, fmt.Errorf("journal %s: %v", d.Name(), err)
+		}
+		out = append(out, &op)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// Abandon sets aside an op that didn't end cleanly, once a person has looked
+// at what it left: new ops start again. It changes nothing on the server.
+func (e *Engine) Abandon(id, note string) error {
+	if !e.mu.TryLock() {
+		return ErrBusy
+	}
+	defer e.mu.Unlock()
+	var op Op
+	var ok bool
+	var err error
+	if e.unsaved != nil && e.unsaved.ID == id {
+		// The ending only this engine knows (OpByID would add a note to it).
+		op, ok = *e.unsaved, true
+		op.Undo = append([]Undo(nil), e.unsaved.Undo...)
+		op.Warnings = append([]string(nil), e.unsaved.Warnings...)
+		op.Left = append([]string(nil), e.unsaved.Left...)
+	} else if op, ok, err = e.OpByID(id); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("no operation %s", id)
+	}
+	if op.State != "running" && op.State != "rollback_failed" {
+		return fmt.Errorf("operation %s ended (%s); there's nothing to set aside", id, op.State)
+	}
+	op.State = "abandoned"
+	op.Ended = e.Now().UTC()
+	op.Warnings = append(op.Warnings, "Set aside by hand: "+note)
+	if err := e.save(&op); err != nil {
+		return err
+	}
+	if e.unsaved != nil && e.unsaved.ID == id {
+		e.clearUnsaved()
+	}
+	return nil
+}
+
+// Activity lists the most recent ops, newest first.
+func (e *Engine) Activity(n int) ([]Op, error) {
+	ops, err := e.ops()
+	if err != nil {
+		return nil, err
+	}
+	var out []Op
+	for i := len(ops) - 1; i >= 0 && len(out) < n; i-- {
+		out = append(out, *ops[i])
+	}
+	return out, nil
+}
+
+// OpByID reads one op. An ending the journal couldn't save is read from
+// memory, so a caller following the op sees how it really ended.
+func (e *Engine) OpByID(id string) (Op, bool, error) {
+	if id == "" || strings.ContainsAny(id, "/\\") || strings.HasPrefix(id, ".") {
+		return Op{}, false, nil
+	}
+	e.umu.Lock()
+	if e.unsaved != nil && e.unsaved.ID == id {
+		op := *e.unsaved
+		op.Warnings = append(append([]string(nil), e.unsaved.Warnings...), "The journal couldn't record this ending; aurora-store recover records it.")
+		e.umu.Unlock()
+		return op, true, nil
+	}
+	e.umu.Unlock()
+	b, err := os.ReadFile(filepath.Join(e.opDir(id), "op.json"))
+	if os.IsNotExist(err) {
+		return Op{}, false, nil
+	}
+	if err != nil {
+		return Op{}, false, err
+	}
+	var op Op
+	return op, true, json.Unmarshal(b, &op)
+}
+
+// writeAtomic writes a file through a temporary file in the same folder.
+func writeAtomic(path string, b []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}

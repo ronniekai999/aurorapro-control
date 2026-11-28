@@ -3,8 +3,10 @@
 # stack: add, remove and update apps in the media stack, like Swizzin's "box".
 #
 #   stack list               what can be installed, and what's on
-#   stack install <app>      aurora | plex | dockge | vpn
+#   stack install <app>      aurora | plex | dockge | vpn, or a Store app
 #   stack remove <app>       turn an app off (its settings and data are kept)
+#   stack review <app>       what installing a Store app would do (changes nothing)
+#   stack undo <app>         take out a Store app (its settings are kept)
 #   stack update             pull new versions of everything, restart what changed
 #   stack status             what's running
 #   stack logs <app>         follow one container's log (Ctrl+C to stop)
@@ -475,12 +477,26 @@ cmd_list() {
     app="${line%% *}"
     printf '%-8s %-5s %s\n' "$app" "$(state "$app")" "$(sed -E 's/^[a-z]+ +//' <<<"$line")"
   done <<<"$APPS_HELP"
+  if store_on; then
+    printf '\nStore apps (stack review <app> shows what an install would do):\n'
+    aurora-store list --plain || warn "The Store's engine isn't answering: systemctl status aurora-store"
+  fi
 }
 
 usage() {
-  sed -n '3,10p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '3,12p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
+
+# ---- Store apps ---------------------------------------------------------------
+# Apps from the Store's catalog (aurora-store) are installed by the Store's
+# engine: it shows a review first, and puts everything back if a step fails.
+# Settings: --subdomain <name>, --group <dashboard group>, --no-kuma, --yes.
+
+store_on()  { command -v aurora-store >/dev/null 2>&1; }
+store_has() { store_on && aurora-store list --plain 2>/dev/null | awk '{print $1}' | grep -qx -- "$1"; }
+# "|| exit": the engine says what went wrong; the ERR trap needn't add a line.
+store()     { store_on || die "The Store isn't installed (aurora-store)."; aurora-store "$@" || exit $?; }
 
 main() {
   [[ $EUID -eq 0 ]] || die "Run this as root (or with sudo)."
@@ -501,8 +517,17 @@ main() {
       case "$app" in
         aurora|plex|dockge|vpn) "${cmd}_${app}" ;;
         "") usage 1 ;;
-        *) die "Unknown app '$app'. Available: aurora, plex, dockge, vpn (see: stack list)" ;;
+        *)
+          if store_has "$app"; then
+            store "$cmd" "$app" "${@:3}"
+          else
+            die "Unknown app '$app'. Available: aurora, plex, dockge, vpn, and the Store's (see: stack list)"
+          fi ;;
       esac ;;
+    review|undo)
+      [[ -n "$app" ]] || usage 1
+      store_has "$app" || die "'$app' isn't a Store app (see: stack list)"
+      if [[ "$cmd" == undo ]]; then store remove "$app" "${@:3}"; else store review "$app" "${@:3}"; fi ;;
     ""|-h|--help|help) usage 0 ;;
     *) usage 1 ;;
   esac

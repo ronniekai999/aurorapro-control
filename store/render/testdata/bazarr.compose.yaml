@@ -1,0 +1,32 @@
+# Bazarr. Written by the Store (aurora-store); "stack remove bazarr" takes it out.
+# Its settings and data are in /srv/appdata/bazarr, kept when it's removed.
+name: "bazarr"
+services:
+  bazarr:
+    image: "lscr.io/linuxserver/bazarr:latest"
+    container_name: "bazarr"
+    restart: unless-stopped
+    environment:
+      PUID: "999"
+      PGID: "986"
+      TZ: "America/Indiana/Indianapolis"
+      UMASK: "002"
+    volumes:
+      - "/srv/appdata/bazarr:/config"
+      - "/data:/data"
+    ports:
+      - "127.0.0.1:6767:6767"
+    networks: [stack]
+    labels:
+      aurora-store.app: "bazarr"
+      homepage.group: "Find and add"
+      homepage.name: "Bazarr"
+      homepage.icon: "bazarr.png"
+      homepage.href: "https://bazarr.aurorapro.app"
+      homepage.description: "Finds and downloads subtitles for Sonarr and Radarr, matched to what's already in your library."
+      kuma.bazarr.http.name: "Bazarr"
+      kuma.bazarr.http.url: "https://bazarr.aurorapro.app/api/system/ping"
+networks:
+  stack:
+    external: true
+    name: "mediastack_default"

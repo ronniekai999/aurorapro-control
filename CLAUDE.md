@@ -29,7 +29,8 @@ ClickUp (AuroraPro › Lumi › Server).
 
 - The Store page can ask the engine only to review, install or remove (undo) a catalog
   app with validated settings, to read status and activity, and to save a key an app's
-  tile needs. It never sends an image, a path or compose text.
+  tile needs. It never sends an image, a path or compose text. (The socket also answers
+  `recover` and `abandon`, for the command line only; the page never offers them.)
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/` during a review, removed after), `APPDATA/<app>`
@@ -37,7 +38,10 @@ ClickUp (AuroraPro › Lumi › Server).
   backups, review scratch) and its socket in `/run/aurora-store/`. Never the main
   Caddyfile, `docker-compose.yml` or `.env`.
 - Every Store app is behind Tinyauth, publishes its port on 127.0.0.1 only (Caddy runs
-  on the host network and reaches it there), and never gets the raw Docker socket.
+  on the host network and reaches it there), and never gets the raw Docker socket. The
+  one exception to Tinyauth: an app's own health path, when the catalog marks it public
+  (an exact path the app answers without a login, like Bazarr's `/api/system/ping`), so
+  Uptime Kuma checks the app and not Tinyauth's login page.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
 - The stack's socket proxy (`socket-proxy:2375`) answers every GET under `/containers`

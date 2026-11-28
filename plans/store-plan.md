@@ -78,7 +78,7 @@ Files: `server/{setup.sh,stack,docker-compose.yml,Caddyfile}`, `plans/store-plan
 Verified when: on the server, `stack install bazarr` prints the review, installs on
 "yes", https://bazarr.aurorapro.app asks for the Tinyauth login and then shows Bazarr,
 its tile shows numbers, Uptime Kuma gets its check, and `stack undo` takes it all back
-out, leaving /srv/appdata/bazarr.
+out, leaving /srv/appdata/bazarr and apps/bazarr/.env (its key).
 Files: `go.mod`, `store/{catalog,stack,render,engine,api}`, `cmd/aurora-store`,
 `server/stack`, `deploy/`.
 
@@ -98,7 +98,7 @@ Files: `go.mod`, `store/{catalog,stack,render,engine,api}`, `cmd/aurora-store`,
   config with the route valid), and a hash; nothing the server serves changes (its
   scratch copies, in the engine's state folder and `caddy-apps/.aurora-store-check/`,
   are removed after, and Caddy's `*.caddy` import doesn't reach that subfolder).
-- Verification: `go test ./store/...`; on the server `stack install bazarr --dry-run`.
+- Verification: `go test ./store/...`; on the server `stack review bazarr`.
 - Test seams: `engine.Review` over a temp stack folder and a fake command runner.
 - Blocked by: 1.1.
 
@@ -130,6 +130,8 @@ Files: `store/internal/page`, `deploy/` (store project, `caddy-apps/store.caddy`
 - Acceptance: unprivileged container with only the socket mounted; Tinyauth in front
   (Caddy forward_auth) and the page refuses requests without Tinyauth's user header;
   CSRF token and Origin check on every POST; Catalog and app screens in the HUD look.
+  The engine answers `recover` and `abandon` only to root (`SO_PEERCRED` uid 0, or a
+  root-only socket of their own), once the page's group can open the socket.
 - Verification: `go test ./store/internal/page/...`; screenshots against the mockups.
 - Test seams: page handlers with a fake engine client.
 - Blocked by: 1.4.
@@ -206,7 +208,7 @@ Dozzle shows logs and can't stop or start anything.
 | Phase | Status |
 | --- | --- |
 | S0 layout | Done (Nov 28) |
-| R repo | In progress (approved Nov 28) |
-| S1 engine + stack + Bazarr | Not started |
+| R repo | Done (PR #1) |
+| S1 engine + stack + Bazarr | Built, in review (PR #2) |
 | S2 page | Not started |
 | S3 Speedtest Tracker, Dozzle | Not started |
