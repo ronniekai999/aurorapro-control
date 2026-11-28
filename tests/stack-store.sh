@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Tests server/stack's hand-off of Store apps to aurora-store, with a fake
+# aurora-store on PATH and a throwaway stack folder. Built-in apps are left to
+# their own code and not run here. Run as root (stack refuses otherwise):
+#   bash tests/stack-store.sh
+set -Eeuo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+mkdir -p "$tmp/stack" "$tmp/bin"
+printf 'COMPOSE_PROFILES=proxy\nAPPDATA=%s/appdata\nPUID=1\nPGID=1\n' "$tmp" > "$tmp/stack/.env"
+
+# The fake engine: lists one app, and records every call.
+cat > "$tmp/bin/aurora-store" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+  list) echo "bazarr   off   Finds and downloads subtitles." ;;
+esac
+EOF
+chmod +x "$tmp/bin/aurora-store"
+export FAKE_LOG="$tmp/calls"
+
+fails=0
+run() { STACK_DIR="$tmp/stack" PATH="$tmp/bin:$PATH" bash "$here/server/stack" "$@"; }
+check() { # check <name> <condition...>
+  local name="$1"; shift
+  if "$@"; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi
+}
+last_call() { tail -n 1 "$FAKE_LOG" 2>/dev/null; }
+
+out="$(run list 2>&1)"
+check "list shows the Store's apps" grep -q "bazarr   off" <<<"$out"
+check "list keeps the built-ins" grep -q "^plex " <<<"$out"
+
+: > "$FAKE_LOG"
+run install bazarr --subdomain subs --yes >/dev/null 2>&1
+check "install hands a Store app to the engine, with its settings" test "$(last_call)" = "install bazarr --subdomain subs --yes"
+
+: > "$FAKE_LOG"
+run remove bazarr --yes >/dev/null 2>&1
+check "remove hands it over" test "$(last_call)" = "remove bazarr --yes"
+
+: > "$FAKE_LOG"
+run undo bazarr >/dev/null 2>&1
+check "undo is the engine's remove" test "$(last_call)" = "remove bazarr"
+
+: > "$FAKE_LOG"
+run review bazarr --group Download >/dev/null 2>&1
+check "review hands it over" test "$(last_call)" = "review bazarr --group Download"
+
+: > "$FAKE_LOG"
+if run install portainer >/dev/null 2>&1; then r=passed; else r=refused; fi
+check "an app in neither list is refused" test "$r" = refused
+check "and never reaches the engine's install" bash -c "! grep -q '^install' '$FAKE_LOG'"
+
+if run review plex >/dev/null 2>&1; then r=passed; else r=refused; fi
+check "review is for Store apps only" test "$r" = refused
+
+# Without the Store: Store apps are unknown, and list still works.
+rm "$tmp/bin/aurora-store"
+if run install bazarr >/dev/null 2>&1; then r=passed; else r=refused; fi
+check "without the Store, bazarr is unknown" test "$r" = refused
+out="$(run list 2>&1)"
+check "without the Store, list still works" bash -c "grep -q '^plex ' <<<\"\$1\" && ! grep -q 'Store apps' <<<\"\$1\"" _ "$out"
+
+if ((fails)); then echo "$fails failed"; exit 1; fi
+echo "all passed"

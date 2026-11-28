@@ -1,0 +1,412 @@
+// Command aurora-store is the Store's engine (serve, as root under systemd)
+// and its command line (list, review, install, remove, activity), which the
+// stack command calls for catalog apps.
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/api"
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
+	"github.com/ronniekai999/aurorapro-control/store/system"
+)
+
+const (
+	defaultSocket = "/run/aurora-store/store.sock"
+	defaultStack  = "/opt/mediastack"
+	defaultState  = "/var/lib/aurora-store"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage(2)
+	}
+	cmd, args := os.Args[1], os.Args[2:]
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve(args)
+	case "list":
+		err = list(args)
+	case "review":
+		err = review(args)
+	case "install":
+		err = install(args)
+	case "remove", "undo":
+		err = remove(args)
+	case "activity":
+		err = activity(args)
+	case "status":
+		err = status(args)
+	case "-h", "--help", "help":
+		usage(0)
+	default:
+		usage(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "xx", err)
+		os.Exit(1)
+	}
+}
+
+func usage(code int) {
+	fmt.Fprint(os.Stderr, `aurora-store: the AuroraPro Store
+
+  aurora-store list                     the catalog, and what's installed
+  aurora-store review <app> [settings]  what an install would do (changes nothing)
+  aurora-store install <app> [settings] [--yes]
+  aurora-store remove <app> [--yes]     takes it out; its settings are kept
+  aurora-store activity                 recent installs and removes
+  aurora-store status <op>              one operation's steps and log
+  aurora-store serve                    the engine (systemd runs this)
+
+Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
+`)
+	os.Exit(code)
+}
+
+func client() *api.Client {
+	sock := os.Getenv("AURORA_STORE_SOCKET")
+	if sock == "" {
+		sock = defaultSocket
+	}
+	return &api.Client{Socket: sock}
+}
+
+// ---- serve -------------------------------------------------------------------
+
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	sock := fs.String("socket", defaultSocket, "socket path")
+	stackDir := fs.String("stack", defaultStack, "the stack folder")
+	stateDir := fs.String("state", defaultState, "the engine's state folder")
+	_ = fs.Parse(args)
+	if os.Geteuid() != 0 {
+		return errors.New("the engine runs as root (systemctl start aurora-store)")
+	}
+	if err := os.MkdirAll(*stateDir, 0o700); err != nil {
+		return err
+	}
+	logs := &api.LogBook{Dir: *stateDir + "/journal"}
+	eng := engine.New(*stackDir, *stateDir, system.Exec{}, system.HTTP{})
+	eng.Log = func(op, line string) {
+		logs.Append(op, line)
+		fmt.Printf("%s %s\n", op, line)
+	}
+	for _, a := range catalog.Apps {
+		if err := a.Check(); err != nil {
+			return err
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	// Ops run on their own context, not the signal's: a stop waits for the
+	// one running to finish (or put itself back) before the engine exits.
+	opCtx, cancelOps := context.WithCancel(context.Background())
+	defer cancelOps()
+
+	for _, err := range eng.Recover(opCtx) {
+		fmt.Fprintln(os.Stderr, "recover:", err)
+	}
+
+	if err := os.MkdirAll(dirOf(*sock), 0o755); err != nil {
+		return err
+	}
+	_ = os.Remove(*sock)
+	old := syscall.Umask(0o177)
+	ln, err := net.Listen("unix", *sock)
+	syscall.Umask(old)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(*sock, 0o600); err != nil {
+		return err
+	}
+	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs}
+	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		fmt.Println("stopping: finishing any running operation first")
+		shut, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(shut)
+	}()
+	fmt.Printf("aurora-store serving on %s (%d catalog apps)\n", *sock, len(catalog.Apps))
+	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	srv.Wait()
+	return nil
+}
+
+func dirOf(p string) string {
+	if i := strings.LastIndex(p, "/"); i > 0 {
+		return p[:i]
+	}
+	return "."
+}
+
+// ---- command line ------------------------------------------------------------
+
+type settingsFlags struct {
+	fs                 *flag.FlagSet
+	subdomain, group   *string
+	noKuma, yes, plain *bool
+}
+
+func parseSettings(name string, args []string) (string, *settingsFlags, error) {
+	f := &settingsFlags{fs: flag.NewFlagSet(name, flag.ContinueOnError)}
+	f.subdomain = f.fs.String("subdomain", "", "the app's address: <subdomain>.<domain>")
+	f.group = f.fs.String("group", "", "the dashboard group")
+	f.noKuma = f.fs.Bool("no-kuma", false, "no Uptime Kuma check")
+	f.yes = f.fs.Bool("yes", false, "don't ask before installing")
+	f.plain = f.fs.Bool("plain", false, "plain output")
+	// The app name may come first or after the flags.
+	var app string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		app, args = args[0], args[1:]
+	}
+	if err := f.fs.Parse(args); err != nil {
+		return "", nil, err
+	}
+	if app == "" && f.fs.NArg() > 0 {
+		app = f.fs.Arg(0)
+	}
+	return app, f, nil
+}
+
+func (f *settingsFlags) settings(app string) *catalog.Settings {
+	a, ok := catalog.Get(app)
+	if !ok {
+		return nil
+	}
+	s := a.Defaults()
+	if *f.subdomain != "" {
+		s.Subdomain = *f.subdomain
+	}
+	if *f.group != "" {
+		s.Group = *f.group
+	}
+	s.Kuma = !*f.noKuma
+	return &s
+}
+
+func list(args []string) error {
+	_, f, err := parseSettings("list", args)
+	if err != nil {
+		return err
+	}
+	var apps []api.CatalogApp
+	if err := client().Do(context.Background(), "GET", "/v1/catalog", nil, &apps); err != nil {
+		if *f.plain {
+			// The stack command lists the catalog even when the engine is down.
+			for _, a := range catalog.Apps {
+				fmt.Printf("%-8s %-5s %s\n", a.ID, "?", a.Summary)
+			}
+			return nil
+		}
+		return err
+	}
+	for _, a := range apps {
+		state := "off"
+		if a.Installed {
+			state = "on"
+		}
+		fmt.Printf("%-8s %-5s %s\n", a.ID, state, a.Summary)
+	}
+	return nil
+}
+
+func getReview(app string, f *settingsFlags) (engine.Review, error) {
+	var rv engine.Review
+	s := f.settings(app)
+	if s == nil {
+		return rv, fmt.Errorf("%q isn't in the Store's catalog (aurora-store list)", app)
+	}
+	err := client().Do(context.Background(), "POST", "/v1/review", api.Request{App: app, Settings: s}, &rv)
+	return rv, err
+}
+
+func printReview(rv engine.Review) {
+	fmt.Printf("\n%s at %s\n", rv.Name, rv.Address)
+	fmt.Printf("  Dashboard group: %s   Uptime Kuma check: %v\n", rv.Settings.Group, rv.Settings.Kuma)
+	if rv.AppDataKept {
+		fmt.Printf("  Settings folder: %s (kept from before; the app starts with those settings)\n", rv.AppData)
+	} else {
+		fmt.Printf("  Settings folder: %s (new)\n", rv.AppData)
+	}
+	for _, r := range rv.Risks {
+		fmt.Printf("  ! %s\n", r)
+	}
+	for _, n := range rv.Notes {
+		fmt.Printf("  - %s\n", n)
+	}
+	fmt.Println("\nFiles:")
+	for _, fc := range rv.Files {
+		switch {
+		case fc.Action == "keep":
+			fmt.Printf("  %s (kept as it is)\n", fc.Path)
+		case len(fc.Lines) == 0:
+			fmt.Printf("  %s (new; its secrets aren't shown)\n", fc.Path)
+		default:
+			fmt.Printf("  %s (new, %d lines)\n", fc.Path, len(fc.Lines))
+			for _, l := range fc.Lines {
+				fmt.Printf("    + %s\n", l)
+			}
+		}
+	}
+	fmt.Println("\nChecks:")
+	for _, c := range rv.Checks {
+		mark := "ok  "
+		if !c.OK {
+			mark = "FAIL"
+		}
+		fmt.Printf("  %s %s", mark, c.Name)
+		if c.Detail != "" {
+			fmt.Printf(": %s", c.Detail)
+		}
+		fmt.Println()
+	}
+}
+
+func review(args []string) error {
+	app, f, err := parseSettings("review", args)
+	if err != nil {
+		return err
+	}
+	if app == "" {
+		usage(2)
+	}
+	rv, err := getReview(app, f)
+	if err != nil {
+		return err
+	}
+	printReview(rv)
+	if !rv.OK {
+		return errors.New("a check failed, so it can't be installed as it is")
+	}
+	fmt.Println("\nNothing has changed. Install with: stack install", app)
+	return nil
+}
+
+func confirm(question string) bool {
+	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return false // not a terminal: pass --yes
+	}
+	fmt.Printf("%s [y/N] ", question)
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	line = strings.ToLower(strings.TrimSpace(line))
+	return line == "y" || line == "yes"
+}
+
+func install(args []string) error {
+	app, f, err := parseSettings("install", args)
+	if err != nil {
+		return err
+	}
+	if app == "" {
+		usage(2)
+	}
+	rv, err := getReview(app, f)
+	if err != nil {
+		return err
+	}
+	printReview(rv)
+	if !rv.OK {
+		return errors.New("a check failed, so nothing was installed")
+	}
+	if !*f.yes && !confirm("\nInstall "+rv.Name+"?") {
+		fmt.Println("Nothing was installed.")
+		return nil
+	}
+	var st api.Started
+	if err := client().Do(context.Background(), "POST", "/v1/install", api.Request{App: app, Settings: &rv.Settings, Hash: rv.Hash}, &st); err != nil {
+		return err
+	}
+	return follow(st.Op)
+}
+
+func remove(args []string) error {
+	app, f, err := parseSettings("remove", args)
+	if err != nil {
+		return err
+	}
+	if app == "" {
+		usage(2)
+	}
+	if !*f.yes && !confirm("Remove "+app+"? Its container and address go; its settings folder is kept.") {
+		fmt.Println("Nothing was removed.")
+		return nil
+	}
+	var st api.Started
+	if err := client().Do(context.Background(), "POST", "/v1/remove", api.Request{App: app}, &st); err != nil {
+		return err
+	}
+	return follow(st.Op)
+}
+
+// follow prints an op's log as it runs, until it ends.
+func follow(op string) error {
+	seen := 0
+	for {
+		var s api.OpStatus
+		if err := client().Do(context.Background(), "GET", "/v1/ops/"+op, nil, &s); err != nil {
+			return err
+		}
+		for ; seen < len(s.Log); seen++ {
+			fmt.Println(s.Log[seen])
+		}
+		switch s.State {
+		case "done":
+			for _, w := range s.Warnings {
+				fmt.Println("!", w)
+			}
+			return nil
+		case "rolled_back", "rollback_failed":
+			return fmt.Errorf("%s (journal: %s)", s.Error, op)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func activity([]string) error {
+	var ops []engine.Op
+	if err := client().Do(context.Background(), "GET", "/v1/activity", nil, &ops); err != nil {
+		return err
+	}
+	for _, o := range ops {
+		fmt.Printf("%s  %-7s %-10s %s\n", o.Started.Local().Format("2006-01-02 15:04"), o.Kind, o.App, o.State)
+	}
+	return nil
+}
+
+func status(args []string) error {
+	if len(args) != 1 {
+		usage(2)
+	}
+	var s api.OpStatus
+	if err := client().Do(context.Background(), "GET", "/v1/ops/"+args[0], nil, &s); err != nil {
+		return err
+	}
+	fmt.Printf("%s %s: %s\n", s.Kind, s.App, s.State)
+	for _, l := range s.Log {
+		fmt.Println(l)
+	}
+	if s.Error != "" {
+		fmt.Println("error:", s.Error)
+	}
+	return nil
+}

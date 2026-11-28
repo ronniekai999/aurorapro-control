@@ -1,0 +1,15 @@
+# Bazarr. Written by the Store (aurora-store); "stack remove bazarr" takes it out.
+bazarr.{$DOMAIN} {
+	# Its health check answers without a login, for Uptime Kuma.
+	@health path /api/system/ping
+	handle @health {
+		reverse_proxy 127.0.0.1:6767
+	}
+	# Everything else needs the Tinyauth login first.
+	handle {
+		forward_auth 127.0.0.1:3010 {
+			uri /api/auth/caddy
+		}
+		reverse_proxy 127.0.0.1:6767
+	}
+}

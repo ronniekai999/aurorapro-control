@@ -1,0 +1,110 @@
+// Package system holds the engine's real outside world: running commands
+// and checking apps over HTTP. Tests use fakes instead.
+package system
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Exec runs commands with os/exec.
+type Exec struct{}
+
+// Run runs name with args and returns its combined output.
+func (Exec) Run(ctx context.Context, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	return string(out), err
+}
+
+// HTTP checks apps over HTTP: on their own port, and through Caddy.
+type HTTP struct {
+	CaddyAddr string // where Caddy listens for HTTPS: 127.0.0.1:443
+}
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// Health checks http://127.0.0.1:<port><path> answers 200.
+func (h HTTP) Health(ctx context.Context, port int, path string) error {
+	c := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("answered %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// Address asks Caddy for https://<host>/ as a browser would, with the real
+// certificate checked: it must be answered by Tinyauth (a redirect to its
+// login page, or 401), never by the app. When public, the health path must
+// reach the app (200) without a login.
+func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool) error {
+	addr := h.CaddyAddr
+	if addr == "" {
+		addr = "127.0.0.1:443"
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, addr) // the name stays the app's; only the dial is local
+		},
+		TLSClientConfig:   &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2: true,
+	}
+	defer tr.CloseIdleConnections()
+	c := &http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: noRedirect}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "text/html")
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized:
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		loc, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil || !strings.HasPrefix(loc.Hostname(), "auth.") {
+			return fmt.Errorf("redirected somewhere other than the Tinyauth login (%d)", resp.StatusCode)
+		}
+	default:
+		return fmt.Errorf("answered %d without asking for the Tinyauth login", resp.StatusCode)
+	}
+	if !public {
+		return nil
+	}
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+healthPath, nil)
+	if err != nil {
+		return err
+	}
+	resp, err = c.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("its health check through Caddy answered %d", resp.StatusCode)
+	}
+	return nil
+}

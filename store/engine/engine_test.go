@@ -1,0 +1,738 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
+)
+
+// ---- harness ------------------------------------------------------------------
+
+const fakeKey = "0123456789abcdef0123456789abcdef" // obviously fake
+
+// fakeRunner plays Docker and Caddy. fail makes the first command containing
+// a substring fail (once, or always).
+type fakeRunner struct {
+	mu        sync.Mutex
+	calls     []string
+	names     string // docker ps -a output
+	caddyUp   bool
+	fail      map[string]error
+	failOnce  map[string]bool
+	onUp      func() // runs on every "up -d"
+	upCount   int
+	reloads   int
+	downCount int
+}
+
+func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cmd := name + " " + strings.Join(args, " ")
+	f.calls = append(f.calls, cmd)
+	for sub, err := range f.fail {
+		if strings.Contains(cmd, sub) {
+			if f.failOnce[sub] {
+				delete(f.fail, sub)
+			}
+			return "something broke\n" + err.Error(), err
+		}
+	}
+	switch {
+	case strings.HasPrefix(cmd, "docker ps -a"):
+		return f.names, nil
+	case strings.HasPrefix(cmd, "docker ps --filter name=^caddy$"):
+		if f.caddyUp {
+			return "caddy\n", nil
+		}
+		return "", nil
+	case strings.HasPrefix(cmd, "docker network inspect"):
+		return "mediastack_default\n", nil
+	case strings.HasSuffix(cmd, " up -d"):
+		f.upCount++
+		if f.onUp != nil {
+			f.onUp()
+		}
+	case strings.Contains(cmd, "caddy reload"):
+		f.reloads++
+	case strings.HasSuffix(cmd, " down"):
+		f.downCount++
+	}
+	return "", nil
+}
+
+func (f *fakeRunner) saw(sub string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.calls {
+		if strings.Contains(c, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+type fakeProbe struct {
+	healthErr, addrErr error
+	healthCalls        int
+	addrHosts          []string
+}
+
+func (p *fakeProbe) Health(context.Context, int, string) error { p.healthCalls++; return p.healthErr }
+func (p *fakeProbe) Address(_ context.Context, host, _ string, _ bool) error {
+	p.addrHosts = append(p.addrHosts, host)
+	return p.addrErr
+}
+
+type world struct {
+	t       *testing.T
+	root    string
+	stack   string
+	appdata string
+	e       *Engine
+	run     *fakeRunner
+	probe   *fakeProbe
+	chowns  []string
+	logs    []string
+}
+
+const caddyfile = `{$DOMAIN} {
+	handle {
+		import /etc/caddy/apps/root.conf
+	}
+}
+
+{$EMBY_HOST} {
+	reverse_proxy 127.0.0.1:8096
+}
+
+import /etc/caddy/apps/*.caddy
+`
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	root := t.TempDir()
+	w := &world{t: t, root: root, stack: filepath.Join(root, "opt/mediastack"), appdata: filepath.Join(root, "srv/appdata")}
+	must(t, os.MkdirAll(filepath.Join(w.stack, "caddy-apps"), 0o755))
+	must(t, os.MkdirAll(w.appdata, 0o755))
+	must(t, os.MkdirAll(filepath.Join(root, "proc/net"), 0o755))
+	env := fmt.Sprintf("COMPOSE_PROFILES=proxy\nPUID=999\nPGID=986\nSTACK_TZ=America/Indiana/Indianapolis\nAPPDATA=%s\nDATA_ROOT=/data\nDOMAIN=example.org\nEMBY_HOST=emby.example.org\nDASH_HOST=dash.example.org\nSONARR_API_KEY=not-read-by-the-store\n", w.appdata)
+	must(t, os.WriteFile(filepath.Join(w.stack, ".env"), []byte(env), 0o640))
+	must(t, os.WriteFile(filepath.Join(w.stack, "Caddyfile"), []byte(caddyfile), 0o644))
+	must(t, os.WriteFile(filepath.Join(w.stack, "caddy-apps/seerr.caddy"), []byte("requests.{$DOMAIN} {\n\treverse_proxy 127.0.0.1:5055\n}\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(w.stack, "caddy-apps/root.conf"), []byte("reverse_proxy 127.0.0.1:8484\n"), 0o644))
+	header := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	must(t, os.WriteFile(filepath.Join(root, "proc/net/tcp"), []byte(header+"   0: 0100007F:0BB8 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0000000000000000 100 0 0 10 0\n"), 0o644))
+	must(t, os.WriteFile(filepath.Join(root, "proc/net/tcp6"), []byte(header), 0o644))
+
+	w.run = &fakeRunner{caddyUp: true, names: "sonarr\nradarr\ncaddy\n", fail: map[string]error{}, failOnce: map[string]bool{}}
+	w.probe = &fakeProbe{}
+	// Bazarr writes its settings (with its key) once it starts.
+	w.run.onUp = func() {
+		dir := filepath.Join(w.appdata, "bazarr/config")
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("analytics:\n  enabled: false\nauth:\n  apikey: "+fakeKey+"\n  type: null\ngeneral:\n  port: 6767\n"), 0o644)
+	}
+	e := New(w.stack, filepath.Join(root, "var/lib/aurora-store"), w.run, w.probe)
+	e.ProcNet = filepath.Join(root, "proc/net")
+	e.Chown = func(p string, uid, gid int) error {
+		w.chowns = append(w.chowns, fmt.Sprintf("%s %d:%d", p, uid, gid))
+		return nil
+	}
+	e.Log = func(op, line string) { w.logs = append(w.logs, line) }
+	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 50*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond, 5*time.Millisecond
+	e.Now = func() time.Time { return time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC) }
+	w.e = e
+	return w
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *world) path(rel string) string { return filepath.Join(w.stack, rel) }
+
+func (w *world) exists(p string) bool { _, err := os.Lstat(p); return err == nil }
+
+// tree lists every file under the stack and appdata folders (not the state).
+func (w *world) tree() []string {
+	var out []string
+	for _, base := range []string{w.stack, w.appdata} {
+		_ = filepath.Walk(base, func(p string, fi os.FileInfo, err error) error {
+			if err == nil {
+				rel, _ := filepath.Rel(w.root, p)
+				if fi.IsDir() {
+					rel += "/"
+				}
+				out = append(out, rel)
+			}
+			return nil
+		})
+	}
+	sort.Strings(out)
+	return out
+}
+
+func defaults() catalog.Settings { a, _ := catalog.Get("bazarr"); return a.Defaults() }
+
+func (w *world) review() Review {
+	w.t.Helper()
+	r, err := w.e.Review(context.Background(), "bazarr", defaults())
+	must(w.t, err)
+	return r
+}
+
+func (w *world) install() (Op, error) {
+	w.t.Helper()
+	r := w.review()
+	if !r.OK {
+		w.t.Fatalf("review checks: %+v", r.Checks)
+	}
+	return w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+}
+
+// ---- review -------------------------------------------------------------------
+
+func TestReviewChangesNothingAndPasses(t *testing.T) {
+	w := newWorld(t)
+	before := w.tree()
+	r := w.review()
+	if !r.OK {
+		t.Fatalf("checks: %+v", r.Checks)
+	}
+	if got := w.tree(); strings.Join(got, "\n") != strings.Join(before, "\n") {
+		t.Fatalf("the review changed files:\nbefore %v\nafter  %v", before, got)
+	}
+	if r.Address != "https://bazarr.example.org" || r.AppDataKept {
+		t.Fatalf("review: %+v", r)
+	}
+	var paths []string
+	for _, f := range r.Files {
+		paths = append(paths, f.Path+":"+f.Action)
+	}
+	if strings.Join(paths, " ") != "apps/bazarr/compose.yaml:new caddy-apps/bazarr.caddy:new apps/bazarr/.env:new" {
+		t.Fatalf("files: %v", paths)
+	}
+	if !w.run.saw("caddy validate --config /etc/caddy/apps/.aurora-store-check/Caddyfile") || !w.run.saw(" config -q") {
+		t.Fatalf("the review didn't validate both files: %v", w.run.calls)
+	}
+	if r2 := w.review(); r2.Hash != r.Hash {
+		t.Fatal("the same review gave another hash")
+	}
+	s := defaults()
+	s.Kuma = false
+	r3, err := w.e.Review(context.Background(), "bazarr", s)
+	must(t, err)
+	if r3.Hash == r.Hash {
+		t.Fatal("other settings gave the same hash")
+	}
+}
+
+func TestReviewValidatesTheWholeCaddyConfigWithTheNewRoute(t *testing.T) {
+	w := newWorld(t)
+	var copied []string
+	w.run.onUp = nil
+	orig := w.run
+	check := &checkingRunner{fakeRunner: orig, inspect: func() {
+		dir := w.path("caddy-apps/.aurora-store-check")
+		entries, _ := os.ReadDir(dir)
+		for _, e := range entries {
+			copied = append(copied, e.Name())
+		}
+		b, _ := os.ReadFile(filepath.Join(dir, "Caddyfile"))
+		if !strings.Contains(string(b), "import /etc/caddy/apps/.aurora-store-check/*.caddy") || strings.Contains(string(b), "import /etc/caddy/apps/*.caddy") {
+			t.Errorf("the check's Caddyfile imports the wrong folder:\n%s", b)
+		}
+	}}
+	w.e.Run = check
+	w.review()
+	sort.Strings(copied)
+	if strings.Join(copied, " ") != "Caddyfile bazarr.caddy seerr.caddy" {
+		t.Fatalf("check folder held %v", copied)
+	}
+	if w.exists(w.path("caddy-apps/.aurora-store-check")) {
+		t.Fatal("the check folder was left behind")
+	}
+}
+
+type checkingRunner struct {
+	*fakeRunner
+	inspect func()
+}
+
+func (c *checkingRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if strings.Contains(strings.Join(args, " "), "caddy validate") {
+		c.inspect()
+	}
+	return c.fakeRunner.Run(ctx, name, args...)
+}
+
+func failing(r Review) []string {
+	var out []string
+	for _, c := range r.Checks {
+		if !c.OK {
+			out = append(out, c.Name)
+		}
+	}
+	return out
+}
+
+func TestReviewChecksFail(t *testing.T) {
+	cases := map[string]struct {
+		setup func(w *world)
+		want  string
+	}{
+		"a container has the name": {func(w *world) { w.run.names = "bazarr\n" }, "Not installed yet"},
+		"its compose file exists": {func(w *world) {
+			must(w.t, os.MkdirAll(w.path("apps/bazarr"), 0o755))
+			must(w.t, os.WriteFile(w.path("apps/bazarr/compose.yaml"), nil, 0o644))
+		}, "Not installed yet"},
+		"another caddy file serves the name": {func(w *world) {
+			must(w.t, os.WriteFile(w.path("caddy-apps/subs.caddy"), []byte("# old\nbazarr.{$DOMAIN}, subs.example.org {\n}\n"), 0o644))
+		}, "Address free"},
+		"the Caddyfile serves the literal name": {func(w *world) {
+			must(w.t, os.WriteFile(w.path("Caddyfile"), []byte(caddyfile+"\nbazarr.example.org {\n\trespond hi\n}\n"), 0o644))
+		}, "Address free"},
+		"the port is in use": {func(w *world) {
+			b, _ := os.ReadFile(filepath.Join(w.root, "proc/net/tcp6"))
+			b = append(b, []byte("   1: 00000000000000000000000001000000:1A6F 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1\n")...)
+			must(w.t, os.WriteFile(filepath.Join(w.root, "proc/net/tcp6"), b, 0o644))
+		}, "Port 127.0.0.1:6767 free"},
+		"caddy is down":            {func(w *world) { w.run.caddyUp = false }, "Caddy running"},
+		"caddy refuses the config": {func(w *world) { w.run.fail["caddy validate"] = errors.New("exit status 1") }, "Caddy config valid"},
+		"compose refuses the file": {func(w *world) { w.run.fail[" config -q"] = errors.New("exit status 15") }, "Compose file valid"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			c.setup(w)
+			r := w.review()
+			if r.OK || len(failing(r)) != 1 || !strings.HasPrefix(failing(r)[0], c.want) {
+				t.Fatalf("failing checks %v, want just %q", failing(r), c.want)
+			}
+			if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil || !strings.Contains(err.Error(), "checks don't pass") {
+				t.Fatalf("install of a failing review: %v", err)
+			}
+		})
+	}
+}
+
+func TestReviewRefusesBadSettings(t *testing.T) {
+	w := newWorld(t)
+	for _, s := range []catalog.Settings{
+		{Subdomain: "auth", Group: "Download"},
+		{Subdomain: "Bad_Name", Group: "Download"},
+		{Subdomain: "-x", Group: "Download"},
+		{Subdomain: "ok", Group: "Not a group"},
+		{Subdomain: "a.b", Group: "Download"},
+	} {
+		if _, err := w.e.Review(context.Background(), "bazarr", s); err == nil {
+			t.Errorf("settings %+v passed", s)
+		}
+	}
+	if _, err := w.e.Review(context.Background(), "../etc", defaults()); err == nil {
+		t.Error("an app outside the catalog passed")
+	}
+}
+
+// ---- install ------------------------------------------------------------------
+
+func TestInstallEndToEnd(t *testing.T) {
+	w := newWorld(t)
+	op, err := w.install()
+	if err != nil {
+		t.Fatalf("install: %v\nlog:\n%s", err, strings.Join(w.logs, "\n"))
+	}
+	if op.State != "done" || len(op.Warnings) != 0 {
+		t.Fatalf("op: %+v", op)
+	}
+	compose, _ := os.ReadFile(w.path("apps/bazarr/compose.yaml"))
+	for _, want := range []string{`homepage.widget.key: "${STORE_TILE_KEY}"`, `"127.0.0.1:6767:6767"`, `kuma.bazarr.http.url: "https://bazarr.example.org/api/system/ping"`} {
+		if !strings.Contains(string(compose), want) {
+			t.Errorf("compose lacks %s:\n%s", want, compose)
+		}
+	}
+	if strings.Contains(string(compose), fakeKey) {
+		t.Fatal("the key is in the compose file")
+	}
+	env, _ := os.ReadFile(w.path("apps/bazarr/.env"))
+	if !strings.Contains(string(env), "STORE_TILE_KEY="+fakeKey) {
+		t.Fatalf(".env: %q", env)
+	}
+	for p, mode := range map[string]os.FileMode{"apps/bazarr/.env": 0o600, "apps/bazarr/compose.yaml": 0o644, "caddy-apps/bazarr.caddy": 0o644, "apps/bazarr/store.json": 0o644} {
+		fi, err := os.Stat(w.path(p))
+		must(t, err)
+		if fi.Mode().Perm() != mode {
+			t.Errorf("%s is %v, want %v", p, fi.Mode().Perm(), mode)
+		}
+	}
+	if len(w.chowns) != 1 || !strings.HasSuffix(w.chowns[0], "srv/appdata/bazarr 999:986") {
+		t.Fatalf("chowns: %v", w.chowns)
+	}
+	if w.run.upCount != 2 || w.run.reloads != 1 || w.run.downCount != 0 {
+		t.Fatalf("up %d reload %d down %d", w.run.upCount, w.run.reloads, w.run.downCount)
+	}
+	recs, err := w.e.Installed()
+	must(t, err)
+	if len(recs) != 1 || !recs[0].Tile || recs[0].Settings.Subdomain != "bazarr" || recs[0].Op != op.ID {
+		t.Fatalf("records: %+v", recs)
+	}
+	if len(w.probe.addrHosts) == 0 || w.probe.addrHosts[0] != "bazarr.example.org" {
+		t.Fatalf("address checked: %v", w.probe.addrHosts)
+	}
+	for _, l := range w.logs {
+		if strings.Contains(l, fakeKey) {
+			t.Fatalf("the key was logged: %s", l)
+		}
+	}
+	got, ok, err := w.e.OpByID(op.ID)
+	if err != nil || !ok || got.State != "done" {
+		t.Fatalf("journal: %+v %v %v", got, ok, err)
+	}
+	// Installed: a second review says so, and install refuses.
+	if r := w.review(); r.OK {
+		t.Fatal("the review of an installed app passed")
+	}
+}
+
+func TestInstallRefusesAStaleReview(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	// Its settings folder appeared since the review: the install would now
+	// start with other settings than the review said.
+	must(t, os.MkdirAll(filepath.Join(w.appdata, "bazarr"), 0o755))
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil || !strings.Contains(err.Error(), "changed since") {
+		t.Fatalf("stale review: %v", err)
+	}
+	if w.exists(w.path("apps")) {
+		t.Fatal("a refused install wrote files")
+	}
+}
+
+func TestInstallIsOneAtATime(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	w.e.mu.Lock()
+	_, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	w.e.mu.Unlock()
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("got %v, want ErrBusy", err)
+	}
+}
+
+// Every step that can fail puts everything back: no Store file is left, the
+// container is removed once it was started, Caddy is reloaded once its route
+// was written, and the settings folder stays.
+func TestInstallFailureAtEveryStepPutsEverythingBack(t *testing.T) {
+	cases := map[string]struct {
+		breakIt              func(w *world)
+		wantDown, wantReload bool
+		wantErr              string
+	}{
+		"pull":   {func(w *world) { w.run.fail["pull --quiet"] = errors.New("exit 1") }, false, false, "pulling"},
+		"start":  {func(w *world) { w.run.fail[" up -d"] = errors.New("exit 1") }, true, false, "starting"},
+		"health": {func(w *world) { w.probe.healthErr = errors.New("connection refused") }, true, false, "health check"},
+		"reload": {func(w *world) {
+			w.run.fail["caddy reload"] = errors.New("exit 1")
+			w.run.failOnce["caddy reload"] = true
+		}, true, true, "Caddy refused"},
+		"address": {func(w *world) { w.probe.addrErr = errors.New("answered 200 without asking for the Tinyauth login") }, true, true, "behind Tinyauth"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			before := w.tree()
+			r := w.review()
+			c.breakIt(w)
+			op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "everything was put back") {
+				t.Fatalf("error: %v", err)
+			}
+			if op.State != "rolled_back" {
+				t.Fatalf("state %q", op.State)
+			}
+			after := w.tree()
+			// Only the settings folder may stay (never deleted), with what the app wrote into it.
+			var extra []string
+			for _, p := range after {
+				if !contains(before, p) && !strings.HasPrefix(p, "srv/appdata/bazarr") {
+					extra = append(extra, p)
+				}
+			}
+			if len(extra) > 0 {
+				t.Fatalf("left behind: %v", extra)
+			}
+			if !w.exists(filepath.Join(w.appdata, "bazarr")) {
+				t.Fatal("the settings folder was removed")
+			}
+			if got := w.run.downCount > 0; got != c.wantDown {
+				t.Fatalf("container removed: %v, want %v", got, c.wantDown)
+			}
+			reloadsAfterRollback := w.run.reloads
+			if c.wantReload && reloadsAfterRollback < 1 {
+				t.Fatal("Caddy wasn't reloaded after its route was taken out")
+			}
+			saved, ok, err := w.e.OpByID(op.ID)
+			if err != nil || !ok || saved.State != "rolled_back" || saved.Error == "" {
+				t.Fatalf("journal: %+v", saved)
+			}
+		})
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestInstallKeepsAnEarlierInstallsSettingsAndEnv(t *testing.T) {
+	w := newWorld(t)
+	must(t, os.MkdirAll(filepath.Join(w.appdata, "bazarr"), 0o755))
+	must(t, os.MkdirAll(w.path("apps/bazarr"), 0o755))
+	must(t, os.WriteFile(w.path("apps/bazarr/.env"), []byte("KEEP=me\n"), 0o600))
+	r := w.review()
+	if !r.AppDataKept || r.Files[2].Action != "keep" {
+		t.Fatalf("review: kept %v, env %q", r.AppDataKept, r.Files[2].Action)
+	}
+	w.probe.healthErr = errors.New("down")
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil {
+		t.Fatal("install passed")
+	}
+	env, _ := os.ReadFile(w.path("apps/bazarr/.env"))
+	if string(env) != "KEEP=me\n" || !w.exists(w.path("apps/bazarr")) {
+		t.Fatalf("the earlier .env wasn't kept: %q", env)
+	}
+	if len(w.chowns) != 0 {
+		t.Fatal("an existing settings folder was chowned")
+	}
+}
+
+func TestTileKeyProblemsLeaveTheAppRunningWithoutNumbers(t *testing.T) {
+	t.Run("no key written", func(t *testing.T) {
+		w := newWorld(t)
+		w.run.onUp = nil
+		op, err := w.install()
+		if err != nil || op.State != "done" || len(op.Warnings) != 1 || !strings.Contains(op.Warnings[0], "Tile numbers") {
+			t.Fatalf("op %+v err %v", op, err)
+		}
+		compose, _ := os.ReadFile(w.path("apps/bazarr/compose.yaml"))
+		if strings.Contains(string(compose), "homepage.widget") {
+			t.Fatal("widget labels without a key")
+		}
+	})
+	t.Run("restart with the widget fails", func(t *testing.T) {
+		w := newWorld(t)
+		ups := 0
+		inner := w.run.onUp
+		w.run.onUp = func() {
+			ups++
+			inner()
+		}
+		// The second "up -d" (with the widget) fails once; the third (back without it) works.
+		r := w.review()
+		w.run.fail = map[string]error{}
+		wrapped := &upFailer{fakeRunner: w.run, failAt: 2}
+		w.e.Run = wrapped
+		op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+		if err != nil || op.State != "done" || len(op.Warnings) != 1 {
+			t.Fatalf("op %+v err %v", op, err)
+		}
+		compose, _ := os.ReadFile(w.path("apps/bazarr/compose.yaml"))
+		env, _ := os.ReadFile(w.path("apps/bazarr/.env"))
+		if strings.Contains(string(compose), "homepage.widget") || strings.Contains(string(env), fakeKey) {
+			t.Fatalf("not put back:\n%s\n%q", compose, env)
+		}
+		if wrapped.ups != 3 {
+			t.Fatalf("ups: %d", wrapped.ups)
+		}
+	})
+}
+
+type upFailer struct {
+	*fakeRunner
+	failAt, ups int
+}
+
+func (u *upFailer) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if strings.HasSuffix(strings.Join(args, " "), " up -d") {
+		u.ups++
+		if u.ups == u.failAt {
+			return "boom", errors.New("exit 1")
+		}
+	}
+	return u.fakeRunner.Run(ctx, name, args...)
+}
+
+// ---- remove -------------------------------------------------------------------
+
+func TestRemoveTakesItOutAndKeepsItsSettings(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.install(); err != nil {
+		t.Fatal(err)
+	}
+	reloads, downs := w.run.reloads, w.run.downCount
+	op, err := w.e.Remove(context.Background(), "bazarr", nil)
+	if err != nil || op.State != "done" {
+		t.Fatalf("remove: %v %+v", err, op)
+	}
+	if w.exists(w.path("caddy-apps/bazarr.caddy")) || w.exists(w.path("apps/bazarr/compose.yaml")) || w.exists(w.path("apps/bazarr/store.json")) {
+		t.Fatal("files left")
+	}
+	if !w.exists(w.path("apps/bazarr/.env")) || !w.exists(filepath.Join(w.appdata, "bazarr/config/config.yaml")) {
+		t.Fatal("settings not kept")
+	}
+	if w.run.reloads != reloads+1 || w.run.downCount != downs+1 {
+		t.Fatalf("reload %d down %d", w.run.reloads-reloads, w.run.downCount-downs)
+	}
+	// Installed again: the kept settings and .env are used.
+	r := w.review()
+	if !r.OK || !r.AppDataKept || r.Files[2].Action != "keep" {
+		t.Fatalf("reinstall review: %+v", r)
+	}
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRemoveFailurePutsItBack(t *testing.T) {
+	for name, breakIt := range map[string]func(*world){
+		"reload": func(w *world) {
+			w.run.fail["caddy reload"] = errors.New("exit 1")
+			w.run.failOnce["caddy reload"] = true
+		},
+		"down": func(w *world) { w.run.fail[" down"] = errors.New("exit 1"); w.run.failOnce[" down"] = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			if _, err := w.install(); err != nil {
+				t.Fatal(err)
+			}
+			before := w.tree()
+			breakIt(w)
+			op, err := w.e.Remove(context.Background(), "bazarr", nil)
+			if err == nil || op.State != "rolled_back" {
+				t.Fatalf("remove: %v %+v", err, op)
+			}
+			if got := w.tree(); strings.Join(got, "\n") != strings.Join(before, "\n") {
+				t.Fatalf("not put back:\nbefore %v\nafter  %v", before, got)
+			}
+		})
+	}
+}
+
+func TestRemoveRefusesWhatTheStoreDidntInstall(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := w.e.Remove(context.Background(), "seerr", nil); err == nil {
+		t.Fatal("removed something outside the catalog")
+	}
+}
+
+// ---- recovery -----------------------------------------------------------------
+
+func TestRecoverRollsBackAnInterruptedInstall(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	// The engine "dies" right after starting the container: the address check never returns.
+	w.probe.healthErr = errStop
+	_, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, func(string) {})
+	if err == nil {
+		t.Fatal("expected the install to fail")
+	}
+	// Make the journal look like a crash at that point: running, nothing undone yet.
+	ops, _ := w.e.ops()
+	op := ops[len(ops)-1]
+	op.State, op.Error = "running", ""
+	must(t, w.e.save(op))
+	must(t, os.MkdirAll(w.path("apps/bazarr"), 0o755))
+	must(t, os.WriteFile(w.path("apps/bazarr/compose.yaml"), []byte("x"), 0o644))
+	must(t, os.WriteFile(w.path("apps/bazarr/store.json"), []byte(`{"app":"bazarr"}`), 0o644))
+	downs := w.run.downCount
+
+	if errs := w.e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	got, _, _ := w.e.OpByID(op.ID)
+	if got.State != "rolled_back" || !strings.Contains(got.Error, "engine stopped") {
+		t.Fatalf("recovered op: %+v", got)
+	}
+	if w.exists(w.path("apps/bazarr/compose.yaml")) || w.exists(w.path("apps/bazarr/store.json")) {
+		t.Fatal("recovery left the files")
+	}
+	if w.run.downCount != downs+1 {
+		t.Fatal("recovery didn't remove the container")
+	}
+}
+
+var errStop = errors.New("the engine stopped here")
+
+// ---- helpers ------------------------------------------------------------------
+
+func TestReadYAMLKey(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "c.yaml")
+	cases := map[string]struct {
+		body, want string
+		ok         bool
+	}{
+		"plain":        {"auth:\n  apikey: " + fakeKey + "\n", fakeKey, true},
+		"quoted":       {"auth:\n  apikey: '" + fakeKey + "'\n", fakeKey, true},
+		"other first":  {"general:\n  apikey: wrong\nauth:\n  type: form\n  apikey: \"" + fakeKey + "\"\n", fakeKey, true},
+		"empty":        {"auth:\n  apikey: ''\n", "", false},
+		"missing":      {"auth:\n  type: null\n", "", false},
+		"nested field": {"auth:\n  sub:\n    apikey: x\n", "", false},
+		"top level":    {"apikey: " + fakeKey + "\n", "", false},
+	}
+	for name, c := range cases {
+		must(t, os.WriteFile(f, []byte(c.body), 0o600))
+		got, err := readYAMLKey(f, "auth", "apikey")
+		if (err == nil) != c.ok || got != c.want {
+			t.Errorf("%s: got %q, %v", name, got, err)
+		}
+	}
+}
+
+func TestSetEnvKeepsOtherLines(t *testing.T) {
+	f := filepath.Join(t.TempDir(), ".env")
+	must(t, os.WriteFile(f, []byte("# head\nA=1\nSTORE_TILE_KEY=old\nSTORE_TILE_KEY=dup\nB=2\n"), 0o600))
+	must(t, setEnv(f, "STORE_TILE_KEY", "new"))
+	b, _ := os.ReadFile(f)
+	if string(b) != "# head\nA=1\nSTORE_TILE_KEY=new\nB=2\n" {
+		t.Fatalf("%q", b)
+	}
+	fi, _ := os.Stat(f)
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatal(fi.Mode())
+	}
+}
+
+func TestListening(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "tcp")
+	body := "  sl  local_address rem_address   st\n" +
+		"   0: 0100007F:1A6F 00000000:0000 0A 0\n" + // 127.0.0.1:6767 LISTEN
+		"   1: 0100007F:1F90 0100007F:9C40 01 0\n" // 127.0.0.1:8080, ESTABLISHED: not listening
+	must(t, os.WriteFile(f, []byte(body), 0o644))
+	for port, want := range map[int]bool{6767: true, 8080: false, 3000: false} {
+		if got, err := listening(f, port); err != nil || got != want {
+			t.Errorf("port %d: %v %v", port, got, err)
+		}
+	}
+}
