@@ -3,7 +3,6 @@
 # server and ports 80 and 443 open. Hostnames come from .env.
 #
 # Runs only with COMPOSE_PROFILES=proxy. After editing: docker compose restart caddy
-
 {
 	# Caddy's admin API reads and changes every route, so it's a socket inside
 	# this container, not a port any program on the server can reach.

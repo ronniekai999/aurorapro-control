@@ -127,9 +127,9 @@ the counts.
 Files: 2.0: `server/Caddyfile`, `server/stack` (its plex and dockge routes),
 `store/render` (Store routes), the server's other route files brought into
 `server/caddy-apps/`; 2.0b: `server/docker-compose.yml`, the monitoring project's compose
-brought into `server/monitoring/`; 2.1 to 2.3: `cmd/aurora-store-page`, `store/page`, the
-engine's socket and peer check (`store/api`, `cmd/aurora-store`), `Dockerfile`, `deploy/`
-(the page's unit and route, install.sh).
+brought into `server/monitoring/`, `server/proxies_test.go`; 2.1 to 2.3:
+`cmd/aurora-store-page`, `store/page`, the engine's socket and peer check (`store/api`,
+`cmd/aurora-store`), `Dockerfile`, `deploy/` (the page's unit and route, install.sh).
 
 How the page is built (decided Nov 28, see the decision log):
 - What it shows: the Store's own catalog apps only, with the mockup's Catalog, Review,
@@ -229,16 +229,23 @@ How the page is built (decided Nov 28, see the decision log):
   - `mon-socket-proxy` (published on 127.0.0.1:2376 for the Beszel agent; every caller
     there comes from the bridge gateway, so the path list is the only control) allows
     GET for what AutoKuma, Diun and the Beszel agent call: `/containers/json`,
-    `/containers/<id>/stats` (`<id>` has no slash), `/images/<reference>/json` (`.+`:
-    Diun inspects by full reference, slashes included; only inspect ends in `/json`),
-    `/info`, `/version`, `/_ping`. Not container inspect, `/archive`, `/export`, `/logs`,
-    `/attach` or `/images/…/get`.
+    `/containers/<id>/stats`, `/images/<reference>/json` (Diun inspects by full
+    reference, slashes included; only inspect ends in `/json`), `/info`, `/version`,
+    `/_ping`. Not container inspect, `/archive`, `/export`, `/logs`, `/attach` or
+    `/images/…/get`. No segment of `<id>` or `<reference>` may start with a dot, so no
+    `..` can turn an allowed path into another (the proxy matches the decoded path).
   - `socket-proxy` allows GET from Homepage only (`-allowfrom`) for what Homepage calls:
     `/containers/json`, `/containers/<id>/json` (its status dots), `/containers/<id>/stats`,
     `/version`, `/_ping`.
-  Both run with `-listenip=0.0.0.0` (inside their containers; the default is 127.0.0.1)
-  and as `65534:<the docker group's id>`, so they can open the socket unprivileged; both
-  also allow `HEAD /_ping`, which Docker clients try first.
+  Both run with `-listenip=0.0.0.0` (inside their containers; the default is 127.0.0.1),
+  read-only, with no capabilities and `no-new-privileges`, as root (built: see the
+  decision log), from the image pinned by digest; both also allow `HEAD /_ping`, which
+  Docker clients try first. Pinned by `server/proxies_test.go`, which also refuses any
+  other setting on the two services (environment, entrypoint, labels, mounts, ports,
+  and the YAML merge keys, anchors and quoted keys that could carry one) and any service
+  but Homepage on `dockerproxy`. The Beszel agent reads the hub's key from a file
+  (`KEY_FILE`), so the repo's copy of the monitoring compose is the live file byte for
+  byte once deployed.
   The monitoring compose comes into `server/monitoring/` first (proven by its sha256),
   and CLAUDE.md's `server/` section gains its deploy rule (its own project and
   config-hash check). Labels, commands and mounts in the container list stay readable to
@@ -321,10 +328,15 @@ Dozzle shows logs and can't stop or start anything.
 | Caddy's admin API | Moved off localhost:2019 to a socket inside Caddy's container, before S2 (Nov 28, Ronnie) | Any host process could rewrite every route, taking Tinyauth off any app |
 | Tinyauth's cookie | Stripped before every app, not only Store routes (Nov 28, Ronnie) | An app that saw it could replay it as Ronnie on every other app |
 | Docker proxies | Narrowed before S2: both become allowlisting proxies; the monitoring one without container inspect, files or logs, Homepage's for Homepage only (Nov 28, Ronnie) | Any host process could copy Tinyauth's session file through them and act as Ronnie |
+| Proxies' user | Root with no capabilities, read-only, `no-new-privileges`, not `65534:<docker gid>` (built at 2.0b; Nov 28, Ronnie) | Opening the Docker socket is root's power whichever uid holds it; the image is from scratch (nothing else to run); a gid pinned in the repo breaks both proxies if Docker is reinstalled with another |
+| Proxies' callers | Homepage's: by address (10.42.43.2 to .7, never the gateway .1), not by name; the monitoring one's: anyone, by path only (2.0b; Nov 28, Ronnie) | A hostname is looked up on every request; the host reaches a bridge from its gateway, and every caller of a published port arrives from one |
+| Proxies' paths | No path segment may start with a dot, on both proxies, instead of the plan's `.+` for image references (2.0b; Nov 28, Ronnie) | The proxy matches the decoded path and forwards it uncleaned, so `..` could turn an allowed path into container inspect; no real container or image name starts with a dot |
 
 ## Not yet specified
-- S3: Speedtest Tracker's settings for the first admin and the schedule, and Dozzle's
-  needs from the Docker proxy (info and events): check at 3.1/3.2.
+- S3: Speedtest Tracker's settings for the first admin and the schedule: check at 3.1.
+- S3: Dozzle reads containers' logs, which neither proxy may answer (CLAUDE.md), so it
+  needs a proxy of its own that only Dozzle can reach (logs, info, events, the list):
+  settle at 3.2.
 - S2: anything visual the mockups don't show (empty states, errors, a narrow screen):
   settled at 2.1 and 2.2.
 - S3: Homepage reaches a tile's widget by container name on `mediastack_default`, so
@@ -346,5 +358,10 @@ Dozzle shows logs and can't stop or start anything.
 | R repo | Done (PR #1) |
 | Socket proxy on Homepage's own network | Done (PR #3), deployed Nov 28 |
 | S1 engine + stack + Bazarr | Done (PR #2), deployed Nov 28: Bazarr installed, undone and reinstalled on the server |
-| S2 page | Not started |
+| S2.0 Caddy admin socket, Tinyauth cookie | Done (PR #6), deployed Nov 28: nothing on :2019, the cookie test app got `Cookie: keep=1`, Bazarr renewed |
+| S2.0b Docker proxies | Built (PR #7), with the Caddyfile's format fix (2.0 left a blank line `caddy fmt` drops) |
+| S2.1 to 2.3 page | Not started |
 | S3 Speedtest Tracker, Dozzle | Not started |
+
+Follow-up for 2.1, which rebuilds the engine anyway: the engine's `-yes` help reads
+"don't ask before installing" under `remove` too; say "don't ask first" and accept `-y`.
