@@ -56,9 +56,8 @@ ClickUp (AuroraPro › Lumi › Server).
 ## `server/`
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
-  `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026). `docker-compose.yml` carries
-  the socket-proxy change (PR #3) ahead of the server until that's deployed; until then a
-  server-to-repo sync must not undo it. The live Caddyfile is also
+  `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026, with the socket-proxy change
+  and Store S1's `stack` deployed). The live Caddyfile is also
   edited in place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's
   README and `docker-compose.override.yml` stay on the server only.
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
@@ -74,5 +73,8 @@ ClickUp (AuroraPro › Lumi › Server).
     paths resolve the same). Then `cp` over it and `docker compose up -d <the services
     that differ>`, which reads it. The hashes cover services only: a change to a network
     or volume alone, or a removed service, needs its own step (a full `up -d`,
-    `--remove-orphans`), which the deploy steps name. Re-running `setup.sh` from an older
-    source copy puts the old file back, so refresh that copy.
+    `--remove-orphans`), which the deploy steps name. Never change the `default`
+    network's settings: other projects (Seerr, Lumi, Store apps) are attached to it, so
+    compose can't recreate it, and trying stops and disconnects the stack's containers
+    first. Re-running `setup.sh` from an older source copy puts the old file back, so
+    refresh that copy.

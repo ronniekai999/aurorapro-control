@@ -209,6 +209,7 @@ Dozzle shows logs and can't stop or start anything.
 | --- | --- |
 | S0 layout | Done (Nov 28) |
 | R repo | Done (PR #1) |
-| S1 engine + stack + Bazarr | Built, in review (PR #2) |
+| Socket proxy on Homepage's own network | Done (PR #3), deployed Nov 28 |
+| S1 engine + stack + Bazarr | Done (PR #2), deployed Nov 28: Bazarr installed, undone and reinstalled on the server |
 | S2 page | Not started |
 | S3 Speedtest Tracker, Dozzle | Not started |
