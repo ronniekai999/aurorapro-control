@@ -11,8 +11,8 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
 - Compose projects: `mediastack` (docker-compose.yml + override; optional apps through
   COMPOSE_PROFILES in .env), plus `seerr`, `tinyauth`, `monitoring`, `lumi`, each its own
   project in its own folder.
-- Caddy runs with `network_mode: host`: it reaches apps on 127.0.0.1 ports, never by
-  container name. The Caddyfile imports `/etc/caddy/apps/*.caddy` (= `caddy-apps/`), one
+- Caddy runs with `network_mode: host`: it reaches apps on host ports (127.0.0.1, or
+  ADMIN_BIND for the arrs and SABnzbd), never by container name. The Caddyfile imports `/etc/caddy/apps/*.caddy` (= `caddy-apps/`), one
   file per app. Tinyauth is an inline `forward_auth 127.0.0.1:3010 { uri /api/auth/caddy }`;
   there is no `tinyauth` snippet. `caddy reload` keeps the old config when the new one is
   invalid.
@@ -23,24 +23,29 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
   The mockup's `MEDIA_ROOT`, `TZ`, `./bazarr/config` and `reverse_proxy bazarr:6767` don't
   exist or wouldn't work.
 - Dashboard: setup.sh's `services.yaml`, `stack`'s marked cards, and container labels
-  (Seerr, Tinyauth, monitoring) all feed Homepage, which reads Docker through a list-only
-  socket proxy. AutoKuma (monitoring project) makes Uptime Kuma checks from `kuma.*`
+  (Seerr, Tinyauth, monitoring) all feed Homepage, which reads Docker through the stack's
+  socket proxy. That proxy (`CONTAINERS=1`, `POST=0`) answers every GET under
+  `/containers`, inspect (environments, the HOMEPAGE_VAR keys included), logs and file
+  archives too, to any container on `mediastack_default`: the stack's exposure today. AutoKuma (monitoring project) makes Uptime Kuma checks from `kuma.*`
   labels; Diun watches every image by default.
-- `stack` knows four fixed apps (aurora, plex, dockge, vpn). setup.sh copies itself and
-  `stack` into /opt/mediastack on every re-run. Neither is in a repo.
+- `stack` knows four fixed apps (aurora, plex, dockge, vpn). setup.sh, run from outside
+  /opt/mediastack, copies itself and `stack` there. Neither was in a repo.
 
 ## Shape
 
-- **Engine** (`aurora-store`, Go, root, systemd `aurora-store.service`): holds the catalog
-  (built in; nothing can be added at run time), reviews, installs, removes and undoes,
+- **Engine** (`aurora-store`, Go, one module at the repo root, packages under `store/`,
+  root on the server, systemd `aurora-store.service`): holds the catalog (Go data in
+  `store/catalog`, checked by a test; nothing can be added at run time), reviews, installs, removes and undoes,
   one operation at a time. Listens on a Unix socket (`/run/aurora-store/store.sock`,
   root:<page group> 0660). Also the CLI `stack` hands catalog apps to.
 - **Page** (same binary, `aurora-store page`, unprivileged container in its own `store`
   project): serves store.aurorapro.app behind Tinyauth, talks only to the socket. It can
-  send "review / install / remove this catalog app with these settings" and read status;
-  never an image, a path or a compose file.
+  send "review / install / remove (undo) this catalog app with these settings", read
+  status and activity, and save a key an app's tile needs; never an image, a path or a
+  compose file.
 - **What an install writes:** `/opt/mediastack/apps/<app>/compose.yaml` (its own compose
-  project, joined to `mediastack_default` when it needs the arrs, like Seerr),
+  project, joined to `mediastack_default` when it needs the arrs or a dashboard widget,
+  like Seerr),
   `apps/<app>/.env` (0600, generated secrets and tile keys), `caddy-apps/<app>.caddy`
   (subdomain, Tinyauth, `reverse_proxy 127.0.0.1:<port>`), `/srv/appdata/<app>`.
   Homepage tile, widget and Uptime Kuma check come from the container's labels.
@@ -54,14 +59,16 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
 
 ### Phase R: the repo (Size: S)
 Verified when: `ronniekai999/aurorapro-control` (private) holds the server's scripts
-byte-for-byte as collected in S0, plus this plan; CI runs.
+byte-for-byte as they are on the live server, plus this plan; CI runs.
 Files: `server/{setup.sh,stack,docker-compose.yml,Caddyfile}`, `plans/store-plan.md`,
 `README.md`, `.github/workflows/ci.yml`, `CLAUDE.md` (the review rule).
 
 #### Step R.1: create the repo and import (Size: S)
-- Acceptance: files match S0's copies (sha256 listed in the commit message); no secret,
-  .env, login file or backup goes in; README says the server copy came first.
-- Verification: `sha256sum` of each against the S0 archive; a secret scan of the tree.
+- Acceptance: files match the live server's (S0's copies had 14 lines redacted, restored
+  here); no secret, .env, login file or backup goes in; README says the server copy came
+  first.
+- Verification: `sha256sum` of each on the server against the repo's; a secret scan of
+  the tree.
 - Test seams: none (import).
 - Blocked by: none.
 
@@ -70,21 +77,25 @@ Verified when: on the server, `stack install bazarr` prints the review, installs
 "yes", https://bazarr.aurorapro.app asks for the Tinyauth login and then shows Bazarr,
 its tile shows numbers, Uptime Kuma gets its check, and `stack undo` takes it all back
 out, leaving /srv/appdata/bazarr.
-Files: `store/` (Go module), `catalog/bazarr.yaml`, `server/stack`, `deploy/`.
+Files: `go.mod`, `store/{catalog,stack,render,engine,api}`, `cmd/aurora-store`,
+`server/stack`, `deploy/`.
 
 #### Step 1.1: catalog format and rendering (Size: S)
-- Acceptance: a catalog entry (name, image, container port, host port, networks, volumes,
-  env, health check, login kind, tile widget, key source, risk notes) renders a compose
-  file, a Caddy route and labels; settings (subdomain, dashboard group, Kuma check) are
+- Acceptance: a catalog entry (Go data: name, image, container port, host port, networks,
+  volumes, env, health check, login kind, tile widget, key source, risk notes; every entry
+  passes `App.Check`) renders a compose file, a Caddy route and labels; settings (subdomain, dashboard group, Kuma check) are
   validated (subdomain pattern; reserved and taken names refused).
 - Verification: `go test ./store/...` (golden files for Bazarr's compose and route).
-- Test seams: `catalog.Render` with a fixed stack environment.
+- Test seams: `catalog.App.Check`; `render.Compose` and `render.Caddy` with a fixed
+  stack environment.
 - Blocked by: R.1.
 
 #### Step 1.2: review (Size: M)
 - Acceptance: a review lists every file it would write with its diff, every check
   (port free, name free, subdomain free, not installed, compose config valid, Caddy
-  config with the route valid), and a hash; nothing on the server changes.
+  config with the route valid), and a hash; nothing the server serves changes (its
+  scratch copies, in the engine's state folder and `caddy-apps/.aurora-store-check/`,
+  are removed after, and Caddy's `*.caddy` import doesn't reach that subfolder).
 - Verification: `go test ./store/...`; on the server `stack install bazarr --dry-run`.
 - Test seams: `engine.Review` over a temp stack folder and a fake command runner.
 - Blocked by: 1.1.
@@ -169,18 +180,24 @@ Dozzle shows logs and can't stop or start anything.
 | App data | Never deleted by the Store (assumed Nov 28) | Matches `stack remove` |
 
 ## Not yet specified
-- S1: how to validate the Caddy config with the new route staged before writing it (a
-  throwaway Caddy container with the stack's environment, or the running one): probe in 1.2.
 - S1: Bazarr's health endpoint and where the linuxserver image keeps its key
   (`/config/config/config.yaml` per its docs): check against the image in 1.1.
 - S3: Speedtest Tracker's settings for the first admin and the schedule, and Dozzle's
   needs from the Docker proxy (info and events): check at 3.1/3.2.
 - S2: anything visual the mockups don't show: fog, settled at 2.1.
+- The stack's socket proxy answers more than the list (see What S0 showed). Narrowing it
+  (its own network shared with Homepage only, or an allowlist of the endpoints Homepage
+  uses) is a change to the main `docker-compose.yml`, outside the Store: Ronnie's call,
+  raised with S1. Tile keys in labels show in the container list Homepage itself reads,
+  so only the own-network option keeps them from other containers.
+- S3: Homepage reaches a tile's widget by container name on `mediastack_default`, so
+  Speedtest Tracker joins it for its tile though it needs no arrs; through its address
+  the API sits behind Tinyauth.
 
 ## Always / Never
 - Always: catalog apps only; Tinyauth in front; 127.0.0.1 ports; back up before writing;
   prove each step or put everything back; print and log names, never secret values;
-  an independent Opus review before each PR ships.
+  an independent Opus review before each PR ships (the one exemption is in CLAUDE.md).
 - Never: change the main Caddyfile, docker-compose.yml or .env; give a Store app the raw
   Docker socket; take an image, path or compose text from the page; run two operations
   at once; delete app data.
