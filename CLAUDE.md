@@ -29,7 +29,8 @@ ClickUp (AuroraPro › Lumi › Server).
 
 - The Store page can ask the engine only to review, install or remove (undo) a catalog
   app with validated settings, to read status and activity, and to save a key an app's
-  tile needs. It never sends an image, a path or compose text.
+  tile needs. It never sends an image, a path or compose text. (The socket also answers
+  `recover` and `abandon`, for the command line only; the page never offers them.)
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/` during a review, removed after), `APPDATA/<app>`

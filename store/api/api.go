@@ -82,7 +82,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/remove", s.remove)
 	mux.HandleFunc("GET /v1/ops/{id}", s.op)
 	mux.HandleFunc("GET /v1/activity", s.activity)
-	mux.HandleFunc("POST /v1/recover", s.recover)
+	mux.HandleFunc("POST /v1/recover", s.recover) // the command line's; the page never offers it
+	mux.HandleFunc("POST /v1/abandon", s.abandon) // likewise
 	return mux
 }
 
@@ -160,6 +161,10 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rv, err := s.Engine.Review(r.Context(), req.App, set)
+	if errors.Is(err, engine.ErrBusy) {
+		fail(w, 409, err)
+		return
+	}
 	if err != nil {
 		fail(w, 400, err)
 		return
@@ -269,7 +274,12 @@ type Recovered struct {
 
 func (s *Server) recover(w http.ResponseWriter, _ *http.Request) {
 	out := Recovered{Problems: []string{}}
-	for _, err := range s.Engine.RecoverNow(s.Ctx) {
+	// Tracked like an op, so a stop waits for it rather than cutting a
+	// put-back short.
+	s.wg.Add(1)
+	errs := s.Engine.RecoverNow(s.Ctx)
+	s.wg.Done()
+	for _, err := range errs {
 		if errors.Is(err, engine.ErrBusy) {
 			fail(w, 409, err)
 			return
@@ -277,6 +287,33 @@ func (s *Server) recover(w http.ResponseWriter, _ *http.Request) {
 		out.Problems = append(out.Problems, err.Error())
 	}
 	reply(w, 200, out)
+}
+
+// AbandonRequest sets aside an op that didn't end cleanly.
+type AbandonRequest struct {
+	Op   string `json:"op"`
+	Note string `json:"note"`
+}
+
+func (s *Server) abandon(w http.ResponseWriter, r *http.Request) {
+	var req AbandonRequest
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if len(req.Note) > 300 || strings.ContainsAny(req.Note, "\n\r") {
+		fail(w, 400, errors.New("the note is one line, up to 300 characters"))
+		return
+	}
+	err := s.Engine.Abandon(req.Op, req.Note)
+	switch {
+	case errors.Is(err, engine.ErrBusy):
+		fail(w, 409, err)
+	case err != nil:
+		fail(w, 400, err)
+	default:
+		reply(w, 200, struct{}{})
+	}
 }
 
 func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {

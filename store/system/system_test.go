@@ -52,8 +52,20 @@ func TestAddress(t *testing.T) {
 		ok     bool
 	}{
 		"tinyauth redirect": {func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=x", http.StatusTemporaryRedirect)
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusTemporaryRedirect)
 		}, 200, true, true},
+		"tinyauth on another host": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://login.example.net/login?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusFound)
+		}, 200, true, true},
+		"another page naming this address": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/signup?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusFound)
+		}, 200, true, false},
+		"tinyauth's error page": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/error", http.StatusFound)
+		}, 200, true, false},
+		"login for another address": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fother.example.com%2F", http.StatusFound)
+		}, 200, true, false},
 		"tinyauth 401": {func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Tinyauth-Location", "https://auth.example.org/login")
 			w.WriteHeader(401)
@@ -64,10 +76,10 @@ func TestAddress(t *testing.T) {
 			http.Redirect(w, r, "https://evil.example.net/", http.StatusFound)
 		}, 200, true, false},
 		"health behind the login": {func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "https://auth.example.org/login", http.StatusFound)
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusFound)
 		}, 401, true, false},
 		"no public health": {func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, "https://auth.example.org/login", http.StatusFound)
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fexample.com%2F", http.StatusFound)
 		}, 500, false, true},
 	}
 	for name, c := range cases {

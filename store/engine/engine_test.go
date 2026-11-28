@@ -29,7 +29,8 @@ type fakeRunner struct {
 	caddyUp   bool
 	fail      map[string]error
 	failOnce  map[string]bool
-	onUp      func() // runs on every "up -d"
+	onUp      func()                 // runs on every "up -d"
+	onRun     func(cmd string) error // when it returns an error, the command fails
 	upCount   int
 	reloads   int
 	downCount int
@@ -42,6 +43,11 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 	f.calls = append(f.calls, cmd)
 	if strings.Contains(cmd, "caddy reload") {
 		f.reloads++ // every attempt, failed ones too
+	}
+	if f.onRun != nil {
+		if err := f.onRun(cmd); err != nil {
+			return "something broke\n" + err.Error(), err
+		}
 	}
 	for sub, err := range f.fail {
 		if strings.Contains(cmd, sub) {
@@ -87,9 +93,16 @@ type fakeProbe struct {
 	healthErr, addrErr error
 	healthCalls        int
 	addrHosts          []string
+	onHealth           func(n int) error // when set, answers the nth health check
 }
 
-func (p *fakeProbe) Health(context.Context, int, string) error { p.healthCalls++; return p.healthErr }
+func (p *fakeProbe) Health(context.Context, int, string) error {
+	p.healthCalls++
+	if p.onHealth != nil {
+		return p.onHealth(p.healthCalls)
+	}
+	return p.healthErr
+}
 func (p *fakeProbe) Address(_ context.Context, host, _ string, _ bool) error {
 	p.addrHosts = append(p.addrHosts, host)
 	return p.addrErr
@@ -673,7 +686,10 @@ func TestRecoverRollsBackAnInterruptedInstall(t *testing.T) {
 	// Make the journal look like a crash at that point: running, nothing undone yet.
 	ops, _ := w.e.ops()
 	op := ops[len(ops)-1]
-	op.State, op.Error = "running", ""
+	op.State, op.Error, op.Left = "running", "", nil
+	for i := range op.Undo {
+		op.Undo[i].Done = false
+	}
 	must(t, w.e.save(op))
 	must(t, os.MkdirAll(w.path("apps/bazarr"), 0o755))
 	must(t, os.WriteFile(w.path("apps/bazarr/compose.yaml"), []byte("x"), 0o644))
@@ -735,7 +751,9 @@ func TestReadYAMLKeyRefusesWhatTheAppCouldPlant(t *testing.T) {
 	must(t, syscall.Mkfifo(filepath.Join(dir, "fifo.yaml"), 0o600))
 	big := "auth:\n" + strings.Repeat("  # padding\n", 200000) + "  apikey: " + fakeKey + "\n"
 	must(t, os.WriteFile(filepath.Join(dir, "big.yaml"), []byte(big), 0o600))
-	for _, rel := range []string{"link.yaml", "linkdir/c.yaml", "fifo.yaml", "big.yaml"} {
+	outside, err := filepath.Rel(dir, secret) // ../<other temp dir>/root-only.yaml
+	must(t, err)
+	for _, rel := range []string{"link.yaml", "linkdir/c.yaml", "fifo.yaml", "big.yaml", outside} {
 		done := make(chan error, 1)
 		go func() { _, err := readYAMLKey(dir, rel, "auth", "apikey"); done <- err }()
 		select {
@@ -789,7 +807,7 @@ func TestAPutBackThatFailsIsReportedAsSuch(t *testing.T) {
 		t.Fatalf("op %q err %v", op.State, err)
 	}
 	saved, _, _ := w.e.OpByID(op.ID)
-	if saved.State != "rollback_failed" || len(saved.Warnings) == 0 {
+	if saved.State != "rollback_failed" || len(saved.Left) == 0 {
 		t.Fatalf("journal: %+v", saved)
 	}
 	// The rest was still put back.
@@ -865,7 +883,7 @@ func TestAnEndingTheJournalCouldntSaveStopsNewOps(t *testing.T) {
 		t.Fatalf("install: %v", err)
 	}
 	// Nothing new starts on a record that's wrong.
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "restart the engine") {
+	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "couldn't record how the last operation ended") {
 		t.Fatalf("remove while broken: %v", err)
 	}
 	// Once the disk is fine, recover records the real ending (done) instead
@@ -1026,4 +1044,263 @@ func TestRecoverAfterACrashDuringRemove(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAPutBackWhoseComposeDownFailsStillRemovesTheContainer(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	w.probe.healthErr = errors.New("down")
+	w.run.fail[" down"] = errors.New("exit 1")
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("op %q err %v", op.State, err)
+	}
+	if !w.run.saw("docker rm -f bazarr") {
+		t.Fatal("no container removal after compose down failed")
+	}
+}
+
+// ---- put-backs that are retried, cut off or set aside -------------------------
+
+// failTileHealth makes the tile step's health checks (every one after the
+// first) fail, and runs then() at the first of them.
+func (w *world) failTileHealth(then func()) {
+	w.probe.onHealth = func(n int) error {
+		if n == 1 {
+			return nil
+		}
+		if n == 2 && then != nil {
+			then()
+		}
+		return errors.New("not healthy with the tile")
+	}
+}
+
+func (w *world) failRunner(sub string, err error) {
+	w.run.mu.Lock()
+	defer w.run.mu.Unlock()
+	if err == nil {
+		delete(w.run.fail, sub)
+		return
+	}
+	w.run.fail[sub] = err
+}
+
+func TestARetriedPutBackOfAnInstallThatReachedTheTileStepFinishes(t *testing.T) {
+	w := newWorld(t)
+	before := w.tree()
+	r := w.review()
+	// The tile step fails, and so does Caddy's reload while putting back.
+	w.failTileHealth(func() { w.failRunner("caddy reload", errors.New("exit 1")) })
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	if err == nil || op.State != "rollback_failed" {
+		t.Fatalf("op %q err %v", op.State, err)
+	}
+	if len(op.Left) != 1 || !strings.Contains(op.Left[0], "caddy_reload") {
+		t.Fatalf("left: %v", op.Left)
+	}
+	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "aurora-store recover") {
+		t.Fatalf("remove while a put-back is unfinished: %v", err)
+	}
+	// Caddy is fine again: the retry runs only what was left, and finishes.
+	w.failRunner("caddy reload", nil)
+	w.probe.onHealth = nil
+	downs := w.run.downCount
+	if errs := w.e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	got, _, _ := w.e.OpByID(op.ID)
+	if got.State != "rolled_back" || len(got.Left) != 0 || !strings.Contains(got.Error, "not healthy with the tile") {
+		t.Fatalf("op after recover: %+v", got)
+	}
+	for _, u := range got.Undo {
+		if !u.Done {
+			t.Fatalf("undo left: %+v", u)
+		}
+	}
+	if w.run.downCount != downs {
+		t.Fatal("the retry took the container down a second time")
+	}
+	for _, p := range w.tree() {
+		if !contains(before, p) && !strings.HasPrefix(p, "srv/appdata/bazarr") {
+			t.Fatalf("left behind: %s", p)
+		}
+	}
+	if _, err := w.install(); err != nil {
+		t.Fatalf("install after recover: %v", err)
+	}
+}
+
+func TestATileFailurePutsBackTheEnvAnEarlierInstallKept(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.install(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err != nil {
+		t.Fatal(err)
+	}
+	// The kept .env, with a line someone added by hand.
+	kept := "STORE_TILE_KEY=an-older-key-0000000000\nEXTRA=kept\n"
+	must(t, os.WriteFile(w.path("apps/bazarr/.env"), []byte(kept), 0o600))
+	r := w.review()
+	w.failTileHealth(nil)
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("op %q err %v", op.State, err)
+	}
+	got, err := os.ReadFile(w.path("apps/bazarr/.env"))
+	if err != nil || string(got) != kept {
+		t.Fatalf(".env after the put-back: %q %v", got, err)
+	}
+	if w.exists(w.path("apps/bazarr/compose.yaml")) || w.exists(w.path("apps/bazarr/store.json")) {
+		t.Fatal("the install's files were left")
+	}
+}
+
+func TestACrashDuringAPutBackIsFinishedWithoutRepeatingWhatRan(t *testing.T) {
+	w := newWorld(t)
+	before := w.tree()
+	r := w.review()
+	w.probe.healthErr = errors.New("down")
+	// The container is taken down, then the engine dies before the next undo.
+	ran := 0
+	w.e.crashUndo = func(Undo) bool { ran++; return ran == 2 }
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); !errors.Is(err, errCrash) {
+		t.Fatalf("no crash: %v", err)
+	}
+	w.e.crashUndo = nil
+	ops, _ := w.e.ops()
+	op := ops[len(ops)-1]
+	if op.State != "running" || op.Undo[len(op.Undo)-1].Kind != "compose_down" || !op.Undo[len(op.Undo)-1].Done {
+		t.Fatalf("journal after the crash: %+v", op)
+	}
+	downs, rms := w.run.downCount, w.run.saw("docker rm -f")
+	if errs := w.e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if w.run.downCount != downs || w.run.saw("docker rm -f") != rms {
+		t.Fatal("the recovery ran the container's undo again")
+	}
+	got, _, _ := w.e.OpByID(op.ID)
+	if got.State != "rolled_back" {
+		t.Fatalf("state %q", got.State)
+	}
+	for _, p := range w.tree() {
+		if !contains(before, p) && !strings.HasPrefix(p, "srv/appdata/bazarr") {
+			t.Fatalf("left behind: %s", p)
+		}
+	}
+}
+
+func TestAbandonSetsAsideAnUnfinishedOpSoNewOpsStart(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	w.failRunner("caddy reload", errors.New("exit 1"))
+	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	if op.State != "rollback_failed" {
+		t.Fatalf("state %q", op.State)
+	}
+	if err := w.e.Abandon("no-such-op", "x"); err == nil {
+		t.Fatal("abandoned an op that doesn't exist")
+	}
+	w.e.mu.Lock()
+	if err := w.e.Abandon(op.ID, "x"); !errors.Is(err, ErrBusy) {
+		t.Fatalf("abandon while busy: %v", err)
+	}
+	w.e.mu.Unlock()
+	reloads := w.run.reloads
+	must(t, w.e.Abandon(op.ID, "route removed by hand"))
+	if w.run.reloads != reloads {
+		t.Fatal("abandon changed something on the server")
+	}
+	got, _, _ := w.e.OpByID(op.ID)
+	if got.State != "abandoned" || !strings.Contains(strings.Join(got.Warnings, "|"), "route removed by hand") {
+		t.Fatalf("op: %+v", got)
+	}
+	if err := w.e.Abandon(op.ID, "again"); err == nil {
+		t.Fatal("abandoned an op twice")
+	}
+	// New ops start again, and recover leaves it alone.
+	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+		t.Fatalf("remove after abandon: %v", err)
+	}
+	w.failRunner("caddy reload", nil)
+	reloads = w.run.reloads
+	if errs := w.e.Recover(context.Background()); len(errs) != 0 || w.run.reloads != reloads {
+		t.Fatalf("recover replayed an abandoned op: %v", errs)
+	}
+	// A finished op isn't set aside.
+	done, err := w.install()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.e.Abandon(done.ID, "x"); err == nil || !strings.Contains(err.Error(), "ended") {
+		t.Fatalf("abandon a done op: %v", err)
+	}
+}
+
+func TestAbandonAnOpOnlyThisEngineKnowsTheEndingOf(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	w.failRunner("caddy reload", errors.New("exit 1"))
+	w.e.failSave = func(op *Op) error {
+		if op.State == "rollback_failed" {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}
+	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	w.e.failSave = nil
+	must(t, w.e.Abandon(op.ID, "looked"))
+	got, _, _ := w.e.OpByID(op.ID)
+	if got.State != "abandoned" || strings.Contains(strings.Join(got.Warnings, "|"), "couldn't record this ending") {
+		t.Fatalf("op: %+v", got)
+	}
+	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+		t.Fatalf("remove after abandon: %v", err)
+	}
+}
+
+func TestReviewValidatesTheComposeFileWithAndWithoutTheTile(t *testing.T) {
+	w := newWorld(t)
+	var configs []string
+	w.run.onRun = func(cmd string) error {
+		if strings.Contains(cmd, " config -q") {
+			b, _ := os.ReadFile(strings.Fields(cmd)[3])
+			configs = append(configs, string(b))
+			if len(configs) == 2 && strings.Contains(string(b), "homepage.widget.key") {
+				return errors.New("the widget's labels don't parse")
+			}
+		}
+		return nil
+	}
+	r := w.review()
+	if len(configs) != 2 || strings.Contains(configs[0], "homepage.widget.key") || !strings.Contains(configs[1], "homepage.widget.key") {
+		t.Fatalf("validated: %q", configs)
+	}
+	for _, c := range r.Checks {
+		if c.Name == "Compose file valid" && c.OK {
+			t.Fatalf("check: %+v", c)
+		}
+	}
+	if r.OK {
+		t.Fatal("a review whose tile version doesn't validate passed")
+	}
+}
+
+func TestReviewShowsTheRecordItWillWrite(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	for _, f := range r.Files {
+		if strings.HasSuffix(f.Path, "store.json") {
+			body := strings.Join(f.Lines, "\n")
+			for _, want := range []string{`"app": "bazarr"`, `"subdomain": "bazarr"`, `"image": "lscr.io/linuxserver/bazarr:latest"`} {
+				if !strings.Contains(body, want) {
+					t.Fatalf("store.json lines miss %s:\n%s", want, body)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("no store.json in the review")
 }

@@ -59,9 +59,9 @@ func (h HTTP) Health(ctx context.Context, port int, path string) error {
 
 // Address asks Caddy for https://<host>/ as a browser would (Tinyauth tells
 // browsers from API clients by their User-Agent), with the real certificate
-// checked. It must be answered by Tinyauth: a redirect to its login page on
-// an auth.* host, or a 401 carrying Tinyauth's X-Tinyauth-Location header;
-// never by the app. When public, the health path must reach the app (200)
+// checked. It must be answered by Tinyauth: a redirect to its login page
+// that names this address to come back to, or a 401 carrying Tinyauth's
+// X-Tinyauth-Location header; never by the app. When public, the health path must reach the app (200)
 // without a login.
 func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool) error {
 	addr := h.CaddyAddr
@@ -96,9 +96,11 @@ func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool)
 			return fmt.Errorf("answered 401, but not as Tinyauth does (no X-Tinyauth-Location)")
 		}
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		// Tinyauth sends a visitor to its login page, naming where to come
+		// back to: <its address>/login?redirect_uri=https://<host>/...
 		loc, err := url.Parse(resp.Header.Get("Location"))
-		if err != nil || !strings.HasPrefix(loc.Hostname(), "auth.") {
-			return fmt.Errorf("redirected somewhere other than the Tinyauth login (%d)", resp.StatusCode)
+		if err != nil || loc.Path != "/login" || !strings.HasPrefix(loc.Query().Get("redirect_uri"), "https://"+host+"/") {
+			return fmt.Errorf("redirected somewhere other than the Tinyauth login for this address (%d)", resp.StatusCode)
 		}
 	default:
 		return fmt.Errorf("answered %d without asking for the Tinyauth login", resp.StatusCode)

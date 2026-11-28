@@ -63,6 +63,9 @@ type Op struct {
 	Undo     []Undo           `json:"undo"` // taken back last first
 	Error    string           `json:"error,omitempty"`
 	Warnings []string         `json:"warnings,omitempty"`
+	// Left is what a failed put-back couldn't take back yet. A retry
+	// replaces it, and clears it once everything is back.
+	Left []string `json:"left,omitempty"`
 }
 
 // Step is one finished step.
@@ -77,6 +80,9 @@ type Undo struct {
 	Path   string `json:"path,omitempty"`   // the file or folder
 	Backup string `json:"backup,omitempty"` // restore_file: the copy in the op's folder
 	App    string `json:"app,omitempty"`    // compose_down, compose_up
+	// Done is set (and saved) as soon as this undo has run, so a put-back
+	// that's retried, or that a crash cut off, runs only what's left.
+	Done bool `json:"done,omitempty"`
 }
 
 func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), id) }
@@ -147,31 +153,44 @@ func (e *Engine) backup(op *Op, path string) (string, error) {
 // rollback takes the op's changes back, last first. It goes on past a
 // failure, so as much as possible is put back, and reports every failure.
 func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
-	op.Error = cause.Error()
+	if op.Error == "" {
+		op.Error = cause.Error() // a retry keeps the first cause
+	}
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
 	var failed []string
 	for i := len(op.Undo) - 1; i >= 0; i-- {
 		u := op.Undo[i]
+		if u.Done {
+			continue // ran before this retry, or before a crash
+		}
+		if e.crashUndo != nil && e.crashUndo(u) {
+			return errCrash
+		}
 		if err := e.undo(ctx, u); err != nil {
 			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.Path+u.App, err))
 			e.logf(op.ID, "✗ couldn't %s %s: %v", strings.ReplaceAll(u.Kind, "_", " "), u.Path+u.App, err)
 			continue
 		}
+		op.Undo[i].Done = true
+		if err := e.save(op); err != nil {
+			e.setUnsaved(op, err)
+			return fmt.Errorf("%v; and the journal couldn't be saved while putting things back: %v", cause, err)
+		}
 		e.logf(op.ID, "✓ %s %s", strings.ReplaceAll(u.Kind, "_", " "), u.Path+u.App)
 	}
 	op.Ended = e.Now().UTC()
 	op.State = "rolled_back"
+	op.Left = failed
 	var err error
 	if len(failed) > 0 {
 		op.State = "rollback_failed"
-		op.Warnings = append(op.Warnings, failed...)
 		err = fmt.Errorf("%v; and putting things back failed: %s", cause, strings.Join(failed, "; "))
 	} else {
 		err = fmt.Errorf("%v (everything was put back)", cause)
 	}
 	if serr := e.save(op); serr != nil {
-		e.broken, e.unsaved = serr, op
+		e.setUnsaved(op, serr)
 		return fmt.Errorf("%v; and the journal couldn't be saved: %v", err, serr)
 	}
 	return err
@@ -182,8 +201,8 @@ func (e *Engine) finish(op *Op) error {
 	op.State = "done"
 	op.Ended = e.Now().UTC()
 	if err := e.save(op); err != nil {
-		e.broken, e.unsaved = err, op
-		return fmt.Errorf("it worked, but the journal couldn't record that (%v); no new operation starts until the engine restarts", err)
+		e.setUnsaved(op, err)
+		return fmt.Errorf("it worked, but the journal couldn't record that (%v); no new operation starts until aurora-store recover can record it", err)
 	}
 	return nil
 }
@@ -267,7 +286,7 @@ func (e *Engine) recoverLocked(ctx context.Context) []error {
 		if err := e.save(e.unsaved); err != nil {
 			return []error{fmt.Errorf("the journal still can't be saved: %v", err)}
 		}
-		e.broken, e.unsaved = nil, nil
+		e.clearUnsaved()
 	}
 	// An op the journal still shows as running after a restart is put back:
 	// the engine can't tell whether it ended well, so it takes the safe side.
@@ -285,15 +304,14 @@ func (e *Engine) recoverLocked(ctx context.Context) []error {
 			continue
 		}
 		if newest[op.App] != op.ID {
-			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it; it's left for a person to look at (aurora-store status %s)", op.ID, op.App, op.ID))
+			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
 			continue
 		}
 		cause := fmt.Errorf("the engine stopped during %s %s", op.Kind, op.App)
 		if op.State == "rollback_failed" {
-			cause = fmt.Errorf("putting back %s %s again: %s", op.Kind, op.App, op.Error)
+			cause = fmt.Errorf("putting back %s %s again", op.Kind, op.App)
 		}
 		e.logf(op.ID, "→ %v", cause)
-		op.Warnings = nil
 		if err := e.rollback(ctx, op, cause); err != nil && op.State == "rollback_failed" {
 			errs = append(errs, err)
 		}
@@ -329,6 +347,43 @@ func (e *Engine) ops() ([]*Op, error) {
 	return out, nil
 }
 
+// Abandon sets aside an op that didn't end cleanly, once a person has looked
+// at what it left: new ops start again. It changes nothing on the server.
+func (e *Engine) Abandon(id, note string) error {
+	if !e.mu.TryLock() {
+		return ErrBusy
+	}
+	defer e.mu.Unlock()
+	var op Op
+	var ok bool
+	var err error
+	if e.unsaved != nil && e.unsaved.ID == id {
+		// The ending only this engine knows (OpByID would add a note to it).
+		op, ok = *e.unsaved, true
+		op.Undo = append([]Undo(nil), e.unsaved.Undo...)
+		op.Warnings = append([]string(nil), e.unsaved.Warnings...)
+		op.Left = append([]string(nil), e.unsaved.Left...)
+	} else if op, ok, err = e.OpByID(id); err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("no operation %s", id)
+	}
+	if op.State != "running" && op.State != "rollback_failed" {
+		return fmt.Errorf("operation %s ended (%s); there's nothing to set aside", id, op.State)
+	}
+	op.State = "abandoned"
+	op.Ended = e.Now().UTC()
+	op.Warnings = append(op.Warnings, "Set aside by hand: "+note)
+	if err := e.save(&op); err != nil {
+		return err
+	}
+	if e.unsaved != nil && e.unsaved.ID == id {
+		e.clearUnsaved()
+	}
+	return nil
+}
+
 // Activity lists the most recent ops, newest first.
 func (e *Engine) Activity(n int) ([]Op, error) {
 	ops, err := e.ops()
@@ -342,11 +397,20 @@ func (e *Engine) Activity(n int) ([]Op, error) {
 	return out, nil
 }
 
-// OpByID reads one op.
+// OpByID reads one op. An ending the journal couldn't save is read from
+// memory, so a caller following the op sees how it really ended.
 func (e *Engine) OpByID(id string) (Op, bool, error) {
 	if id == "" || strings.ContainsAny(id, "/\\") || strings.HasPrefix(id, ".") {
 		return Op{}, false, nil
 	}
+	e.umu.Lock()
+	if e.unsaved != nil && e.unsaved.ID == id {
+		op := *e.unsaved
+		e.umu.Unlock()
+		op.Warnings = append(op.Warnings, "The journal couldn't record this ending; aurora-store recover records it.")
+		return op, true, nil
+	}
+	e.umu.Unlock()
 	b, err := os.ReadFile(filepath.Join(e.opDir(id), "op.json"))
 	if os.IsNotExist(err) {
 		return Op{}, false, nil

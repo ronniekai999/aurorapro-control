@@ -109,7 +109,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	}
 	r.Files = append(r.Files,
 		FileChange{Path: rel(e.envPath(a.ID)), Action: envAction, Note: envNote},
-		FileChange{Path: rel(e.recordPath(a.ID)), Action: "new", Note: "The Store's record of the install: app, settings, image, time, journal entry."},
+		FileChange{Path: rel(e.recordPath(a.ID)), Action: "new", Lines: recordLines(a, s), Note: "The Store's record of the install."},
 	)
 
 	add := func(name string, err error) {
@@ -127,7 +127,11 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	if a.StackNetwork {
 		add("Stack network there ("+render.StackNetwork+")", e.checkNetwork(ctx))
 	}
-	add("Compose file valid", e.checkCompose(ctx, a, compose))
+	composeErr := e.checkCompose(ctx, a, compose)
+	if composeErr == nil && a.Widget != nil {
+		composeErr = e.checkCompose(ctx, a, shown) // and as it ends up, with the widget
+	}
+	add("Compose file valid", composeErr)
 	if caddyErr == nil {
 		add("Caddy config valid with the new route", e.checkCaddyConfig(ctx, a, route))
 	}
@@ -154,6 +158,20 @@ func reviewHash(r Review) string {
 }
 
 func lines(s string) []string { return strings.Split(strings.TrimSuffix(s, "\n"), "\n") }
+
+// recordLines is store.json as it will be, with the time and journal entry
+// it can only know at the install.
+func recordLines(a catalog.App, s catalog.Settings) []string {
+	b, _ := json.MarshalIndent(struct {
+		App       string           `json:"app"`
+		Settings  catalog.Settings `json:"settings"`
+		Image     string           `json:"image"`
+		Installed string           `json:"installed"`
+		Op        string           `json:"op"`
+		Tile      bool             `json:"tile"`
+	}{a.ID, s, a.Image, "(the time it's installed)", "(its journal entry)", false}, "", "  ")
+	return lines(string(b))
+}
 
 // ---- checks ---------------------------------------------------------------
 

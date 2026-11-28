@@ -32,14 +32,19 @@ its address behind Tinyauth) and puts everything back if one fails. Every Store 
 behind Tinyauth and listens on 127.0.0.1 only. `aurora-store activity` lists what was
 done; the journal is in `/var/lib/aurora-store/journal`. An operation that didn't end
 cleanly (the engine stopped, or a put-back failed) stops new ones until `aurora-store
-recover` puts it back.
+recover` puts it back (a retry runs only what's left), or, once you've looked at what it
+left, `aurora-store abandon <op> <note>` sets it aside; that changes nothing on the
+server.
 
 Known gaps:
 - If Tinyauth lets 127.0.0.1 through without a login (an IP bypass rule), the address
   check sees the app instead of Tinyauth's login and every install is put back.
 - If the journal can't record how an operation ended (a full disk), the engine refuses
-  new ones; after a restart it puts that operation back, since it can't tell how it
-  ended.
+  new ones until `aurora-store recover` can record it; after a restart it puts that
+  operation back instead, since it can't tell how it ended.
+- The address check knows Tinyauth by its login redirect
+  (`/login?redirect_uri=https://<address>/`) or a 401 carrying `X-Tinyauth-Location`. A
+  Tinyauth version that answers some other way fails every install, which is put back.
 - `stack update` doesn't update Store apps; Diun still says when one has a new image.
 - An app's settings folder and `.env` are never deleted by the Store; delete them by hand
   to start an app from scratch.

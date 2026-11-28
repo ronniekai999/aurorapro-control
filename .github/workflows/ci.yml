@@ -21,6 +21,10 @@ jobs:
           while IFS= read -r f; do echo "bash -n $f"; bash -n "$f"; done < /tmp/scripts
       - name: stack hand-off
         run: bash tests/stack-store.sh
+      - name: the stack command's version is listed for install.sh
+        run: |
+          sum="$(sha256sum server/stack | cut -d' ' -f1)"
+          grep -q "^$sum " deploy/stack.known.sha256 || { echo "add server/stack's sha256 ($sum) to deploy/stack.known.sha256"; exit 1; }
       - name: go vet and test
         run: |
           # One module at the repo root (go.mod); every package under it.

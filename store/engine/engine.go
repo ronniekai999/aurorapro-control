@@ -60,12 +60,31 @@ type Engine struct {
 	// the engine restarts (and Recover reads the journal again), no new op
 	// starts, so nothing is built on a record that's wrong.
 	broken  error
-	unsaved *Op // the op whose ending couldn't be saved, tried again by Recover
+	unsaved *Op        // the op whose ending couldn't be saved, tried again by Recover
+	umu     sync.Mutex // guards unsaved for OpByID, which runs without mu
 
 	// Test seams: crash makes a step return as if the process died there
 	// (no rollback); failSave fails a journal save.
-	crash    func(step string) bool
-	failSave func(op *Op) error
+	crash func(step string) bool
+	// crashUndo does the same just before a put-back runs an undo.
+	crashUndo func(u Undo) bool
+	failSave  func(op *Op) error
+}
+
+// setUnsaved records an ending the journal couldn't save (called with mu held).
+func (e *Engine) setUnsaved(op *Op, err error) {
+	e.umu.Lock()
+	defer e.umu.Unlock()
+	cp := *op
+	cp.Undo = append([]Undo(nil), op.Undo...)
+	e.broken, e.unsaved = err, &cp
+}
+
+// clearUnsaved forgets it once saved (called with mu held).
+func (e *Engine) clearUnsaved() {
+	e.umu.Lock()
+	defer e.umu.Unlock()
+	e.broken, e.unsaved = nil, nil
 }
 
 // errCrash is the test seam's "the process died here".
@@ -75,7 +94,7 @@ var errCrash = errors.New("simulated crash")
 // wasn't finished or put back fully. Called with mu held.
 func (e *Engine) ready() error {
 	if e.broken != nil {
-		return fmt.Errorf("the journal couldn't record how the last operation ended (%v); fix that (disk space?) and restart the engine: systemctl restart aurora-store", e.broken)
+		return fmt.Errorf("the journal couldn't record how the last operation ended (%v); fix that (disk space?), then run aurora-store recover to record it", e.broken)
 	}
 	ops, err := e.ops()
 	if err != nil {
@@ -84,7 +103,7 @@ func (e *Engine) ready() error {
 	for _, op := range ops {
 		switch op.State {
 		case "running", "rollback_failed":
-			return fmt.Errorf("operation %s (%s %s) wasn't finished or put back fully; see aurora-store status %s, then run aurora-store recover to put it back", op.ID, op.Kind, op.App, op.ID)
+			return fmt.Errorf("operation %s (%s %s) wasn't finished or put back fully; see aurora-store status %s, then run aurora-store recover to put it back (or, once you've looked, aurora-store abandon %s)", op.ID, op.Kind, op.App, op.ID, op.ID)
 		}
 	}
 	return nil

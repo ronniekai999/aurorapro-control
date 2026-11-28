@@ -44,6 +44,11 @@ func (p slowProbe) Health(ctx context.Context, _ int, _ string) error {
 func (slowProbe) Address(context.Context, string, string, bool) error { return nil }
 
 func setup(t *testing.T, probe engine.Prober) (*Client, *engine.Engine) {
+	c, e, _ := setupServer(t, probe)
+	return c, e
+}
+
+func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Server) {
 	t.Helper()
 	root := t.TempDir()
 	stack := filepath.Join(root, "stack")
@@ -81,7 +86,7 @@ func setup(t *testing.T, probe engine.Prober) (*Client, *engine.Engine) {
 	hs := &http.Server{Handler: srv.Handler()}
 	go hs.Serve(ln)
 	t.Cleanup(func() { hs.Close(); srv.Wait() })
-	return &Client{Socket: sock}, e
+	return &Client{Socket: sock}, e, srv
 }
 
 func TestReviewInstallFollowRemove(t *testing.T) {
@@ -204,5 +209,100 @@ func TestLogBookKeepsARunningOpsLines(t *testing.T) {
 	f, _ := os.ReadFile(filepath.Join(dir, "op-0", "op.log"))
 	if !strings.Contains(string(f), "first") || !strings.Contains(string(f), "second") {
 		t.Fatalf("file: %q", f)
+	}
+}
+
+// An op the engine still holds reads as running, even once its journal
+// says it ended: the caller starts the next one only after the engine lets go.
+func TestAnOpReadsAsRunningUntilTheEngineLetsGo(t *testing.T) {
+	c, e, srv := setupServer(t, slowProbe{})
+	id := "20261128T090000000000000-install-bazarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(`{"id":"`+id+`","kind":"install","app":"bazarr","state":"done"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv.mu.Lock()
+	srv.running = map[string]bool{id: true}
+	srv.mu.Unlock()
+	var s OpStatus
+	if err := c.Do(context.Background(), "GET", "/v1/ops/"+id, nil, &s); err != nil || s.State != "running" {
+		t.Fatalf("held op: %q %v", s.State, err)
+	}
+	srv.mu.Lock()
+	delete(srv.running, id)
+	srv.mu.Unlock()
+	if err := c.Do(context.Background(), "GET", "/v1/ops/"+id, nil, &s); err != nil || s.State != "done" {
+		t.Fatalf("released op: %q %v", s.State, err)
+	}
+}
+
+// status sends a request and returns only its HTTP status.
+func status(t *testing.T, c *Client, method, path string, body string) int {
+	t.Helper()
+	req, err := http.NewRequest(method, "http://aurora-store"+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.http().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+func TestAReviewWhileAnOpRunsIsBusy(t *testing.T) {
+	release := make(chan struct{})
+	c, _ := setup(t, slowProbe{release: release})
+	ctx := context.Background()
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	var st Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(t, c, "POST", "/v1/review", `{"app":"bazarr"}`); got != 409 {
+		t.Fatalf("review while busy: %d", got)
+	}
+	if got := status(t, c, "POST", "/v1/abandon", `{"op":"`+st.Op+`","note":"x"}`); got != 409 {
+		t.Fatalf("abandon while busy: %d", got)
+	}
+	close(release)
+	waitOp(t, c, st.Op)
+}
+
+func TestAbandon(t *testing.T) {
+	c, e := setup(t, slowProbe{})
+	ctx := context.Background()
+	// An op a crash left running, as the journal holds it.
+	id := "20261128T090000000000000-install-bazarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := `{"id":"` + id + `","kind":"install","app":"bazarr","state":"running","steps":[],"undo":[]}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"two lines":    `{"op":"` + id + `","note":"a\nb"}`,
+		"unknown op":   `{"op":"20991231T000000-install-bazarr","note":"x"}`,
+		"other fields": `{"op":"` + id + `","note":"x","state":"done"}`,
+	} {
+		if got := status(t, c, "POST", "/v1/abandon", body); got != 400 {
+			t.Errorf("%s: %d", name, got)
+		}
+	}
+	if err := c.Do(ctx, "POST", "/v1/abandon", AbandonRequest{Op: id, Note: "looked at it"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var s OpStatus
+	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &s); err != nil || s.State != "abandoned" {
+		t.Fatalf("op: %v %+v", err, s)
 	}
 }

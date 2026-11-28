@@ -53,6 +53,8 @@ func main() {
 		err = status(args)
 	case "recover":
 		err = recoverCmd()
+	case "abandon":
+		err = abandonCmd(args)
 	case "-h", "--help", "help":
 		usage(0)
 	default:
@@ -74,6 +76,7 @@ func usage(code int) {
   aurora-store activity                 recent installs and removes
   aurora-store status <op>              one operation's steps and log
   aurora-store recover                  put back an operation that didn't end cleanly
+  aurora-store abandon <op> [note]      set one aside after you've looked at it
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
@@ -427,6 +430,25 @@ func recoverCmd() error {
 	return errors.New("some operations still couldn't be put back")
 }
 
+func abandonCmd(args []string) error {
+	if len(args) < 1 {
+		usage(2)
+	}
+	note := strings.Join(args[1:], " ")
+	if note == "" {
+		note = "no note"
+	}
+	if !confirm("Set aside " + args[0] + "? Nothing on the server changes; new installs and removes start again.") {
+		fmt.Println("Nothing changed.")
+		return nil
+	}
+	if err := client().Do(context.Background(), "POST", "/v1/abandon", api.AbandonRequest{Op: args[0], Note: note}, nil); err != nil {
+		return err
+	}
+	fmt.Println("Set aside.")
+	return nil
+}
+
 func status(args []string) error {
 	if len(args) != 1 {
 		usage(2)
@@ -441,6 +463,12 @@ func status(args []string) error {
 	}
 	if s.Error != "" {
 		fmt.Println("error:", s.Error)
+	}
+	for _, w := range s.Warnings {
+		fmt.Println("!", w)
+	}
+	for _, l := range s.Left {
+		fmt.Println("not put back yet:", l)
 	}
 	return nil
 }

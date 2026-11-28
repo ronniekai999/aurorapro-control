@@ -222,26 +222,18 @@ func (e *Engine) readTileKey(ctx context.Context, a catalog.App, st stack.Stack)
 }
 
 // tileOn puts the key in the app's .env and restarts it with the widget
-// labels. Its changes are journaled first, so a failure (or a crash) puts the
-// .env and compose file back and starts the app as it was.
+// labels. Its file changes are journaled first; a failure (or a crash)
+// returns an error that puts the whole install back.
 func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack, rec Record, key string) error {
 	envBefore, err := e.backup(op, e.envPath(a.ID))
 	if err != nil {
 		return err
 	}
-	composeBefore, err := e.backup(op, e.composePath(a.ID))
-	if err != nil {
+	// A failure from here puts the whole install back: the container and
+	// the compose file go anyway. Only the .env needs its own undo, for an
+	// earlier install's .env that's kept (a new one is removed anyway).
+	if err := e.push(op, Undo{Kind: "restore_file", Path: e.envPath(a.ID), Backup: envBefore}); err != nil {
 		return err
-	}
-	// Taken back last first: the files, then the app started from them.
-	for _, u := range []Undo{
-		{Kind: "compose_up", App: a.ID},
-		{Kind: "restore_file", Path: e.envPath(a.ID), Backup: envBefore},
-		{Kind: "restore_file", Path: e.composePath(a.ID), Backup: composeBefore},
-	} {
-		if err := e.push(op, u); err != nil {
-			return err
-		}
 	}
 	if err := setEnv(e.envPath(a.ID), render.TileKeyVar, key); err != nil {
 		return err
@@ -263,6 +255,35 @@ func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Se
 }
 
 var keyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{16,128}$`)
+
+// openNoLinks opens base/rel for reading one folder at a time with openat
+// and O_NOFOLLOW, so no part of the path can be swapped for a link between
+// a check and the open: a link anywhere fails it.
+func openNoLinks(base, rel string) (*os.File, error) {
+	const dirFlags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
+	fd, err := syscall.Open(base, dirFlags, 0)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", base, err)
+	}
+	parts := strings.Split(rel, "/")
+	for i, part := range parts {
+		if part == "" || part == "." || part == ".." {
+			syscall.Close(fd)
+			return nil, fmt.Errorf("%s: a path part %q isn't allowed", rel, part)
+		}
+		flags := dirFlags
+		if i == len(parts)-1 {
+			flags = syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK | syscall.O_CLOEXEC
+		}
+		next, err := syscall.Openat(fd, part, flags, 0)
+		syscall.Close(fd)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Join(base, filepath.Join(parts[:i+1]...)), err)
+		}
+		fd = next
+	}
+	return os.NewFile(uintptr(fd), filepath.Join(base, rel)), nil
+}
 
 // writeNew writes a file that the op owns: removed on rollback when it was
 // new, put back from a copy when it was there before.
@@ -341,22 +362,12 @@ func setEnv(file, key, value string) error {
 // the path may be a link, the file must be a regular file, and only its
 // first 1 MB is read; a FIFO can't make it wait (O_NONBLOCK).
 func readYAMLKey(base, rel, section, field string) (string, error) {
-	cur := base
-	for _, part := range strings.Split(rel, "/") {
-		cur = filepath.Join(cur, part)
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			return "", err
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%s is a link", cur)
-		}
-	}
-	f, err := os.OpenFile(cur, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := openNoLinks(base, rel)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	cur := filepath.Join(base, rel)
 	fi, err := f.Stat()
 	if err != nil {
 		return "", err
