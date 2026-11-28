@@ -29,7 +29,8 @@ ClickUp (AuroraPro › Lumi › Server).
 
 - The Store page can ask the engine only to review, install or remove (undo) a catalog
   app with validated settings, to read status and activity, and to save a key an app's
-  tile needs. It never sends an image, a path or compose text. (The socket also answers
+  tile needs; with each request it passes the signed-in Tinyauth name, for the record
+  only. It never sends an image, a path or compose text. (The socket also answers
   `recover` and `abandon`, to root only, for the command line; the page never offers
   them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must have local users
   only: an OAuth or LDAP login can carry the same name), and it listens only on a socket
@@ -40,8 +41,9 @@ ClickUp (AuroraPro › Lumi › Server).
   (created, never deleted), its own state in `/var/lib/aurora-store/` (journal,
   backups, review scratch) and its socket in `/run/aurora-store/`. Never the main
   Caddyfile, `docker-compose.yml` or `.env`.
-- Once step 2.0 is deployed: Caddy's admin API is a socket inside its own container,
-  never a host port, and no app behind Caddy sees Tinyauth's session cookie.
+- Once steps 2.0 and 2.0b are deployed: Caddy's admin API is a socket inside its own
+  container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and no
+  Docker proxy hands a host process a container's settings, files or logs.
 - Every Store app is behind Tinyauth, publishes its port on 127.0.0.1 only (Caddy runs
   on the host network and reaches it there), and never gets the raw Docker socket. The
   one exception to Tinyauth: an app's own health path, when the catalog marks it public
@@ -54,9 +56,9 @@ ClickUp (AuroraPro › Lumi › Server).
   it sits on a network only Homepage shares (`mediastack_dockerproxy`). A Store app never
   joins that network. It joins the stack's network (`mediastack_default`) only when it
   needs the arrs or a dashboard widget, and its review says so: every app there can reach
-  the others' web ports. Known gap, outside the Store: host processes can still read the
-  same through the monitoring project's proxy (`mon-socket-proxy`, published on a
-  127.0.0.1 port for the Beszel agent), and can reach socket-proxy by IP.
+  the others' web ports. Until step 2.0b is deployed, host processes can still read the
+  same through the monitoring project's proxy (`mon-socket-proxy`, on 127.0.0.1:2376 for
+  the Beszel agent), and can reach socket-proxy by IP.
 
 ## `server/`
 
