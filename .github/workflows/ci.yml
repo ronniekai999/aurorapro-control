@@ -8,13 +8,19 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container: golang:1.26-alpine
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: shell syntax
         run: |
           apk add --no-cache bash >/dev/null
-          for f in server/setup.sh server/stack deploy/*.sh; do [ -f "$f" ] && bash -n "$f"; done
-      - name: go test
+          # Every shell script in the repo: the stack's two, and any *.sh.
+          find . -path ./.git -prune -o -type f \( -name '*.sh' -o -path ./server/stack \) -print |
+            while IFS= read -r f; do echo "bash -n $f"; bash -n "$f" || exit 1; done
+      - name: go vet and test
         run: |
-          if [ -f go.mod ]; then go vet ./... && go test -count=1 ./...; fi
+          # One module at the repo root (go.mod); every package under it.
+          test -f go.mod || { echo "no go.mod yet"; exit 0; }
+          go vet ./...
+          go test -count=1 ./...

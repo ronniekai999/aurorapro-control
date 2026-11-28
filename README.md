@@ -17,4 +17,5 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
 
 - No secret goes in this repo: no `.env`, login file, key, token or password. The stack
   reads those from `/opt/mediastack/.env` and per-app `.env` files on the server.
-- Every change goes through a pull request, with an independent review before it ships.
+- Every change goes through a pull request, with an independent review before it ships
+  (the rule and its one exemption are in `CLAUDE.md`).

@@ -1,11 +1,18 @@
-# Never commit what the server keeps beside these files.
+# Never commit what the server keeps beside these files: settings with
+# secrets, logins, keys and backups.
 .env
 .env.*
-*.env
-!*.env.example
+!.env.example
+wg-easy-init.env
 *-login.txt
 *.pem
 *.key
-*.bak*
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+wg0.conf
+sabnzbd.ini
+/*.bak*
+/server/*.bak*
 *.log
-/store/bin/
