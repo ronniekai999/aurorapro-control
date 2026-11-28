@@ -1,0 +1,115 @@
+# Caddy gets and renews a free HTTPS certificate (Let's Encrypt) for every
+# hostname in this file on its own. All it needs is DNS pointing at this
+# server and ports 80 and 443 open. Hostnames come from .env.
+#
+# Runs only with COMPOSE_PROFILES=proxy. After editing: docker compose restart caddy
+
+{$DOMAIN} {
+	# AuroraPro's service API is for Lumi on the Docker network only (docs/service-api.md).
+	@service_outside {
+		path /api/service /api/service/*
+		not remote_ip 172.18.0.0/16 127.0.0.1/32 ::1/128
+	}
+	handle @service_outside {
+		respond 404
+	}
+
+	# >>> tinyauth (added by install-phase1.sh; #~ lines are what was here before)
+	# Admin apps need a Tinyauth login first. Their API paths are left to the
+	# apps' own API keys, so phone apps, Homepage widgets and Aurora keep working.
+	@tinyauth_admin {
+		path /sonarr /sonarr/* /sonarr4k /sonarr4k/* /radarr /radarr/* /radarr4k /radarr4k/* /prowlarr /prowlarr/* /sabnzbd /sabnzbd/*
+		not path /sonarr/api/* /sonarr/feed/* /sonarr/ping /sonarr4k/api/* /sonarr4k/feed/* /sonarr4k/ping /radarr/api/* /radarr/feed/* /radarr/ping /radarr4k/api/* /radarr4k/feed/* /radarr4k/ping /prowlarr/api/* /prowlarr/feed/* /prowlarr/ping /prowlarr/*/api /prowlarr/*/download /sabnzbd/api /sabnzbd/api/*
+	}
+	forward_auth @tinyauth_admin 127.0.0.1:3010 {
+		uri /api/auth/caddy
+	}
+	# <<< tinyauth
+	# >>> aurora-hud themepark (added by install-aurora-hud.sh)
+	handle_path /themepark/* {
+		root * /srv/themepark
+		file_server
+	}
+	# <<< aurora-hud themepark
+	# Admin apps live on paths. Each app also knows its path (its "URL base",
+	# which setup.sh sets), so Caddy passes the path through unchanged.
+
+	@sonarr path /sonarr /sonarr/*
+	handle @sonarr {
+		reverse_proxy {$ADMIN_BIND}:8989
+	}
+
+	@sonarr4k path /sonarr4k /sonarr4k/*
+	handle @sonarr4k {
+		reverse_proxy {$ADMIN_BIND}:8990
+	}
+
+	@radarr path /radarr /radarr/*
+	handle @radarr {
+		reverse_proxy {$ADMIN_BIND}:7878
+	}
+
+	@radarr4k path /radarr4k /radarr4k/*
+	handle @radarr4k {
+		reverse_proxy {$ADMIN_BIND}:7879
+	}
+
+	@prowlarr path /prowlarr /prowlarr/*
+	handle @prowlarr {
+		reverse_proxy {$ADMIN_BIND}:9696
+	}
+
+	@sabnzbd path /sabnzbd /sabnzbd/*
+	handle @sabnzbd {
+		reverse_proxy {$ADMIN_BIND}:8080
+	}
+
+	# Everything else belongs to Aurora. root.conf holds what answers here:
+	# a redirect to Emby until "stack install aurora" switches it to Aurora.
+	handle {
+		import /etc/caddy/apps/root.conf
+	}
+}
+
+# Emby and Plex get their own hostnames instead of paths: their apps on phones
+# and TVs expect a server at the root of an address. Caddy gets a separate
+# certificate for each one automatically.
+
+{$EMBY_HOST} {
+	reverse_proxy 127.0.0.1:8096
+}
+
+# Dashboard (Homepage). It has no login of its own, so Caddy asks for one.
+# The user name and password hash come from .env; setup.sh creates them and
+# saves the password in /opt/mediastack/dashboard-login.txt.
+
+{$DASH_HOST} {
+	# >>> tinyauth (added by install-phase1.sh; #~ lines are what was here before)
+	#~ basic_auth {
+	#~ 	{$DASH_USER} {$DASH_PASS_HASH}
+	#~ }
+	# Tinyauth asks for the login now, in place of the browser's password box.
+	forward_auth 127.0.0.1:3010 {
+		uri /api/auth/caddy
+	}
+	# <<< tinyauth
+	reverse_proxy 127.0.0.1:3000
+}
+
+# VPN management page (wg-easy), with its own login that setup.sh creates.
+# Shows "bad gateway" if the VPN isn't turned on (no "vpn" in COMPOSE_PROFILES).
+# The VPN itself is plain WireGuard on UDP 51820 and doesn't go through Caddy.
+
+{$VPN_HOST} {
+	# >>> tinyauth (added by install-phase1.sh; #~ lines are what was here before)
+	# Tinyauth login in front of this page too.
+	forward_auth 127.0.0.1:3010 {
+		uri /api/auth/caddy
+	}
+	# <<< tinyauth
+	reverse_proxy 127.0.0.1:51821
+}
+
+# Apps added with the "stack" command (Plex, Dockge) each get a small file in
+# /opt/mediastack/caddy-apps, loaded here. "stack remove" deletes it again.
+import /etc/caddy/apps/*.caddy
