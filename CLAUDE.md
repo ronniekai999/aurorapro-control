@@ -40,16 +40,21 @@ ClickUp (AuroraPro › Lumi › Server).
   on the host network and reaches it there), and never gets the raw Docker socket.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
-- Apps that join the stack's network (`mediastack_default`) can reach its socket proxy
-  (`socket-proxy:2375`), which answers every GET under `/containers` (inspect with
-  environments, logs, file archives), not only the list. That is the stack's exposure
-  today, not the Store's to change; a Store app joins that network only when it needs
-  the arrs or a dashboard widget, and its review says so.
+- The stack's socket proxy (`socket-proxy:2375`) answers every GET under `/containers`
+  (inspect with environments, logs, file archives) and `/events`, not only the list, so
+  it sits on a network only Homepage shares (`mediastack_dockerproxy`). A Store app never
+  joins that network. It joins the stack's network (`mediastack_default`) only when it
+  needs the arrs or a dashboard widget, and its review says so: every app there can reach
+  the others' web ports. Known gap, outside the Store: host processes can still read the
+  same through the monitoring project's proxy (`mon-socket-proxy`, published on a
+  127.0.0.1 port for the Beszel agent), and can reach socket-proxy by IP.
 
 ## `server/`
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
-  `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026). The live Caddyfile is also
+  `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026). `docker-compose.yml` carries
+  the socket-proxy change (PR #3) ahead of the server until that's deployed; until then a
+  server-to-repo sync must not undo it. The live Caddyfile is also
   edited in place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's
   README and `docker-compose.override.yml` stay on the server only.
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
@@ -59,4 +64,11 @@ ClickUp (AuroraPro › Lumi › Server).
     place, so a run that's under way never reads a mix of old and new text.
   - The Caddyfile: `cp` over the existing file (it's bind-mounted as one file, so a new
     file isn't seen), validate, then `docker compose up -d --force-recreate caddy`.
-  - `docker-compose.yml`: `cp` over it, then `docker compose up -d`, which reads it.
+  - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
+    file and the new one, the new one kept elsewhere and read with `--project-directory
+    /opt/mediastack -f <new> -f docker-compose.override.yml` (so `.env` and relative
+    paths resolve the same). Then `cp` over it and `docker compose up -d <the services
+    that differ>`, which reads it. The hashes cover services only: a change to a network
+    or volume alone, or a removed service, needs its own step (a full `up -d`,
+    `--remove-orphans`), which the deploy steps name. Re-running `setup.sh` from an older
+    source copy puts the old file back, so refresh that copy.
