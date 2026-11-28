@@ -29,14 +29,22 @@ ClickUp (AuroraPro › Lumi › Server).
 
 - The Store page can ask the engine only to review, install or remove (undo) a catalog
   app with validated settings, to read status and activity, and to save a key an app's
-  tile needs. It never sends an image, a path or compose text. (The socket also answers
-  `recover` and `abandon`, for the command line only; the page never offers them.)
+  tile needs; with each request it passes the signed-in Tinyauth name, for the record
+  only. It never sends an image, a path or compose text. (The socket also answers
+  `recover` and `abandon`, to root only, for the command line; the page never offers
+  them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must have local users
+  only: an OAuth or LDAP login can carry the same name), and it listens only on a socket
+  that Caddy alone can open.
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/` during a review, removed after), `APPDATA/<app>`
   (created, never deleted), its own state in `/var/lib/aurora-store/` (journal,
   backups, review scratch) and its socket in `/run/aurora-store/`. Never the main
   Caddyfile, `docker-compose.yml` or `.env`.
+- Once steps 2.0 and 2.0b are deployed: Caddy's admin API is a socket inside its own
+  container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and no
+  Docker proxy hands a host process a container's environment, files or logs (the
+  container list, labels included, stays readable).
 - Every Store app is behind Tinyauth, publishes its port on 127.0.0.1 only (Caddy runs
   on the host network and reaches it there), and never gets the raw Docker socket. The
   one exception to Tinyauth: an app's own health path, when the catalog marks it public
@@ -49,22 +57,24 @@ ClickUp (AuroraPro › Lumi › Server).
   it sits on a network only Homepage shares (`mediastack_dockerproxy`). A Store app never
   joins that network. It joins the stack's network (`mediastack_default`) only when it
   needs the arrs or a dashboard widget, and its review says so: every app there can reach
-  the others' web ports. Known gap, outside the Store: host processes can still read the
-  same through the monitoring project's proxy (`mon-socket-proxy`, published on a
-  127.0.0.1 port for the Beszel agent), and can reach socket-proxy by IP.
+  the others' web ports. Until step 2.0b is deployed, host processes can still read the
+  same through the monitoring project's proxy (`mon-socket-proxy`, on 127.0.0.1:2376 for
+  the Beszel agent), and can reach socket-proxy by IP.
 
 ## `server/`
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
   `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026, with the socket-proxy change
-  and Store S1's `stack` deployed). The live Caddyfile is also
-  edited in place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's
-  README and `docker-compose.override.yml` stay on the server only.
+  and Store S1's `stack` deployed). The live Caddyfile is also edited in place by
+  `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
+  `docker-compose.override.yml` stay on the server only.
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
   a backup, never by running `setup.sh` from a checkout (it overwrites
   `/opt/mediastack/setup.sh` and `stack` without one).
   - `setup.sh` and `stack`: copy to a temporary file beside them, then `mv` it into
-    place, so a run that's under way never reads a mix of old and new text.
+    place, so a run that's under way never reads a mix of old and new text. `stack` is
+    deployed by `deploy/install.sh`, which does that and refuses a live copy it doesn't
+    know (`deploy/stack.known.sha256`).
   - The Caddyfile: `cp` over the existing file (it's bind-mounted as one file, so a new
     file isn't seen), validate, then `docker compose up -d --force-recreate caddy`.
   - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
@@ -75,6 +85,7 @@ ClickUp (AuroraPro › Lumi › Server).
     or volume alone, or a removed service, needs its own step (a full `up -d`,
     `--remove-orphans`), which the deploy steps name. Never change the `default`
     network's settings: other projects (Seerr, Lumi, Store apps) are attached to it, so
-    compose can't recreate it, and trying stops and disconnects the stack's containers
-    first. Re-running `setup.sh` from an older source copy puts the old file back, so
-    refresh that copy.
+    compose can't recreate it: trying either stops and disconnects the stack's
+    containers first or is skipped without a word, depending on the compose version.
+    Re-running `setup.sh` from an older source copy puts the old file back, so refresh
+    that copy.
