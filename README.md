@@ -10,8 +10,30 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   `docker-compose.override.yml` (the HUD theme) is managed by its own install script and
   stays on the server.
 - `plans/`: the plans this work follows (`store-plan.md` for the Store).
-- The Store, once built: a root engine on the server (`aurora-store`), the Store page
-  behind Tinyauth, and the catalog of apps it can install.
+- The Store (`store/`, `cmd/aurora-store`, `deploy/`): a root engine on the server
+  that reviews, installs and removes apps from a built-in catalog (Bazarr so far), and,
+  from S2, the Store page behind Tinyauth.
+
+## The Store on the server
+
+```
+stack list              the built-in apps and the Store's catalog
+stack review bazarr     what an install would do: files, checks (changes nothing)
+stack install bazarr    the same review, then the install once you say yes
+stack undo bazarr       take it out again (its settings folder is kept)
+```
+
+Settings: `--subdomain <name>` (its address is `<name>.<DOMAIN>`), `--group <dashboard
+group>`, `--no-kuma` (no Uptime Kuma check), `--yes` (don't ask).
+
+An install writes `apps/<app>/` and `caddy-apps/<app>.caddy` in `/opt/mediastack`, and
+`APPDATA/<app>` for its settings. It checks each step (the app answers, Caddy serves
+its address behind Tinyauth) and puts everything back if one fails. Every Store app is
+behind Tinyauth and listens on 127.0.0.1 only. `aurora-store activity` lists what was
+done; the journal is in `/var/lib/aurora-store/journal`.
+
+Install or update the engine: unpack the source into `/opt/mediastack/store/src`, then
+`cd /opt/mediastack/store && cp src/deploy/install.sh . && sudo bash install.sh`.
 
 ## Rules
 

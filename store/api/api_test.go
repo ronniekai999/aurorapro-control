@@ -153,7 +153,7 @@ func TestRequestsAreChecked(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr"}, nil); err == nil || !strings.Contains(err.Error(), "review") {
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr"}, nil); err == nil || !strings.Contains(err.Error(), "needs its review's hash") {
 		t.Errorf("install without a hash: %v", err)
 	}
 	if err := c.Do(ctx, "GET", "/v1/ops/..%2F..%2Fetc", nil, nil); err == nil {

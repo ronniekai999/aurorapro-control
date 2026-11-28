@@ -76,7 +76,10 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 		App: a.ID, Name: a.Name, Settings: s,
 		Address: "https://" + render.Host(s, st),
 		AppData: render.AppDataDir(a, st),
-		Notes:   a.Notes, Risks: a.Risks,
+		Notes:   a.Notes, Risks: append([]string(nil), a.Risks...),
+	}
+	if a.StackNetwork {
+		r.Risks = append(r.Risks, "It joins the stack's network ("+render.StackNetwork+"), where the stack's Docker proxy (socket-proxy) answers any container's settings, environment and logs, as it does for every app there today.")
 	}
 	if fi, err := os.Stat(r.AppData); err == nil && fi.IsDir() {
 		r.AppDataKept = true

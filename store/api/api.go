@@ -63,7 +63,9 @@ type Server struct {
 	Ctx    context.Context // the engine's lifetime: ops run on it, not on requests
 	Logs   *LogBook
 
-	wg sync.WaitGroup
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	running map[string]bool // ops whose goroutine hasn't returned (the engine still holds its lock)
 }
 
 // Wait waits for running ops to end.
@@ -172,7 +174,23 @@ func (s *Server) start(w http.ResponseWriter, run func(started func(string)) err
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		errCh <- run(func(id string) { startedCh <- id })
+		var id string
+		err := run(func(opID string) {
+			id = opID
+			s.mu.Lock()
+			if s.running == nil {
+				s.running = map[string]bool{}
+			}
+			s.running[opID] = true
+			s.mu.Unlock()
+			startedCh <- opID
+		})
+		if id != "" {
+			s.mu.Lock()
+			delete(s.running, id)
+			s.mu.Unlock()
+		}
+		errCh <- err
 	}()
 	select {
 	case id := <-startedCh:
@@ -233,6 +251,13 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("no such operation"))
 		return
 	}
+	// An op reads as running until the engine has let go of it, so a caller
+	// that sees it end can start the next one at once.
+	s.mu.Lock()
+	if s.running[op.ID] {
+		op.State = "running"
+	}
+	s.mu.Unlock()
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
 }
 

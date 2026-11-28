@@ -299,6 +299,9 @@ func TestReviewChecksFail(t *testing.T) {
 			must(w.t, os.MkdirAll(w.path("apps/bazarr"), 0o755))
 			must(w.t, os.WriteFile(w.path("apps/bazarr/compose.yaml"), nil, 0o644))
 		}, "Not installed yet"},
+		"its route exists": {func(w *world) {
+			must(w.t, os.WriteFile(w.path("caddy-apps/bazarr.caddy"), []byte("bazarr.{$DOMAIN} {\n}\n"), 0o644))
+		}, "Not installed yet"},
 		"another caddy file serves the name": {func(w *world) {
 			must(w.t, os.WriteFile(w.path("caddy-apps/subs.caddy"), []byte("# old\nbazarr.{$DOMAIN}, subs.example.org {\n}\n"), 0o644))
 		}, "Address free"},
@@ -734,5 +737,75 @@ func TestListening(t *testing.T) {
 		if got, err := listening(f, port); err != nil || got != want {
 			t.Errorf("port %d: %v %v", port, got, err)
 		}
+	}
+}
+
+func TestAPutBackThatFailsIsReportedAsSuch(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	// Caddy refuses every reload: the install's, and the put-back's.
+	w.run.fail["caddy reload"] = errors.New("exit 1")
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	if err == nil || op.State != "rollback_failed" || !strings.Contains(err.Error(), "putting things back failed") {
+		t.Fatalf("op %q err %v", op.State, err)
+	}
+	saved, _, _ := w.e.OpByID(op.ID)
+	if saved.State != "rollback_failed" || len(saved.Warnings) == 0 {
+		t.Fatalf("journal: %+v", saved)
+	}
+	// The rest was still put back.
+	if w.exists(w.path("caddy-apps/bazarr.caddy")) || w.exists(w.path("apps/bazarr/compose.yaml")) || w.run.downCount != 1 {
+		t.Fatal("the other changes weren't put back")
+	}
+}
+
+func TestReviewRefusesACaddyfileItCantAddRoutesTo(t *testing.T) {
+	w := newWorld(t)
+	must(t, os.WriteFile(w.path("Caddyfile"), []byte(strings.ReplaceAll(caddyfile, "import /etc/caddy/apps/*.caddy\n", "")), 0o644))
+	r := w.review()
+	if r.OK || len(failing(r)) != 1 || !strings.HasPrefix(failing(r)[0], "Caddy config valid") {
+		t.Fatalf("failing: %v", failing(r))
+	}
+}
+
+func TestReviewNamesTheStackNetworksReach(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	found := false
+	for _, x := range r.Risks {
+		found = found || strings.Contains(x, "socket-proxy")
+	}
+	if !found {
+		t.Fatalf("risks: %v", r.Risks)
+	}
+}
+
+func TestPutBackNeverEmptiesAFolder(t *testing.T) {
+	w := newWorld(t)
+	dir := w.path("apps/bazarr")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "someone-elses.txt"), []byte("x"), 0o644))
+	if err := w.e.undo(context.Background(), Undo{Kind: "remove_dir", Path: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if !w.exists(filepath.Join(dir, "someone-elses.txt")) {
+		t.Fatal("a folder with something in it was emptied")
+	}
+}
+
+func TestAKeyThatDoesntLookLikeOneIsNotUsed(t *testing.T) {
+	w := newWorld(t)
+	w.run.onUp = func() {
+		dir := filepath.Join(w.appdata, "bazarr/config")
+		_ = os.MkdirAll(dir, 0o755)
+		_ = os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("auth:\n  apikey: ${HOME}\" \n"), 0o644)
+	}
+	op, err := w.install()
+	if err != nil || len(op.Warnings) != 1 || !strings.Contains(op.Warnings[0], "doesn't look like") {
+		t.Fatalf("op %+v err %v", op, err)
+	}
+	env, _ := os.ReadFile(w.path("apps/bazarr/.env"))
+	if strings.Contains(string(env), "HOME") {
+		t.Fatalf(".env: %q", env)
 	}
 }

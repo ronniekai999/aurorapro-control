@@ -206,7 +206,7 @@ Dozzle shows logs and can't stop or start anything.
 | Phase | Status |
 | --- | --- |
 | S0 layout | Done (Nov 28) |
-| R repo | In progress (approved Nov 28) |
-| S1 engine + stack + Bazarr | Not started |
+| R repo | Done (PR #1) |
+| S1 engine + stack + Bazarr | Built, in review (PR #2) |
 | S2 page | Not started |
 | S3 Speedtest Tracker, Dozzle | Not started |

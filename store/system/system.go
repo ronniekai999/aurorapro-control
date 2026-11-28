@@ -5,6 +5,7 @@ package system
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,7 +29,8 @@ func (Exec) Run(ctx context.Context, name string, args ...string) (string, error
 
 // HTTP checks apps over HTTP: on their own port, and through Caddy.
 type HTTP struct {
-	CaddyAddr string // where Caddy listens for HTTPS: 127.0.0.1:443
+	CaddyAddr string         // where Caddy listens for HTTPS: 127.0.0.1:443
+	RootCAs   *x509.CertPool // nil: the system's (tests pass their own)
 }
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -65,7 +67,7 @@ func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool)
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, addr) // the name stays the app's; only the dial is local
 		},
-		TLSClientConfig:   &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
+		TLSClientConfig:   &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: h.RootCAs},
 		ForceAttemptHTTP2: true,
 	}
 	defer tr.CloseIdleConnections()

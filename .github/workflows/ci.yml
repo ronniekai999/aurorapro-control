@@ -19,9 +19,10 @@ jobs:
           # The list goes through a file, so a find error fails the step (sh -e).
           find . -path ./.git -prune -o -type f \( -name '*.sh' -o -path ./server/stack \) -print > /tmp/scripts
           while IFS= read -r f; do echo "bash -n $f"; bash -n "$f"; done < /tmp/scripts
+      - name: stack hand-off
+        run: bash tests/stack-store.sh
       - name: go vet and test
         run: |
           # One module at the repo root (go.mod); every package under it.
-          test -f go.mod || { echo "no go.mod yet"; exit 0; }
           go vet ./...
           go test -count=1 ./...
