@@ -1,0 +1,249 @@
+# Media stack: everything on this box except Aurora, which runs natively.
+# setup.sh copies this to /opt/mediastack. Settings live in .env next to it.
+#
+# Every port is bound to 127.0.0.1 (or ADMIN_BIND). Docker's published ports
+# skip UFW entirely, so the only way in from the internet is through Caddy.
+#
+# Inside the stack, apps reach each other by service name, container port and
+# URL base (setup.sh gives each *arr its path, matching the public URLs):
+#   SABnzbd   sabnzbd, port 8080
+#   Prowlarr  http://prowlarr:9696/prowlarr
+#   Sonarr    http://sonarr:8989/sonarr   Sonarr 4K  http://sonarr4k:8989/sonarr4k
+#   Radarr    http://radarr:7878/radarr   Radarr 4K  http://radarr4k:7878/radarr4k
+#
+# Every container sees the library at /data. With the default DATA_ROOT=/data
+# that matches the host too, so native Aurora uses the same paths as Emby.
+
+name: mediastack
+
+x-env: &env
+  PUID: ${PUID}
+  PGID: ${PGID}
+  TZ: ${STACK_TZ}       # not ${TZ}: a TZ exported in your shell would silently win over .env
+  UMASK: "002"          # group-writable files, so the media group can manage them
+
+x-app: &app
+  restart: unless-stopped
+  environment: *env
+
+services:
+
+  # ---- Downloads ------------------------------------------------------------
+
+  sabnzbd:
+    <<: *app
+    image: lscr.io/linuxserver/sabnzbd:latest
+    container_name: sabnzbd
+    hostname: sabnzbd     # SAB checks the Host header; setup.sh whitelists this name
+    volumes:
+      - ${APPDATA}/sabnzbd:/config
+      - ${DATA_ROOT}:/data
+    ports:
+      - "${ADMIN_BIND}:8080:8080"
+
+  # ---- Indexers -------------------------------------------------------------
+
+  prowlarr:
+    <<: *app
+    image: lscr.io/linuxserver/prowlarr:latest
+    container_name: prowlarr
+    volumes:
+      - ${APPDATA}/prowlarr:/config
+    ports:
+      - "${ADMIN_BIND}:9696:9696"
+
+  # ---- TV: 1080p and 4K are two instances of the same image -----------------
+  # Each one gets the whole /data tree so imports are instant moves, not copies.
+
+  sonarr:
+    <<: *app
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr
+    volumes:
+      - ${APPDATA}/sonarr:/config
+      - ${DATA_ROOT}:/data
+    ports:
+      - "${ADMIN_BIND}:8989:8989"
+
+  sonarr4k:
+    <<: *app
+    image: lscr.io/linuxserver/sonarr:latest
+    container_name: sonarr4k
+    volumes:
+      - ${APPDATA}/sonarr4k:/config
+      - ${DATA_ROOT}:/data
+    ports:
+      - "${ADMIN_BIND}:8990:8989"   # host 8990 -> container 8989; keep the app's own port at 8989
+
+  # ---- Movies ---------------------------------------------------------------
+
+  radarr:
+    <<: *app
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr
+    volumes:
+      - ${APPDATA}/radarr:/config
+      - ${DATA_ROOT}:/data
+    ports:
+      - "${ADMIN_BIND}:7878:7878"
+
+  radarr4k:
+    <<: *app
+    image: lscr.io/linuxserver/radarr:latest
+    container_name: radarr4k
+    volumes:
+      - ${APPDATA}/radarr4k:/config
+      - ${DATA_ROOT}:/data
+    ports:
+      - "${ADMIN_BIND}:7879:7878"   # host 7879 -> container 7878
+
+  # ---- Streaming ------------------------------------------------------------
+  # Emby only needs the finished library, not the download folders.
+  # UDP 1900 (DLNA/SSDP) is deliberately not published. Don't switch Emby to
+  # network_mode: host unless DLNA is off; that's how SSDP ends up public.
+  # GPU passthrough, if this box has one, is in docker-compose.override.yml.
+
+  emby:
+    <<: *app
+    image: lscr.io/linuxserver/emby:latest
+    container_name: emby
+    volumes:
+      - ${APPDATA}/emby:/config
+      - ${DATA_ROOT}/media:/data/media
+    ports:
+      - "127.0.0.1:8096:8096"
+
+  # Optional. Turn on with COMPOSE_PROFILES=plex in .env.
+  plex:
+    <<: *app
+    image: lscr.io/linuxserver/plex:latest
+    container_name: plex
+    profiles: ["plex"]
+    environment:
+      <<: *env
+      VERSION: docker
+      PLEX_CLAIM: ${PLEX_CLAIM:-}   # from https://plex.tv/claim, only needed on first start
+    volumes:
+      - ${APPDATA}/plex:/config
+      - ${DATA_ROOT}/media:/data/media
+    ports:
+      - "127.0.0.1:32400:32400"
+
+  # ---- Dashboard ------------------------------------------------------------
+  # Homepage shows every app with up/down status, CPU/memory, version and
+  # activity. Its config lives in ${APPDATA}/homepage (setup.sh writes it).
+  # It has no login of its own; Caddy puts one in front at DASH_HOST.
+
+  homepage:
+    image: ghcr.io/gethomepage/homepage:latest
+    container_name: homepage
+    restart: unless-stopped
+    depends_on: [socket-proxy]
+    environment:
+      PUID: ${PUID}
+      PGID: ${PGID}
+      HOMEPAGE_ALLOWED_HOSTS: ${DASH_HOST:-}
+      HOMEPAGE_VAR_DOMAIN: ${DOMAIN:-}
+      HOMEPAGE_VAR_EMBY_HOST: ${EMBY_HOST:-}
+      HOMEPAGE_VAR_VPN_HOST: ${VPN_HOST:-}
+      HOMEPAGE_VAR_SABNZBD_KEY: ${SABNZBD_API_KEY:-}
+      HOMEPAGE_VAR_PROWLARR_KEY: ${PROWLARR_API_KEY:-}
+      HOMEPAGE_VAR_SONARR_KEY: ${SONARR_API_KEY:-}
+      HOMEPAGE_VAR_SONARR4K_KEY: ${SONARR4K_API_KEY:-}
+      HOMEPAGE_VAR_RADARR_KEY: ${RADARR_API_KEY:-}
+      HOMEPAGE_VAR_RADARR4K_KEY: ${RADARR4K_API_KEY:-}
+      HOMEPAGE_VAR_EMBY_KEY: ${EMBY_API_KEY:-}
+    volumes:
+      - ${APPDATA}/homepage:/app/config
+      - ${DATA_ROOT}:/data:ro       # only so it can show free space on the array
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  # Lets Homepage see which containers are running without handing it the
+  # Docker socket itself: listing containers only, no starting, stopping or
+  # creating (POST=0). Not published; only Homepage talks to it.
+  socket-proxy:
+    image: ghcr.io/tecnativa/docker-socket-proxy:latest
+    container_name: socket-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      POST: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # ---- VPN ------------------------------------------------------------------
+  # Optional. Turn on with "vpn" in COMPOSE_PROFILES (or ENABLE_VPN=1 when
+  # running setup.sh). WireGuard listens publicly on UDP 51820; the management
+  # page stays on localhost and Caddy serves it at VPN_HOST.
+  # Devices get a full tunnel by default: all IPv4 and IPv6 traffic goes
+  # through the server. The IPv6-enabled network below is what keeps IPv6 from
+  # leaking around the tunnel on networks that have it.
+
+  wg-easy:
+    image: ghcr.io/wg-easy/wg-easy:15
+    container_name: wg-easy
+    restart: unless-stopped
+    profiles: ["vpn"]
+    env_file:
+      # One-time admin login and settings for the first start. setup.sh writes
+      # it and deletes it once the VPN is set up; after that it's not needed.
+      - path: ./wg-easy-init.env
+        required: false
+    networks:
+      wg:
+        ipv4_address: 10.42.42.42
+        ipv6_address: fdcc:ad94:bacf:61a3::2a
+    volumes:
+      - ${APPDATA}/wg-easy:/etc/wireguard
+      - /lib/modules:/lib/modules:ro
+    ports:
+      - "51820:51820/udp"
+      - "127.0.0.1:51821:51821/tcp"
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+
+  # ---- Front door -----------------------------------------------------------
+  # Turn on with COMPOSE_PROFILES=proxy once DNS points at this box.
+  # Host networking lets one Caddy reach both the containers above and native
+  # Aurora on 127.0.0.1. It's the only thing here that listens publicly (80/443).
+
+  caddy:
+    image: caddy:2
+    container_name: caddy
+    restart: unless-stopped
+    profiles: ["proxy"]
+    network_mode: host
+    environment:
+      DOMAIN: ${DOMAIN:-}
+      EMBY_HOST: ${EMBY_HOST:-}
+      PLEX_HOST: ${PLEX_HOST:-}
+      AURORA_PORT: ${AURORA_PORT:-}
+      ADMIN_BIND: ${ADMIN_BIND}
+      DASH_HOST: ${DASH_HOST:-}
+      DASH_USER: ${DASH_USER:-}
+      DASH_PASS_HASH: ${DASH_PASS_HASH:-}
+      VPN_HOST: ${VPN_HOST:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-apps:/etc/caddy/apps:ro    # per-app addresses from the "stack" command
+      - ${APPDATA}/caddy/data:/data
+      - ${APPDATA}/caddy/config:/config
+
+networks:
+  # The VPN's own network, with IPv6 turned on (see the VPN section above).
+  wg:
+    driver: bridge
+    enable_ipv6: true
+    ipam:
+      driver: default
+      config:
+        - subnet: 10.42.42.0/24
+        - subnet: fdcc:ad94:bacf:61a3::/64
