@@ -239,8 +239,9 @@ How the page is built (decided Nov 28, see the decision log):
     `/version`, `/_ping`.
   Both run with `-listenip=0.0.0.0` (inside their containers; the default is 127.0.0.1),
   read-only, with no capabilities and `no-new-privileges`, as root (built: see the
-  decision log); both also allow `HEAD /_ping`, which Docker clients try first. Pinned
-  by `server/proxies_test.go`. The Beszel agent reads the hub's key from a file
+  decision log), from the image pinned by digest; both also allow `HEAD /_ping`, which
+  Docker clients try first. Pinned by `server/proxies_test.go`, which also refuses any
+  other setting on the two services (environment, entrypoint, labels, mounts, ports). The Beszel agent reads the hub's key from a file
   (`KEY_FILE`), so the repo's copy of the monitoring compose is the live file byte for
   byte.
   The monitoring compose comes into `server/monitoring/` first (proven by its sha256),
@@ -355,9 +356,9 @@ Dozzle shows logs and can't stop or start anything.
 | Socket proxy on Homepage's own network | Done (PR #3), deployed Nov 28 |
 | S1 engine + stack + Bazarr | Done (PR #2), deployed Nov 28: Bazarr installed, undone and reinstalled on the server |
 | S2.0 Caddy admin socket, Tinyauth cookie | Done (PR #6), deployed Nov 28: nothing on :2019, the cookie test app got `Cookie: keep=1`, Bazarr renewed |
-| S2.0b Docker proxies | Built (branch s2-proxies), with the Caddyfile's format fix (2.0 left a blank line `caddy fmt` drops) |
+| S2.0b Docker proxies | Built (PR #7), with the Caddyfile's format fix (2.0 left a blank line `caddy fmt` drops) |
+| S2.1 to 2.3 page | Not started |
+| S3 Speedtest Tracker, Dozzle | Not started |
 
 Follow-up for 2.1, which rebuilds the engine anyway: the engine's `-yes` help reads
 "don't ask before installing" under `remove` too; say "don't ask first" and accept `-y`.
-| S2.1 to 2.3 page | Not started |
-| S3 Speedtest Tracker, Dozzle | Not started |

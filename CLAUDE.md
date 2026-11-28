@@ -75,8 +75,10 @@ ClickUp (AuroraPro › Lumi › Server).
 ## `server/`
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
-  `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026, with Store step 2.0
-  deployed). The live Caddyfile is also edited in place by
+  `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed
+  (Nov 28, 2026: step 2.0 deployed; 2.0b's `docker-compose.yml`, `Caddyfile` and
+  `monitoring/compose.yaml` until its deploy steps run, the live files are the ones
+  before it). The live Caddyfile is also edited in place by
   `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -84,12 +86,16 @@ ClickUp (AuroraPro › Lumi › Server).
   installer). Both strip Tinyauth's cookies; re-running Lumi's installer would write
   `seerr.caddy` without that, so bring it back from here. `tinyauth.caddy`
   (install-phase1.sh) stays server-only: Tinyauth's own site keeps its cookies.
-- `server/monitoring/compose.yaml` is the live `/opt/mediastack/monitoring/compose.yaml`
+- `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
-  byte: the Beszel agent reads the hub's key from `/etc/aurorapro-monitoring/beszel/key`
-  (`KEY_FILE`, a copy of `../beszel-key`), so the file holds no key. `install-phase3b.sh`
-  (lab, 1.3.4) writes it, and running that again puts back the old proxy and the inline
-  key, so bring it back from here after. `setup.sh` never touches that folder.
+  byte once step 2.0b is deployed: the Beszel agent reads the hub's key from
+  `/etc/aurorapro-monitoring/beszel/key` (`KEY_FILE`, a copy of `../beszel-key`), so the
+  file holds no key. `install-phase3b.sh` (lab, 1.3.4) writes it, and running that again
+  (`--reconfigure` included) puts the old, wide-open proxy back live and the key back
+  inline, with nothing to flag it. After any re-run: `install -m 600` `beszel-key` to
+  `beszel/key` again (the installer never writes that copy, and a new hub key would
+  leave it stale), then bring this file back as below. `setup.sh` never touches that
+  folder.
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
   a backup, never by running `setup.sh` from a checkout (it overwrites
   `/opt/mediastack/setup.sh` and `stack` without one).
@@ -120,4 +126,7 @@ ClickUp (AuroraPro › Lumi › Server).
   - `monitoring/compose.yaml`: the same, in `/opt/mediastack/monitoring` (no `.env`, no
     override): compare `docker compose config --hash '*'` for the live file and the new
     one (`--project-directory /opt/mediastack/monitoring -f <new>`), `cp` over it, then
-    `docker compose up -d <the services that differ>`.
+    `docker compose up -d <the services that differ>`. Stop AutoKuma (`docker compose
+    stop autokuma`) before recreating its proxy, and start it only once its container
+    list answers: AutoKuma deletes the Uptime Kuma checks it made when it can't read the
+    list for a minute.

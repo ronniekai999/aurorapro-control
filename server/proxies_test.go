@@ -11,9 +11,19 @@ import (
 	"testing"
 )
 
-const proxyImage = "wollomatic/socket-proxy:1.13.1"
+// The image, by tag and by digest (the digest is what Docker pulls).
+const proxyImage = "ghcr.io/wollomatic/socket-proxy:1.13.1@sha256:e78e68ba3ea4a6bf8ee47865ac1d1f98d525c3660df948554e766283c40d3f4b"
 
-// service returns the lines of one service's block in a compose file.
+// The proxies' rules, exactly. A change here is a change to what any program
+// that reaches a proxy may read: update the cases below with it.
+const (
+	homepageGET   = `(/v1\.[0-9]+)?/(_ping|version|containers/json|containers/[^/.][^/]*/(json|stats))`
+	monitoringGET = `(/v1\.[0-9]+)?/(_ping|version|info|containers/json|containers/[^/.][^/]*/stats|images/[^/.][^/]*(/[^/.][^/]*)*/json)`
+	pingHEAD      = `(/v1\.[0-9]+)?/_ping`
+)
+
+// service returns the lines of one service's block in a compose file: from its
+// name to the next line indented two spaces or less (a comment there ends it too).
 func service(t *testing.T, file, name string) []string {
 	t.Helper()
 	b, err := os.ReadFile(file)
@@ -23,14 +33,12 @@ func service(t *testing.T, file, name string) []string {
 	var out []string
 	in := false
 	for _, line := range strings.Split(string(b), "\n") {
-		switch {
-		case line == "  "+name+":":
+		if line == "  "+name+":" {
 			in = true
 			continue
-		case in && strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "   ") && strings.TrimSpace(line) != "" && !strings.HasPrefix(strings.TrimSpace(line), "#"):
-			in = false // the next service
-		case in && line != "" && !strings.HasPrefix(line, " "):
-			in = false // the next top-level key
+		}
+		if in && strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "   ") {
+			break
 		}
 		if in {
 			out = append(out, line)
@@ -42,32 +50,78 @@ func service(t *testing.T, file, name string) []string {
 	return out
 }
 
-// flags returns the proxy's command-line flags, unquoted as compose reads them.
-func flags(t *testing.T, lines []string) map[string][]string {
-	t.Helper()
-	got := map[string][]string{}
+var keyLine = regexp.MustCompile(`^    ([A-Za-z_]+):(.*)$`)
+
+// keys returns the service's settings (its top-level keys) and what follows each
+// key on its own line.
+func keys(lines []string) map[string]string {
+	got := map[string]string{}
 	for _, l := range lines {
-		l = strings.TrimSpace(l)
-		if !strings.HasPrefix(l, `- "-`) || !strings.HasSuffix(l, `"`) {
-			continue
+		if m := keyLine.FindStringSubmatch(l); m != nil {
+			got[m[1]] = strings.TrimSpace(m[2])
 		}
-		v := strings.ReplaceAll(l[3:len(l)-1], `\\`, `\`)
-		k, val, ok := strings.Cut(v, "=")
-		if !ok {
-			t.Fatalf("flag without a value: %s", l)
-		}
-		got[k] = append(got[k], val)
 	}
 	return got
 }
 
-func has(lines []string, want string) bool {
+// items returns the list items under one key, each without its "- " and any
+// trailing comment. A line under the key that isn't a list item fails the test:
+// these files never use compose's long forms.
+func items(t *testing.T, lines []string, key string) []string {
+	t.Helper()
+	var out []string
+	in := false
 	for _, l := range lines {
-		if strings.TrimSpace(l) == want {
-			return true
+		if keyLine.MatchString(l) {
+			in = strings.HasPrefix(l, "    "+key+":")
+			continue
 		}
+		v := strings.TrimSpace(l)
+		if !in || v == "" || strings.HasPrefix(v, "#") {
+			continue
+		}
+		if !strings.HasPrefix(l, "      - ") {
+			t.Fatalf("%s: %q isn't a list item", key, l)
+		}
+		v = strings.TrimSpace(strings.TrimPrefix(v, "- "))
+		if strings.HasPrefix(v, `"`) {
+			if i := strings.Index(v[1:], `"`); i >= 0 {
+				v = v[:i+2] // the quoted string; anything after is a comment
+			}
+		} else if i := strings.Index(v, " #"); i >= 0 {
+			v = strings.TrimSpace(v[:i])
+		}
+		out = append(out, v)
 	}
-	return false
+	return out
+}
+
+// quoted returns items that must all be double-quoted strings, unquoted the way
+// compose reads them ("\\" is one backslash).
+func quoted(t *testing.T, lines []string, key string) []string {
+	t.Helper()
+	var out []string
+	for _, v := range items(t, lines, key) {
+		if len(v) < 2 || v[0] != '"' || v[len(v)-1] != '"' {
+			t.Fatalf("%s: item %q isn't a double-quoted string", key, v)
+		}
+		out = append(out, strings.ReplaceAll(v[1:len(v)-1], `\\`, `\`))
+	}
+	return out
+}
+
+// flags returns the proxy's command line as flag -> values.
+func flags(t *testing.T, lines []string) map[string][]string {
+	t.Helper()
+	got := map[string][]string{}
+	for _, v := range quoted(t, lines, "command") {
+		k, val, ok := strings.Cut(v, "=")
+		if !ok || !strings.HasPrefix(k, "-") {
+			t.Fatalf("command item %q isn't -flag=value", v)
+		}
+		got[k] = append(got[k], val)
+	}
+	return got
 }
 
 // anchored compiles a pattern the way the proxy does ("^" + it + "$").
@@ -80,80 +134,141 @@ func anchored(t *testing.T, p string) *regexp.Regexp {
 	return r
 }
 
-func checkProxy(t *testing.T, file, name string, allow, refuse []string) map[string][]string {
+type proxy struct {
+	file, name string
+	get        string   // the -allowGET pattern, exactly
+	extra      []string // settings beyond the common ones
+	allow      []string // GETs its callers make
+	refuse     []string // GETs it must refuse, besides neither
+}
+
+// The settings every proxy has, and the only ones, besides each one's extra:
+// no environment (the proxy also reads SP_* variables, which add methods or
+// per-container rules), no entrypoint, no labels, no other mounts.
+var common = []string{"image", "container_name", "restart", "user", "read_only", "cap_drop", "security_opt", "command", "volumes"}
+
+func checkProxy(t *testing.T, p proxy) map[string][]string {
 	t.Helper()
-	lines := service(t, file, name)
-	for _, want := range []string{
-		"image: " + proxyImage,
-		"read_only: true",
-		"cap_drop: [ALL]",
-		`security_opt: ["no-new-privileges:true"]`,
-		"- /var/run/docker.sock:/var/run/docker.sock:ro",
-	} {
-		if !has(lines, want) {
-			t.Errorf("%s %s: missing %q", file, name, want)
+	lines := service(t, p.file, p.name)
+	where := p.file + " " + p.name
+	k := keys(lines)
+	want := map[string]bool{}
+	for _, s := range append(append([]string{}, common...), p.extra...) {
+		want[s] = true
+		if _, ok := k[s]; !ok {
+			t.Errorf("%s: no %s", where, s)
 		}
 	}
+	for s := range k {
+		if !want[s] {
+			t.Errorf("%s: unexpected setting %s", where, s)
+		}
+	}
+	for _, l := range lines {
+		if strings.Contains(l, "SP_") {
+			t.Errorf("%s: %q: the proxy takes settings from SP_ variables; keep them all in command", where, strings.TrimSpace(l))
+		}
+	}
+	for s, v := range map[string]string{
+		"image":          proxyImage,
+		"container_name": p.name,
+		"restart":        "unless-stopped",
+		"user":           `"0:0"             # owns the socket; no capabilities beyond that`,
+		"read_only":      "true",
+		"cap_drop":       "[ALL]",
+		"security_opt":   `["no-new-privileges:true"]`,
+		"command":        "",
+		"volumes":        "",
+	} {
+		if got := k[s]; got != v {
+			t.Errorf("%s: %s: %q, want %q", where, s, got, v)
+		}
+	}
+	if v := items(t, lines, "volumes"); len(v) != 1 || v[0] != "/var/run/docker.sock:/var/run/docker.sock:ro" {
+		t.Errorf("%s: volumes %q: the only mount must be the Docker socket, read-only", where, v)
+	}
+
 	f := flags(t, lines)
-	for k := range f {
-		switch k {
+	for fl := range f {
+		switch fl {
 		case "-listenip", "-allowfrom", "-allowGET", "-allowHEAD":
 		default:
-			t.Errorf("%s %s: unexpected flag %s (only GET and HEAD, never another method)", file, name, k)
+			t.Errorf("%s: unexpected flag %s (only GET and HEAD, never another method)", where, fl)
 		}
 	}
 	if got := f["-listenip"]; len(got) != 1 || got[0] != "0.0.0.0" {
-		t.Errorf("%s %s: -listenip = %v, want 0.0.0.0 (the default listens inside the container only)", file, name, got)
+		t.Errorf("%s: -listenip = %v, want 0.0.0.0 (the default listens inside the container only)", where, got)
 	}
-	if len(f["-allowGET"]) != 1 || len(f["-allowHEAD"]) != 1 {
-		t.Fatalf("%s %s: want one -allowGET and one -allowHEAD, got %v", file, name, f)
+	if got := f["-allowGET"]; len(got) != 1 || got[0] != p.get {
+		t.Fatalf("%s: -allowGET = %q, want %q", where, got, p.get)
 	}
-	get := anchored(t, f["-allowGET"][0])
-	for _, p := range allow {
-		if !get.MatchString(p) {
-			t.Errorf("%s %s: GET %s refused, but its callers need it", file, name, p)
+	if got := f["-allowHEAD"]; len(got) != 1 || got[0] != pingHEAD {
+		t.Fatalf("%s: -allowHEAD = %q, want %q", where, got, pingHEAD)
+	}
+	get := anchored(t, p.get)
+	for _, path := range p.allow {
+		if !get.MatchString(path) {
+			t.Errorf("%s: GET %s refused, but its callers need it", where, path)
 		}
 	}
-	for _, p := range refuse {
-		if get.MatchString(p) {
-			t.Errorf("%s %s: GET %s allowed", file, name, p)
+	for _, path := range append(append([]string{}, neither...), p.refuse...) {
+		if get.MatchString(path) {
+			t.Errorf("%s: GET %s allowed", where, path)
 		}
 	}
-	head := anchored(t, f["-allowHEAD"][0])
-	for _, p := range []string{"/_ping", "/v1.47/_ping"} {
-		if !head.MatchString(p) {
-			t.Errorf("%s %s: HEAD %s refused", file, name, p)
+	head := anchored(t, pingHEAD)
+	for _, path := range []string{"/_ping", "/v1.47/_ping"} {
+		if !head.MatchString(path) {
+			t.Errorf("%s: HEAD %s refused", where, path)
 		}
 	}
-	for _, p := range []string{"/containers/json", "/containers/abc/archive", "/version"} {
-		if head.MatchString(p) {
-			t.Errorf("%s %s: HEAD %s allowed", file, name, p)
+	for _, path := range []string{"/containers/json", "/containers/abc/archive", "/version", "/_ping/x"} {
+		if head.MatchString(path) {
+			t.Errorf("%s: HEAD %s allowed", where, path)
 		}
 	}
 	return f
 }
 
-// Never answered by either proxy: a container's files, logs, exec or export,
-// the image tarballs, events, and anything reached through a dot segment.
+func has(lines []string, want string) bool {
+	for _, l := range lines {
+		if l == want || strings.TrimSpace(l) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// Never answered by either proxy: a container's files, logs, exec, attach or
+// export, the image tarballs and history, the registry lookups, events, other
+// API sections, and anything reached through a dot segment or a stray slash.
 var neither = []string{
 	"/containers/abc/archive", "/v1.47/containers/abc/archive",
 	"/containers/abc/logs", "/containers/abc/export", "/containers/abc/attach",
-	"/containers/abc/top", "/containers/abc/changes",
-	"/exec/abc/json", "/images/x/get", "/images/get", "/events",
+	"/containers/abc/attach/ws", "/containers/abc/top", "/containers/abc/changes",
+	"/exec/abc/json", "/exec/abc/start", "/images/x/get", "/images/get", "/images/x/history",
+	"/distribution/x/json", "/events",
 	"/containers/../containers/abc/archive", "/containers/./json",
 	"/images/../containers/abc/json", "/images/x/../../containers/abc/json",
-	"/images/x/./json", "/containers/abc/stats/../logs",
-	"/volumes", "/networks", "/secrets", "/configs", "/swarm", "/plugins", "/system/df",
+	"/images/x/./json", "/containers/abc/stats/../logs", "/containers/abc/stats/",
+	"//containers/json", "/containers//stats",
+	"/volumes", "/networks", "/secrets", "/configs", "/swarm", "/services", "/tasks",
+	"/nodes", "/plugins", "/system/df", "/session", "/build",
 }
 
 func TestHomepageProxy(t *testing.T) {
-	f := checkProxy(t, "docker-compose.yml", "socket-proxy",
-		[]string{"/_ping", "/version", "/containers/json", "/v1.47/containers/json",
+	f := checkProxy(t, proxy{
+		file: "docker-compose.yml", name: "socket-proxy", get: homepageGET, extra: []string{"networks"},
+		allow: []string{"/_ping", "/version", "/containers/json", "/v1.47/containers/json",
 			"/containers/abc123/json", "/containers/homepage/stats", "/v1.41/containers/sonarr/stats"},
-		append([]string{"/info", "/images/x/json", "/containers/a/b/json"}, neither...))
+		refuse: []string{"/info", "/images/x/json", "/containers/a/b/json"},
+	})
+	lines := service(t, "docker-compose.yml", "socket-proxy")
+	if n := items(t, lines, "networks"); len(n) != 1 || n[0] != "dockerproxy" {
+		t.Errorf("socket-proxy: networks %q: its only network must be dockerproxy, which only Homepage shares", n)
+	}
 
 	// Homepage's side of the dockerproxy network, never its gateway (the host).
-	_, subnet, _ := net.ParseCIDR("10.42.43.0/29")
 	b, _ := os.ReadFile("docker-compose.yml")
 	if !strings.Contains(string(b), "- subnet: 10.42.43.0/29") {
 		t.Fatal("docker-compose.yml: the dockerproxy subnet moved; update -allowfrom and this test")
@@ -178,24 +293,27 @@ func TestHomepageProxy(t *testing.T) {
 			t.Errorf("-allowfrom %v: %s allowed = %v, want %v", from, ip, got, want)
 		}
 	}
-	if in("127.0.0.1") || in("172.17.0.1") || in("10.42.43.8") {
-		t.Errorf("-allowfrom %v reaches past the dockerproxy network", from)
-	}
-	if !subnet.Contains(net.ParseIP("10.42.43.7")) {
-		t.Fatal("unreachable")
+	for _, ip := range []string{"127.0.0.1", "172.17.0.1", "10.42.43.8", "10.42.42.1"} {
+		if in(ip) {
+			t.Errorf("-allowfrom %v reaches %s, past the dockerproxy network", from, ip)
+		}
 	}
 }
 
 func TestMonitoringProxy(t *testing.T) {
-	checkProxy(t, "monitoring/compose.yaml", "mon-socket-proxy",
-		[]string{"/_ping", "/version", "/info", "/containers/json", "/v1.45/containers/json",
+	f := checkProxy(t, proxy{
+		file: "monitoring/compose.yaml", name: "mon-socket-proxy", get: monitoringGET, extra: []string{"ports"},
+		allow: []string{"/_ping", "/version", "/info", "/containers/json", "/v1.45/containers/json",
 			"/containers/abc/stats", "/images/ghcr.io/bigboot/autokuma:latest/json",
 			"/images/sha256:0123abcd/json", "/v1.45/images/localhost:5000/x@sha256:ab/json"},
-		append([]string{"/containers/abc/json", "/v1.47/containers/abc/json", "/images/json"}, neither...))
-
+		refuse: []string{"/containers/abc/json", "/v1.47/containers/abc/json", "/images/json"},
+	})
+	if got := f["-allowfrom"]; len(got) != 1 || got[0] != "0.0.0.0/0" {
+		t.Errorf("mon-socket-proxy: -allowfrom = %v: every caller of a published port comes from the bridge gateway, so this is 0.0.0.0/0 and the path list is the control", got)
+	}
 	lines := service(t, "monitoring/compose.yaml", "mon-socket-proxy")
-	if !has(lines, `- "127.0.0.1:2376:2375"   # for the Beszel agent, which runs on the host network`) {
-		t.Error("mon-socket-proxy: its port must stay on 127.0.0.1 only")
+	if p := quoted(t, lines, "ports"); len(p) != 1 || p[0] != "127.0.0.1:2376:2375" {
+		t.Errorf("mon-socket-proxy: ports %v: want only 127.0.0.1:2376:2375 (for the Beszel agent)", p)
 	}
 }
 
@@ -203,8 +321,9 @@ func TestMonitoringProxy(t *testing.T) {
 // repo is the live one byte for byte, with nothing held back.
 func TestBeszelKeyIsAFile(t *testing.T) {
 	lines := service(t, "monitoring/compose.yaml", "beszel-agent")
+	inline := regexp.MustCompile(`^\s+(BESZEL_AGENT_)?KEY:`)
 	for _, l := range lines {
-		if strings.HasPrefix(strings.TrimSpace(l), "KEY:") {
+		if inline.MatchString(l) {
 			t.Errorf("beszel-agent: %q; use KEY_FILE", strings.TrimSpace(l))
 		}
 	}

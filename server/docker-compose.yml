@@ -171,7 +171,7 @@ services:
   # (.1), which is the host itself. Status still shows each container's
   # settings, so Homepage is trusted with them.
   socket-proxy:
-    image: wollomatic/socket-proxy:1.13.1
+    image: ghcr.io/wollomatic/socket-proxy:1.13.1@sha256:e78e68ba3ea4a6bf8ee47865ac1d1f98d525c3660df948554e766283c40d3f4b
     container_name: socket-proxy
     restart: unless-stopped
     user: "0:0"             # owns the socket; no capabilities beyond that

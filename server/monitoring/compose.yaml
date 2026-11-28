@@ -12,7 +12,7 @@ services:
   # list is the only control. (Beszel's container info and logs views, and Diun
   # for an image pulled but not yet applied, need more; they go without.)
   mon-socket-proxy:
-    image: wollomatic/socket-proxy:1.13.1
+    image: ghcr.io/wollomatic/socket-proxy:1.13.1@sha256:e78e68ba3ea4a6bf8ee47865ac1d1f98d525c3660df948554e766283c40d3f4b
     container_name: mon-socket-proxy
     restart: unless-stopped
     user: "0:0"             # owns the socket; no capabilities beyond that
