@@ -64,7 +64,11 @@ ClickUp (AuroraPro › Lumi › Server).
     place, so a run that's under way never reads a mix of old and new text.
   - The Caddyfile: `cp` over the existing file (it's bind-mounted as one file, so a new
     file isn't seen), validate, then `docker compose up -d --force-recreate caddy`.
-  - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the old
-    and new file (with the server's override) to see which services change; `cp` over
-    it, then `docker compose up -d <those services>`, which reads it. Re-running
-    `setup.sh` from an older source copy puts the old file back, so refresh that copy.
+  - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
+    file and the new one, the new one kept elsewhere and read with `--project-directory
+    /opt/mediastack -f <new> -f docker-compose.override.yml` (so `.env` and relative
+    paths resolve the same). Then `cp` over it and `docker compose up -d <the services
+    that differ>`, which reads it. The hashes cover services only: a change to a network
+    or volume alone, or a removed service, needs its own step (a full `up -d`,
+    `--remove-orphans`), which the deploy steps name. Re-running `setup.sh` from an older
+    source copy puts the old file back, so refresh that copy.

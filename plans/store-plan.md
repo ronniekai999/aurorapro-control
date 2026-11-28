@@ -26,9 +26,10 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
   (Seerr, Tinyauth, monitoring) all feed Homepage, which reads Docker through the stack's
   socket proxy. That proxy (`CONTAINERS=1`, `POST=0`) answers every GET under
   `/containers`, inspect (environments, the HOMEPAGE_VAR keys included), logs and file
-  archives too, to any container on `mediastack_default`: the stack's exposure at S0. Once
-  the socket-proxy PR is deployed, it's on a network only Homepage shares (decision log). AutoKuma (monitoring project) makes Uptime Kuma checks from `kuma.*`
-  labels; Diun watches every image by default.
+  archives too, to any container on `mediastack_default`: the stack's exposure at S0.
+  Once the socket-proxy PR is deployed, it's on a network only Homepage shares (decision
+  log). AutoKuma (monitoring project) makes Uptime Kuma checks from `kuma.*` labels; Diun
+  watches every image by default.
 - `stack` knows four fixed apps (aurora, plex, dockge, vpn). setup.sh, run from outside
   /opt/mediastack, copies itself and `stack` there. Neither was in a repo.
 
