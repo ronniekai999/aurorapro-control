@@ -4,7 +4,25 @@
 #
 # Runs only with COMPOSE_PROFILES=proxy. After editing: docker compose restart caddy
 
+{
+	# Caddy's admin API reads and changes every route, so it's a socket inside
+	# this container, not a port any program on the server can reach.
+	# "caddy reload --config /etc/caddy/Caddyfile" finds it from here.
+	admin unix//run/caddy-admin.sock
+}
+
+# Tinyauth's login cookies (tinyauth-session-..., tinyauth-oauth-...) cover every
+# address under the domain. forward_auth still sees them; the apps get each
+# request without them, and keep their own cookies. Every site imports this,
+# except Tinyauth's own. (Route files in caddy-apps carry the same two lines.)
+(no_tinyauth_cookie) {
+	request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
+	request_header Cookie `^;\s*` ""
+}
+
 {$DOMAIN} {
+	import no_tinyauth_cookie
+
 	# AuroraPro's service API is for Lumi on the Docker network only (docs/service-api.md).
 	@service_outside {
 		path /api/service /api/service/*
@@ -76,6 +94,7 @@
 # certificate for each one automatically.
 
 {$EMBY_HOST} {
+	import no_tinyauth_cookie
 	reverse_proxy 127.0.0.1:8096
 }
 
@@ -84,6 +103,7 @@
 # saves the password in /opt/mediastack/dashboard-login.txt.
 
 {$DASH_HOST} {
+	import no_tinyauth_cookie
 	# >>> tinyauth (added by install-phase1.sh; #~ lines are what was here before)
 	#~ basic_auth {
 	#~ 	{$DASH_USER} {$DASH_PASS_HASH}
@@ -101,6 +121,7 @@
 # The VPN itself is plain WireGuard on UDP 51820 and doesn't go through Caddy.
 
 {$VPN_HOST} {
+	import no_tinyauth_cookie
 	# >>> tinyauth (added by install-phase1.sh; #~ lines are what was here before)
 	# Tinyauth login in front of this page too.
 	forward_auth 127.0.0.1:3010 {

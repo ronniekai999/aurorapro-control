@@ -289,6 +289,9 @@ install_plex() {
   snippet_write plex <<EOF
 # Plex. Written by "stack install plex".
 $host {
+	# Tinyauth's login cookies aren't this app's business (see the Caddyfile).
+	request_header Cookie \`(^|;)\\s*tinyauth-[^=;]*=[^;]*\` ""
+	request_header Cookie \`^;\\s*\` ""
 	reverse_proxy 127.0.0.1:32400
 }
 EOF
@@ -390,6 +393,9 @@ EOF
 $host {
 	@outside not remote_ip 10.42.42.0/24 fdcc:ad94:bacf:61a3::/64
 	respond @outside "Connect to the VPN to use this page." 403
+	# Tinyauth's login cookies aren't this app's business (see the Caddyfile).
+	request_header Cookie \`(^|;)\\s*tinyauth-[^=;]*=[^;]*\` ""
+	request_header Cookie \`^;\\s*\` ""
 	reverse_proxy 127.0.0.1:5001
 }
 EOF

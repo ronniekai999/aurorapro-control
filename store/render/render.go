@@ -122,6 +122,19 @@ func Labels(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) [][2]s
 	return l
 }
 
+// NoTinyauthCookie removes Tinyauth's login cookies (every name starting
+// tinyauth-) from a request and keeps the others: the first line takes each one
+// out with the ";" before it, the second a ";" left at the start. Inside a
+// handle these run after forward_auth (Caddy's directive order), so Tinyauth
+// still sees them. The stack's Caddyfile has the same two lines.
+var NoTinyauthCookie = []string{
+	"request_header Cookie `" + TinyauthCookieRE + "` \"\"",
+	"request_header Cookie `^;\\s*` \"\"",
+}
+
+// TinyauthCookieRE matches one Tinyauth cookie and the ";" before it.
+const TinyauthCookieRE = `(^|;)\s*tinyauth-[^=;]*=[^;]*`
+
 // Caddy renders the app's route for caddy-apps/<id>.caddy: its own name,
 // Tinyauth in front of everything but the public health path.
 func Caddy(a catalog.App, s catalog.Settings) string {
@@ -130,18 +143,26 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 	upstream := "127.0.0.1:" + strconv.Itoa(a.HostPort)
 	w("# %s. Written by the Store (aurora-store); \"stack remove %s\" takes it out.\n", a.Name, a.ID)
 	w("%s.{$DOMAIN} {\n", s.Subdomain)
+	strip := func() {
+		for _, l := range NoTinyauthCookie {
+			w("\t\t%s\n", l)
+		}
+	}
 	if a.Health.Public {
 		w("\t# Its health check answers without a login, for Uptime Kuma.\n")
 		w("\t@health path %s\n", a.Health.Path)
 		w("\thandle @health {\n")
+		strip()
 		w("\t\treverse_proxy %s\n", upstream)
 		w("\t}\n")
 	}
-	w("\t# Everything else needs the Tinyauth login first.\n")
+	w("\t# Everything else needs the Tinyauth login first. Tinyauth sees its\n")
+	w("\t# cookies; the app gets the request without them.\n")
 	w("\thandle {\n")
 	w("\t\tforward_auth %s {\n", TinyauthAddr)
 	w("\t\t\turi /api/auth/caddy\n")
 	w("\t\t}\n")
+	strip()
 	w("\t\treverse_proxy %s\n", upstream)
 	w("\t}\n")
 	w("}\n")

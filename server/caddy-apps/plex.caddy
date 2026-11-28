@@ -1,0 +1,7 @@
+# Plex. Written by "stack install plex".
+plex.aurorapro.app {
+	# Tinyauth's login cookies aren't this app's business (see the Caddyfile).
+	request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
+	request_header Cookie `^;\s*` ""
+	reverse_proxy 127.0.0.1:32400
+}

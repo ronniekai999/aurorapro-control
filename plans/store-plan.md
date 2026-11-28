@@ -205,7 +205,8 @@ How the page is built (decided Nov 28, see the decision log):
   from the app URL's host; a regex on the prefix survives an upgrade) before passing a
   request on, and keeps each app's own cookies: the main Caddyfile, `stack`'s plex and
   dockge routes, Store routes (`store/render`), and the server's other route files
-  (`_about.caddy`, `seerr.caddy`), which come into `server/caddy-apps/` first (proven by
+  (`plex.caddy`, `seerr.caddy`; `_about.caddy` is comments only and serves no site),
+  which come into `server/caddy-apps/` first (proven by
   their sha256; CLAUDE.md's `server/` section gains their deploy rule, and says that
   re-running the installers that wrote them would undo the strip). Bazarr's installed
   route is renewed by an undo and reinstall. Caddy's

@@ -3,13 +3,18 @@ bazarr.{$DOMAIN} {
 	# Its health check answers without a login, for Uptime Kuma.
 	@health path /api/system/ping
 	handle @health {
+		request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
+		request_header Cookie `^;\s*` ""
 		reverse_proxy 127.0.0.1:6767
 	}
-	# Everything else needs the Tinyauth login first.
+	# Everything else needs the Tinyauth login first. Tinyauth sees its
+	# cookies; the app gets the request without them.
 	handle {
 		forward_auth 127.0.0.1:3010 {
 			uri /api/auth/caddy
 		}
+		request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
+		request_header Cookie `^;\s*` ""
 		reverse_proxy 127.0.0.1:6767
 	}
 }
