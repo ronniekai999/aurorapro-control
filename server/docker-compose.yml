@@ -242,6 +242,8 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy-apps:/etc/caddy/apps:ro    # per-app addresses from the "stack" command
+      # The Store page's socket (step 2.1); only Caddy and root can reach it.
+      - /var/lib/aurora-store-page/sock:/var/lib/aurora-store-page/sock:ro
       - ${APPDATA}/caddy/data:/data
       - ${APPDATA}/caddy/config:/config
 

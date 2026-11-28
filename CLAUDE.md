@@ -68,6 +68,11 @@ ClickUp (AuroraPro › Lumi › Server).
   and Store S1's `stack` deployed). The live Caddyfile is also edited in place by
   `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
+- `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
+  (from `stack install plex`'s template) and `seerr.caddy` (from Lumi's Phase 0
+  installer). Both strip Tinyauth's cookies; re-running Lumi's installer would write
+  `seerr.caddy` without that, so bring it back from here. `tinyauth.caddy`
+  (install-phase1.sh) stays server-only: Tinyauth's own site keeps its cookies.
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
   a backup, never by running `setup.sh` from a checkout (it overwrites
   `/opt/mediastack/setup.sh` and `stack` without one).
@@ -76,7 +81,12 @@ ClickUp (AuroraPro › Lumi › Server).
     deployed by `deploy/install.sh`, which does that and refuses a live copy it doesn't
     know (`deploy/stack.known.sha256`).
   - The Caddyfile: `cp` over the existing file (it's bind-mounted as one file, so a new
-    file isn't seen), validate, then `docker compose up -d --force-recreate caddy`.
+    file isn't seen), validate, then `docker compose up -d --force-recreate caddy`. Its
+    admin API is a socket inside the container (`admin unix//run/caddy-admin.sock`), so
+    a change to that line needs the recreate: a reload would look for the new socket
+    before it exists.
+  - Route files in `caddy-apps/`: `cp` over the live file, validate, reload
+    (`caddy reload --config /etc/caddy/Caddyfile`, as `stack` does).
   - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
     file and the new one, the new one kept elsewhere and read with `--project-directory
     /opt/mediastack -f <new> -f docker-compose.override.yml` (so `.env` and relative
