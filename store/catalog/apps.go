@@ -31,7 +31,7 @@ var bazarr = App{
 		"The AuroraPro HUD theme isn't made for Bazarr yet, so it keeps its own look.",
 	},
 	Risks: []string{
-		"Bazarr has no login of its own, so Tinyauth is the only thing in front of it.",
+		"Bazarr has no login of its own: from outside the server, Tinyauth is the only thing in front of it.",
 		"It can read and write everything under /data, as Sonarr and Radarr can.",
 	},
 }

@@ -23,18 +23,18 @@ const fakeKey = "0123456789abcdef0123456789abcdef" // obviously fake
 // fakeRunner plays Docker and Caddy. fail makes the first command containing
 // a substring fail (once, or always).
 type fakeRunner struct {
-	mu         sync.Mutex
-	calls      []string
-	names      string // docker ps -a output
-	caddyUp    bool
-	fail       map[string]error
-	failOnce   map[string]bool
-	onUp       func()                 // runs on every "up -d"
-	onRun      func(cmd string) error // when it returns an error, the command fails
-	netMembers string                 // containers on the stack network, space-separated
-	upCount    int
-	reloads    int
-	downCount  int
+	mu        sync.Mutex
+	calls     []string
+	names     string // docker ps -a output
+	caddyUp   bool
+	fail      map[string]error
+	failOnce  map[string]bool
+	onUp      func()                 // runs on every "up -d"
+	onRun     func(cmd string) error // when it returns an error, the command fails
+	proxyNets string                 // the networks socket-proxy is set to join; "" means there's none
+	upCount   int
+	reloads   int
+	downCount int
 }
 
 func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
@@ -67,10 +67,12 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		}
 		return "", nil
 	case strings.HasPrefix(cmd, "docker network inspect"):
-		if f.netMembers != "" {
-			return "mediastack_default " + f.netMembers + "\n", nil
-		}
 		return "mediastack_default\n", nil
+	case strings.HasPrefix(cmd, "docker inspect --type container") && strings.HasSuffix(cmd, " socket-proxy"):
+		if f.proxyNets == "" {
+			return "Error: No such container: socket-proxy\n", errors.New("exit 1")
+		}
+		return f.proxyNets + "\n", nil
 	case strings.HasSuffix(cmd, " up -d"):
 		f.upCount++
 		if f.onUp != nil {
@@ -834,7 +836,7 @@ func TestReviewNamesTheStackNetworksReach(t *testing.T) {
 	r := w.review()
 	found := false
 	for _, x := range r.Risks {
-		found = found || (strings.Contains(x, "mediastack_default") && strings.Contains(x, "without Tinyauth"))
+		found = found || (strings.Contains(x, "mediastack_default") && strings.Contains(x, "without Tinyauth") && strings.Contains(x, "Bazarr has no login"))
 	}
 	if !found {
 		t.Fatalf("risks: %v", r.Risks)
@@ -1403,7 +1405,8 @@ func TestRecoverReportsAPutBackTheJournalStopped(t *testing.T) {
 
 func TestReviewRefusesAStackNetworkTheDockerProxyIsOn(t *testing.T) {
 	w := newWorld(t)
-	w.run.netMembers = "homepage socket-proxy sonarr"
+	// Set to join the stack's network (stopped or not: its own settings are read).
+	w.run.proxyNets = "mediastack_default mediastack_dockerproxy"
 	r := w.review()
 	if r.OK {
 		t.Fatal("review passed with the Docker proxy on the stack network")
@@ -1420,8 +1423,18 @@ func TestReviewRefusesAStackNetworkTheDockerProxyIsOn(t *testing.T) {
 	if !found {
 		t.Fatal("no stack network check")
 	}
-	w.run.netMembers = "homepage sonarr my-socket-proxy"
+	w.run.proxyNets = "mediastack_dockerproxy"
 	if r := w.review(); !r.OK {
-		t.Fatalf("a different container name failed it: %+v", r.Checks)
+		t.Fatalf("the proxy on its own network failed it: %+v", r.Checks)
+	}
+	w.run.proxyNets = "mediastack_defaults"
+	if r := w.review(); !r.OK {
+		t.Fatalf("a network named like it failed it: %+v", r.Checks)
+	}
+	// Docker can't say: the check fails rather than guess.
+	w.run.proxyNets = ""
+	w.failRunner("docker inspect --type container", errors.New("permission denied"))
+	if r := w.review(); r.OK {
+		t.Fatal("review passed when Docker couldn't say where the proxy is")
 	}
 }

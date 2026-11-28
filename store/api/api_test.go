@@ -302,6 +302,10 @@ func TestAbandon(t *testing.T) {
 	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &before); err != nil || before.State != "interrupted" {
 		t.Fatalf("an unfinished op nothing works on: %v %+v", err, before)
 	}
+	var ops []engine.Op
+	if err := c.Do(ctx, "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 || ops[0].State != "interrupted" {
+		t.Fatalf("activity: %v %+v", err, ops)
+	}
 	if err := c.Do(ctx, "POST", "/v1/abandon", AbandonRequest{Op: id, Note: "looked at it"}, nil); err != nil {
 		t.Fatal(err)
 	}

@@ -82,7 +82,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 		Notes:   a.Notes, Risks: append([]string(nil), a.Risks...),
 	}
 	if a.StackNetwork {
-		r.Risks = append(r.Risks, "It joins the stack's network ("+render.StackNetwork+") to reach the apps it works with. Every app there can reach its web port directly, without Tinyauth, and it can reach theirs.")
+		r.Risks = append(r.Risks, stackNetworkRisk(a))
 	}
 	if fi, err := os.Stat(r.AppData); err == nil && fi.IsDir() {
 		r.AppDataKept = true
@@ -307,17 +307,25 @@ func (e *Engine) checkCaddyRunning(ctx context.Context) error {
 }
 
 // checkNetwork checks the stack's network is there, and that the stack's
-// Docker proxy isn't on it: the proxy answers every container's settings
-// (Homepage's hold the API keys), so it belongs on a network only Homepage
-// shares, and an app joining the stack's network mustn't reach it.
+// Docker proxy isn't set to join it: the proxy answers every container's
+// settings (Homepage's hold the API keys), so it belongs on a network only
+// Homepage shares, and an app joining the stack's network mustn't reach it.
+// The proxy's own networks are read, not the network's members, so a proxy
+// that's stopped right now (and would join again when it starts) counts.
 func (e *Engine) checkNetwork(ctx context.Context) error {
-	out, err := e.Run.Run(ctx, "docker", "network", "inspect", "--format", "{{.Name}}{{range .Containers}} {{.Name}}{{end}}", render.StackNetwork)
-	f := strings.Fields(out)
-	if err != nil || len(f) == 0 || f[0] != render.StackNetwork {
+	out, err := e.Run.Run(ctx, "docker", "network", "inspect", "--format", "{{.Name}}", render.StackNetwork)
+	if err != nil || strings.TrimSpace(out) != render.StackNetwork {
 		return fmt.Errorf("Docker has no network %s; is the stack running?", render.StackNetwork)
 	}
-	if hasName(f[1:], render.DockerProxy) {
-		return fmt.Errorf("the stack's Docker proxy (%s) is on %s, where every app could read every container's settings; put it on a network only Homepage shares first", render.DockerProxy, render.StackNetwork)
+	out, err = e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format", "{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}", render.DockerProxy)
+	if err != nil {
+		if strings.Contains(out, "No such") {
+			return nil // no proxy at all
+		}
+		return fmt.Errorf("couldn't ask Docker about %s: %s", render.DockerProxy, firstLine(out, err))
+	}
+	if hasName(strings.Fields(out), render.StackNetwork) {
+		return fmt.Errorf("the stack's Docker proxy (%s) is set to join %s, where every app could read every container's settings; put it on a network only Homepage shares first", render.DockerProxy, render.StackNetwork)
 	}
 	return nil
 }
@@ -430,4 +438,14 @@ func hasName(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// stackNetworkRisk says what joining the stack's network gives: the apps
+// there reach this one directly, past Tinyauth, and it reaches them,
+// Homepage (which has no login) included.
+func stackNetworkRisk(a catalog.App) string {
+	if a.Login == "none" {
+		return "It joins the stack's network (" + render.StackNetwork + ") to reach the apps it works with. Every app there can reach " + a.Name + " directly, without Tinyauth, and " + a.Name + " has no login: they get all of it, the keys you give it included. It can reach their ports too, Homepage's (no login) among them."
+	}
+	return "It joins the stack's network (" + render.StackNetwork + ") to reach the apps it works with. Every app there can reach " + a.Name + " directly, without Tinyauth (its own login still applies). It can reach their ports too, Homepage's (no login) among them."
 }
