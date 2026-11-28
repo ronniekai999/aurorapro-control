@@ -1,5 +1,5 @@
 # AuroraPro Control Phase 4: the Store
-Ticket: https://app.clickup.com/t/1k5h4ze4j9p (S0 1k5h4ze5f6v done; S1 1k5h4ze5f6x, S2 1k5h4ze5f6y, S3 1k5h4ze5f6z)
+Ticket: https://app.clickup.com/t/1k5h4ze4j9p (S0 1k5h4ze5f6v and S1 1k5h4ze5f6x done; S2 1k5h4ze5f6y, S3 1k5h4ze5f6z)
 
 Install containers from a catalog, from a page behind Tinyauth or from `stack` on the
 server. Homepage stays the dashboard; Store apps show up on it through their labels.
@@ -124,27 +124,58 @@ Files: `go.mod`, `store/{catalog,stack,render,engine,api}`, `cmd/aurora-store`,
 Verified when: Bazarr is installed and undone from store.aurorapro.app, with the review,
 the live steps and the Installed screen as mocked, and the dashboard's Store tile shows
 the counts.
-Files: `store/internal/page`, `deploy/` (store project, `caddy-apps/store.caddy`).
+Files: `cmd/aurora-store-page`, `store/page`, the engine's socket and peer check
+(`store/api`, `cmd/aurora-store`), `deploy/` (the page's unit and route, install.sh).
+
+How the page is built (decided Nov 28, see the decision log):
+- What it shows: the Store's own catalog apps only, with the mockup's Catalog, Review,
+  Installed and Activity screens. Left out until they exist: the Updates tab, "Paste your
+  own compose", the "own login only" choice, "Choose another folder" and category
+  filters. Every app is behind Tinyauth and uses the stack's `DATA_ROOT`, so those two
+  aren't settings.
+- What it is: a Go program (`aurora-store-page`), standard library only: `html/template`,
+  CSS and a little JavaScript embedded, no build step. It runs as a systemd service under
+  its own system user, sandboxed (`ProtectSystem=strict`, `NoNewPrivileges`, no Docker
+  socket, no network but its 127.0.0.1 port), in the `aurora-store` group so it can open
+  the engine's socket (0660 root:aurora-store). It asks the engine only what the Store
+  invariant lists.
+- Who reaches it: Caddy serves `store.{$DOMAIN}` (route `caddy-apps/store.caddy`,
+  written by install.sh, not the engine) with Tinyauth's forward_auth. Caddy first
+  removes any `Remote-User` the browser sent, then copies Tinyauth's. Every host process
+  can reach 127.0.0.1, so the page also requires a proxy key that only Caddy sends
+  (`header_up`, a random value install.sh writes to the route and to the page's 0600
+  settings file, both root-only), compared in constant time.
+- Who may use it: only the Tinyauth names in the page's settings file (Ronnie's, typed
+  on the server at install). Any other name, or none, gets a 403.
+- Forms: every POST needs the page's own Origin and a token derived from the signed-in
+  name (HMAC with a key from the settings file); a GET never changes anything.
+- The engine: its socket becomes 0660 root:aurora-store, and it answers `recover` and
+  `abandon` only to uid 0 (`SO_PEERCRED`), since the page's group can now open it.
+- Live steps: the page polls the op's status and log once a second while it runs.
+- The Store tile: a Homepage service in "Run the server" whose `customapi` widget reads
+  `https://store.{$DOMAIN}/api/summary`, an exact path Caddy serves without Tinyauth
+  (still with the proxy key) that answers two counts and nothing else.
 
 #### Step 2.1: page skeleton (Size: M)
-- Acceptance: unprivileged container with only the socket mounted; Tinyauth in front
-  (Caddy forward_auth) and the page refuses requests without Tinyauth's user header;
-  CSRF token and Origin check on every POST; Catalog and app screens in the HUD look.
-  The engine answers `recover` and `abandon` only to root (`SO_PEERCRED` uid 0, or a
-  root-only socket of their own), once the page's group can open the socket.
-- Verification: `go test ./store/internal/page/...`; screenshots against the mockups.
-- Test seams: page handlers with a fake engine client.
+- Acceptance: the page runs as above (unit, user, sandbox, route, proxy key, allowed
+  names, Origin and token on POST) and shows the Catalog and an app's screen in the HUD
+  look; the engine's socket group and the root-only `recover`/`abandon`.
+- Verification: `go test ./...` (page handlers with a fake engine; the engine's peer
+  check); screenshots against the mockups; on the server, the page at
+  store.aurorapro.app, a 403 for a forged or missing name or proxy key.
+- Test seams: page handlers with a fake engine client; the engine's socket API.
 - Blocked by: 1.4.
 
 #### Step 2.2: review, install, installed, undo (Size: M)
-- Acceptance: settings form → review (files, diffs, checks) → Install with the live steps
-  and log → Installed (open, see on dashboard, undo, key entry where the app needs one).
+- Acceptance: settings form (address, dashboard group, Uptime Kuma check) → review
+  (files, content, checks, risks) → Install with the live steps and log → Installed
+  (open, see it on the dashboard, undo).
 - Verification: tests; install and undo Bazarr from the page on the server.
 - Test seams: page handlers with a fake engine; engine socket API.
 - Blocked by: 2.1.
 
 #### Step 2.3: installed list, activity, dashboard tile (Size: S)
-- Acceptance: Installed and Activity tabs read the engine's records; a summary endpoint
+- Acceptance: Installed and Activity tabs read the engine's records; `/api/summary`
   feeds the Store tile on the dashboard (installed and catalog counts).
 - Verification: tests; the tile on dash.aurorapro.app.
 - Test seams: page handlers; summary JSON.
@@ -185,13 +216,17 @@ Dozzle shows logs and can't stop or start anything.
 | Addresses | Subdomains (assumed Nov 28) | Wildcard DNS already exists; not every app supports a sub-path |
 | App data | Never deleted by the Store (assumed Nov 28) | Matches `stack remove` |
 | Socket proxy | Its own network shared with Homepage only, in its own PR, deployed before Bazarr is installed (Nov 28); a stack change, not the Store's (the Never line holds for the Store) | It answers every read under /containers (Homepage's API keys, tile keys in labels) to every app on the stack's network; an allowlist would still show labels |
+| Bazarr's health and key | `/api/system/ping` (public), key at `config/config.yaml` `auth.apikey` (checked at 1.1, Nov 28) | The catalog entry holds both |
+| Store page: catalog | The Store's own apps only; mockup features v1 lacks are left out (Nov 28, Ronnie) | No buttons that don't work; the stack's apps are on the dashboard |
+| Store page: who | Only Ronnie's Tinyauth name, checked by the page (Nov 28, Ronnie) | The page installs containers |
+| Store page: how it runs | A sandboxed systemd service, not a container (Nov 28) | Same socket access either way; systemd's sandbox is tighter, matches the engine and needs no image build |
+| Store page: trust | A proxy key from Caddy plus Tinyauth's name, browser-sent names stripped (Nov 28) | Any host process can reach 127.0.0.1; only Caddy holds the key |
 
 ## Not yet specified
-- S1: Bazarr's health endpoint and where the linuxserver image keeps its key
-  (`/config/config/config.yaml` per its docs): check against the image in 1.1.
 - S3: Speedtest Tracker's settings for the first admin and the schedule, and Dozzle's
   needs from the Docker proxy (info and events): check at 3.1/3.2.
-- S2: anything visual the mockups don't show: fog, settled at 2.1.
+- S2: anything visual the mockups don't show (empty states, errors, a narrow screen):
+  settled at 2.1 and 2.2.
 - S3: Homepage reaches a tile's widget by container name on `mediastack_default`, so
   Speedtest Tracker joins it for its tile though it needs no arrs; through its address
   the API sits behind Tinyauth.

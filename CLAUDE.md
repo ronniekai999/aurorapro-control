@@ -30,7 +30,9 @@ ClickUp (AuroraPro › Lumi › Server).
 - The Store page can ask the engine only to review, install or remove (undo) a catalog
   app with validated settings, to read status and activity, and to save a key an app's
   tile needs. It never sends an image, a path or compose text. (The socket also answers
-  `recover` and `abandon`, for the command line only; the page never offers them.)
+  `recover` and `abandon`, to root only, for the command line; the page never offers
+  them.) Only Ronnie's Tinyauth name may use the page, and it trusts a request only with
+  Caddy's proxy key.
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/` during a review, removed after), `APPDATA/<app>`
@@ -57,14 +59,16 @@ ClickUp (AuroraPro › Lumi › Server).
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
   `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026, with the socket-proxy change
-  and Store S1's `stack` deployed). The live Caddyfile is also
-  edited in place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's
-  README and `docker-compose.override.yml` stay on the server only.
+  and Store S1's `stack` deployed). The live Caddyfile is also edited in place by
+  `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
+  `docker-compose.override.yml` stay on the server only.
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
   a backup, never by running `setup.sh` from a checkout (it overwrites
   `/opt/mediastack/setup.sh` and `stack` without one).
   - `setup.sh` and `stack`: copy to a temporary file beside them, then `mv` it into
-    place, so a run that's under way never reads a mix of old and new text.
+    place, so a run that's under way never reads a mix of old and new text. `stack` is
+    deployed by `deploy/install.sh`, which does that and refuses a live copy it doesn't
+    know (`deploy/stack.known.sha256`).
   - The Caddyfile: `cp` over the existing file (it's bind-mounted as one file, so a new
     file isn't seen), validate, then `docker compose up -d --force-recreate caddy`.
   - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
@@ -75,6 +79,7 @@ ClickUp (AuroraPro › Lumi › Server).
     or volume alone, or a removed service, needs its own step (a full `up -d`,
     `--remove-orphans`), which the deploy steps name. Never change the `default`
     network's settings: other projects (Seerr, Lumi, Store apps) are attached to it, so
-    compose can't recreate it, and trying stops and disconnects the stack's containers
-    first. Re-running `setup.sh` from an older source copy puts the old file back, so
-    refresh that copy.
+    compose can't recreate it: trying either stops and disconnects the stack's
+    containers first or is skipped without a word, depending on the compose version.
+    Re-running `setup.sh` from an older source copy puts the old file back, so refresh
+    that copy.
