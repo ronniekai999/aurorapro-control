@@ -315,16 +315,18 @@ func TestHomepageProxy(t *testing.T) {
 	}
 }
 
-// onlyHomepageJoins fails if any service but Homepage and socket-proxy names the
-// dockerproxy network: socket-proxy hands container inspect, every container's
-// environment, to any address on it but the gateway.
+// onlyHomepageJoins fails if anything but Homepage, socket-proxy and the network's
+// own definition mentions dockerproxy (a second network key naming
+// mediastack_dockerproxy included), or if those two services carry a YAML anchor
+// another service could reuse: socket-proxy hands container inspect, every
+// container's environment, to any address on that network but the gateway.
 func onlyHomepageJoins(t *testing.T, file string) {
 	t.Helper()
 	b, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	word := regexp.MustCompile(`(^|[^A-Za-z0-9_-])dockerproxy([^A-Za-z0-9_-]|$)`)
+	anchor := regexp.MustCompile(`(^|[\s:\[,{-])&[A-Za-z0-9_]`)
 	section, svc := "", ""
 	for _, l := range strings.Split(string(b), "\n") {
 		code := l
@@ -340,10 +342,14 @@ func onlyHomepageJoins(t *testing.T, file string) {
 		case section == "services" && strings.HasPrefix(code, "  ") && !strings.HasPrefix(code, "   "):
 			svc = strings.TrimSuffix(strings.TrimSpace(code), ":")
 		}
-		if !word.MatchString(code) {
+		ours := section == "services" && (svc == "homepage" || svc == "socket-proxy")
+		if ours && anchor.MatchString(code) {
+			t.Errorf("%s: %q (in %s): no YAML anchors in Homepage or socket-proxy, which another service could reuse", file, strings.TrimSpace(l), svc)
+		}
+		if !strings.Contains(code, "dockerproxy") {
 			continue
 		}
-		if section == "networks" || (section == "services" && (svc == "homepage" || svc == "socket-proxy")) {
+		if ours || (section == "networks" && code == "  dockerproxy:") {
 			continue
 		}
 		t.Errorf("%s: %q (in %s %s): only Homepage and socket-proxy may join dockerproxy", file, strings.TrimSpace(l), section, svc)

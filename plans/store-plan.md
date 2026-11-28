@@ -128,8 +128,8 @@ Files: 2.0: `server/Caddyfile`, `server/stack` (its plex and dockge routes),
 `store/render` (Store routes), the server's other route files brought into
 `server/caddy-apps/`; 2.0b: `server/docker-compose.yml`, the monitoring project's compose
 brought into `server/monitoring/`, `server/proxies_test.go`; 2.1 to 2.3:
-`cmd/aurora-store-page`, `store/page`, the engine's socket and peer check (`store/api`, `cmd/aurora-store`), `Dockerfile`, `deploy/`
-(the page's unit and route, install.sh).
+`cmd/aurora-store-page`, `store/page`, the engine's socket and peer check (`store/api`,
+`cmd/aurora-store`), `Dockerfile`, `deploy/` (the page's unit and route, install.sh).
 
 How the page is built (decided Nov 28, see the decision log):
 - What it shows: the Store's own catalog apps only, with the mockup's Catalog, Review,
