@@ -326,8 +326,9 @@ Dozzle shows logs and can't stop or start anything.
 | Caddy's admin API | Moved off localhost:2019 to a socket inside Caddy's container, before S2 (Nov 28, Ronnie) | Any host process could rewrite every route, taking Tinyauth off any app |
 | Tinyauth's cookie | Stripped before every app, not only Store routes (Nov 28, Ronnie) | An app that saw it could replay it as Ronnie on every other app |
 | Docker proxies | Narrowed before S2: both become allowlisting proxies; the monitoring one without container inspect, files or logs, Homepage's for Homepage only (Nov 28, Ronnie) | Any host process could copy Tinyauth's session file through them and act as Ronnie |
-| Proxies' user | Root with no capabilities, read-only, `no-new-privileges` (built at 2.0b, Nov 28), not `65534:<docker gid>` | Opening the Docker socket is root's power whichever uid holds it; the image is from scratch (nothing else to run); a gid pinned in the repo breaks both proxies if Docker is reinstalled with another |
-| Proxies' callers | Homepage's: by address (10.42.43.2 to .7, never the gateway .1); the monitoring one's: anyone, by path only (2.0b, Nov 28) | A hostname is looked up on every request; the host reaches a bridge from its gateway, and every caller of a published port arrives from one |
+| Proxies' user | Root with no capabilities, read-only, `no-new-privileges`, not `65534:<docker gid>` (built at 2.0b; Nov 28, Ronnie) | Opening the Docker socket is root's power whichever uid holds it; the image is from scratch (nothing else to run); a gid pinned in the repo breaks both proxies if Docker is reinstalled with another |
+| Proxies' callers | Homepage's: by address (10.42.43.2 to .7, never the gateway .1), not by name; the monitoring one's: anyone, by path only (2.0b; Nov 28, Ronnie) | A hostname is looked up on every request; the host reaches a bridge from its gateway, and every caller of a published port arrives from one |
+| Proxies' paths | No path segment may start with a dot, on both proxies, instead of the plan's `.+` for image references (2.0b; Nov 28, Ronnie) | The proxy matches the decoded path and forwards it uncleaned, so `..` could turn an allowed path into container inspect; no real container or image name starts with a dot |
 
 ## Not yet specified
 - S3: Speedtest Tracker's settings for the first admin and the schedule: check at 3.1.
