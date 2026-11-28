@@ -26,7 +26,8 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
   (Seerr, Tinyauth, monitoring) all feed Homepage, which reads Docker through the stack's
   socket proxy. That proxy (`CONTAINERS=1`, `POST=0`) answers every GET under
   `/containers`, inspect (environments, the HOMEPAGE_VAR keys included), logs and file
-  archives too, to any container on `mediastack_default`: the stack's exposure today. AutoKuma (monitoring project) makes Uptime Kuma checks from `kuma.*`
+  archives too, to any container on `mediastack_default`: the stack's exposure at S0. (Since
+  the socket-proxy PR it's on a network only Homepage shares; see the decision log.) AutoKuma (monitoring project) makes Uptime Kuma checks from `kuma.*`
   labels; Diun watches every image by default.
 - `stack` knows four fixed apps (aurora, plex, dockge, vpn). setup.sh, run from outside
   /opt/mediastack, copies itself and `stack` there. Neither was in a repo.
@@ -178,6 +179,7 @@ Dozzle shows logs and can't stop or start anything.
 | Access | Every Store app behind Tinyauth in v1 (assumed Nov 28, not corrected) | Dozzle has no login; one door for all admin apps |
 | Addresses | Subdomains (assumed Nov 28) | Wildcard DNS already exists; not every app supports a sub-path |
 | App data | Never deleted by the Store (assumed Nov 28) | Matches `stack remove` |
+| Socket proxy | Its own network shared with Homepage only, in its own PR, deployed before Bazarr is installed (Nov 28) | It answers every read under /containers (Homepage's API keys, tile keys in labels) to every app on the stack's network; an allowlist would still show labels |
 
 ## Not yet specified
 - S1: Bazarr's health endpoint and where the linuxserver image keeps its key
@@ -185,11 +187,6 @@ Dozzle shows logs and can't stop or start anything.
 - S3: Speedtest Tracker's settings for the first admin and the schedule, and Dozzle's
   needs from the Docker proxy (info and events): check at 3.1/3.2.
 - S2: anything visual the mockups don't show: fog, settled at 2.1.
-- The stack's socket proxy answers more than the list (see What S0 showed). Narrowing it
-  (its own network shared with Homepage only, or an allowlist of the endpoints Homepage
-  uses) is a change to the main `docker-compose.yml`, outside the Store: Ronnie's call,
-  raised with S1. Tile keys in labels show in the container list Homepage itself reads,
-  so only the own-network option keeps them from other containers.
 - S3: Homepage reaches a tile's widget by container name on `mediastack_default`, so
   Speedtest Tracker joins it for its tile though it needs no arrs; through its address
   the API sits behind Tinyauth.

@@ -40,11 +40,12 @@ ClickUp (AuroraPro › Lumi › Server).
   on the host network and reaches it there), and never gets the raw Docker socket.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
-- Apps that join the stack's network (`mediastack_default`) can reach its socket proxy
-  (`socket-proxy:2375`), which answers every GET under `/containers` (inspect with
-  environments, logs, file archives), not only the list. That is the stack's exposure
-  today, not the Store's to change; a Store app joins that network only when it needs
-  the arrs or a dashboard widget, and its review says so.
+- The stack's socket proxy (`socket-proxy:2375`) answers every GET under `/containers`
+  (inspect with environments, logs, file archives), not only the list, so it sits on a
+  network only Homepage shares (`mediastack_dockerproxy`). A Store app never joins that
+  network. It joins the stack's network (`mediastack_default`) only when it needs the
+  arrs or a dashboard widget, and its review says so: every app there can reach the
+  others' web ports.
 
 ## `server/`
 

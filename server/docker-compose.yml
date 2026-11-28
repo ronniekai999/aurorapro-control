@@ -158,10 +158,15 @@ services:
       - ${DATA_ROOT}:/data:ro       # only so it can show free space on the array
     ports:
       - "127.0.0.1:3000:3000"
+    networks:
+      - default       # the apps, for its widgets
+      - dockerproxy   # socket-proxy, for the container list
 
   # Lets Homepage see which containers are running without handing it the
-  # Docker socket itself: listing containers only, no starting, stopping or
-  # creating (POST=0). Not published; only Homepage talks to it.
+  # Docker socket itself: no starting, stopping or creating (POST=0). It still
+  # answers every read under /containers, settings included (Homepage's hold
+  # the API keys), so it sits on a network only Homepage shares: no other app
+  # can reach it. Not published.
   socket-proxy:
     image: ghcr.io/tecnativa/docker-socket-proxy:latest
     container_name: socket-proxy
@@ -171,6 +176,7 @@ services:
       POST: "0"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks: [dockerproxy]
 
   # ---- VPN ------------------------------------------------------------------
   # Optional. Turn on with "vpn" in COMPOSE_PROFILES (or ENABLE_VPN=1 when
@@ -238,6 +244,10 @@ services:
       - ${APPDATA}/caddy/config:/config
 
 networks:
+  # Homepage and socket-proxy only (see socket-proxy above). Internal: nothing
+  # on it reaches the internet, and the proxy needs nothing but the socket.
+  dockerproxy:
+    internal: true
   # The VPN's own network, with IPv6 turned on (see the VPN section above).
   wg:
     driver: bridge
