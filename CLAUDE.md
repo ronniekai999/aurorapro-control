@@ -52,20 +52,31 @@ ClickUp (AuroraPro › Lumi › Server).
   Uptime Kuma checks the app and not Tinyauth's login page.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
-- The stack's socket proxy (`socket-proxy:2375`) answers every GET under `/containers`
-  (inspect with environments, logs, file archives) and `/events`, not only the list, so
-  it sits on a network only Homepage shares (`mediastack_dockerproxy`). A Store app never
-  joins that network. It joins the stack's network (`mediastack_default`) only when it
-  needs the arrs or a dashboard widget, and its review says so: every app there can reach
-  the others' web ports. Until step 2.0b is deployed, host processes can still read the
-  same through the monitoring project's proxy (`mon-socket-proxy`, on 127.0.0.1:2376 for
-  the Beszel agent), and can reach socket-proxy by IP.
+- The stack's two Docker proxies are allowlisting proxies (wollomatic/socket-proxy, step
+  2.0b): GET and HEAD only, for the paths their callers use, pinned by
+  `server/proxies_test.go`. Change a path list only with that test, and never let either
+  answer a container's `/archive`, `/export`, `/logs`, `/attach` or `/exec`, `/events`,
+  or any other method (an app that needs those, like Dozzle, gets a proxy of its own).
+  - The stack's (`socket-proxy:2375`) still answers container inspect, which carries each
+    container's environment (Homepage's status dots need it), so it sits on a network
+    only Homepage shares (`mediastack_dockerproxy`) and answers only that network's
+    container addresses, never its gateway (the host). A Store app never joins that
+    network. It joins the stack's network (`mediastack_default`) only when it needs the
+    arrs or a dashboard widget, and its review says so: every app there can reach the
+    others' web ports.
+  - The monitoring project's (`mon-socket-proxy`, on 127.0.0.1:2376 for the Beszel
+    agent) answers every program on the server, so its path list is the only control:
+    the container list, stats, image inspect, `/info`, `/version`, `/_ping`, never
+    container inspect.
+  - Until step 2.0b is deployed, both answer every GET under `/containers` and
+    `/events`: host processes can read every container's environment, files and logs
+    through `mon-socket-proxy`, and reach socket-proxy by IP.
 
 ## `server/`
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
-  `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026, with the socket-proxy change
-  and Store S1's `stack` deployed). The live Caddyfile is also edited in place by
+  `docker-compose.yml` and `Caddyfile` (as of Nov 28, 2026, with Store step 2.0
+  deployed). The live Caddyfile is also edited in place by
   `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -73,6 +84,12 @@ ClickUp (AuroraPro › Lumi › Server).
   installer). Both strip Tinyauth's cookies; re-running Lumi's installer would write
   `seerr.caddy` without that, so bring it back from here. `tinyauth.caddy`
   (install-phase1.sh) stays server-only: Tinyauth's own site keeps its cookies.
+- `server/monitoring/compose.yaml` is the live `/opt/mediastack/monitoring/compose.yaml`
+  (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
+  byte: the Beszel agent reads the hub's key from `/etc/aurorapro-monitoring/beszel/key`
+  (`KEY_FILE`, a copy of `../beszel-key`), so the file holds no key. `install-phase3b.sh`
+  (lab, 1.3.4) writes it, and running that again puts back the old proxy and the inline
+  key, so bring it back from here after. `setup.sh` never touches that folder.
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
   a backup, never by running `setup.sh` from a checkout (it overwrites
   `/opt/mediastack/setup.sh` and `stack` without one).
@@ -81,10 +98,11 @@ ClickUp (AuroraPro › Lumi › Server).
     deployed by `deploy/install.sh`, which does that and refuses a live copy it doesn't
     know (`deploy/stack.known.sha256`).
   - The Caddyfile: `cp` over the existing file (it's bind-mounted as one file, so a new
-    file isn't seen), validate, then `docker compose up -d --force-recreate caddy`. Its
-    admin API is a socket inside the container (`admin unix//run/caddy-admin.sock`), so
-    a change to that line needs the recreate: a reload would look for the new socket
-    before it exists.
+    file isn't seen), validate, then reload as for route files. Its admin API is a
+    socket inside the container (`admin unix//run/caddy-admin.sock`), so a change to
+    that line needs `docker compose up -d --force-recreate caddy` instead: a reload
+    would look for the new socket before it exists. Keep it as `caddy fmt` writes it
+    (Caddy warns on every reload otherwise).
   - Route files in `caddy-apps/`: `cp` over the live file, validate, reload
     (`caddy reload --config /etc/caddy/Caddyfile`, as `stack` does).
   - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
@@ -99,3 +117,7 @@ ClickUp (AuroraPro › Lumi › Server).
     containers first or is skipped without a word, depending on the compose version.
     Re-running `setup.sh` from an older source copy puts the old file back, so refresh
     that copy.
+  - `monitoring/compose.yaml`: the same, in `/opt/mediastack/monitoring` (no `.env`, no
+    override): compare `docker compose config --hash '*'` for the live file and the new
+    one (`--project-directory /opt/mediastack/monitoring -f <new>`), `cp` over it, then
+    `docker compose up -d <the services that differ>`.

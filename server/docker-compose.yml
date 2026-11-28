@@ -163,18 +163,26 @@ services:
       - dockerproxy   # socket-proxy, for the container list
 
   # Lets Homepage see which containers are running without handing it the
-  # Docker socket itself: no starting, stopping or creating (POST=0). It still
-  # answers every read under /containers, settings included (Homepage's hold
-  # the API keys), and /events (labels), so it sits on a network only Homepage
-  # shares: no other container on a bridge network can reach it. Not published;
-  # the host itself can still reach it by IP.
+  # Docker socket itself. An allowlisting proxy: it answers only GETs for what
+  # Homepage calls (the container list, each container's status and stats, the
+  # version), never files (/archive, /export), logs or anything that changes a
+  # container, and only to Homepage: it sits on a network only Homepage shares,
+  # and answers that network's container addresses (.2 to .7), not its gateway
+  # (.1), which is the host itself. Status still shows each container's
+  # settings, so Homepage is trusted with them.
   socket-proxy:
-    image: ghcr.io/tecnativa/docker-socket-proxy:latest
+    image: wollomatic/socket-proxy:1.13.1
     container_name: socket-proxy
     restart: unless-stopped
-    environment:
-      CONTAINERS: "1"
-      POST: "0"
+    user: "0:0"             # owns the socket; no capabilities beyond that
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - "-listenip=0.0.0.0"
+      - "-allowfrom=10.42.43.2/31,10.42.43.4/30"
+      - "-allowGET=(/v1\\.[0-9]+)?/(_ping|version|containers/json|containers/[^/.][^/]*/(json|stats))"
+      - "-allowHEAD=(/v1\\.[0-9]+)?/_ping"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     networks:
