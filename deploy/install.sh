@@ -40,11 +40,25 @@ else
 fi
 ok "stack at $STACK_DIR"
 
+# The live stack command must be a version this repo knows (or the new one),
+# so a change made to it on the server isn't overwritten.
+live_sha="$(sha256sum "$STACK_DIR/stack" 2>/dev/null | cut -d' ' -f1 || true)"
+new_sha="$(sha256sum "$SRC/server/stack" | cut -d' ' -f1)"
+if [[ -n "$live_sha" && "$live_sha" != "$new_sha" ]] && ! grep -q "^$live_sha " "$SRC/deploy/stack.known.sha256"; then
+  if [[ "${STACK_FORCE:-0}" != 1 ]]; then
+    die "$STACK_DIR/stack was changed on the server since this repo copied it. Bring that change into the repo first, or run again with STACK_FORCE=1 to replace it (a backup is kept)."
+  fi
+  warn "replacing a stack command this repo doesn't know (STACK_FORCE=1); the backup keeps it"
+fi
+ok "the stack command is one this repo knows"
+
 say "build the engine"
 docker build -q -t aurora-store:local "$SRC" >/dev/null
 cid="$(docker create aurora-store:local)"
+trap 'docker rm -f "$cid" >/dev/null 2>&1 || true; die "stopped at line $LINENO: $BASH_COMMAND"' ERR
 docker cp -q "$cid:/aurora-store" "$BIN.new" 2>/dev/null || docker cp "$cid:/aurora-store" "$BIN.new" >/dev/null
 docker rm "$cid" >/dev/null
+trap 'die "stopped at line $LINENO: $BASH_COMMAND"' ERR
 chmod 0755 "$BIN.new"
 chown root:root "$BIN.new"
 mv -f "$BIN.new" "$BIN"
@@ -60,11 +74,12 @@ else
 fi
 systemctl reset-failed aurora-store >/dev/null 2>&1 || true
 systemctl enable aurora-store >/dev/null 2>&1
-# A restart waits for an install that's running to finish.
+# A restart waits for an install that's running to finish, and the engine
+# puts back anything an earlier stop cut off before it listens.
 systemctl restart aurora-store
-for _ in $(seq 1 20); do
+for _ in $(seq 1 120); do
   [[ -S "$SOCKET" ]] && break
-  sleep 0.5
+  sleep 1
 done
 if [[ -S "$SOCKET" ]] && aurora-store list >/dev/null 2>&1; then
   ok "aurora-store is running"

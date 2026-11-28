@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -50,6 +51,8 @@ func main() {
 		err = activity(args)
 	case "status":
 		err = status(args)
+	case "recover":
+		err = recoverCmd()
 	case "-h", "--help", "help":
 		usage(0)
 	default:
@@ -70,6 +73,7 @@ func usage(code int) {
   aurora-store remove <app> [--yes]     takes it out; its settings are kept
   aurora-store activity                 recent installs and removes
   aurora-store status <op>              one operation's steps and log
+  aurora-store recover                  put back an operation that didn't end cleanly
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
@@ -98,6 +102,16 @@ func serve(args []string) error {
 	}
 	if err := os.MkdirAll(*stateDir, 0o700); err != nil {
 		return err
+	}
+	// One engine at a time: a second one (started by hand) would delete the
+	// live socket and recover an op the live engine is still running.
+	lock, err := os.OpenFile(filepath.Join(*stateDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return errors.New("another aurora-store engine is running (systemctl status aurora-store)")
 	}
 	logs := &api.LogBook{Dir: *stateDir + "/journal"}
 	eng := engine.New(*stackDir, *stateDir, system.Exec{}, system.HTTP{})
@@ -137,10 +151,12 @@ func serve(args []string) error {
 	}
 	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs}
 	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	shutDone := make(chan struct{})
 	go func() {
+		defer close(shutDone)
 		<-ctx.Done()
 		fmt.Println("stopping: finishing any running operation first")
-		shut, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		shut, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		_ = hs.Shutdown(shut)
 	}()
@@ -148,6 +164,9 @@ func serve(args []string) error {
 	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	// Serve returns as soon as Shutdown starts; the handlers (which start
+	// ops) are done only once Shutdown returns. Then wait for the ops.
+	<-shutDone
 	srv.Wait()
 	return nil
 }
@@ -347,7 +366,7 @@ func remove(args []string) error {
 	if app == "" {
 		usage(2)
 	}
-	if !*f.yes && !confirm("Remove "+app+"? Its container and address go; its settings folder is kept.") {
+	if !*f.yes && !confirm("Remove "+app+"? Its container and address go; its settings folder and .env (its keys) are kept.") {
 		fmt.Println("Nothing was removed.")
 		return nil
 	}
@@ -391,6 +410,21 @@ func activity([]string) error {
 		fmt.Printf("%s  %-7s %-10s %s\n", o.Started.Local().Format("2006-01-02 15:04"), o.Kind, o.App, o.State)
 	}
 	return nil
+}
+
+func recoverCmd() error {
+	var r api.Recovered
+	if err := client().Do(context.Background(), "POST", "/v1/recover", nil, &r); err != nil {
+		return err
+	}
+	if len(r.Problems) == 0 {
+		fmt.Println("Nothing left to put back.")
+		return nil
+	}
+	for _, p := range r.Problems {
+		fmt.Println("!", p)
+	}
+	return errors.New("some operations still couldn't be put back")
 }
 
 func status(args []string) error {

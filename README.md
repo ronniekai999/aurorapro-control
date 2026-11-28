@@ -20,7 +20,7 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
 stack list              the built-in apps and the Store's catalog
 stack review bazarr     what an install would do: files, checks (changes nothing)
 stack install bazarr    the same review, then the install once you say yes
-stack undo bazarr       take it out again (its settings folder is kept)
+stack undo bazarr       take it out again (its settings folder and .env are kept)
 ```
 
 Settings: `--subdomain <name>` (its address is `<name>.<DOMAIN>`), `--group <dashboard
@@ -30,7 +30,19 @@ An install writes `apps/<app>/` and `caddy-apps/<app>.caddy` in `/opt/mediastack
 `APPDATA/<app>` for its settings. It checks each step (the app answers, Caddy serves
 its address behind Tinyauth) and puts everything back if one fails. Every Store app is
 behind Tinyauth and listens on 127.0.0.1 only. `aurora-store activity` lists what was
-done; the journal is in `/var/lib/aurora-store/journal`.
+done; the journal is in `/var/lib/aurora-store/journal`. An operation that didn't end
+cleanly (the engine stopped, or a put-back failed) stops new ones until `aurora-store
+recover` puts it back.
+
+Known gaps:
+- If Tinyauth lets 127.0.0.1 through without a login (an IP bypass rule), the address
+  check sees the app instead of Tinyauth's login and every install is put back.
+- If the journal can't record how an operation ended (a full disk), the engine refuses
+  new ones; after a restart it puts that operation back, since it can't tell how it
+  ended.
+- `stack update` doesn't update Store apps; Diun still says when one has a new image.
+- An app's settings folder and `.env` are never deleted by the Store; delete them by hand
+  to start an app from scratch.
 
 Install or update the engine: unpack the source into `/opt/mediastack/store/src`, then
 `cd /opt/mediastack/store && cp src/deploy/install.sh . && sudo bash install.sh`.

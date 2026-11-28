@@ -83,19 +83,32 @@ func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), 
 
 func (e *Engine) newOp(kind, app string, s catalog.Settings) (*Op, error) {
 	now := e.Now().UTC()
-	op := &Op{
-		ID:   now.Format("20060102T150405.000000000") + "-" + kind + "-" + app,
-		Kind: kind, App: app, Settings: s, State: "running", Started: now,
-	}
-	op.ID = strings.ReplaceAll(op.ID, ".", "")
-	if err := os.MkdirAll(e.opDir(op.ID), 0o700); err != nil {
+	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + kind + "-" + app
+	op := &Op{ID: base, Kind: kind, App: app, Settings: s, State: "running", Started: now}
+	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
 		return nil, err
+	}
+	// The folder is made with Mkdir, so two ops never share one.
+	for i := 2; ; i++ {
+		err := os.Mkdir(e.opDir(op.ID), 0o700)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) || i > 1000 {
+			return nil, err
+		}
+		op.ID = fmt.Sprintf("%s-%d", base, i)
 	}
 	return op, e.save(op)
 }
 
 // save writes the op's record atomically.
 func (e *Engine) save(op *Op) error {
+	if e.failSave != nil {
+		if err := e.failSave(op); err != nil {
+			return err
+		}
+	}
 	b, err := json.MarshalIndent(op, "", "  ")
 	if err != nil {
 		return err
@@ -104,6 +117,9 @@ func (e *Engine) save(op *Op) error {
 }
 
 func (e *Engine) step(op *Op, name string) error {
+	if e.crash != nil && e.crash(name) {
+		return errCrash
+	}
 	op.Steps = append(op.Steps, Step{Name: name, At: e.Now().UTC()})
 	e.logf(op.ID, "✓ %s", name)
 	return e.save(op)
@@ -155,9 +171,21 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		err = fmt.Errorf("%v (everything was put back)", cause)
 	}
 	if serr := e.save(op); serr != nil {
+		e.broken, e.unsaved = serr, op
 		return fmt.Errorf("%v; and the journal couldn't be saved: %v", err, serr)
 	}
 	return err
+}
+
+// finish records an op that ended well.
+func (e *Engine) finish(op *Op) error {
+	op.State = "done"
+	op.Ended = e.Now().UTC()
+	if err := e.save(op); err != nil {
+		e.broken, e.unsaved = err, op
+		return fmt.Errorf("it worked, but the journal couldn't record that (%v); no new operation starts until the engine restarts", err)
+	}
+	return nil
 }
 
 func (e *Engine) undo(ctx context.Context, u Undo) error {
@@ -187,18 +215,17 @@ func (e *Engine) undo(ctx context.Context, u Undo) error {
 		}
 		return nil
 	case "compose_down":
-		if _, err := os.Stat(e.composePath(u.App)); os.IsNotExist(err) {
-			// The compose file is gone already (its own undo ran first or a
-			// crash came between): remove the container by name.
-			out, err := e.Run.Run(ctx, "docker", "rm", "-f", u.App)
-			if err != nil && !strings.Contains(out, "No such container") {
-				return fmt.Errorf("%s", firstLine(out, err))
+		if _, err := os.Stat(e.composePath(u.App)); err == nil {
+			if _, err := e.compose(ctx, u.App, "down"); err == nil {
+				return nil
 			}
-			return nil
 		}
-		out, err := e.compose(ctx, u.App, "down")
-		if err != nil {
-			return fmt.Errorf("%s", lastLine(out, err))
+		// No compose file (a crash came between), or compose couldn't take
+		// it down: remove the container by name, so none is left running
+		// once its files are gone.
+		out, err := e.Run.Run(ctx, "docker", "rm", "-f", u.App)
+		if err != nil && !strings.Contains(out, "No such container") {
+			return fmt.Errorf("%s", firstLine(out, err))
 		}
 		return nil
 	case "compose_up":
@@ -213,22 +240,61 @@ func (e *Engine) undo(ctx context.Context, u Undo) error {
 	return fmt.Errorf("unknown undo %q", u.Kind)
 }
 
-// Recover finishes what a crash cut off: every op still "running" is rolled
-// back. The engine calls it once at start, before it takes requests.
+// Recover puts back what didn't end cleanly: an op still "running" (the
+// engine stopped during it) and one whose put-back failed earlier (each undo
+// is safe to run again). Only an app's newest op is replayed: an older one
+// never runs over what came after it. The engine calls it once at start,
+// before it takes requests; "aurora-store recover" calls it again.
 func (e *Engine) Recover(ctx context.Context) []error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	return e.recoverLocked(ctx)
+}
+
+// RecoverNow is Recover for a request: it doesn't wait behind a running op.
+func (e *Engine) RecoverNow(ctx context.Context) []error {
+	if !e.mu.TryLock() {
+		return []error{ErrBusy}
+	}
+	defer e.mu.Unlock()
+	return e.recoverLocked(ctx)
+}
+
+func (e *Engine) recoverLocked(ctx context.Context) []error {
+	// First, the ending this engine couldn't save: the engine knows how that
+	// op ended, so it records it rather than putting it back.
+	if e.unsaved != nil {
+		if err := e.save(e.unsaved); err != nil {
+			return []error{fmt.Errorf("the journal still can't be saved: %v", err)}
+		}
+		e.broken, e.unsaved = nil, nil
+	}
+	// An op the journal still shows as running after a restart is put back:
+	// the engine can't tell whether it ended well, so it takes the safe side.
 	ops, err := e.ops()
 	if err != nil {
 		return []error{err}
 	}
+	newest := map[string]string{}
+	for _, op := range ops {
+		newest[op.App] = op.ID // ops are oldest first
+	}
 	var errs []error
 	for _, op := range ops {
-		if op.State != "running" {
+		if op.State != "running" && op.State != "rollback_failed" {
 			continue
 		}
-		e.logf(op.ID, "→ the engine stopped during this %s; putting things back", op.Kind)
-		if err := e.rollback(ctx, op, fmt.Errorf("the engine stopped during %s %s", op.Kind, op.App)); err != nil && op.State == "rollback_failed" {
+		if newest[op.App] != op.ID {
+			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it; it's left for a person to look at (aurora-store status %s)", op.ID, op.App, op.ID))
+			continue
+		}
+		cause := fmt.Errorf("the engine stopped during %s %s", op.Kind, op.App)
+		if op.State == "rollback_failed" {
+			cause = fmt.Errorf("putting back %s %s again: %s", op.Kind, op.App, op.Error)
+		}
+		e.logf(op.ID, "→ %v", cause)
+		op.Warnings = nil
+		if err := e.rollback(ctx, op, cause); err != nil && op.State == "rollback_failed" {
 			errs = append(errs, err)
 		}
 	}

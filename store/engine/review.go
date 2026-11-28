@@ -39,9 +39,10 @@ type Review struct {
 
 // FileChange is one file the install writes.
 type FileChange struct {
-	Path   string   `json:"path"`   // relative to the stack folder
-	Action string   `json:"action"` // "new" or "keep" (an earlier install's .env)
-	Lines  []string `json:"lines"`  // the new content; empty for .env, which holds secrets
+	Path   string   `json:"path"`           // relative to the stack folder
+	Action string   `json:"action"`         // "new" or "keep" (an earlier install's .env)
+	Lines  []string `json:"lines"`          // the content as it ends up; empty for .env (secrets) and store.json
+	Note   string   `json:"note,omitempty"` // what the file is, or what goes into it later
 }
 
 // Check is one thing the review checked.
@@ -53,7 +54,9 @@ type Check struct {
 
 // Review works out an install of app id with settings s.
 func (e *Engine) Review(ctx context.Context, id string, s catalog.Settings) (Review, error) {
-	e.mu.Lock()
+	if !e.mu.TryLock() {
+		return Review{}, ErrBusy // an install can take minutes; don't make the caller wait
+	}
 	defer e.mu.Unlock()
 	return e.review(ctx, id, s)
 }
@@ -85,15 +88,29 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 		r.AppDataKept = true
 	}
 	rel := func(p string) string { x, _ := filepath.Rel(e.StackDir, p); return x }
+	shown := compose
+	composeNote := ""
+	envNote := "Its secrets, mode 0600; not shown."
+	if a.Widget != nil {
+		// The file as it ends up: the widget's labels go in once the app has
+		// written its key (until then, and if it never does, it runs without them).
+		shown = render.Compose(a, s, st, true)
+		composeNote = "Starts without the homepage.widget labels; they go in, with the restart, once " + a.Name + " has written its API key."
+		envNote = render.TileKeyVar + ": " + a.Name + "'s API key, read from its settings for the tile. Mode 0600; not shown."
+	}
 	r.Files = append(r.Files,
-		FileChange{Path: rel(e.composePath(a.ID)), Action: "new", Lines: lines(compose)},
+		FileChange{Path: rel(e.composePath(a.ID)), Action: "new", Lines: lines(shown), Note: composeNote},
 		FileChange{Path: rel(e.routePath(a.ID)), Action: "new", Lines: lines(route)},
 	)
 	envAction := "new"
 	if _, err := os.Stat(e.envPath(a.ID)); err == nil {
 		envAction = "keep"
+		envNote = "Kept from an earlier install. " + envNote
 	}
-	r.Files = append(r.Files, FileChange{Path: rel(e.envPath(a.ID)), Action: envAction})
+	r.Files = append(r.Files,
+		FileChange{Path: rel(e.envPath(a.ID)), Action: envAction, Note: envNote},
+		FileChange{Path: rel(e.recordPath(a.ID)), Action: "new", Note: "The Store's record of the install: app, settings, image, time, journal entry."},
+	)
 
 	add := func(name string, err error) {
 		c := Check{Name: name, OK: err == nil}

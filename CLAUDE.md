@@ -37,7 +37,10 @@ ClickUp (AuroraPro › Lumi › Server).
   backups, review scratch) and its socket in `/run/aurora-store/`. Never the main
   Caddyfile, `docker-compose.yml` or `.env`.
 - Every Store app is behind Tinyauth, publishes its port on 127.0.0.1 only (Caddy runs
-  on the host network and reaches it there), and never gets the raw Docker socket.
+  on the host network and reaches it there), and never gets the raw Docker socket. The
+  one exception to Tinyauth: an app's own health path, when the catalog marks it public
+  (an exact path the app answers without a login, like Bazarr's `/api/system/ping`), so
+  Uptime Kuma checks the app and not Tinyauth's login page.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
 - Apps that join the stack's network (`mediastack_default`) can reach its socket proxy

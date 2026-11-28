@@ -495,7 +495,8 @@ usage() {
 
 store_on()  { command -v aurora-store >/dev/null 2>&1; }
 store_has() { store_on && aurora-store list --plain 2>/dev/null | awk '{print $1}' | grep -qx -- "$1"; }
-store()     { store_on || die "The Store isn't installed (aurora-store)."; aurora-store "$@"; }
+# "|| exit": the engine says what went wrong; the ERR trap needn't add a line.
+store()     { store_on || die "The Store isn't installed (aurora-store)."; aurora-store "$@" || exit $?; }
 
 main() {
   [[ $EUID -eq 0 ]] || die "Run this as root (or with sudo)."

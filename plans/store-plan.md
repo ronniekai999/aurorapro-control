@@ -76,7 +76,7 @@ Files: `server/{setup.sh,stack,docker-compose.yml,Caddyfile}`, `plans/store-plan
 Verified when: on the server, `stack install bazarr` prints the review, installs on
 "yes", https://bazarr.aurorapro.app asks for the Tinyauth login and then shows Bazarr,
 its tile shows numbers, Uptime Kuma gets its check, and `stack undo` takes it all back
-out, leaving /srv/appdata/bazarr.
+out, leaving /srv/appdata/bazarr and apps/bazarr/.env (its key).
 Files: `go.mod`, `store/{catalog,stack,render,engine,api}`, `cmd/aurora-store`,
 `server/stack`, `deploy/`.
 
@@ -96,7 +96,7 @@ Files: `go.mod`, `store/{catalog,stack,render,engine,api}`, `cmd/aurora-store`,
   config with the route valid), and a hash; nothing the server serves changes (its
   scratch copies, in the engine's state folder and `caddy-apps/.aurora-store-check/`,
   are removed after, and Caddy's `*.caddy` import doesn't reach that subfolder).
-- Verification: `go test ./store/...`; on the server `stack install bazarr --dry-run`.
+- Verification: `go test ./store/...`; on the server `stack review bazarr`.
 - Test seams: `engine.Review` over a temp stack folder and a fake command runner.
 - Blocked by: 1.1.
 

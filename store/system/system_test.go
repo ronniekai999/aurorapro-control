@@ -54,13 +54,21 @@ func TestAddress(t *testing.T) {
 		"tinyauth redirect": {func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=x", http.StatusTemporaryRedirect)
 		}, 200, true, true},
-		"tinyauth 401":   {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }, 200, true, true},
-		"the app itself": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }, 200, true, false},
+		"tinyauth 401": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Tinyauth-Location", "https://auth.example.org/login")
+			w.WriteHeader(401)
+		}, 200, true, true},
+		"some other 401 (an app's own login)": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }, 200, true, false},
+		"the app itself":                      {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }, 200, true, false},
 		"redirect elsewhere": {func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "https://evil.example.net/", http.StatusFound)
 		}, 200, true, false},
-		"health behind the login": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }, 401, true, false},
-		"no public health":        {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }, 500, false, true},
+		"health behind the login": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login", http.StatusFound)
+		}, 401, true, false},
+		"no public health": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login", http.StatusFound)
+		}, 500, false, true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -69,6 +77,10 @@ func TestAddress(t *testing.T) {
 				sawHost = r.Host
 				if r.URL.Path == "/api/system/ping" {
 					w.WriteHeader(c.health)
+					return
+				}
+				if !strings.Contains(r.UserAgent(), "Mozilla/5.0") {
+					w.WriteHeader(418) // Tinyauth answers browsers with its login page; the check must ask as one
 					return
 				}
 				c.root(w, r)

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -17,6 +18,9 @@ func (e *Engine) Remove(ctx context.Context, id string, started func(opID string
 		return Op{}, ErrBusy
 	}
 	defer e.mu.Unlock()
+	if err := e.ready(); err != nil {
+		return Op{}, err
+	}
 
 	b, err := os.ReadFile(e.recordPath(id))
 	if os.IsNotExist(err) {
@@ -41,12 +45,13 @@ func (e *Engine) Remove(ctx context.Context, id string, started func(opID string
 	}
 	e.logf(op.ID, "→ remove %s", id)
 	if err := e.remove(ctx, op, id); err != nil {
+		if errors.Is(err, errCrash) {
+			return *op, err
+		}
 		return *op, e.rollback(ctx, op, err)
 	}
-	op.State = "done"
-	op.Ended = e.Now().UTC()
-	e.logf(op.ID, "done: %s is removed; its settings are kept", id)
-	return *op, e.save(op)
+	e.logf(op.ID, "done: %s is removed; its settings folder and .env are kept", id)
+	return *op, e.finish(op)
 }
 
 func (e *Engine) remove(ctx context.Context, op *Op, id string) error {

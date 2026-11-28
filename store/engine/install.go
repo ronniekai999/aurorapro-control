@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/render"
@@ -26,6 +28,9 @@ func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, has
 		return Op{}, ErrBusy
 	}
 	defer e.mu.Unlock()
+	if err := e.ready(); err != nil {
+		return Op{}, err
+	}
 
 	r, err := e.review(ctx, id, s)
 	if err != nil {
@@ -57,12 +62,13 @@ func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, has
 	}
 	e.logf(op.ID, "→ install %s at %s", a.Name, r.Address)
 	if err := e.install(ctx, op, a, s, st); err != nil {
+		if errors.Is(err, errCrash) {
+			return *op, err // the test seam's dead process: nothing more runs
+		}
 		return *op, e.rollback(ctx, op, err)
 	}
-	op.State = "done"
-	op.Ended = e.Now().UTC()
 	e.logf(op.ID, "done: %s is running at %s", a.Name, r.Address)
-	return *op, e.save(op)
+	return *op, e.finish(op)
 }
 
 func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack) error {
@@ -179,69 +185,75 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		return err
 	}
 
-	// 9. The tile's numbers (not needed for the app to work: a failure here
-	// leaves the tile without numbers, and says so).
-	if a.Widget != nil && a.Widget.Key != nil {
-		if err := e.tileKey(ctx, op, a, s, st, rec); err != nil {
+	// 9. The tile's numbers. A key the app hasn't written (or that doesn't
+	// look like one) changes nothing and leaves the tile without numbers,
+	// with a warning. Once the key is in, the restart with the widget is
+	// proven like every other step, or the whole install is put back.
+	if a.Widget != nil {
+		key, err := e.readTileKey(ctx, a, st)
+		if err != nil {
 			op.Warnings = append(op.Warnings, "Tile numbers: "+err.Error())
 			e.logf(op.ID, "! tile numbers: %v", err)
+			return nil
 		}
-	} else if a.Widget != nil {
-		if err := e.writeNew(op, e.composePath(a.ID), []byte(render.Compose(a, s, st, true)), 0o644); err != nil {
-			return err
-		}
+		return e.tileOn(ctx, op, a, s, st, rec, key)
 	}
 	return nil
 }
 
-// tileKey reads the app's API key from its settings, puts it in its .env and
-// restarts the container with the widget labels. If the restart fails, the
-// container goes back to how it was without them.
-func (e *Engine) tileKey(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack, rec Record) error {
+// readTileKey waits for the app to write its API key into its settings.
+func (e *Engine) readTileKey(ctx context.Context, a catalog.App, st stack.Stack) (string, error) {
 	k := a.Widget.Key
-	file := filepath.Join(render.AppDataDir(a, st), k.File)
+	base := render.AppDataDir(a, st)
+	file := filepath.Join(base, k.File)
 	var key string
 	err := e.wait(ctx, e.KeyTimeout, func(context.Context) error {
 		var err error
-		key, err = readYAMLKey(file, k.Section, k.Field)
+		key, err = readYAMLKey(base, k.File, k.Section, k.Field)
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("couldn't read the API key from %s: %v", file, err)
+		return "", fmt.Errorf("couldn't read the API key from %s: %v", file, err)
 	}
 	if !keyRE.MatchString(key) {
-		return fmt.Errorf("the key in %s doesn't look like an API key", file)
+		return "", fmt.Errorf("the key in %s doesn't look like an API key", file)
 	}
+	return key, nil
+}
+
+// tileOn puts the key in the app's .env and restarts it with the widget
+// labels. Its changes are journaled first, so a failure (or a crash) puts the
+// .env and compose file back and starts the app as it was.
+func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack, rec Record, key string) error {
 	envBefore, err := e.backup(op, e.envPath(a.ID))
 	if err != nil {
-		return err
-	}
-	if err := setEnv(e.envPath(a.ID), render.TileKeyVar, key); err != nil {
 		return err
 	}
 	composeBefore, err := e.backup(op, e.composePath(a.ID))
 	if err != nil {
 		return err
 	}
+	// Taken back last first: the files, then the app started from them.
+	for _, u := range []Undo{
+		{Kind: "compose_up", App: a.ID},
+		{Kind: "restore_file", Path: e.envPath(a.ID), Backup: envBefore},
+		{Kind: "restore_file", Path: e.composePath(a.ID), Backup: composeBefore},
+	} {
+		if err := e.push(op, u); err != nil {
+			return err
+		}
+	}
+	if err := setEnv(e.envPath(a.ID), render.TileKeyVar, key); err != nil {
+		return err
+	}
 	if err := writeAtomic(e.composePath(a.ID), []byte(render.Compose(a, s, st, true)), 0o644); err != nil {
 		return err
 	}
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
-		// Back to the way it ran before, without the widget.
-		cause := fmt.Errorf("restarting %s with the tile's widget: %s", a.ID, lastLine(out, err))
-		if rerr := e.undo(ctx, Undo{Kind: "restore_file", Path: e.composePath(a.ID), Backup: composeBefore}); rerr != nil {
-			return fmt.Errorf("%v; and the compose file couldn't be put back: %v", cause, rerr)
-		}
-		if rerr := e.undo(ctx, Undo{Kind: "restore_file", Path: e.envPath(a.ID), Backup: envBefore}); rerr != nil {
-			return fmt.Errorf("%v; and its .env couldn't be put back: %v", cause, rerr)
-		}
-		if out, rerr := e.compose(ctx, a.ID, "up", "-d"); rerr != nil {
-			return fmt.Errorf("%v; and starting it again failed: %s", cause, lastLine(out, rerr))
-		}
-		return cause
+		return fmt.Errorf("restarting %s with the tile's widget: %s", a.ID, lastLine(out, err))
 	}
 	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.Probe.Health(c, a.HostPort, a.Health.Path) }); err != nil {
-		return fmt.Errorf("%s didn't answer after the restart: %v", a.Name, err)
+		return fmt.Errorf("%s didn't answer after the restart with the tile's widget: %v", a.Name, err)
 	}
 	rec.Tile = true
 	if err := e.writeRecord(op, rec, false); err != nil {
@@ -322,12 +334,37 @@ func setEnv(file, key, value string) error {
 	return writeAtomic(file, []byte(strings.Join(out, "\n")+"\n"), 0o600)
 }
 
-// readYAMLKey reads section.field from a YAML file's top level, the way
-// Bazarr writes it ("auth:" then an indented "apikey: value"). It is not a
-// YAML parser: it reads plain scalar values only, and returns an error for
-// anything else.
-func readYAMLKey(file, section, field string) (string, error) {
-	b, err := os.ReadFile(file)
+// readYAMLKey reads section.field from the top level of a YAML file the app
+// wrote under base, the way Bazarr writes it ("auth:" then an indented
+// "apikey: value"). It is not a YAML parser: it reads plain scalar values
+// only. The app controls the folder, and the engine is root, so no part of
+// the path may be a link, the file must be a regular file, and only its
+// first 1 MB is read; a FIFO can't make it wait (O_NONBLOCK).
+func readYAMLKey(base, rel, section, field string) (string, error) {
+	cur := base
+	for _, part := range strings.Split(rel, "/") {
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("%s is a link", cur)
+		}
+	}
+	f, err := os.OpenFile(cur, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s isn't a regular file", cur)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20))
 	if err != nil {
 		return "", err
 	}

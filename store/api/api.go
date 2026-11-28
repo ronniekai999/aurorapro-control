@@ -82,6 +82,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/remove", s.remove)
 	mux.HandleFunc("GET /v1/ops/{id}", s.op)
 	mux.HandleFunc("GET /v1/activity", s.activity)
+	mux.HandleFunc("POST /v1/recover", s.recover)
 	return mux
 }
 
@@ -259,6 +260,23 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
+}
+
+// Recovered is the answer to a recover: what still couldn't be put back.
+type Recovered struct {
+	Problems []string `json:"problems"`
+}
+
+func (s *Server) recover(w http.ResponseWriter, _ *http.Request) {
+	out := Recovered{Problems: []string{}}
+	for _, err := range s.Engine.RecoverNow(s.Ctx) {
+		if errors.Is(err, engine.ErrBusy) {
+			fail(w, 409, err)
+			return
+		}
+		out.Problems = append(out.Problems, err.Error())
+	}
+	reply(w, 200, out)
 }
 
 func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {

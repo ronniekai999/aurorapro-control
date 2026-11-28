@@ -200,6 +200,9 @@ func (a App) Check() error {
 		if !widgetRE.MatchString(w.Type) {
 			bad = append(bad, "widget type must be a plain name")
 		}
+		if w.Key == nil {
+			bad = append(bad, "a widget needs its key's source (keyless widgets aren't supported yet)")
+		}
 		if k := w.Key; k != nil {
 			if k.File == "" || path.IsAbs(k.File) || path.Clean(k.File) != k.File || strings.HasPrefix(k.File, "..") {
 				bad = append(bad, "widget key file must be a clean relative path")

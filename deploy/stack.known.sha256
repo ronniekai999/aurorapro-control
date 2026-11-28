@@ -1,0 +1,4 @@
+# The stack command versions this repo has shipped or copied from the server.
+# install.sh replaces /opt/mediastack/stack only when the live copy is one of
+# these (or already the new one), so a change made on the server isn't lost.
+ad1603b9c87759bee3360f524e587f32d9aca06e31f087bd984eb321e8e95b5b  server copy, Nov 28, 2026 (before the Store)

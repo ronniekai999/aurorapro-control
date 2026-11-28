@@ -35,6 +35,10 @@ type HTTP struct {
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// browserUA is what the address check sends, so Tinyauth answers it as it
+// answers a visitor (a redirect to its login page).
+const browserUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 aurora-store"
+
 // Health checks http://127.0.0.1:<port><path> answers 200.
 func (h HTTP) Health(ctx context.Context, port int, path string) error {
 	c := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
@@ -53,10 +57,12 @@ func (h HTTP) Health(ctx context.Context, port int, path string) error {
 	return nil
 }
 
-// Address asks Caddy for https://<host>/ as a browser would, with the real
-// certificate checked: it must be answered by Tinyauth (a redirect to its
-// login page, or 401), never by the app. When public, the health path must
-// reach the app (200) without a login.
+// Address asks Caddy for https://<host>/ as a browser would (Tinyauth tells
+// browsers from API clients by their User-Agent), with the real certificate
+// checked. It must be answered by Tinyauth: a redirect to its login page on
+// an auth.* host, or a 401 carrying Tinyauth's X-Tinyauth-Location header;
+// never by the app. When public, the health path must reach the app (200)
+// without a login.
 func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool) error {
 	addr := h.CaddyAddr
 	if addr == "" {
@@ -78,6 +84,7 @@ func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool)
 		return err
 	}
 	req.Header.Set("Accept", "text/html")
+	req.Header.Set("User-Agent", browserUA)
 	resp, err := c.Do(req)
 	if err != nil {
 		return err
@@ -85,6 +92,9 @@ func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool)
 	resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
+		if resp.Header.Get("X-Tinyauth-Location") == "" {
+			return fmt.Errorf("answered 401, but not as Tinyauth does (no X-Tinyauth-Location)")
+		}
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		loc, err := url.Parse(resp.Header.Get("Location"))
 		if err != nil || !strings.HasPrefix(loc.Hostname(), "auth.") {

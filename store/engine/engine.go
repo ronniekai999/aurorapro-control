@@ -55,6 +55,39 @@ type Engine struct {
 	Poll           time.Duration // between health, address and key checks
 
 	mu sync.Mutex // one operation at a time
+
+	// broken is set when the journal couldn't record how an op ended: until
+	// the engine restarts (and Recover reads the journal again), no new op
+	// starts, so nothing is built on a record that's wrong.
+	broken  error
+	unsaved *Op // the op whose ending couldn't be saved, tried again by Recover
+
+	// Test seams: crash makes a step return as if the process died there
+	// (no rollback); failSave fails a journal save.
+	crash    func(step string) bool
+	failSave func(op *Op) error
+}
+
+// errCrash is the test seam's "the process died here".
+var errCrash = errors.New("simulated crash")
+
+// ready says whether a new op may start: the journal must hold no op that
+// wasn't finished or put back fully. Called with mu held.
+func (e *Engine) ready() error {
+	if e.broken != nil {
+		return fmt.Errorf("the journal couldn't record how the last operation ended (%v); fix that (disk space?) and restart the engine: systemctl restart aurora-store", e.broken)
+	}
+	ops, err := e.ops()
+	if err != nil {
+		return fmt.Errorf("couldn't read the journal: %v", err)
+	}
+	for _, op := range ops {
+		switch op.State {
+		case "running", "rollback_failed":
+			return fmt.Errorf("operation %s (%s %s) wasn't finished or put back fully; see aurora-store status %s, then run aurora-store recover to put it back", op.ID, op.Kind, op.App, op.ID)
+		}
+	}
+	return nil
 }
 
 // New returns an engine with the server's defaults.
