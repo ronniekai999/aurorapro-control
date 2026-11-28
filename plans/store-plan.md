@@ -26,8 +26,8 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
   (Seerr, Tinyauth, monitoring) all feed Homepage, which reads Docker through the stack's
   socket proxy. That proxy (`CONTAINERS=1`, `POST=0`) answers every GET under
   `/containers`, inspect (environments, the HOMEPAGE_VAR keys included), logs and file
-  archives too, to any container on `mediastack_default`: the stack's exposure at S0. (Since
-  the socket-proxy PR it's on a network only Homepage shares; see the decision log.) AutoKuma (monitoring project) makes Uptime Kuma checks from `kuma.*`
+  archives too, to any container on `mediastack_default`: the stack's exposure at S0. Once
+  the socket-proxy PR is deployed, it's on a network only Homepage shares (decision log). AutoKuma (monitoring project) makes Uptime Kuma checks from `kuma.*`
   labels; Diun watches every image by default.
 - `stack` knows four fixed apps (aurora, plex, dockge, vpn). setup.sh, run from outside
   /opt/mediastack, copies itself and `stack` there. Neither was in a repo.
@@ -161,7 +161,9 @@ Dozzle shows logs and can't stop or start anything.
 
 #### Step 3.2: Dozzle (Size: S)
 - Acceptance: reads Docker through the monitoring project's read-only proxy (no raw
-  socket), actions off, Tinyauth only; the review says it can read every container's logs.
+  socket), actions off, Tinyauth only; the review says it can read every container's
+  logs and settings, environments (API keys) included, or it gets a narrower proxy of
+  its own.
 - Verification: tests; install from the page; stop/start not offered.
 - Test seams: catalog render.
 - Blocked by: 2.3.
@@ -179,7 +181,7 @@ Dozzle shows logs and can't stop or start anything.
 | Access | Every Store app behind Tinyauth in v1 (assumed Nov 28, not corrected) | Dozzle has no login; one door for all admin apps |
 | Addresses | Subdomains (assumed Nov 28) | Wildcard DNS already exists; not every app supports a sub-path |
 | App data | Never deleted by the Store (assumed Nov 28) | Matches `stack remove` |
-| Socket proxy | Its own network shared with Homepage only, in its own PR, deployed before Bazarr is installed (Nov 28) | It answers every read under /containers (Homepage's API keys, tile keys in labels) to every app on the stack's network; an allowlist would still show labels |
+| Socket proxy | Its own network shared with Homepage only, in its own PR, deployed before Bazarr is installed (Nov 28); a stack change, not the Store's (the Never line holds for the Store) | It answers every read under /containers (Homepage's API keys, tile keys in labels) to every app on the stack's network; an allowlist would still show labels |
 
 ## Not yet specified
 - S1: Bazarr's health endpoint and where the linuxserver image keeps its key
@@ -195,9 +197,9 @@ Dozzle shows logs and can't stop or start anything.
 - Always: catalog apps only; Tinyauth in front; 127.0.0.1 ports; back up before writing;
   prove each step or put everything back; print and log names, never secret values;
   an independent Opus review before each PR ships (the one exemption is in CLAUDE.md).
-- Never: change the main Caddyfile, docker-compose.yml or .env; give a Store app the raw
-  Docker socket; take an image, path or compose text from the page; run two operations
-  at once; delete app data.
+- Never: let the Store change the main Caddyfile, docker-compose.yml or .env; give a
+  Store app the raw Docker socket; take an image, path or compose text from the page;
+  run two operations at once; delete app data.
 
 ## Progress
 | Phase | Status |

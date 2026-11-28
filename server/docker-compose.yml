@@ -165,8 +165,9 @@ services:
   # Lets Homepage see which containers are running without handing it the
   # Docker socket itself: no starting, stopping or creating (POST=0). It still
   # answers every read under /containers, settings included (Homepage's hold
-  # the API keys), so it sits on a network only Homepage shares: no other app
-  # can reach it. Not published.
+  # the API keys), and /events (labels), so it sits on a network only Homepage
+  # shares: no other container on a bridge network can reach it. Not published;
+  # the host itself can still reach it by IP.
   socket-proxy:
     image: ghcr.io/tecnativa/docker-socket-proxy:latest
     container_name: socket-proxy
@@ -176,7 +177,8 @@ services:
       POST: "0"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
-    networks: [dockerproxy]
+    networks:
+      - dockerproxy
 
   # ---- VPN ------------------------------------------------------------------
   # Optional. Turn on with "vpn" in COMPOSE_PROFILES (or ENABLE_VPN=1 when
@@ -246,8 +248,14 @@ services:
 networks:
   # Homepage and socket-proxy only (see socket-proxy above). Internal: nothing
   # on it reaches the internet, and the proxy needs nothing but the socket.
+  # Its subnet is fixed, outside Docker's pools, so on a fresh setup it can't
+  # take the one the default network gets (the Caddyfile's /api/service rule
+  # names that subnet).
   dockerproxy:
     internal: true
+    ipam:
+      config:
+        - subnet: 10.42.43.0/29
   # The VPN's own network, with IPv6 turned on (see the VPN section above).
   wg:
     driver: bridge
