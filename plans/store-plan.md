@@ -127,8 +127,8 @@ the counts.
 Files: 2.0: `server/Caddyfile`, `server/stack` (its plex and dockge routes),
 `store/render` (Store routes), the server's other route files brought into
 `server/caddy-apps/`; 2.0b: `server/docker-compose.yml`, the monitoring project's compose
-brought into `server/monitoring/`, `server/proxies_test.go`; 2.1 to 2.3: `cmd/aurora-store-page`, `store/page`, the
-engine's socket and peer check (`store/api`, `cmd/aurora-store`), `Dockerfile`, `deploy/`
+brought into `server/monitoring/`, `server/proxies_test.go`; 2.1 to 2.3:
+`cmd/aurora-store-page`, `store/page`, the engine's socket and peer check (`store/api`, `cmd/aurora-store`), `Dockerfile`, `deploy/`
 (the page's unit and route, install.sh).
 
 How the page is built (decided Nov 28, see the decision log):
@@ -241,9 +241,11 @@ How the page is built (decided Nov 28, see the decision log):
   read-only, with no capabilities and `no-new-privileges`, as root (built: see the
   decision log), from the image pinned by digest; both also allow `HEAD /_ping`, which
   Docker clients try first. Pinned by `server/proxies_test.go`, which also refuses any
-  other setting on the two services (environment, entrypoint, labels, mounts, ports). The Beszel agent reads the hub's key from a file
+  other setting on the two services (environment, entrypoint, labels, mounts, ports,
+  and the YAML merge keys, anchors and quoted keys that could carry one) and any service
+  but Homepage on `dockerproxy`. The Beszel agent reads the hub's key from a file
   (`KEY_FILE`), so the repo's copy of the monitoring compose is the live file byte for
-  byte.
+  byte once deployed.
   The monitoring compose comes into `server/monitoring/` first (proven by its sha256),
   and CLAUDE.md's `server/` section gains its deploy rule (its own project and
   config-hash check). Labels, commands and mounts in the container list stay readable to

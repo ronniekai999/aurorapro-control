@@ -23,7 +23,7 @@ const (
 )
 
 // service returns the lines of one service's block in a compose file: from its
-// name to the next line indented two spaces or less (a comment there ends it too).
+// name to the next line, other than a comment, indented two spaces or less.
 func service(t *testing.T, file, name string) []string {
 	t.Helper()
 	b, err := os.ReadFile(file)
@@ -37,7 +37,8 @@ func service(t *testing.T, file, name string) []string {
 			in = true
 			continue
 		}
-		if in && strings.TrimSpace(line) != "" && !strings.HasPrefix(line, "   ") {
+		v := strings.TrimSpace(line)
+		if in && v != "" && !strings.HasPrefix(v, "#") && !strings.HasPrefix(line, "   ") {
 			break
 		}
 		if in {
@@ -50,7 +51,11 @@ func service(t *testing.T, file, name string) []string {
 	return out
 }
 
-var keyLine = regexp.MustCompile(`^    ([A-Za-z_]+):(.*)$`)
+var (
+	keyLine    = regexp.MustCompile(`^    ([A-Za-z_]+):(.*)$`)
+	yamlAnchor = regexp.MustCompile(`(^|[\s:\[,{-])[&*][A-Za-z0-9_]`)
+	quotedKey  = regexp.MustCompile(`^\s*(- )?["'][^"']*["']\s*:`)
+)
 
 // keys returns the service's settings (its top-level keys) and what follows each
 // key on its own line.
@@ -165,8 +170,17 @@ func checkProxy(t *testing.T, p proxy) map[string][]string {
 		}
 	}
 	for _, l := range lines {
-		if strings.Contains(l, "SP_") {
-			t.Errorf("%s: %q: the proxy takes settings from SP_ variables; keep them all in command", where, strings.TrimSpace(l))
+		v := strings.TrimSpace(l)
+		if v == "" || strings.HasPrefix(v, "#") {
+			continue
+		}
+		switch {
+		case strings.Contains(l, "SP_"):
+			t.Errorf("%s: %q: the proxy takes settings from SP_ variables; keep them all in command", where, v)
+		case !keyLine.MatchString(l) && !strings.HasPrefix(l, "      "):
+			t.Errorf("%s: %q: every line is a setting (four spaces in) or part of one", where, l)
+		case strings.Contains(l, "<<") || yamlAnchor.MatchString(l) || quotedKey.MatchString(l):
+			t.Errorf("%s: %q: no merge keys, anchors, aliases or quoted keys here, which could carry settings this test can't see", where, v)
 		}
 	}
 	for s, v := range map[string]string{
@@ -267,6 +281,7 @@ func TestHomepageProxy(t *testing.T) {
 	if n := items(t, lines, "networks"); len(n) != 1 || n[0] != "dockerproxy" {
 		t.Errorf("socket-proxy: networks %q: its only network must be dockerproxy, which only Homepage shares", n)
 	}
+	onlyHomepageJoins(t, "docker-compose.yml")
 
 	// Homepage's side of the dockerproxy network, never its gateway (the host).
 	b, _ := os.ReadFile("docker-compose.yml")
@@ -297,6 +312,41 @@ func TestHomepageProxy(t *testing.T) {
 		if in(ip) {
 			t.Errorf("-allowfrom %v reaches %s, past the dockerproxy network", from, ip)
 		}
+	}
+}
+
+// onlyHomepageJoins fails if any service but Homepage and socket-proxy names the
+// dockerproxy network: socket-proxy hands container inspect, every container's
+// environment, to any address on it but the gateway.
+func onlyHomepageJoins(t *testing.T, file string) {
+	t.Helper()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	word := regexp.MustCompile(`(^|[^A-Za-z0-9_-])dockerproxy([^A-Za-z0-9_-]|$)`)
+	section, svc := "", ""
+	for _, l := range strings.Split(string(b), "\n") {
+		code := l
+		if i := strings.Index(code, "#"); i >= 0 {
+			code = code[:i]
+		}
+		if strings.TrimSpace(code) == "" {
+			continue
+		}
+		switch {
+		case !strings.HasPrefix(code, " "):
+			section, svc = strings.TrimSuffix(strings.TrimSpace(code), ":"), ""
+		case section == "services" && strings.HasPrefix(code, "  ") && !strings.HasPrefix(code, "   "):
+			svc = strings.TrimSuffix(strings.TrimSpace(code), ":")
+		}
+		if !word.MatchString(code) {
+			continue
+		}
+		if section == "networks" || (section == "services" && (svc == "homepage" || svc == "socket-proxy")) {
+			continue
+		}
+		t.Errorf("%s: %q (in %s %s): only Homepage and socket-proxy may join dockerproxy", file, strings.TrimSpace(l), section, svc)
 	}
 }
 

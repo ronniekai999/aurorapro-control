@@ -54,7 +54,8 @@ ClickUp (AuroraPro › Lumi › Server).
   The Store never deletes app data. One operation at a time.
 - The stack's two Docker proxies are allowlisting proxies (wollomatic/socket-proxy, step
   2.0b): GET and HEAD only, for the paths their callers use, pinned by
-  `server/proxies_test.go`. Change a path list only with that test, and never let either
+  `server/proxies_test.go`, which also allows no service but Homepage and socket-proxy
+  on `dockerproxy`. Change a path list only with that test, and never let either
   answer a container's `/archive`, `/export`, `/logs`, `/attach` or `/exec`, `/events`,
   or any other method (an app that needs those, like Dozzle, gets a proxy of its own).
   - The stack's (`socket-proxy:2375`) still answers container inspect, which carries each
@@ -75,10 +76,10 @@ ClickUp (AuroraPro › Lumi › Server).
 ## `server/`
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
-  `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed
-  (Nov 28, 2026: step 2.0 deployed; 2.0b's `docker-compose.yml`, `Caddyfile` and
-  `monitoring/compose.yaml` until its deploy steps run, the live files are the ones
-  before it). The live Caddyfile is also edited in place by
+  `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
+  Nov 28, 2026: step 2.0 is deployed; until step 2.0b's deploy steps run, the live
+  `docker-compose.yml`, `Caddyfile` and `monitoring/compose.yaml` are the ones before
+  it. The live Caddyfile is also edited in place by
   `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
