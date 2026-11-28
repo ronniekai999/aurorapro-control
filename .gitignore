@@ -1,0 +1,11 @@
+# Never commit what the server keeps beside these files.
+.env
+.env.*
+*.env
+!*.env.example
+*-login.txt
+*.pem
+*.key
+*.bak*
+*.log
+/store/bin/
