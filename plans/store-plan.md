@@ -40,11 +40,11 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
   `store/catalog`, checked by a test; nothing can be added at run time), reviews, installs, removes and undoes,
   one operation at a time. Listens on a Unix socket (`/run/aurora-store/store.sock`,
   root:<page group> 0660). Also the CLI `stack` hands catalog apps to.
-- **Page** (same binary, `aurora-store page`, unprivileged container in its own `store`
-  project): serves store.aurorapro.app behind Tinyauth, talks only to the socket. It can
-  send "review / install / remove (undo) this catalog app with these settings", read
-  status and activity, and save a key an app's tile needs; never an image, a path or a
-  compose file.
+- **Page** (`aurora-store-page`, its own binary and sandboxed systemd service; see
+  Phase S2): serves store.aurorapro.app through Caddy and Tinyauth, talks only to the
+  engine's socket. It can send "review / install / remove (undo) this catalog app with
+  these settings", read status and activity, and save a key an app's tile needs; never
+  an image, a path or a compose file.
 - **What an install writes:** `/opt/mediastack/apps/<app>/compose.yaml` (its own compose
   project, joined to `mediastack_default` when it needs the arrs or a dashboard widget,
   like Seerr),
@@ -124,47 +124,85 @@ Files: `go.mod`, `store/{catalog,stack,render,engine,api}`, `cmd/aurora-store`,
 Verified when: Bazarr is installed and undone from store.aurorapro.app, with the review,
 the live steps and the Installed screen as mocked, and the dashboard's Store tile shows
 the counts.
-Files: `cmd/aurora-store-page`, `store/page`, the engine's socket and peer check
-(`store/api`, `cmd/aurora-store`), `deploy/` (the page's unit and route, install.sh).
+Files: `server/Caddyfile` and `server/docker-compose.yml` (2.0), `cmd/aurora-store-page`,
+`store/page`, the engine's socket and peer check (`store/api`, `cmd/aurora-store`),
+`Dockerfile`, `deploy/` (the page's unit and route, install.sh).
 
 How the page is built (decided Nov 28, see the decision log):
 - What it shows: the Store's own catalog apps only, with the mockup's Catalog, Review,
-  Installed and Activity screens. Left out until they exist: the Updates tab, "Paste your
-  own compose", the "own login only" choice, "Choose another folder" and category
-  filters. Every app is behind Tinyauth and uses the stack's `DATA_ROOT`, so those two
-  aren't settings.
+  Installed and Activity screens. Left out until they exist: anything the engine can't
+  do (the Updates tab, "Paste your own compose", the "own login only" choice, "Choose
+  another folder", Manage, category filters and Recommended). Every app is behind
+  Tinyauth and uses the stack's `DATA_ROOT`, so those two aren't settings.
 - What it is: a Go program (`aurora-store-page`), standard library only: `html/template`,
   CSS and a little JavaScript embedded, no build step. It runs as a systemd service under
   its own system user, sandboxed (`ProtectSystem=strict`, `NoNewPrivileges`, no Docker
-  socket, no network but its 127.0.0.1 port), in the `aurora-store` group so it can open
+  socket, `RestrictAddressFamilies=AF_UNIX`), in the `aurora-store` group so it can open
   the engine's socket (0660 root:aurora-store). It asks the engine only what the Store
   invariant lists.
-- Who reaches it: Caddy serves `store.{$DOMAIN}` (route `caddy-apps/store.caddy`,
-  written by install.sh, not the engine) with Tinyauth's forward_auth. Caddy first
-  removes any `Remote-User` the browser sent, then copies Tinyauth's. Every host process
-  can reach 127.0.0.1, so the page also requires a proxy key that only Caddy sends
-  (`header_up`, a random value install.sh writes to the route and to the page's 0600
-  settings file, both root-only), compared in constant time.
-- Who may use it: only the Tinyauth names in the page's settings file (Ronnie's, typed
-  on the server at install). Any other name, or none, gets a 403.
-- Forms: every POST needs the page's own Origin and a token derived from the signed-in
-  name (HMAC with a key from the settings file); a GET never changes anything.
-- The engine: its socket becomes 0660 root:aurora-store, and it answers `recover` and
-  `abandon` only to uid 0 (`SO_PEERCRED`), since the page's group can now open it.
+- Who reaches it: the page listens only on a Unix socket in
+  `/var/lib/aurora-store-page/sock/` (0700, the page's user), a folder mounted read-only
+  into Caddy's container and nowhere else, so only Caddy (and root) can connect: no
+  port, no shared key. Caddy serves `store.{$DOMAIN}` (route `caddy-apps/store.caddy`,
+  written by install.sh, not the engine) inside one `route` block: remove every
+  `Remote-*` header the browser sent, Tinyauth's forward_auth with
+  `copy_headers Remote-User Remote-Email`, remove Tinyauth's cookie, then
+  `reverse_proxy unix//…`. (In a plain Caddyfile `forward_auth` sorts before
+  `request_header`, so the order needs the `route`; and Caddy 2.10.0 to 2.11.1 pass a
+  browser's `Remote-User` through when Tinyauth answers without one, GHSA-7r4p-vjf4-gxv4.)
+  This rests on 2.0: until Caddy's admin API is off localhost, any host process could
+  rewrite this route.
+- Who may use it: only the Tinyauth names in the page's settings (Ronnie's, typed on the
+  server at install); any other name, or none, gets a 403. Tinyauth's `Remote-User` is
+  the same for local, LDAP and OAuth logins, so this needs Tinyauth to have local users
+  only: install.sh checks Tinyauth's settings have no OAuth or LDAP provider (by setting
+  names, never values), and turning one on later means revisiting this rule (CLAUDE.md
+  says so).
+- Settings: a root-only file the unit reads with `LoadCredential=` (allowed names, the
+  token key); the page never sees the file itself.
+- Forms: every POST needs the page's own Origin and a token: HMAC of the signed-in name
+  and the day, with the key from the settings; a GET never changes anything. Every
+  response says `Content-Security-Policy: frame-ancestors 'none'` and
+  `X-Frame-Options: DENY`. A Tinyauth session stolen from the browser is still Ronnie,
+  as it is for every admin app; 2.0 keeps the apps behind Caddy from seeing it.
+- The engine: its socket becomes 0660 root:aurora-store. It reads the caller's uid
+  (`SO_PEERCRED`): root may call every route, any other caller only the page's list
+  (catalog, groups, installed, review, install, remove, ops, activity, and the tile key
+  in S3), so a future root-only route isn't the page's by default. Each op records who
+  started it (root or the page, and the Tinyauth name the page passes). The review's
+  scratch copy of the Caddy routes moves to a 0700 folder.
 - Live steps: the page polls the op's status and log once a second while it runs.
-- The Store tile: a Homepage service in "Run the server" whose `customapi` widget reads
-  `https://store.{$DOMAIN}/api/summary`, an exact path Caddy serves without Tinyauth
-  (still with the proxy key) that answers two counts and nothing else.
+- The Store tile: a card in "Run the server" that install.sh adds to Homepage's
+  `services.yaml` between markers, the way `stack` adds its cards. Its `customapi` widget
+  reads `https://store.{$DOMAIN}/api/summary`, an exact path Caddy serves without
+  Tinyauth (still stripping `Remote-*`) that answers two counts and nothing else; the
+  page exempts only `GET /api/summary` from the name check. The counts are public by
+  choice.
+
+#### Step 2.0: Caddy's admin API and Tinyauth's cookie (stack, Size: S)
+- Acceptance: the Caddyfile's global options move the admin API to
+  `unix//run/caddy-admin.sock` inside Caddy's own container (not a mounted folder), so
+  no host process can read or change Caddy's config; `caddy reload --config …` (the
+  engine's and `stack`'s) still works, reading the address from the config. Every site
+  except Tinyauth's own strips Tinyauth's session cookie before passing a request on
+  (names checked against the running Tinyauth), keeping each app's own cookies.
+  Caddy's container gets `/var/lib/aurora-store-page/sock` mounted read-only (empty
+  until 2.1).
+- Verification: `caddy validate` on every profile set; the engine's and `stack`'s tests;
+  on the server: nothing listens on 2019 afterwards, `stack` and the Store still reload
+  Caddy, every site still opens, and an app sees no Tinyauth cookie.
+- Test seams: config validation; the deploy steps' checks.
+- Blocked by: 1.4.
 
 #### Step 2.1: page skeleton (Size: M)
-- Acceptance: the page runs as above (unit, user, sandbox, route, proxy key, allowed
-  names, Origin and token on POST) and shows the Catalog and an app's screen in the HUD
-  look; the engine's socket group and the root-only `recover`/`abandon`.
+- Acceptance: the page runs as above (unit, user, sandbox, socket, route, allowed names,
+  Origin, token and framing headers) and shows the Catalog and an app's screen in the
+  HUD look; the engine's socket group, the peer allowlist and who started each op.
 - Verification: `go test ./...` (page handlers with a fake engine; the engine's peer
   check); screenshots against the mockups; on the server, the page at
-  store.aurorapro.app, a 403 for a forged or missing name or proxy key.
+  store.aurorapro.app, and a 403 for a missing or other name.
 - Test seams: page handlers with a fake engine client; the engine's socket API.
-- Blocked by: 1.4.
+- Blocked by: 2.0.
 
 #### Step 2.2: review, install, installed, undo (Size: M)
 - Acceptance: settings form (address, dashboard group, Uptime Kuma check) → review
@@ -220,7 +258,9 @@ Dozzle shows logs and can't stop or start anything.
 | Store page: catalog | The Store's own apps only; mockup features v1 lacks are left out (Nov 28, Ronnie) | No buttons that don't work; the stack's apps are on the dashboard |
 | Store page: who | Only Ronnie's Tinyauth name, checked by the page (Nov 28, Ronnie) | The page installs containers |
 | Store page: how it runs | A sandboxed systemd service, not a container (Nov 28) | Same socket access either way; systemd's sandbox is tighter, matches the engine and needs no image build |
-| Store page: trust | A proxy key from Caddy plus Tinyauth's name, browser-sent names stripped (Nov 28) | Any host process can reach 127.0.0.1; only Caddy holds the key |
+| Store page: trust | A Unix socket only Caddy can open, plus Tinyauth's name with browser-sent `Remote-*` stripped (Nov 28) | A 127.0.0.1 port and a shared key are open to any host process that reads Caddy's config |
+| Caddy's admin API | Moved off localhost:2019 to a socket inside Caddy's container, before S2 (Nov 28, Ronnie) | Any host process could rewrite every route, taking Tinyauth off any app |
+| Tinyauth's cookie | Stripped before every app, not only Store routes (Nov 28, Ronnie) | An app that saw it could replay it as Ronnie on every other app |
 
 ## Not yet specified
 - S3: Speedtest Tracker's settings for the first admin and the schedule, and Dozzle's
