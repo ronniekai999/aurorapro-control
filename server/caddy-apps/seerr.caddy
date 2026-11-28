@@ -1,0 +1,5 @@
+# Seerr, the request app. Added in Lumi Phase 0 (seerr/compose.yaml).
+# No Tinyauth here: Seerr has its own login with people's Emby accounts.
+requests.{$DOMAIN} {
+	reverse_proxy 127.0.0.1:5055
+}

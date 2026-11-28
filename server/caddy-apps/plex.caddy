@@ -1,0 +1,4 @@
+# Plex. Written by "stack install plex".
+plex.aurorapro.app {
+	reverse_proxy 127.0.0.1:32400
+}
