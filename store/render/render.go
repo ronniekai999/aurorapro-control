@@ -24,6 +24,10 @@ const TileKeyVar = "STORE_TILE_KEY"
 // arrs and to be reached by Homepage.
 const StackNetwork = "mediastack_default"
 
+// DockerProxy is the stack's Docker socket proxy. It answers every
+// container's settings, so it must never be on StackNetwork.
+const DockerProxy = "socket-proxy"
+
 // TinyauthAddr is where Caddy asks Tinyauth whether a visitor is signed in
 // (the address the stack's Caddyfile uses).
 const TinyauthAddr = "127.0.0.1:3010"

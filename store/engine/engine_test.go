@@ -23,17 +23,18 @@ const fakeKey = "0123456789abcdef0123456789abcdef" // obviously fake
 // fakeRunner plays Docker and Caddy. fail makes the first command containing
 // a substring fail (once, or always).
 type fakeRunner struct {
-	mu        sync.Mutex
-	calls     []string
-	names     string // docker ps -a output
-	caddyUp   bool
-	fail      map[string]error
-	failOnce  map[string]bool
-	onUp      func()                 // runs on every "up -d"
-	onRun     func(cmd string) error // when it returns an error, the command fails
-	upCount   int
-	reloads   int
-	downCount int
+	mu         sync.Mutex
+	calls      []string
+	names      string // docker ps -a output
+	caddyUp    bool
+	fail       map[string]error
+	failOnce   map[string]bool
+	onUp       func()                 // runs on every "up -d"
+	onRun      func(cmd string) error // when it returns an error, the command fails
+	netMembers string                 // containers on the stack network, space-separated
+	upCount    int
+	reloads    int
+	downCount  int
 }
 
 func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
@@ -66,6 +67,9 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		}
 		return "", nil
 	case strings.HasPrefix(cmd, "docker network inspect"):
+		if f.netMembers != "" {
+			return "mediastack_default " + f.netMembers + "\n", nil
+		}
 		return "mediastack_default\n", nil
 	case strings.HasSuffix(cmd, " up -d"):
 		f.upCount++
@@ -830,7 +834,7 @@ func TestReviewNamesTheStackNetworksReach(t *testing.T) {
 	r := w.review()
 	found := false
 	for _, x := range r.Risks {
-		found = found || strings.Contains(x, "socket-proxy")
+		found = found || (strings.Contains(x, "mediastack_default") && strings.Contains(x, "without Tinyauth"))
 	}
 	if !found {
 		t.Fatalf("risks: %v", r.Risks)
@@ -1062,9 +1066,11 @@ func TestAPutBackWhoseComposeDownFailsStillRemovesTheContainer(t *testing.T) {
 
 // ---- put-backs that are retried, cut off or set aside -------------------------
 
-// failTileHealth makes the tile step's health checks (every one after the
-// first) fail, and runs then() at the first of them.
+// failTileHealth makes the next install's tile step fail: its health
+// checks (every one after the install's first) fail, and then() runs at the
+// first of them. Health checks are counted from here.
 func (w *world) failTileHealth(then func()) {
+	w.probe.healthCalls = 0
 	w.probe.onHealth = func(n int) error {
 		if n == 1 {
 			return nil
@@ -1303,4 +1309,119 @@ func TestReviewShowsTheRecordItWillWrite(t *testing.T) {
 		}
 	}
 	t.Fatal("no store.json in the review")
+}
+
+func TestATileFailureReachesTheTileStep(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.install(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err != nil {
+		t.Fatal(err)
+	}
+	r := w.review()
+	w.failTileHealth(nil)
+	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	if !strings.Contains(op.Error, "with the tile's widget") {
+		t.Fatalf("the second install didn't fail at the tile step: %q", op.Error)
+	}
+}
+
+func TestAJournalThatCantBeSavedPartwayThroughAPutBack(t *testing.T) {
+	w := newWorld(t)
+	before := w.tree()
+	r := w.review()
+	w.probe.healthErr = errors.New("down")
+	full := true
+	// The first undo runs (the container goes), then recording it fails.
+	w.e.failSave = func(op *Op) error {
+		if full && op.State == "running" && len(op.Undo) > 0 && op.Undo[len(op.Undo)-1].Done {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	if err == nil || !strings.Contains(err.Error(), "while putting things back") {
+		t.Fatalf("install: %v", err)
+	}
+	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "couldn't record how the last operation ended") {
+		t.Fatalf("remove while the journal is behind: %v", err)
+	}
+	// Recover while the disk is still full says so.
+	if errs := w.e.Recover(context.Background()); len(errs) == 0 {
+		t.Fatal("recover reported nothing while the journal still couldn't be saved")
+	}
+	// Once it can be saved: the engine's copy (with the container's undo
+	// done) is recorded first, then the rest is put back, the container's
+	// undo not again.
+	full = false
+	downs := w.run.downCount
+	if errs := w.e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if w.run.downCount != downs {
+		t.Fatal("the container's undo ran again")
+	}
+	got, _, _ := w.e.OpByID(op.ID)
+	if got.State != "rolled_back" {
+		t.Fatalf("state %q", got.State)
+	}
+	for _, p := range w.tree() {
+		if !contains(before, p) && !strings.HasPrefix(p, "srv/appdata/bazarr") {
+			t.Fatalf("left behind: %s", p)
+		}
+	}
+	w.probe.healthErr = nil
+	if _, err := w.install(); err != nil {
+		t.Fatalf("install after recover: %v", err)
+	}
+}
+
+func TestRecoverReportsAPutBackTheJournalStopped(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	w.e.crash = func(step string) bool { return strings.HasPrefix(step, "Caddy route added") }
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); !errors.Is(err, errCrash) {
+		t.Fatalf("no crash: %v", err)
+	}
+	w.e.crash = nil
+	w.e.failSave = func(*Op) error { return errors.New("no space left on device") }
+	if errs := w.e.Recover(context.Background()); len(errs) != 1 || !strings.Contains(errs[0].Error(), "couldn't be saved") {
+		t.Fatalf("errs: %v", errs)
+	}
+	// Everything goes back, but the ending can't be recorded: reported too.
+	w.e.failSave = func(op *Op) error {
+		if op.State == "rolled_back" {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}
+	if errs := w.e.Recover(context.Background()); len(errs) != 1 || !strings.Contains(errs[0].Error(), "couldn't be saved") {
+		t.Fatalf("errs when only the ending can't be saved: %v", errs)
+	}
+}
+
+func TestReviewRefusesAStackNetworkTheDockerProxyIsOn(t *testing.T) {
+	w := newWorld(t)
+	w.run.netMembers = "homepage socket-proxy sonarr"
+	r := w.review()
+	if r.OK {
+		t.Fatal("review passed with the Docker proxy on the stack network")
+	}
+	found := false
+	for _, c := range r.Checks {
+		if strings.HasPrefix(c.Name, "Stack network there") {
+			found = true
+			if c.OK || !strings.Contains(c.Detail, "socket-proxy") {
+				t.Fatalf("check: %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no stack network check")
+	}
+	w.run.netMembers = "homepage sonarr my-socket-proxy"
+	if r := w.review(); !r.OK {
+		t.Fatalf("a different container name failed it: %+v", r.Checks)
+	}
 }

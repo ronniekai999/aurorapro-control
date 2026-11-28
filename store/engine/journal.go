@@ -312,7 +312,11 @@ func (e *Engine) recoverLocked(ctx context.Context) []error {
 			cause = fmt.Errorf("putting back %s %s again", op.Kind, op.App)
 		}
 		e.logf(op.ID, "→ %v", cause)
-		if err := e.rollback(ctx, op, cause); err != nil && op.State == "rollback_failed" {
+		err := e.rollback(ctx, op, cause)
+		// Reported unless everything went back and the journal says so: a
+		// put-back that failed, or one that stopped because the journal
+		// couldn't be saved (the op still reads as running).
+		if err != nil && (op.State != "rolled_back" || e.unsavedIs(op.ID)) {
 			errs = append(errs, err)
 		}
 	}
@@ -406,8 +410,8 @@ func (e *Engine) OpByID(id string) (Op, bool, error) {
 	e.umu.Lock()
 	if e.unsaved != nil && e.unsaved.ID == id {
 		op := *e.unsaved
+		op.Warnings = append(append([]string(nil), e.unsaved.Warnings...), "The journal couldn't record this ending; aurora-store recover records it.")
 		e.umu.Unlock()
-		op.Warnings = append(op.Warnings, "The journal couldn't record this ending; aurora-store recover records it.")
 		return op, true, nil
 	}
 	e.umu.Unlock()

@@ -82,7 +82,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 		Notes:   a.Notes, Risks: append([]string(nil), a.Risks...),
 	}
 	if a.StackNetwork {
-		r.Risks = append(r.Risks, "It joins the stack's network ("+render.StackNetwork+"), where the stack's Docker proxy (socket-proxy) answers any container's settings, environment and logs, as it does for every app there today.")
+		r.Risks = append(r.Risks, "It joins the stack's network ("+render.StackNetwork+") to reach the apps it works with. Every app there can reach its web port directly, without Tinyauth, and it can reach theirs.")
 	}
 	if fi, err := os.Stat(r.AppData); err == nil && fi.IsDir() {
 		r.AppDataKept = true
@@ -125,7 +125,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	caddyErr := e.checkCaddyRunning(ctx)
 	add("Caddy running", caddyErr)
 	if a.StackNetwork {
-		add("Stack network there ("+render.StackNetwork+")", e.checkNetwork(ctx))
+		add("Stack network there ("+render.StackNetwork+"), without the Docker proxy", e.checkNetwork(ctx))
 	}
 	composeErr := e.checkCompose(ctx, a, compose)
 	if composeErr == nil && a.Widget != nil {
@@ -306,10 +306,18 @@ func (e *Engine) checkCaddyRunning(ctx context.Context) error {
 	return nil
 }
 
+// checkNetwork checks the stack's network is there, and that the stack's
+// Docker proxy isn't on it: the proxy answers every container's settings
+// (Homepage's hold the API keys), so it belongs on a network only Homepage
+// shares, and an app joining the stack's network mustn't reach it.
 func (e *Engine) checkNetwork(ctx context.Context) error {
-	out, err := e.Run.Run(ctx, "docker", "network", "inspect", "--format", "{{.Name}}", render.StackNetwork)
-	if err != nil || strings.TrimSpace(out) != render.StackNetwork {
+	out, err := e.Run.Run(ctx, "docker", "network", "inspect", "--format", "{{.Name}}{{range .Containers}} {{.Name}}{{end}}", render.StackNetwork)
+	f := strings.Fields(out)
+	if err != nil || len(f) == 0 || f[0] != render.StackNetwork {
 		return fmt.Errorf("Docker has no network %s; is the stack running?", render.StackNetwork)
+	}
+	if hasName(f[1:], render.DockerProxy) {
+		return fmt.Errorf("the stack's Docker proxy (%s) is on %s, where every app could read every container's settings; put it on a network only Homepage shares first", render.DockerProxy, render.StackNetwork)
 	}
 	return nil
 }
@@ -413,4 +421,13 @@ func clip(s string) string {
 		return s[:300] + "…"
 	}
 	return s
+}
+
+func hasName(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }

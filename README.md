@@ -29,7 +29,9 @@ group>`, `--no-kuma` (no Uptime Kuma check), `--yes` (don't ask).
 An install writes `apps/<app>/` and `caddy-apps/<app>.caddy` in `/opt/mediastack`, and
 `APPDATA/<app>` for its settings. It checks each step (the app answers, Caddy serves
 its address behind Tinyauth) and puts everything back if one fails. Every Store app is
-behind Tinyauth and listens on 127.0.0.1 only. `aurora-store activity` lists what was
+behind Tinyauth and listens on 127.0.0.1 only. An app that joins the stack's network (to
+reach the arrs) is refused while the stack's Docker proxy is on that network too; the
+stack's `docker-compose.yml` keeps it on a network only Homepage shares. `aurora-store activity` lists what was
 done; the journal is in `/var/lib/aurora-store/journal`. An operation that didn't end
 cleanly (the engine stopped, or a put-back failed) stops new ones until `aurora-store
 recover` puts it back (a retry runs only what's left), or, once you've looked at what it

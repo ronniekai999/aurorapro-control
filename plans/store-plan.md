@@ -128,6 +128,8 @@ Files: `store/internal/page`, `deploy/` (store project, `caddy-apps/store.caddy`
 - Acceptance: unprivileged container with only the socket mounted; Tinyauth in front
   (Caddy forward_auth) and the page refuses requests without Tinyauth's user header;
   CSRF token and Origin check on every POST; Catalog and app screens in the HUD look.
+  The engine answers `recover` and `abandon` only to root (`SO_PEERCRED` uid 0, or a
+  root-only socket of their own), once the page's group can open the socket.
 - Verification: `go test ./store/internal/page/...`; screenshots against the mockups.
 - Test seams: page handlers with a fake engine client.
 - Blocked by: 1.4.

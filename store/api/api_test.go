@@ -298,6 +298,10 @@ func TestAbandon(t *testing.T) {
 			t.Errorf("%s: %d", name, got)
 		}
 	}
+	var before OpStatus
+	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &before); err != nil || before.State != "interrupted" {
+		t.Fatalf("an unfinished op nothing works on: %v %+v", err, before)
+	}
 	if err := c.Do(ctx, "POST", "/v1/abandon", AbandonRequest{Op: id, Note: "looked at it"}, nil); err != nil {
 		t.Fatal(err)
 	}

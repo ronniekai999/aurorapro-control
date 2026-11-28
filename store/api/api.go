@@ -258,12 +258,18 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// An op reads as running until the engine has let go of it, so a caller
-	// that sees it end can start the next one at once.
+	// that sees it end can start the next one at once. One the journal still
+	// shows as running that nothing is working on reads as interrupted: the
+	// engine stopped during it, or its put-back stopped (aurora-store recover).
 	s.mu.Lock()
-	if s.running[op.ID] {
-		op.State = "running"
-	}
+	held := s.running[op.ID]
 	s.mu.Unlock()
+	switch {
+	case held:
+		op.State = "running"
+	case op.State == "running":
+		op.State = "interrupted"
+	}
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
 }
 

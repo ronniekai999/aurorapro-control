@@ -76,7 +76,8 @@ func usage(code int) {
   aurora-store activity                 recent installs and removes
   aurora-store status <op>              one operation's steps and log
   aurora-store recover                  put back an operation that didn't end cleanly
-  aurora-store abandon <op> [note]      set one aside after you've looked at it
+  aurora-store abandon <op> [note] [--yes]
+                                        set one aside after you've looked at it
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
@@ -399,6 +400,10 @@ func follow(op string) error {
 			return nil
 		case "rolled_back", "rollback_failed":
 			return fmt.Errorf("%s (journal: %s)", s.Error, op)
+		case "interrupted":
+			return fmt.Errorf("it stopped before it ended; see aurora-store status %s, then run aurora-store recover", op)
+		case "abandoned":
+			return fmt.Errorf("it was set aside (journal: %s)", op)
 		}
 		time.Sleep(time.Second)
 	}
@@ -431,14 +436,24 @@ func recoverCmd() error {
 }
 
 func abandonCmd(args []string) error {
-	if len(args) < 1 {
+	yes := false
+	var rest []string
+	for _, a := range args {
+		if a == "--yes" {
+			yes = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) < 1 {
 		usage(2)
 	}
+	args = rest
 	note := strings.Join(args[1:], " ")
 	if note == "" {
 		note = "no note"
 	}
-	if !confirm("Set aside " + args[0] + "? Nothing on the server changes; new installs and removes start again.") {
+	if !yes && !confirm("Set aside "+args[0]+"? Nothing on the server changes; new installs and removes start again.") {
 		fmt.Println("Nothing changed.")
 		return nil
 	}

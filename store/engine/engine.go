@@ -80,6 +80,13 @@ func (e *Engine) setUnsaved(op *Op, err error) {
 	e.broken, e.unsaved = err, &cp
 }
 
+// unsavedIs says whether the ending the journal couldn't save is op id's.
+func (e *Engine) unsavedIs(id string) bool {
+	e.umu.Lock()
+	defer e.umu.Unlock()
+	return e.unsaved != nil && e.unsaved.ID == id
+}
+
 // clearUnsaved forgets it once saved (called with mu held).
 func (e *Engine) clearUnsaved() {
 	e.umu.Lock()
