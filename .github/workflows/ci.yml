@@ -14,7 +14,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: shell syntax
         run: |
-          apk add --no-cache bash >/dev/null
+          # setpriv: install.sh writes the dashboard's file as its folder's
+          # owner, and the tile tests check that as another user.
+          apk add --no-cache bash setpriv >/dev/null
           # Shell scripts: every *.sh, and server/stack (the one without .sh).
           # The list goes through a file, so a find error fails the step (sh -e).
           find . -path ./.git -prune -o -type f \( -name '*.sh' -o -path ./server/stack \) -print > /tmp/scripts

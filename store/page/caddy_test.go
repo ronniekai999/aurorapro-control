@@ -280,12 +280,8 @@ func TestTheRouteThroughARealCaddy(t *testing.T) {
 		"the tile, Connection naming Remote-User": {"Connection: Remote-User", "Remote-User: " + allowed},
 		"the tile, signed in":                     {local},
 		"the tile, an OAuth login's cookie":       {"Cookie: tinyauth-session-test=oauth"},
-		"the tile, with a query":                  nil,
 	} {
 		path := "/api/summary"
-		if strings.HasSuffix(name, "query") {
-			path += "?x=1"
-		}
 		before := asks.Load()
 		resp, body, seen := sendAs(name, "GET", path, hdrs...)
 		if resp.StatusCode != 200 || body != `{"installed":0,"catalog":1}` || seen == nil {
@@ -319,28 +315,18 @@ func TestTheRouteThroughARealCaddy(t *testing.T) {
 	}
 	// Any other path goes to Tinyauth, which stops a visitor who isn't
 	// signed in before the page.
+	// Other spellings of the tile's path too, which Caddy's path matcher alone
+	// would take (it ignores case, reads escapes, merges slashes and cleans
+	// dot segments), and the path with a query: the route takes only the
+	// request-target exactly as sent.
 	for _, path := range []string{"/", "/installed", "/activity", "/static/style.css", "/api/summary/", "/api/summaryx", "/api", "/api/",
-		"/api/summary%2F", "/api/summary/x", "/apps/bazarr/ops/" + opInstall + "/status"} {
+		"/api/summary%2F", "/api/summary/x", "/apps/bazarr/ops/" + opInstall + "/status",
+		"/api/summary?x=1", "/api/summary?", "/API/SUMMARY", "/api/Summary", "/api/%73ummary", "/api//summary", "//api/summary",
+		"/api/./summary", "/api/x/../summary", "/api/summary/.", "/./api/summary", "/api/summary;x"} {
 		before := asks.Load()
 		resp, body, seen := sendAs("not signed in, "+path, "GET", path, "Remote-User: "+allowed)
 		if resp.StatusCode != 401 || seen != nil || asks.Load() == before || strings.Contains(body, `"installed"`) {
 			t.Errorf("%s, not signed in: %d, reached the page: %v, Tinyauth asked: %v", path, resp.StatusCode, seen != nil, asks.Load() != before)
-		}
-	}
-	// Spellings Caddy's path matcher takes for /api/summary too (it ignores
-	// case, reads escapes and merges slashes) reach the page with no name,
-	// which refuses them: never the counts.
-	for _, path := range []string{"/API/SUMMARY", "/api/Summary", "/api/%73ummary", "/api//summary", "//api/summary"} {
-		resp, body, seen := sendAs("not signed in, "+path, "GET", path, "Remote-User: "+allowed)
-		switch {
-		case resp.StatusCode == 200 || strings.Contains(body, `"installed"`):
-			t.Errorf("%s, not signed in: %d %q", path, resp.StatusCode, body)
-		case seen == nil && resp.StatusCode != 401:
-			t.Errorf("%s, not signed in: %d without the page", path, resp.StatusCode)
-		case seen != nil && (resp.StatusCode != 403 || seen.Get("Remote-User") != ""):
-			t.Errorf("%s, not signed in, reached the page: %d, Remote-User %q", path, resp.StatusCode, seen.Get("Remote-User"))
-		case seen != nil:
-			t.Logf("%s, not signed in: Caddy let it past Tinyauth; the page refused it (%d)", path, resp.StatusCode)
 		}
 	}
 

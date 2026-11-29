@@ -66,7 +66,7 @@ func TestTheInstalledTab(t *testing.T) {
 		"Uptime Kuma check</dt><dd>Yes", "/srv/appdata/bazarr", `href="/apps/bazarr/ops/`+opInstall+`">`+at.Local().Format("2 Jan 2006, 15:04"),
 		`href="/apps/bazarr/undo"`, "Undo", "Open",
 		// The app the catalog no longer has.
-		">oldapp<", "https://old.example.org", "isn't in the Store's catalog any more", "stack undo oldapp", "Watch")
+		">oldapp<", "https://old.example.org", "isn't in the Store's catalog any more", "the Store can't undo it", "Watch")
 	mustNotHave(t, "the Installed tab", page, `href="/apps/oldapp`, "Nothing installed", "Manage", "Updates")
 	if !eng.askedFor("Installed") || eng.askedFor("Review", "Install", "Remove") {
 		t.Errorf("the engine was asked %v", eng.asked)

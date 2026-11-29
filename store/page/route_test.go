@@ -41,6 +41,7 @@ func TestThePagesRoute(t *testing.T) {
 		"@summary {",
 		"method GET",
 		"path /api/summary",
+		"expression `{http.request.orig_uri} == '/api/summary'`",
 		"}",
 		"request_header @summary -Cookie",
 		"reverse_proxy @summary unix//var/lib/aurora-store-page/sock/page.sock",
@@ -68,7 +69,7 @@ func TestThePagesRoute(t *testing.T) {
 	}
 	// The path the route lets past Tinyauth is the one the page answers
 	// without a name.
-	if !strings.Contains(string(b), "\t\t\tpath "+SummaryPath+"\n") {
+	if !strings.Contains(string(b), "\t\t\tpath "+SummaryPath+"\n") || !strings.Contains(string(b), "{http.request.orig_uri} == '"+SummaryPath+"'") {
 		t.Fatalf("the route's summary path isn't the page's %s", SummaryPath)
 	}
 	// Formatted as caddy fmt writes it: tabs, no trailing spaces.

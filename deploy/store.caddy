@@ -17,10 +17,14 @@ store.{$DOMAIN} {
 		# The dashboard's Store tile: exactly GET /api/summary goes to the page
 		# without Tinyauth, with no cookie, and the page answers it two counts
 		# and nothing else (it answers nothing else without a name). Any other
-		# method or path goes on to Tinyauth.
+		# method or path goes on to Tinyauth. "path" alone would also take other
+		# spellings (any case, escapes, doubled slashes, dot segments), so the
+		# request-target must also be exactly /api/summary as the client sent
+		# it: no query, no escape, nothing to clean.
 		@summary {
 			method GET
 			path /api/summary
+			expression `{http.request.orig_uri} == '/api/summary'`
 		}
 		request_header @summary -Cookie
 		reverse_proxy @summary unix//var/lib/aurora-store-page/sock/page.sock

@@ -452,7 +452,11 @@ say "the dashboard's Store tile"
 # the page answer without a login. store_tile changes nothing unless the card
 # is missing or out of date; it backs the file up first, writes it through
 # itself (its owner and mode stay, as stack's cards do), and puts it back if
-# the write doesn't come out as meant. A test runs these functions.
+# the write doesn't come out as meant. The file's folder is the apps' user's
+# (Homepage's container writes there), so the file is read and written as
+# that user (tile_as_owner): a link swapped in mid-run can't make root read
+# or write anything that user couldn't. Root's own copies (the file as read,
+# the backup) stay in the 0700 backups folder. A test runs these functions.
 TILE_GROUP="Run the server"
 TILE_BEGIN="# aurora-store:tile begin"
 TILE_END="# aurora-store:tile end"
@@ -473,12 +477,32 @@ tile_card() {
     "$i        - field: installed" "$i          label: Installed" "$i        - field: catalog" \
     "$i          label: Catalog" "$i$TILE_END"
 }
-tile_write() { cat "$1" > "$2"; }
+# tile_owner <file>: the uid:gid that owns the file's folder.
+tile_owner() { stat -c '%u:%g' "${1%/*}"; }
+# tile_as_owner <file> <command...>: the command as the owner of the file's
+# folder; in a folder of root's, as root.
+tile_as_owner() {
+  local own
+  own="$(tile_owner "$1")"
+  if [[ "$own" == 0:* ]]; then
+    "${@:2}"
+  else
+    setpriv --reuid="${own%%:*}" --regid="${own#*:}" --clear-groups -- "${@:2}"
+  fi
+}
+# tile_read <file>: the file, read as its folder's owner (to stdout).
+tile_read() { tile_as_owner "$1" cat "$1"; }
+# tile_copy_in <from> <file>: <from> (root's, read by this shell) written
+# through <file> as its folder's owner. tile_write is the card's write (a
+# test swaps it for a failing one), tile_put_back the put-back's.
+tile_copy_in() { tile_as_owner "$2" sh -c 'cat > "$1"' sh "$2" < "$1"; }
+tile_write() { tile_copy_in "$1" "$2"; }
 tile_file="" tile_bak="" tile_work=""
-# tile_put_back: the file as it was before store_tile wrote it.
+# tile_put_back: the file as it was before store_tile wrote it. tile_bak is
+# set only once the backup is whole, so a backup that failed never comes back.
 tile_put_back() {
   if [[ -n "$tile_bak" && -f "$tile_bak" ]]; then
-    cat "$tile_bak" > "$tile_file" && cmp -s "$tile_bak" "$tile_file"
+    tile_copy_in "$tile_bak" "$tile_file" && cmp -s "$tile_bak" <(tile_read "$tile_file")
   fi
 }
 tile_done() { # tile_done <ok 0|1> <what>
@@ -490,31 +514,48 @@ tile_done() { # tile_done <ok 0|1> <what>
 # brings it up to date. Sets tile_ok (1: done, or nothing to do) and
 # tile_said; tile_ok=0 leaves the file as it was.
 store_tile() {
-  local file="$1" domain="$2" backups="$3" rest new n nb ne ind was="added to"
+  local file="$1" domain="$2" backups="$3" orig rest new bk n nb ne ind own was="added to"
   tile_file="$file" tile_bak="" tile_work=""
-  if [[ ! -f "$file" || -L "$file" ]]; then
+  if [[ -L "$file" ]]; then
+    tile_done 1 "skipped: $file is a link, and install.sh writes only a plain file, so no card was added"
+    return 0
+  fi
+  if [[ ! -f "$file" ]]; then
     tile_done 1 "skipped: no dashboard config at $file, so no card was added"
+    return 0
+  fi
+  own="$(tile_owner "$file")"
+  if [[ "$own" == 0:* ]] && (( 8#$(stat -c '%a' "${file%/*}") & 8#022 )); then
+    tile_done 1 "skipped: ${file%/*} is root's but others may write in it, so no card was added"
+    return 0
+  fi
+  if [[ "$own" != 0:* ]] && ! setpriv --help 2>/dev/null | grep -q -- '--reuid'; then
+    tile_done 1 "skipped: writing $file as its folder's owner needs setpriv (util-linux), so no card was added"
+    return 0
+  fi
+  install -d -m 0700 "$backups"
+  tile_work="$(mktemp -d "$backups/.tile.XXXXXX")"
+  orig="$tile_work/orig" rest="$tile_work/rest" new="$tile_work/new"
+  if ! tile_read "$file" > "$orig"; then
+    tile_done 0 "couldn't read $file as its folder's owner; nothing was changed"
     return 0
   fi
   # Its markers: none, or one of each, in order.
   local rb="[[:space:]]*${TILE_BEGIN}[[:space:]]*" re="[[:space:]]*${TILE_END}[[:space:]]*"
-  nb="$(grep -c -x "$rb" "$file" || true)"
-  ne="$(grep -c -x "$re" "$file" || true)"
+  nb="$(grep -c -x "$rb" "$orig" || true)"
+  ne="$(grep -c -x "$re" "$orig" || true)"
   if [[ "$nb" != "$ne" || "$nb" -gt 1 ]] || { [[ "$nb" == 1 ]] &&
-    (( $(grep -n -m1 -x "$rb" "$file" | cut -d: -f1) > $(grep -n -m1 -x "$re" "$file" | cut -d: -f1) )); }; then
+    (( $(grep -n -m1 -x "$rb" "$orig" | cut -d: -f1) > $(grep -n -m1 -x "$re" "$orig" | cut -d: -f1) )); }; then
     tile_done 0 "$file has its Store tile markers more than once, unpaired or out of order; nothing was changed (fix them by hand)"
     return 0
   fi
   [[ "$nb" == 0 ]] || was="brought up to date in"
-  install -d -m 0700 "$backups"
-  tile_work="$(mktemp -d "$backups/.tile.XXXXXX")"
-  rest="$tile_work/rest" new="$tile_work/new"
   # The file without the card (between its markers).
   awk -v b="$TILE_BEGIN" -v e="$TILE_END" '
     { t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t) }
     t == b { skip = 1; next }
     t == e { skip = 0; next }
-    !skip { print }' "$file" > "$rest"
+    !skip { print }' "$orig" > "$rest"
   if grep -qF "https://store.$domain" "$rest"; then
     tile_done 1 "skipped: $file already has a card for https://store.$domain that install.sh didn't add (left as it is)"
     return 0
@@ -533,14 +574,19 @@ store_tile() {
       tile_card "    " "$domain"
     } > "$new"
   fi
-  if cmp -s "$new" "$file"; then
+  if cmp -s "$new" "$orig"; then
     tile_done 1 "$file: the Store tile unchanged"
     return 0
   fi
-  tile_bak="$backups/services.yaml.$(date +%Y%m%d-%H%M%S)"
-  cp -p "$file" "$tile_bak"
-  chmod 0600 "$tile_bak"
-  if ! tile_write "$new" "$file" || ! cmp -s "$new" "$file"; then
+  # The backup: root's own copy, 0600, whole before it can ever be put back.
+  bk="$backups/services.yaml.$(date +%Y%m%d-%H%M%S)"
+  if ! { cp "$orig" "$tile_work/backup" && chmod 0600 "$tile_work/backup" && cmp -s "$orig" "$tile_work/backup" &&
+    mv -f "$tile_work/backup" "$bk"; }; then
+    tile_done 0 "couldn't back up $file in $backups; nothing was changed"
+    return 0
+  fi
+  tile_bak="$bk"
+  if ! tile_write "$new" "$file" || ! cmp -s "$new" <(tile_read "$file"); then
     if tile_put_back; then
       tile_done 0 "couldn't write $file; it was put back as it was"
     else

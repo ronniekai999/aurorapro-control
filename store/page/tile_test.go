@@ -330,3 +330,152 @@ func TestInstallsTileSection(t *testing.T) {
 		})
 	}
 }
+
+// A backup that fails, or comes out short, is never put back over the file:
+// store_tile stops before writing, and the file stays as it was.
+func TestInstallsTileBackupThatFails(t *testing.T) {
+	for name, extra := range map[string]string{
+		"a copy that fails halfway":   `cp() { head -c 100 "$1" > "$2"; return 1; }`,
+		"a copy that comes out short": `cp() { head -c 100 "$1" > "$2"; }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "services.yaml")
+			os.WriteFile(file, []byte(dashboard), 0o644)
+			ok, said := runTile(t, file, "example.org", filepath.Join(dir, "b"), extra)
+			if ok != "0" || !strings.Contains(said, "couldn't back up") {
+				t.Fatalf("ok=%s said=%q", ok, said)
+			}
+			if got, _ := os.ReadFile(file); string(got) != dashboard {
+				t.Fatalf("the file changed:\n%s", got)
+			}
+			for _, n := range backupsIn(t, filepath.Join(dir, "b")) {
+				t.Errorf("left %s", n)
+			}
+		})
+	}
+}
+
+// tileShell runs install.sh's store_tile functions, then script, with args.
+func tileShell(t *testing.T, script string, args ...string) (string, error) {
+	t.Helper()
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash here")
+	}
+	out, err := exec.Command(bash, append([]string{"-c", "set -Eeuo pipefail\n" + tileFuncs(t) + "\n" + script, "bash"}, args...)...).CombinedOutput()
+	return string(out), err
+}
+
+// otherUsersFolder makes a folder owned by uid and gid 65534 (nobody) that
+// that user can reach, for the tests of reading and writing as the folder's
+// owner. It needs root and a setpriv that takes --reuid.
+func otherUsersFolder(t *testing.T) string {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("needs root, to give a folder to another user")
+	}
+	if out, err := exec.Command("setpriv", "--help").CombinedOutput(); err != nil || !strings.Contains(string(out), "--reuid") {
+		t.Skip("no setpriv with --reuid here")
+	}
+	top := t.TempDir()
+	for d := top; d != filepath.Dir(d) && d != os.TempDir(); d = filepath.Dir(d) {
+		os.Chmod(d, 0o755) // t.TempDir's folders are 0700
+	}
+	dir := filepath.Join(top, "homepage")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(dir, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// In a folder of the apps' user, the file is read and written as that user:
+// it keeps its owner, and the backup is root's.
+func TestInstallsTileAsTheFoldersOwner(t *testing.T) {
+	dir := otherUsersFolder(t)
+	file := filepath.Join(dir, "services.yaml")
+	os.WriteFile(file, []byte(dashboard), 0o640)
+	os.Chown(file, 65534, 65534)
+	before, _ := os.Stat(file)
+	backups := filepath.Join(filepath.Dir(dir), "b")
+
+	ok, said := runTile(t, file, "example.org", backups, "")
+	if ok != "1" || !strings.Contains(said, "added") {
+		t.Fatalf("ok=%s said=%q", ok, said)
+	}
+	got, _ := os.ReadFile(file)
+	if want := strings.Replace(dashboard, "    - Run the server:\n", "    - Run the server:\n"+card("        ", "example.org"), 1); string(got) != want {
+		t.Fatalf("services.yaml:\n%s", got)
+	}
+	after, _ := os.Stat(file)
+	if st := after.Sys().(*syscall.Stat_t); !os.SameFile(before, after) || st.Uid != 65534 || st.Gid != 65534 || after.Mode().Perm() != 0o640 {
+		t.Errorf("the file was replaced or changed hands: %d:%d %v", st.Uid, st.Gid, after.Mode())
+	}
+	bk := backupsIn(t, backups)
+	if len(bk) != 1 {
+		t.Fatalf("backups: %v", bk)
+	}
+	fi, _ := os.Stat(filepath.Join(backups, bk[0]))
+	if st := fi.Sys().(*syscall.Stat_t); st.Uid != 0 || st.Gid != 0 || fi.Mode().Perm() != 0o600 {
+		t.Errorf("the backup is %d:%d %v, want root's 0600", st.Uid, st.Gid, fi.Mode().Perm())
+	}
+}
+
+// A link swapped in for the file between store_tile's look and its read or
+// write (the folder's owner can do that at any moment) gets root nothing: the
+// read and the write run as that owner, so a link to a file of root's fails.
+func TestInstallsTileThroughASwappedLink(t *testing.T) {
+	dir := otherUsersFolder(t)
+	secret := filepath.Join(filepath.Dir(dir), "roots-only")
+	os.WriteFile(secret, []byte("root's alone\n"), 0o600)
+	src := filepath.Join(filepath.Dir(dir), "new")
+	os.WriteFile(src, []byte("written\n"), 0o600)
+	link := filepath.Join(dir, "services.yaml")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := tileShell(t, `tile_read "$1"`, link); err == nil || strings.Contains(out, "root's alone") {
+		t.Errorf("read through the link: %v %q", err, out)
+	}
+	if out, err := tileShell(t, `tile_write "$1" "$2"`, src, link); err == nil {
+		t.Errorf("wrote through the link: %q", out)
+	}
+	if out, err := tileShell(t, `tile_bak="$1" tile_file="$2"; tile_put_back`, src, link); err == nil {
+		t.Errorf("put back through the link: %q", out)
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "root's alone\n" {
+		t.Errorf("root's file changed: %q", got)
+	}
+}
+
+// A link where the file should be, and a folder of root's that others may
+// write in, are left alone with a word why.
+func TestInstallsTileLeavesUnsafePlacesAlone(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real.yaml")
+	os.WriteFile(real, []byte(dashboard), 0o644)
+	os.Symlink(real, filepath.Join(dir, "services.yaml"))
+	if ok, said := runTile(t, filepath.Join(dir, "services.yaml"), "example.org", filepath.Join(dir, "b"), ""); ok != "1" || !strings.Contains(said, "is a link") {
+		t.Fatalf("a link: ok=%s said=%q", ok, said)
+	}
+	if got, _ := os.ReadFile(real); string(got) != dashboard {
+		t.Fatal("wrote through a link")
+	}
+	if os.Geteuid() != 0 {
+		return
+	}
+	open := filepath.Join(dir, "open")
+	os.Mkdir(open, 0o777)
+	os.Chmod(open, 0o777)
+	file := filepath.Join(open, "services.yaml")
+	os.WriteFile(file, []byte(dashboard), 0o644)
+	if ok, said := runTile(t, file, "example.org", filepath.Join(dir, "b"), ""); ok != "1" || !strings.Contains(said, "others may write in it") {
+		t.Fatalf("a folder others may write in: ok=%s said=%q", ok, said)
+	}
+	if got, _ := os.ReadFile(file); string(got) != dashboard {
+		t.Fatal("wrote in a folder others may write in")
+	}
+}

@@ -376,7 +376,8 @@ How the page is built (decided Nov 28, see the decision log):
     badge when it has the app), with its address, group, Uptime Kuma check, settings
     folder and install date (a link to the install's op page), Open, and Undo (to the
     undo's confirm). A record whose app the catalog no longer has is listed with
-    `stack undo <app>` and no Undo button. An empty state.
+    no Undo button, saying the Store can't undo it (neither can `stack undo`). An
+    empty state.
   - `GET /activity`: the engine's 50 newest ops, newest first: kind and app, its op ID,
     its state in words, where it was started from ("Store page", "Command line", or
     "Not recorded" for ops before 2.1), when and how long it took, and a link to its op
@@ -388,15 +389,18 @@ How the page is built (decided Nov 28, see the decision log):
     Kept 30 s (a failure too: 503 with a fixed body), one engine read at a time on its
     own 15 s bound. Logged by its path like any request.
   - Route `deploy/store.caddy`: after dropping `Remote-*` and `Connection`, an
-    `@summary` matcher (`method GET`, `path /api/summary`) drops every cookie and goes
-    to the page; everything else goes on as before. Caddy's path matcher also takes
-    other spellings (case, escapes, doubled slashes); those reach the page without a
-    name, which refuses them (pinned by `TestTheRouteThroughARealCaddy`).
+    `@summary` matcher (`method GET`, `path /api/summary`, and the request-target
+    exactly `/api/summary` as sent) drops every cookie and goes to the page; everything
+    else goes on as before. `path` alone would also take other cases, escapes, doubled
+    slashes and dot segments; those, and the path with a query, go to Tinyauth (pinned
+    by `TestTheRouteThroughARealCaddy`).
   - install.sh: the card (`# aurora-store:tile begin`/`end`), first in "Run the
     server" at its cards' indent (install-dashboard.sh nests the group under "Apps"),
     else a new top-level group as `stack` makes one; backed up to
-    `/var/backups/aurora-store/` first, written through the file (its owner and mode
-    stay), brought up to date on a re-run (or left as it is), put back if the write
+    `/var/backups/aurora-store/` first (root's copy, 0600, whole before it can be put
+    back), read and written through the file as its folder's owner (`setpriv`; its
+    owner and mode stay; a link or a folder of root's others may write in is left
+    alone), brought up to date on a re-run (or left as it is), put back if the write
     doesn't come out as meant; tested by cutting its functions out, as
     `read_settings` is.
   - The 2.2 follow-ups: the engine reads its held ops before and after the journal (an
@@ -478,10 +482,10 @@ Dozzle shows logs and can't stop or start anything.
 | Page: a failed op's steps | After a put-back, the steps that were done are greyed ("then put back"), and the put-back's own actions are listed under them, last change first, each done or not (2.2; Ronnie, Nov 28) | The steps alone read as if they still stood |
 | Store tile: who may read it | Public counts: `GET /api/summary` answers the installed and catalog counts without Tinyauth or a name, and nothing else (Ronnie, Nov 28) | The dashboard's Homepage reads it server-side with no login; two counts tell nobody anything that matters |
 | Store tile: the page's side | Exactly GET of exactly `/api/summary` as sent (no other case, escape or slash; a query ignored), HEAD the same without the body; served before the name check by no route of the mux; counts kept 30 s, a failure too (a fixed 503 body), one engine read at a time on its own 15 s bound (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | Go's mux serves a GET route's HEAD, so the page does too; a spelling Caddy also lets past is refused, the safe side; the engine works at most about twice a minute however often anyone asks |
-| Store tile: the route | An `@summary` matcher (`method GET`, `path /api/summary`) right after the `Remote-*` and `Connection` drop, which drops every cookie and goes straight to the page; HEAD and every other method go to Tinyauth (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The counts need no cookie; GET-only at Caddy is the narrowest that feeds Homepage |
-| Store tile: the card | install.sh writes it first in "Run the server" (found at any indent: install-dashboard.sh nests it under "Apps"), else a new top-level group as `stack` does; `# aurora-store:tile begin`/`end`; icon `mdi-storefront`, labels "Installed" and "Catalog", refreshed every 30 s; the file found as `stack` finds it (the first `APPDATA=` line) and the domain install.sh already checked; backups in `/var/backups/aurora-store/` (0700, files 0600), not beside the file; a card out of date is replaced, one for the address that install.sh didn't add is left alone (WARN), broken markers stop it (FAIL, nothing changed); it runs after the `stack` command's step (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | `stack`'s card_add only finds top-level groups; services.yaml holds the dashboard's keys, so its copies stay root's; a tile failure then leaves everything else installed |
+| Store tile: the route | An `@summary` matcher (`method GET`, `path /api/summary`, and `{http.request.orig_uri}` exactly `/api/summary`, so no other spelling or query) right after the `Remote-*` and `Connection` drop, which drops every cookie and goes straight to the page; HEAD and every other method go to Tinyauth (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The counts need no cookie; GET-only at Caddy is the narrowest that feeds Homepage |
+| Store tile: the card | install.sh writes it first in "Run the server" (found at any indent: install-dashboard.sh nests it under "Apps"), else a new top-level group as `stack` does; `# aurora-store:tile begin`/`end`; icon `mdi-storefront`, labels "Installed" and "Catalog", refreshed every 30 s; the file found as `stack` finds it (the first `APPDATA=` line) and the domain install.sh already checked; backups in `/var/backups/aurora-store/` (0700, files root's 0600), not beside the file; the file read and written as its folder's owner (the 2.3 review); a card out of date is replaced, one for the address that install.sh didn't add is left alone (WARN), broken markers stop it (FAIL, nothing changed); it runs after the `stack` command's step (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | `stack`'s card_add only finds top-level groups; services.yaml holds the dashboard's keys, so its copies stay root's; a tile failure then leaves everything else installed |
 | Page: the nav | Catalog, Installed and Activity with counts (the Activity count is the ops the tab lists, up to the engine's 50) on every screen that read the catalog; a path that isn't there shows none (it asks the engine nothing); the 504 shows the catalog's and the installed counts it read before sending and asks nothing more; an op's page sits under Activity (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The mockup's nav, and its installed screen under Activity; asking an engine that just didn't answer could keep the 504 waiting as long |
-| Page: the Installed tab | A card per installed record: address, group, Kuma check, settings folder, install date linking to its op, Open and Undo (to the confirm); an app the catalog no longer has is listed with `stack undo <app>`; no Manage (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The mockup's installed cards, with what the engine can do |
+| Page: the Installed tab | A card per installed record: address, group, Kuma check, settings folder, install date linking to its op, Open and Undo (to the confirm); an app the catalog no longer has is listed, saying the Store can't undo it (the engine and `stack` undo catalog apps only); no Manage (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The mockup's installed cards, with what the engine can do |
 | Page: the Activity tab | A table of the engine's 50 newest ops (a block per op on a phone): kind and app, op ID, state in words, "Started from" Store page / Command line / Not recorded (ops before 2.1), when and how long, and a link to its op page for catalog apps and the engine's op IDs; never the Tinyauth name (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | Unmocked; the op ID is what `aurora-store status` takes; an op the page can't open isn't linked |
 | Engine: an op starting | The activity and an op's status read the held ops before and after the journal, and an op held in either reads as running (2.3, the 2.2 review's follow-up, decided earlier). Left: a reader whose second look falls between the op's journal save and its `started` call, with no file read in between, still sees "interrupted" until its next read (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | Closing that instant too would mean holding the op before it's journaled, a change to the engine's start; the page reads again within a second |
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -276,5 +277,42 @@ func TestAVisitorWhoLeavesDoesntCutTheCountsShort(t *testing.T) {
 	}
 	if w := hs.do("GET", "/api/summary", ""); w.Code != 200 || eng.times("Catalog") != 1 {
 		t.Fatalf("the next visitor: %d, the engine asked %d times", w.Code, eng.times("Catalog"))
+	}
+}
+
+// panicOnce is an engine whose first catalog read panics.
+type panicOnce struct {
+	*fakeEngine
+	done atomic.Bool
+}
+
+func (e *panicOnce) Catalog(ctx context.Context) ([]api.CatalogApp, error) {
+	if e.done.CompareAndSwap(false, true) {
+		panic("the engine's client blew up")
+	}
+	return e.fakeEngine.Catalog(ctx)
+}
+
+// A read that panics (net/http recovers it) frees its slot: the next request
+// reads the engine again rather than waiting on it for ever.
+func TestASummaryReadThatPanicsFreesItsSlot(t *testing.T) {
+	hs := newPageHarness(t, &panicOnce{fakeEngine: catalogEngine()})
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the first read didn't panic")
+			}
+		}()
+		hs.do("GET", "/api/summary", "")
+	}()
+	got := make(chan *httptest.ResponseRecorder, 1)
+	go func() { got <- hs.do("GET", "/api/summary", "") }()
+	select {
+	case w := <-got:
+		if w.Code != 200 || w.Body.String() != `{"installed":0,"catalog":1}` {
+			t.Fatalf("after the panic: %d %q", w.Code, w.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the next request waited on the read that panicked")
 	}
 }

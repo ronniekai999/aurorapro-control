@@ -64,7 +64,8 @@ ClickUp (AuroraPro › Lumi › Server).
   anything but GET and HEAD needs the page's Origin and its token. A GET never changes
   anything.
   The one exception to these header checks: `GET /api/summary`, exactly that path as sent
-  (no other case, escape or slash; a query is ignored), and `HEAD` the same (Go's mux
+  (no other case, escape or slash; a query is ignored, though the route lets none
+  through), and `HEAD` the same (Go's mux
   serves a GET route's HEAD, so the page answers it identically, without the body).
   It answers the dashboard tile `{"installed":N,"catalog":N}` and nothing else (public
   by Ronnie's choice), served before the name check by no route of the mux; the counts
@@ -72,8 +73,10 @@ ClickUp (AuroraPro › Lumi › Server).
   read at a time. Every other method and path keeps every check. Its route
   (`deploy/store.caddy`) lets exactly `GET` of that path past Tinyauth, after dropping
   the browser's `Remote-*` and `Connection` and with every cookie dropped; HEAD and
-  every other method go to Tinyauth. Spellings Caddy's path matcher also takes (case,
-  escapes, doubled slashes) reach the page without a name, and it refuses them.
+  every other method go to Tinyauth. The matcher also needs the request-target exactly
+  `/api/summary` as sent (`{http.request.orig_uri}`), since Caddy's `path` alone also
+  takes other cases, escapes, doubled slashes and dot segments: those, and the path with
+  a query, go to Tinyauth (pinned by `TestTheRouteThroughARealCaddy`).
   Its Referrer-Policy is `same-origin`, in the header and each page's `<meta>`, never
   `no-referrer`: under that a browser sends `Origin: null` with the page's own forms,
   and it refuses them all (the 2.2 deploy found it). `store/page/browser_test.go` sends
@@ -138,8 +141,12 @@ ClickUp (AuroraPro › Lumi › Server).
 - `deploy/install.sh` also puts the Store's card in Homepage's `services.yaml` (as
   `stack` finds it: `APPDATA/homepage/services.yaml`), first in the "Run the server"
   group, between `# aurora-store:tile begin`/`end` lines, backed up first to
-  `/var/backups/aurora-store/` (root's, 0700). `install-dashboard.sh` rewrites that file
-  from its template and drops the card: run the Store's install.sh again after it.
+  `/var/backups/aurora-store/` (root's, 0700; the copies root's, 0600). That folder is
+  the apps' user's (Homepage's container writes it), so install.sh reads and writes the
+  file as the folder's owner (`setpriv`), never as root: a link swapped in can't make
+  root read or write anything else. It leaves a link, or a folder of root's that others
+  may write in, alone. `install-dashboard.sh` rewrites that file from its template and
+  drops the card: run the Store's install.sh again after it.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
   byte (since step 2.0b): the Beszel agent reads the hub's key from

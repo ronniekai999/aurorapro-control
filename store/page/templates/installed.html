@@ -25,7 +25,7 @@
 {{if .AppData}}<div><dt>Settings folder</dt><dd class="mono">{{.AppData}}</dd></div>{{end}}
 {{if not .InstalledAt.IsZero}}<div><dt>Installed</dt><dd>{{if .InstallOp}}<a href="{{.InstallOp}}">{{date .InstalledAt}}</a>{{else}}{{date .InstalledAt}}{{end}}</dd></div>{{end}}
 </dl>
-{{if not .Known}}<p class="note">It isn't in the Store's catalog any more, so this page can't undo it. On the server: <code>stack undo {{.ID}}</code></p>{{end}}
+{{if not .Known}}<p class="note">It isn't in the Store's catalog any more, so the Store can't undo it, from this page or with <code>stack undo</code>.</p>{{end}}
 <div class="card-foot">
 <span class="ok">{{template "icon-check"}}Installed</span>
 <span class="card-actions">

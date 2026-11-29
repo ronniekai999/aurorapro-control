@@ -83,11 +83,23 @@ func (p *Page) counts(ctx context.Context) ([]byte, bool) {
 		c.pending = done
 		c.mu.Unlock()
 
+		// A read that panics (net/http recovers the request) must not leave
+		// the next ones waiting on it: it frees the slot and caches nothing.
+		finished := false
+		defer func() {
+			if !finished {
+				c.mu.Lock()
+				c.pending = nil
+				c.mu.Unlock()
+				close(done)
+			}
+		}()
 		body := p.readCounts(ctx)
 
 		c.mu.Lock()
 		c.at, c.have, c.body, c.pending = p.now(), true, body, nil
 		c.mu.Unlock()
+		finished = true
 		close(done)
 		return body, true
 	}
