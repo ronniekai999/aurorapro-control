@@ -31,6 +31,8 @@ const (
 	dozzleSubnet    = "10.42.44.0/29"
 	dozzleProxyAddr = "10.42.44.2"
 	dozzleAddr      = "10.42.44.3"
+	dozzleIPRange   = "10.42.44.4/30" // what Docker hands out by itself: neither address above
+	dozzleGateway   = "10.42.44.1"    // the host
 )
 
 // service returns the lines of one service's block in a compose file: from its
@@ -415,8 +417,23 @@ func TestDozzleProxy(t *testing.T) {
 			def = append(def, l)
 		}
 	}
-	if want := []string{"    internal: true", "    ipam:", "      config:", "        - subnet: " + dozzleSubnet}; strings.Join(def, "\n") != strings.Join(want, "\n") {
+	if want := []string{"    internal: true", "    ipam:", "      config:", "        - subnet: " + dozzleSubnet,
+		"          ip_range: " + dozzleIPRange, "          gateway: " + dozzleGateway}; strings.Join(def, "\n") != strings.Join(want, "\n") {
 		t.Errorf("networks: dozzleproxy is %q, want %q", def, want)
+	}
+	// Docker never hands Dozzle's or its proxy's address to anything else.
+	_, ipRange, err := net.ParseCIDR(dozzleIPRange)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, sub, _ := net.ParseCIDR(dozzleSubnet)
+	for _, a := range []string{dozzleAddr, dozzleProxyAddr, dozzleGateway} {
+		if ipRange.Contains(net.ParseIP(a)) {
+			t.Errorf("the ip_range %s takes %s, which Docker could then hand out", dozzleIPRange, a)
+		}
+	}
+	if ones, _ := ipRange.Mask.Size(); !sub.Contains(ipRange.IP) || ones < 29 {
+		t.Errorf("the ip_range %s isn't inside %s", dozzleIPRange, dozzleSubnet)
 	}
 
 	// Who it answers: Dozzle's address alone.

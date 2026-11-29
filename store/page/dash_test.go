@@ -1,12 +1,14 @@
 package page
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The dash_file block reads and writes Homepage's services.yaml as its
@@ -65,7 +67,7 @@ func dashChild(t *testing.T, dir, script string) string {
 	if err != nil {
 		t.Skip("no bash here")
 	}
-	cmd := exec.Command(bash, "-c", "set -Eeuo pipefail\n"+tileFuncs(t)+"\nexport FAKE_SECRET=not-for-the-child HOME=/root\nexec 3</dev/null\n"+
+	cmd := exec.Command(bash, "-c", "set -Eeuo pipefail\n"+tileFuncs(t)+"\nexport FAKE_SECRET=not-for-the-child HOME=/root\nexec 3</dev/null 4</dev/null 5</dev/null 6</dev/null 7</dev/null 8</dev/null 9</dev/null\n"+
 		`dash_as_owner "$1/services.yaml" sh -c "$2" </dev/null`, "bash", dir, script)
 	if os.Geteuid() == 0 {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0, Gid: 0, Groups: []uint32{0, 4242}}}
@@ -84,7 +86,7 @@ func TestTheDashboardChildIsCutOff(t *testing.T) {
 	const probe = `echo "uid=$(id -u) gid=$(id -g) groups=$(id -G)"
 echo "pid=$$ sid=$(cut -d' ' -f6 /proc/$$/stat)"
 grep '^NoNewPrivs:' /proc/$$/status
-for n in 2 3 4 9; do [ -e /proc/$$/fd/$n ] && echo "fd$n=$(readlink /proc/$$/fd/$n)"; done
+for n in 2 3 4 5 6 7 8 9; do [ -e /proc/$$/fd/$n ] && echo "fd$n=$(readlink /proc/$$/fd/$n)"; done
 echo "env=$(env | sed 's/=.*//' | sort | tr '\n' ' ')"
 echo "path=$PATH"
 echo "an error line" >&2`
@@ -122,7 +124,7 @@ echo "an error line" >&2`
 		if lines["fd2"] != "/dev/null" {
 			t.Errorf("the child's errors go to %q, not nowhere", lines["fd2"])
 		}
-		for _, fd := range []string{"fd3", "fd4", "fd9"} {
+		for _, fd := range []string{"fd3", "fd4", "fd5", "fd6", "fd7", "fd8", "fd9"} {
 			if v, ok := lines[fd]; ok {
 				t.Errorf("the child has %s open (%s)", fd, v)
 			}
@@ -256,5 +258,126 @@ func TestTheDashboardFileIsntWrittenPastWhatsReadBack(t *testing.T) {
 	}
 	for _, n := range backupsIn(t, backups) {
 		t.Errorf("left %s", n)
+	}
+}
+
+// The child runs with its owner's own group, from /etc/passwd, whatever group
+// the folder has; a folder whose owner isn't a user here is left alone.
+func TestTheDashboardChildTakesItsOwnersOwnGroup(t *testing.T) {
+	dir := otherUsersFolder(t)
+	os.Chown(dir, 65534, 0) // nobody's folder, root's group
+	if out := dashChild(t, dir, "echo gid=$(id -g)"); !strings.Contains(out, "gid=65534\n") {
+		t.Errorf("the child took the folder's group, not its owner's:\n%s", out)
+	}
+	os.Chown(dir, 4242, 4242) // no such user here (made up)
+	file := filepath.Join(dir, "services.yaml")
+	os.WriteFile(file, []byte(dashboard), 0o644)
+	os.Chown(file, 4242, 4242)
+	ok, said := runTile(t, file, "example.org", filepath.Join(filepath.Dir(dir), "b"), "")
+	if ok != "1" || !strings.Contains(said, "(uid 4242) isn't a user on this server") {
+		t.Fatalf("ok=%s said=%q", ok, said)
+	}
+	if got, _ := os.ReadFile(file); string(got) != dashboard {
+		t.Fatal("the file changed")
+	}
+}
+
+// Root's own timeout stops a child that never ends, whatever its owner does
+// to it (here it stops itself), and root's own head takes no more than
+// DASH_MAX+1 bytes of what it reads.
+func TestTheDashboardLimitsAreRoots(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash here")
+	}
+	dir := otherUsersFolder(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	cmd := exec.CommandContext(ctx, bash, "-c", tileFuncs(t)+"\nDASH_SECONDS=1\n"+`dash_as_owner "$1/services.yaml" sh -c 'kill -STOP $$' </dev/null`, "bash", dir)
+	if out, err := cmd.CombinedOutput(); err == nil || ctx.Err() != nil {
+		t.Fatalf("a stopped child: %v %q (after %v)", err, out, time.Since(start))
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Errorf("root's timeout took %v", d)
+	}
+	file := filepath.Join(dir, "services.yaml")
+	big := strings.Repeat("x", 3<<20)
+	os.WriteFile(file, []byte(big), 0o644)
+	os.Chown(file, 65534, 65534)
+	out, _ := tileShell(t, `set +e; dash_read "$1" | wc -c; echo "status=${PIPESTATUS[0]}"`, file)
+	if want := "1048577\nstatus=3\n"; out != want {
+		t.Errorf("reading 3 MiB: %q, want %q", out, want)
+	}
+}
+
+// When a write and its put-back both fail, the message gives the command
+// that puts the file back as its folder's owner (never root's own copy over
+// a path the owner controls), and that command works; through a link the
+// owner swapped in, it can't reach root's files.
+func TestTheDashboardPutBackCommandIsTheOwners(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash here")
+	}
+	dir := otherUsersFolder(t)
+	file := filepath.Join(dir, "services.yaml")
+	os.WriteFile(file, []byte("broken\n"), 0o640)
+	os.Chown(file, 65534, 65534)
+	bak := filepath.Join(filepath.Dir(dir), "services.yaml.bak")
+	os.WriteFile(bak, []byte(dashboard), 0o600)
+	out, err := tileShell(t, `dash_file="$1" dash_bak="$2"; dash_put_back_command`, file, bak)
+	want := "setpriv --reuid=65534 --regid=65534 --clear-groups -- sh -c 'cat > \"$1\"' sh " + file + " < " + bak
+	if err != nil || out != want {
+		t.Fatalf("%v\n%q\nwant\n%q", err, out, want)
+	}
+	if b, err := exec.Command(bash, "-c", out).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, b)
+	}
+	if got, _ := os.ReadFile(file); string(got) != dashboard {
+		t.Fatalf("not put back: %q", got)
+	}
+	if fi, _ := os.Stat(file); fi.Sys().(*syscall.Stat_t).Uid != 65534 {
+		t.Error("the file changed hands")
+	}
+	secret := filepath.Join(filepath.Dir(dir), "roots-only")
+	os.WriteFile(secret, []byte("root's alone\n"), 0o600)
+	os.Remove(file)
+	os.Symlink(secret, file)
+	if err := exec.Command(bash, "-c", out).Run(); err == nil {
+		t.Error("the command wrote through a link")
+	}
+	if got, _ := os.ReadFile(secret); string(got) != "root's alone\n" {
+		t.Errorf("root's file changed: %q", got)
+	}
+	// And dash_update's message carries it.
+	os.Remove(file)
+	os.WriteFile(file, []byte(dashboard), 0o640)
+	os.Chown(file, 65534, 65534)
+	ok, said := runTile(t, file, "example.org", filepath.Join(filepath.Dir(dir), "b"),
+		`dash_write() { return 1; }; dash_copy_in() { return 1; }`)
+	if ok != "0" || !strings.Contains(said, "nor put it back; put it back as its folder's owner with: setpriv --reuid=65534 --regid=65534 --clear-groups -- sh -c 'cat > \"$1\"' sh "+file+" < ") || strings.Contains(said, "copy ") {
+		t.Fatalf("ok=%s said=%q", ok, said)
+	}
+}
+
+// Two backups in the same second don't overwrite each other: the second is
+// numbered (the clock is fixed here, so they always fall in one second).
+func TestTheDashboardBackupsInOneSecondAreKeptApart(t *testing.T) {
+	dir := tileDir(t)
+	file := filepath.Join(dir, "services.yaml")
+	backups := filepath.Join(dir, "b")
+	os.WriteFile(file, []byte(dashboard), 0o644)
+	fixed := `date() { echo 20261129-120000; }`
+	if ok, said := runTile(t, file, "example.org", backups, fixed); ok != "1" || !strings.Contains(said, "added") {
+		t.Fatalf("ok=%s said=%q", ok, said)
+	}
+	if ok, said := runTile(t, file, "example.net", backups, fixed); ok != "1" || !strings.Contains(said, "brought up to date") {
+		t.Fatalf("ok=%s said=%q", ok, said)
+	}
+	first, _ := os.ReadFile(filepath.Join(backups, "services.yaml.20261129-120000"))
+	second, _ := os.ReadFile(filepath.Join(backups, "services.yaml.20261129-120000.2"))
+	if string(first) != dashboard || !strings.Contains(string(second), "https://store.example.org") {
+		t.Errorf("the backups: %v", backupsIn(t, backups))
 	}
 }

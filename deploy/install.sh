@@ -481,20 +481,47 @@ tile_card() {
 # The file's folder is the apps' user's (Homepage's container writes there),
 # and that user can swap a link, a pipe or a device in for the file at any
 # moment. So root never opens the file itself: a child does, as the folder's
-# owner (setpriv), with a clean environment (env -i, PATH alone), in a
-# session of its own (setsid) with no terminal (its input a file or
-# /dev/null, its output a file or a pipe, its errors nowhere), so it can
-# reach neither root's terminal nor root's settings. It reads a plain file
-# only, at most DASH_MAX+1 bytes, within 30 s, so nothing swapped in can fill
-# root's disk or hold the command up, and writes nothing it couldn't read
-# back. In a folder of root's, it writes only when every folder above is
+# owner with that user's own group (setpriv), with a clean environment (env
+# -i, PATH alone), in a session of its own (setsid) with no terminal (its
+# input a file or /dev/null, its output a file or a pipe, its errors nowhere,
+# fds 3 to 9 closed), so it can reach neither root's terminal nor root's
+# settings. Root's own timeout stops it after 30 s and root's own head takes
+# at most DASH_MAX+1 bytes of what it reads, so nothing the owner does to its
+# processes can hold the command up or fill root's disk. It reads a plain
+# file only, and writes nothing it couldn't read back. In a folder of root's, it writes only when every folder above is
 # root's alone too. Root's own copies (the file as read, the backup) stay in
 # a folder of root's, 0700.
 DASH_MAX=1048576
+DASH_SECONDS=30 # root's timeout for each child (it kills it 5 s after)
 DASH_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 dash_file="" dash_bak="" dash_work="" dash_state="" dash_said=""
 # dash_owner <file>: the uid:gid that owns the file's folder.
 dash_owner() { stat -c '%u:%g' "${1%/*}"; }
+# dash_ids <file>: the uid:gid the child runs as: the folder's owner with that
+# user's own group, from /etc/passwd (0:0 in a folder of root's). Fails for
+# an owner who isn't a user here.
+dash_ids() {
+  local uid gid
+  uid="$(stat -c '%u' "${1%/*}")" || return 1
+  if [[ "$uid" == 0 ]]; then
+    printf '0:0\n'
+    return 0
+  fi
+  gid="$(awk -F: -v u="$uid" '$3 == u { print $4; exit }' /etc/passwd)"
+  [[ "$gid" =~ ^[0-9]+$ ]] || return 1
+  printf '%s:%s\n' "$uid" "$gid"
+}
+# dash_put_back_command: the command that puts the file back from its
+# backup as its folder's owner, as dash_put_back does, for a person to run.
+dash_put_back_command() {
+  local ids
+  ids="$(dash_ids "$dash_file" 2>/dev/null || echo '?:?')"
+  if [[ "$ids" == 0:0 ]]; then
+    printf "sh -c 'cat > \"\$1\"' sh %q < %q" "$dash_file" "$dash_bak"
+  else
+    printf "setpriv --reuid=%s --regid=%s --clear-groups -- sh -c 'cat > \"\$1\"' sh %q < %q" "${ids%%:*}" "${ids#*:}" "$dash_file" "$dash_bak"
+  fi
+}
 # dash_unsafe_above <folder>: the first folder above <folder>, up to /, that
 # isn't root's, is a link, or that group or others may write in (printed);
 # nothing when every one is root's alone to change. Root writes in a folder
@@ -517,22 +544,32 @@ dash_unsafe_above() {
 # folder (in a folder of root's, as root), as above. The caller gives it
 # its input and output, which may not be a terminal.
 dash_as_owner() {
-  local own priv=()
+  local ids priv=()
   [[ ! -t 0 && ! -t 1 ]] || return 1
-  own="$(dash_owner "$1")"
-  [[ "$own" == 0:* ]] || priv=(setpriv --reuid="${own%%:*}" --regid="${own#*:}" --clear-groups --no-new-privs --)
-  setsid -w env -i PATH="$DASH_PATH" "${priv[@]}" "${@:2}" 2>/dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+  ids="$(dash_ids "$1")" || return 1
+  [[ "$ids" == 0:0 ]] || priv=(setpriv --reuid="${ids%%:*}" --regid="${ids#*:}" --clear-groups --no-new-privs --)
+  timeout -k 5 "$DASH_SECONDS" setsid -w env -i PATH="$DASH_PATH" "${priv[@]}" "${@:2}" 2>/dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 }
 # dash_read <file>: the file, read as its folder's owner, to stdout: a plain
-# file only, at most DASH_MAX+1 bytes, within 30 s.
+# file only, within root's 30 s, and at most DASH_MAX+1 bytes of it, which
+# root's head takes. Returns 3 when head stopped the reader there (the file
+# is bigger than that, as far as root can tell).
 dash_read() {
-  dash_as_owner "$1" timeout 30 sh -c '[ -f "$1" ] && [ ! -L "$1" ] && exec head -c "$2" "$1"' sh "$1" "$((DASH_MAX + 1))" </dev/null
+  local s
+  dash_as_owner "$1" sh -c '[ -f "$1" ] && [ ! -L "$1" ] && exec cat -- "$1"' sh "$1" </dev/null | head -c "$((DASH_MAX + 1))"
+  s=("${PIPESTATUS[@]}")
+  [[ "${s[1]}" == 0 ]] || return 1
+  case "${s[0]}" in
+    0) return 0 ;;
+    141) return 3 ;; # SIGPIPE: head had its fill
+    *) return 1 ;;
+  esac
 }
 # dash_copy_in <from> <file>: <from> (root's, read by this shell) written
 # through <file> as its folder's owner, within 30 s. dash_write is the
 # change's write (a test swaps it for one that fails), dash_put_back's is
 # dash_copy_in itself.
-dash_copy_in() { dash_as_owner "$2" timeout 30 sh -c 'cat > "$1"' sh "$2" <"$1" >/dev/null; }
+dash_copy_in() { dash_as_owner "$2" sh -c 'exec cat > "$1"' sh "$2" <"$1" >/dev/null; }
 dash_write() { dash_copy_in "$1" "$2"; }
 # dash_put_back: the file as it was before dash_update wrote it, read back
 # to check. dash_bak is set only once the backup is whole, so a backup that
@@ -561,7 +598,7 @@ dash_end() {
 # dash_said, a phrase the caller ends: skip's say why the file was left alone
 # ("…, so no card was added"), fail's what came of it.
 dash_update() {
-  local file="$1" backups="$2" own above="" orig new base bk n
+  local file="$1" backups="$2" own above="" orig new base bk n r=0
   dash_file="$file" dash_bak="" dash_work="" dash_state="" dash_said=""
   if [[ -L "$file" ]]; then
     dash_end skip "$file is a link, and only a plain file is written"
@@ -585,6 +622,10 @@ dash_update() {
     dash_end skip "$file isn't owned by its folder's owner, as whom it's written"
     return 0
   fi
+  if [[ "$own" != 0:* ]] && ! dash_ids "$file" >/dev/null; then
+    dash_end skip "${file%/*}'s owner (uid ${own%%:*}) isn't a user on this server, as whom it would be written"
+    return 0
+  fi
   if [[ "$own" != 0:* && "$(setpriv --help 2>&1)" != *--reuid* ]]; then
     dash_end skip "writing $file as its folder's owner needs setpriv (util-linux)"
     return 0
@@ -596,11 +637,12 @@ dash_update() {
   install -d -m 0700 "$backups"
   dash_work="$(mktemp -d "$backups/.dash.XXXXXX")"
   orig="$dash_work/orig" new="$dash_work/new"
-  if ! dash_read "$file" >"$orig"; then
+  dash_read "$file" >"$orig" || r=$?
+  if [[ "$r" != 0 && "$r" != 3 ]]; then
     dash_end fail "couldn't read $file as its folder's owner (a plain file, read within 30 s); nothing was changed"
     return 0
   fi
-  if (( $(stat -c '%s' "$orig") > DASH_MAX )); then
+  if [[ "$r" == 3 ]] || (( $(stat -c '%s' "$orig") > DASH_MAX )); then
     dash_end fail "$file is bigger than $((DASH_MAX / 1048576)) MiB, which no dashboard file is; nothing was changed"
     return 0
   fi
@@ -635,7 +677,7 @@ dash_update() {
     if dash_put_back; then
       dash_end fail "couldn't write $file; it was put back as it was"
     else
-      dash_end fail "couldn't write $file, nor put it back: copy $dash_bak over it"
+      dash_end fail "couldn't write $file, nor put it back; put it back as its folder's owner with: $(dash_put_back_command)"
     fi
     return 0
   fi

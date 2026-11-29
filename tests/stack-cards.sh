@@ -245,7 +245,11 @@ check "the file is as it was, its owner's still" bash -c '[[ "$(cat "$1")" == "$
 check "nothing of its work is left" test "$(left)" = 0
 echo 2 > "$tmp/break"
 if out="$(run install plex)"; then r=went-on; else r=stopped; fi
-check "a put-back that fails too stops stack, naming the backup" bash -c '[[ "$1" == stopped ]] && grep -qE "nor put it back: copy $2/services\.yaml\.[0-9-]+(\.[0-9]+)? over it\." <<<"$3"' _ "$r" "$bk" "$out"
+check "a put-back that fails too stops stack, with the owner's put-back to run" bash -c '[[ "$1" == stopped ]] && grep -qF "nor put it back; put it back as its folder'"'"'s owner with: setpriv --reuid=65534 --regid=65534 --clear-groups -- sh -c '"'"'cat > \"\$1\"'"'"' sh $2 < $3/services.yaml." <<<"$4"' _ "$r" "$file" "$bk" "$out"
+# The command it prints puts the file back, as the folder's owner.
+cmd="$(sed -n 's/.*put it back as its folder.s owner with: //p' <<<"$out" | sed 's/\x1b\[[0-9;]*m//g')"
+bash -c "$cmd"
+check "and that command puts the file back, as its owner's" bash -c '[[ "$(cat "$1")" == "$2" && "$(stat -c %u:%g "$1")" == 65534:65534 ]]' _ "$file" "$dashboard"
 check "nothing of its work is left" test "$(left)" = 0
 rm -f "$tmp/break"
 

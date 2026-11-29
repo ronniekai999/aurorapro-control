@@ -132,9 +132,11 @@ ClickUp (AuroraPro › Lumi › Server).
     inspect (each container's environment), logs and stats, `/events`, `/info`,
     `/version` and `/_ping`, so whatever it answers reads every container's settings
     and logs. It sits at 10.42.44.2:2375 on `mediastack_dozzleproxy` (10.42.44.0/29,
-    internal), a network no other service of the stack joins, and answers only
-    Dozzle's fixed address there (10.42.44.3), never the gateway (the host). Dozzle
-    joins it from its own Store compose (step 3.2), through its catalog entry's
+    internal, gateway .1), a network no other service of the stack joins, and answers
+    only Dozzle's fixed address there (10.42.44.3), never the gateway (the host).
+    Docker hands out automatic addresses there from its `ip_range` (10.42.44.4/30)
+    only, so nothing that joins without an address of its own can take .2 or .3.
+    Dozzle joins it from its own Store compose (step 3.2), through its catalog entry's
     `ProxyNet` (that network at that address, and never the stack's network as well);
     no other Store app may, and nothing else may take that address
     (`TestProxyNetworksBelongToOneApp`, `TestDozzlesCatalogEntryMatchesItsProxy`). Its
@@ -173,19 +175,26 @@ ClickUp (AuroraPro › Lumi › Server).
   drops the card: run the Store's install.sh again after it.
 - `stack`'s dashboard cards (`card_add`, `card_remove`, since step 3.2a) and install.sh's
   tile read and write that file through one block of functions, `dash_file`, the same
-  byte for byte in `server/stack` and `deploy/install.sh` (`TestTheDashboardBlockIsTheSameInBoth`;
-  change both, and add stack's new sha256). Its child runs as the folder's owner
-  (`setpriv`, no groups, `--no-new-privs`), with a clean environment (`env -i`, PATH
-  alone), in a session of its own (`setsid -w`), with no terminal, no other open files
-  and its errors to `/dev/null`. In a folder of root's, it writes only when every
-  folder above is root's alone too (not a link, nobody else may write in it), and it
-  writes nothing bigger than it reads back (1 MiB). The file is backed up first to a
-  root-only folder (install.sh: `/var/backups/aurora-store/`; stack:
-  `/var/backups/mediastack/`, or `STACK_BACKUPS`), the copy checked whole, and put back
-  if the write doesn't read back as meant. Both need util-linux's `setsid` (busybox's has no `--wait`) and `setpriv`;
-  without them the file is left alone, with a warning. A card stack can't write leaves
-  the app installed, with a warning; one it can't even put back stops stack, naming the
-  backup to copy over it. `tests/stack-cards.sh` runs stack's.
+  byte for byte in `server/stack` and `deploy/install.sh`
+  (`TestTheDashboardBlockIsTheSameInBoth`; change both, and add stack's new sha256).
+  Its child runs as the folder's owner with that user's own group from `/etc/passwd`
+  (`setpriv`, no other groups, `--no-new-privs`; an owner who isn't a user here is
+  left alone), with a clean environment (`env -i`, PATH alone), in a session of its
+  own (`setsid -w`), with no terminal, fds 3 to 9 closed and its errors to
+  `/dev/null`. Root's own `timeout -k` bounds it to 30 s and root's own `head -c` takes
+  at most 1 MiB + 1 byte of what it reads, so neither limit rests on the owner's
+  processes. In a folder of root's, it writes only when every folder above is root's
+  alone too (not a link, nobody else may write in it), and it writes nothing bigger
+  than it reads back (1 MiB). The file is backed up first to a root-only folder
+  (install.sh: `/var/backups/aurora-store/`; stack: `/var/backups/mediastack/`, or
+  `STACK_BACKUPS`), the copy checked whole, and put back if the write doesn't read back
+  as meant. Both need util-linux's `setsid` (busybox's has no `--wait`) and
+  `setpriv`; without them the file is left alone, with a warning. A card stack can't
+  write leaves the app installed, with a warning; one it can't even put back stops
+  stack. A failed put-back's message (both scripts) gives the command that puts the
+  file back as the folder's owner (`setpriv ... sh -c 'cat > "$1"'`), never a root
+  copy into a path the owner controls, where a link could be waiting.
+  `tests/stack-cards.sh` runs stack's.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
   byte (since step 2.0b): the Beszel agent reads the hub's key from
