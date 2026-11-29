@@ -770,13 +770,38 @@ so "no Store app gets the raw Docker socket" holds (Ronnie, Nov 29).
 | S2.0 Caddy admin socket, Tinyauth cookie | Done (PR #6), deployed Nov 28: nothing on :2019, the cookie test app got `Cookie: keep=1`, Bazarr renewed |
 | S2.0b Docker proxies | Done (PR #7), deployed Nov 28: Homepage's proxy refuses the host (403) and logs even to Homepage; the monitoring one refuses container inspect, logs, archive, export, events and the dot-dot path (403) and POST (405); Homepage's dots, Beszel (key read from the file), AutoKuma (no check lost) and Diun run as before; Caddy reloads with no format warning; the leftovers check found no `media` process outside a container, no Docker TCP port, the socket at 660 root:docker, and no container but Tinyauth and the two proxies mounting Tinyauth's files or the socket; the live files are the repo's |
 | S2.1 to 2.3 page | 2.1 done (PR #9), deployed Nov 28: install.sh's checks passed, the engine logged "Store page: on", the page user got catalog 200 and recover 403 while other callers got nothing, every outside request without Tinyauth got 401 and none reached the page, `systemd-analyze security` 0.4; 2.2 done (PR #10, forms fix PR #11), deployed Nov 28: Bazarr undone and installed again from the page, both ops recorded as from the Store page, its settings folder (created Nov 28 21:32 UTC) and tile key kept, nothing left running; the page sends Referrer-Policy: same-origin; 2.3 done (PR #12), deployed Nov 29: on the server, the route `9ec660f8…`, the Store card in `services.yaml` written as its folder's owner, `/api/summary` answering the counts from outside without a login while POST, HEAD, a query, capitals and forged names stopped at Tinyauth, and Homepage's tile showing Installed 1 / Catalog 1; in the browser, the Installed and Activity tabs looked right |
-| S3 Speedtest Tracker, Dozzle | 3.1 built (branch `s3-1`): Speedtest Tracker in the catalog (its key generated, its first admin's password typed at install, a test at 4:30 AM Indianapolis time, its Tile key form and op), the page's times in the stack's zone, and the 2.3 review's follow-ups (L1, L7, N3, N5) |
-| S3.2a Dozzle's Docker proxy, `stack`'s card writes | Built (branch `s3-2a`): `dozzle-socket-proxy` and its network in the stack's compose, pinned by `server/proxies_test.go`; `stack`'s cards written as install.sh's tile is (`dash_file`), tested by `tests/stack-cards.sh` |
-| S3.2 Dozzle | Built (branch `s3-2`, on `s3-2a` and `s3-1`): its catalog entry and `ProxyNet`, its review's proxy checks, every public health path matched as sent, its own login (its password typed at install) |
+| S3 Speedtest Tracker, Dozzle | 3.1 done (PR #13), deployed Nov 29: Speedtest Tracker installed from the page (its key generated, its first admin's password typed at install, a test at 4:30 AM Indianapolis time, its Tile key form and op, the page's times in the stack's zone, and the 2.3 review's follow-ups L1, L7, N3, N5); its key and password in root-only files whose paths alone the container names, the password no longer mounted once its database was made, neither secret nor the tile key in a log, op record or the journal; the tile key saved by its own op and the tile showing numbers. Its first scheduled test (4:30 AM, Nov 30) is still to be confirmed: the only result on Nov 29 was a manual one |
+| S3.2a Dozzle's Docker proxy, `stack`'s card writes | Done (PR #14, merged with #15), deployed Nov 29: `dozzle-socket-proxy` and its network (pinned by `server/proxies_test.go`); from Dozzle's address it answered the eight reads Dozzle makes and refused archive, export, top and the image list (403) and POST (405); it refused other addresses on its network and the host (403), and Homepage's networks can't reach it; nothing else restarted or was recreated, and AutoKuma lost no check. `stack`'s cards written as install.sh's tile is (`dash_file`, tested by `tests/stack-cards.sh` in CI) went live with 3.2's install.sh (`stack` `0db51cf4…`): main had no commit with 3.2a alone, so the two shared one tarball and 3.2a ran no install.sh |
+| S3.2 Dozzle | Done (PR #15), deployed Nov 29: Dozzle at 10.42.44.3 on its proxy's network only, its port on 127.0.0.1, its eleven settings as the catalog sets them, no socket; its login file root's 0600 in a 0700 folder, one bcrypt hash; its API 401 without a session, from the host too; `/healthcheck` 200 and every other spelling stopped at Tinyauth (401; `//` got Tinyauth's 400); its menu without actions or a shell; undone and installed again with its login kept and no password asked. Then Bazarr and Speedtest Tracker were undone and installed again from the page: both routes exact (`95dcc79c…`, `c6123739…`), the hand fix replaced, both tiles back, and Ronnie changed Bazarr's API key. Dozzle asks the proxy for `/system/df` once at start; refused (not on its list) |
+| S2.0b cleanup | Done Nov 29: 2.0b's five backups, 2.0's backups (but for the setup folder's pre-repo Caddyfile, kept) and the old proxy image removed, so 2.0b can't be rolled back any more; the `seerr` placeholder (1000:1000, locked, nologin) made; no trace of `lumi-ops` left |
+| Main Caddyfile's Tinyauth exceptions | Checked Nov 29: Caddy cleans dot segments before matching, so no `..` spelling leaves an arr's `/api/` without Tinyauth; 61 requests from outside with no login (capitals, double escaping, unknown paths under the exceptions) to Sonarr, Sonarr 4K, Radarr, Radarr 4K, Prowlarr and SABnzbd got no answer holding that app's API key (the arrs' API 401, Prowlarr's own login, SABnzbd 403 but for `mode=version`). Matching the exceptions as sent, as the Store's routes do, is an optional hardening (ClickUp) |
 
 Known issue, older than 2.0b: Diun reports `failed=9` on every run, before and after the
 deploy (the 18:00 and 18:57 runs on Nov 28). Diagnosis, confirmed on the server: they're
 Lumi's nine containers on its locally built `lumi:local`, which has a repo digest
 (Docker's containerd image store), so Diun takes it for a Docker Hub image and is
 refused. Fix: Lumi PR #66 labels the image `diun.enable=false`, effective at Lumi's next
-deploy.
+deploy (still `failed=9` on Nov 29: Lumi hadn't been deployed since).
+
+## Execution record (Nov 29)
+
+- **Shipped:** every phase above, each deployed on the live server by Nov 29 (PRs and
+  evidence in the Progress table).
+- **Deviations from the plan as approved:**
+  - Before S2, three steps were added (Nov 28): the socket proxy moved onto
+    Homepage's own network, Caddy's admin API went into its container with Tinyauth's
+    cookie stripped (2.0), and the Docker proxies became allowlisting ones (2.0b).
+  - 2.2's forms needed `Referrer-Policy: same-origin` (PR #11), found on deploy.
+  - 3.2a split Dozzle's proxy out as a stack step of its own (Nov 29).
+  - Dozzle got its own login after 3.2's review (H1).
+  - That review also found Bazarr's live route letting other spellings of its health
+    path past Tinyauth to a page holding its API key (Nov 28 to 29). It was fixed by
+    hand, every app's public health path became an exact match, 3.2's deploy reinstalled
+    Bazarr and Speedtest Tracker, and the key was changed.
+  - #15 was merged carrying #14's commits, so 3.2a and 3.2 deployed from one tarball.
+  - Two deploy-step reviews caught the steps running the repo's test scripts on the
+    live server; they're CI's now (CLAUDE.md).
+- **Left, in ClickUp:** the S3 reviews' low findings, matching the main Caddyfile's
+  exceptions as sent, and Speedtest Tracker's first scheduled test (Nov 30). Not planned
+  yet: the Store features v1 left for later (paste-your-own compose, updates, moving
+  existing apps; decision log, Nov 27).

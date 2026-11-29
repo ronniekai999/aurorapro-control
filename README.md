@@ -9,7 +9,7 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   server first (Store S0, Nov 28, 2026); the server's copies were the only ones before.
   `docker-compose.override.yml` (the HUD theme) is managed by its own install script and
   stays on the server.
-- `plans/`: the plans this work follows (`store-plan.md` for the Store).
+- `plans/`: the plans this work follows; finished ones move to `plans/archive/` (`store-plan.md`, the Store, S0 to S3, done Nov 29).
 - The Store (`store/`, `cmd/`, `deploy/`): a root engine on the server
   (`cmd/aurora-store`) that reviews, installs and removes apps from a built-in catalog
   (Bazarr so far), and the Store page (`cmd/aurora-store-page`, `store/page`) at
