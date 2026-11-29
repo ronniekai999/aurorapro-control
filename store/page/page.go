@@ -63,6 +63,8 @@ type Page struct {
 	bareCSS  template.CSS // the refusal page's own styles (it can't load the page's)
 	bareHash string       // their hash, for its Content-Security-Policy
 	summary  summaryCache // the tile's counts, kept summaryTTL
+	sumLog   summaryLog   // the tile's requests, logged at most once a minute
+	zones    zoneCache    // the stack's time zone, kept zoneTTL
 }
 
 type staticFile struct {
@@ -129,6 +131,7 @@ func (p *Page) Handler() (http.Handler, error) {
 	mux.HandleFunc("POST /apps/{id}/install", p.install)
 	mux.HandleFunc("GET /apps/{id}/undo", p.undoConfirm)
 	mux.HandleFunc("POST /apps/{id}/remove", p.remove)
+	mux.HandleFunc("POST /apps/{id}/tilekey", p.tileKey)
 	mux.HandleFunc("GET /apps/{id}/ops/{op}", p.opPage)
 	mux.HandleFunc("GET /apps/{id}/ops/{op}/status", p.opStatusJSON)
 	mux.HandleFunc("GET /static/{file...}", p.staticFile)
@@ -173,12 +176,17 @@ func (p *Page) checks(next http.Handler) http.Handler {
 		start := time.Now()
 		w := &statusWriter{ResponseWriter: rw}
 		reason := ""
+		summary, read := false, false
 		defer func() {
 			// The path only (quoted, so a request can't write a line of its
 			// own): no query, no name, no token.
 			line := fmt.Sprintf("%s %q %d %s", r.Method, r.URL.Path, w.code, time.Since(start).Round(time.Millisecond))
 			if reason != "" {
 				line += " refused: " + reason
+			}
+			if summary {
+				p.logSummary(line, read, w.code) // at most once a minute, but for a read or a failure
+				return
 			}
 			p.logf("%s", line)
 		}()
@@ -200,7 +208,8 @@ func (p *Page) checks(next http.Handler) http.Handler {
 		// name, served here and by no route of the mux, so nothing else can
 		// be reached this way.
 		if summaryRequest(r) {
-			p.serveSummary(w, r)
+			summary = true
+			read = p.serveSummary(w, r)
 			return
 		}
 		name, why := p.who(r)
@@ -304,6 +313,7 @@ type view struct {
 	Nav       navCounts // the nav's counts
 	Current   string    // the nav entry this page is under: catalog, installed or activity
 	Domain    string    // the stack's domain: an app's address is <subdomain>.<Domain>
+	Zone      zone      // the stack's time zone, which every time on the page is shown in
 
 	Apps    []appView
 	App     *appView
@@ -318,6 +328,12 @@ type view struct {
 	Locked  bool          // an op runs or needs the server: nothing new starts
 	Undo    *undoView     // what an undo takes out and keeps
 	Op      *opView       // an op's steps and log
+
+	// PasswordError is why the first admin's password typed with an
+	// install was refused; the field is drawn empty again.
+	PasswordError string
+	// TileKeyError is why a tile key was refused; the field is drawn empty.
+	TileKeyError string
 
 	// quiet: render asks the engine nothing more for the nav (the 504
 	// screen: the engine has just not answered, and asking again could keep
@@ -349,6 +365,12 @@ type appView struct {
 	Defaults                 catalog.Settings
 	Notes, Risks             []string
 	Search                   string // what the catalog's search matches
+	// TileKey, for an app whose tile's key is typed here, says where to
+	// make it; Tile says its tile shows numbers (its key is saved).
+	TileKey  string
+	Tile     bool
+	Admin    string // its first admin's login, for an app that makes one from its settings
+	Schedule string // its schedule in words, for an app that has one
 }
 
 type problem struct {
@@ -427,12 +449,14 @@ func (p *Page) apps(ctx context.Context) ([]appView, []api.InstalledApp, navCoun
 	out := make([]appView, 0, len(cat))
 	for i, a := range cat {
 		v := appView{ID: a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image, Login: a.Login,
-			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Defaults: a.Defaults, Notes: a.Notes, Risks: a.Risks}
+			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Defaults: a.Defaults, Notes: a.Notes, Risks: a.Risks,
+			TileKey: a.TileKey, Admin: a.Admin, Schedule: a.Schedule}
 		v.Badge, v.Tone = badge(a, i)
 		sub := a.Defaults.Subdomain
 		if rec, ok := installed[a.ID]; ok && a.Installed {
 			v.Installed = true
 			v.Group, v.Kuma, v.InstalledAt, v.AppData, v.InstallOp = rec.Settings.Group, rec.Settings.Kuma, rec.Installed, rec.AppData, rec.Op
+			v.Tile = rec.Tile
 			sub = rec.Settings.Subdomain
 		}
 		v.Host = sub + "." + p.Settings.Domain
@@ -531,6 +555,9 @@ func (p *Page) render(w http.ResponseWriter, r *http.Request, code int, name str
 			v.Nav.Activity = len(ops)
 		}
 	}
+	if timed[name] && !v.quiet {
+		v.Zone = p.zone(r.Context())
+	}
 	t := p.pages[name]
 	var b strings.Builder
 	if err := t.ExecuteTemplate(&b, "layout", v); err != nil {
@@ -542,6 +569,9 @@ func (p *Page) render(w http.ResponseWriter, r *http.Request, code int, name str
 	w.WriteHeader(code)
 	_, _ = w.Write([]byte(b.String()))
 }
+
+// timed are the pages that show a time, so render reads the zone for them.
+var timed = map[string]bool{"installed": true, "activity": true, "app": true, "undo": true, "op": true}
 
 // refusal is what a 403 says, by reason.
 type refusal struct {
@@ -669,9 +699,8 @@ func (p *Page) load() error {
 			}
 			return many
 		},
-		"date":     func(t time.Time) string { return t.Local().Format("2 Jan 2006, 15:04") },
-		"clock":    func(t time.Time) string { return t.Local().Format("15:04") },
 		"sentence": sentence,
+		"inc":      func(i int) int { return i + 1 },
 		"args":     func(v ...any) []any { return v },
 	}
 	p.pages = map[string]*template.Template{}

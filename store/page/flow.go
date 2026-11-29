@@ -24,7 +24,7 @@ import (
 
 // opIDRE is the engine's op IDs: the start time, the kind and the app
 // (engine.newOp), with "-2" and so on when two start in the same instant.
-var opIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}-(install|remove)-[a-z][a-z0-9-]{1,40}$`)
+var opIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}-(install|remove|tilekey)-[a-z][a-z0-9-]{1,40}$`)
 
 // hashRE is a review's hash (sha256, hex).
 var hashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -103,6 +103,12 @@ type opView struct {
 	Group             string
 	StatusURL         string
 	Started           time.Time
+	ZoneLine          string // what zone the log's times are in
+	// Next is what to do now that an install is done: how to sign in to an
+	// app whose first admin it made, and how its tile gets its numbers.
+	Next []string
+	// TileKey: the next step is the app's Tile key form (a link to it).
+	TileKey bool
 }
 
 // putBackView is one change a failed op took back.
@@ -188,33 +194,50 @@ func (p *Page) state(ctx context.Context) (running, attention *engine.Op, err er
 func opLink(op *engine.Op) string { return "/apps/" + op.App + "/ops/" + op.ID }
 
 func verb(kind string) string {
-	if kind == "remove" {
+	switch kind {
+	case "remove":
 		return "undo"
+	case "tilekey":
+		return "tile key's save"
 	}
 	return "install"
 }
 
-func busyNotice(op *engine.Op, apps map[string]string, current string) *notice {
+func busyNotice(op *engine.Op, apps map[string]string, current string, z zone) *notice {
 	name := apps[op.App]
 	if name == "" {
 		name = op.App
 	}
 	what := "installing " + name
-	if op.Kind == "remove" {
+	switch op.Kind {
+	case "remove":
 		what = "undoing " + name + "'s install"
+	case "tilekey":
+		what = "saving " + name + "'s tile key"
 	}
 	title := "Another Store operation is running"
 	if op.App == current {
 		title = sentence(what) + " now"
 	}
 	return &notice{Tone: "warn", Title: title,
-		Message: "The engine is " + what + ", started " + op.Started.Local().Format("15:04") + ". It runs one operation at a time, so this waits until that one ends.",
+		Message: "The engine is " + what + ", started " + z.Clock(op.Started) + ". It runs one operation at a time, so this waits until that one ends.",
 		Link:    opLink(op), LinkText: "See its steps"}
+}
+
+// opWhat names an op in a sentence: "install of bazarr".
+func opWhat(op *engine.Op) string {
+	switch op.Kind {
+	case "remove":
+		return "undo of " + op.App + "'s install"
+	case "tilekey":
+		return "saving of " + op.App + "'s tile key"
+	}
+	return "install of " + op.App
 }
 
 func attentionNotice(op *engine.Op) *notice {
 	return &notice{Tone: "bad", Title: "An earlier operation didn't end cleanly",
-		Message: "Its " + verb(op.Kind) + " of " + op.App + " " + map[string]string{
+		Message: "Its " + opWhat(op) + " " + map[string]string{
 			"interrupted":     "stopped before it ended (the engine stopped during it)",
 			"rollback_failed": "failed, and putting things back didn't finish",
 		}[op.State] + ". New installs and undos wait until it's put back. Look at it, then put it back, on the server:",
@@ -277,7 +300,7 @@ func (p *Page) withState(ctx context.Context, v *view, running, attention *engin
 		if v.App != nil {
 			current = v.App.ID
 		}
-		v.Notices = append(v.Notices, *busyNotice(running, p.names(ctx), current))
+		v.Notices = append(v.Notices, *busyNotice(running, p.names(ctx), current, p.zone(ctx)))
 	}
 	if attention != nil {
 		v.Notices = append(v.Notices, *attentionNotice(attention))
@@ -289,20 +312,23 @@ func (p *Page) withState(ctx context.Context, v *view, running, attention *engin
 }
 
 func (p *Page) defaultForm(ctx context.Context, a *appView) (*settingsForm, error) {
-	groups, err := p.Engine.Groups(ctx)
+	g, err := p.Engine.Groups(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &settingsForm{Subdomain: a.Defaults.Subdomain, Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Groups: groups}, nil
+	p.noteZone(g.TimeZone, true)
+	return &settingsForm{Subdomain: a.Defaults.Subdomain, Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Groups: g.Groups}, nil
 }
 
 // readForm reads the settings a form sent and checks them as the engine
 // will (catalog.Settings.Validate), field by field.
 func (p *Page) readForm(ctx context.Context, r *http.Request) (catalog.Settings, *settingsForm, error) {
-	groups, err := p.Engine.Groups(ctx)
+	g, err := p.Engine.Groups(ctx)
 	if err != nil {
 		return catalog.Settings{}, nil, err
 	}
+	p.noteZone(g.TimeZone, true)
+	groups := g.Groups
 	f := &settingsForm{
 		Subdomain: strings.ToLower(strings.TrimSpace(r.PostFormValue("subdomain"))),
 		Group:     r.PostFormValue("group"),
@@ -471,7 +497,21 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 			out.Files = append(out.Files, fileView{FileChange: f, Open: !strings.HasSuffix(f.Path, "/store.json")})
 		}
 	}
-	out.Rows = append(out.Rows, reviewRow{Icon: "grid", Title: "Dashboard tile", Detail: rv.Settings.Group + " → " + a.Name + ", from its labels"})
+	if fa := rv.FirstAdmin; fa != nil {
+		if fa.Ask {
+			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. It goes into its .env only, and " + a.Name + " reads it only when it first makes its database."})
+		} else {
+			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its admin account, there already", Detail: fa.User + " (or what you changed it to), in its kept settings folder", Note: "No password is asked: it keeps the account and the password it has."})
+		}
+	}
+	if a.Schedule != "" {
+		out.Rows = append(out.Rows, reviewRow{Icon: "clock", Title: "Its schedule", Detail: sentence(a.Schedule)})
+	}
+	tile := rv.Settings.Group + " → " + a.Name + ", from its labels"
+	if a.TileKey != "" {
+		tile += "; its numbers once you save its Tile key"
+	}
+	out.Rows = append(out.Rows, reviewRow{Icon: "grid", Title: "Dashboard tile", Detail: tile})
 	if rv.Settings.Kuma {
 		out.Rows = append(out.Rows, reviewRow{Icon: "pulse", Title: "Uptime Kuma check", Detail: "HTTP · " + out.Host})
 	}
@@ -506,7 +546,27 @@ func (p *Page) install(w http.ResponseWriter, r *http.Request) {
 		p.render(w, r, http.StatusOK, "app", v)
 		return
 	}
-	op, err := p.Engine.Install(r.Context(), a.ID, s, hash, signedIn(r))
+	// The first admin's password, when the review asked for it: checked as
+	// the engine will before it's sent; refused, the review is drawn again
+	// with the field empty. It's never drawn, logged or kept here.
+	password := ""
+	if r.PostFormValue("admin") == "ask" {
+		password = r.PostFormValue("password")
+		why := ""
+		switch err := catalog.CheckAdminPassword(password); {
+		case password == "":
+			why = "Type a password for its first admin."
+		case err != nil:
+			why = sentence(err.Error()) + "."
+		case r.PostFormValue("password_again") != password:
+			why = "The two passwords don't match. Type it again in both."
+		}
+		if why != "" {
+			p.reviewAgain(w, r, a, nav, form, s, why)
+			return
+		}
+	}
+	op, err := p.Engine.Install(r.Context(), a.ID, s, hash, password, signedIn(r))
 	if err != nil {
 		if p.maybeStarted(w, r, a, nav, err, "install") {
 			return
@@ -520,6 +580,83 @@ func (p *Page) install(w http.ResponseWriter, r *http.Request) {
 	}
 	p.logf("install started: %q", op)
 	http.Redirect(w, r, "/apps/"+a.ID+"/ops/"+op, http.StatusSeeOther)
+}
+
+// reviewAgain draws the review again (the engine's, asked afresh) with why
+// the password typed with Install was refused, and its field empty.
+func (p *Page) reviewAgain(w http.ResponseWriter, r *http.Request, a *appView, nav navCounts, form *settingsForm, s catalog.Settings, why string) {
+	v := p.appBase(r, a, nav)
+	v.Form = form
+	running, attention, err := p.state(r.Context())
+	if err != nil {
+		p.engineDown(w, r, err)
+		return
+	}
+	p.withState(r.Context(), &v, running, attention)
+	rv, err := p.Engine.Review(r.Context(), a.ID, s, signedIn(r))
+	if err != nil {
+		if p.engineRefused(w, r, &v, err, "The engine didn't review it") {
+			p.render(w, r, http.StatusOK, "app", v)
+		}
+		return
+	}
+	v.Review = newReview(rv, a)
+	v.PasswordError = why
+	p.render(w, r, http.StatusOK, "app", v)
+}
+
+// tileKey saves the key an installed app's tile needs, typed here: an op
+// of the engine's own, whose page it goes to. The key is checked as the
+// engine will first; refused, the app's page is drawn again with the field
+// empty. It's never drawn, logged or kept here.
+func (p *Page) tileKey(w http.ResponseWriter, r *http.Request) {
+	a, nav, ok := p.findApp(w, r)
+	if !ok {
+		return
+	}
+	if !a.Installed || a.TileKey == "" {
+		http.Redirect(w, r, "/apps/"+a.ID, http.StatusSeeOther)
+		return
+	}
+	running, attention, err := p.state(r.Context())
+	if err != nil {
+		p.engineDown(w, r, err)
+		return
+	}
+	v := p.appBase(r, a, nav)
+	p.withState(r.Context(), &v, running, attention)
+	// The key is for the install the form was drawn for: if the app was
+	// installed again since, it asks again.
+	if r.PostFormValue("install") != a.InstallOp {
+		v.Notices = append(v.Notices, notice{Tone: "warn", Title: a.Name + "'s install changed since that screen",
+			Message: "It was installed again since this page was drawn, so the key wasn't saved. Look at what's there now, then save it again."})
+		p.render(w, r, http.StatusConflict, "app", v)
+		return
+	}
+	key := strings.TrimSpace(r.PostFormValue("key"))
+	switch {
+	case key == "":
+		v.TileKeyError = "Paste the key first."
+	case !catalog.ValidTileKey(key):
+		v.TileKeyError = "That isn't a key the Store takes: 16 to 256 letters, digits and |._~+/=-, with no spaces. Paste the whole key."
+	case running != nil || attention != nil:
+		// The notices say why; the engine would refuse it anyway.
+	default:
+		op, err := p.Engine.SaveTileKey(r.Context(), a.ID, key, signedIn(r))
+		if err != nil {
+			if p.maybeStarted(w, r, a, nav, err, "tile key's save") {
+				return
+			}
+			if p.engineRefused(w, r, &v, err, "The tile key wasn't saved") {
+				p.render(w, r, http.StatusOK, "app", v)
+			}
+			return
+		}
+		p.logf("tile key save started: %q", op)
+		http.Redirect(w, r, "/apps/"+a.ID+"/ops/"+op, http.StatusSeeOther)
+		return
+	}
+	p.render(w, r, http.StatusOK, "app", v)
 }
 
 // undoConfirm asks before an undo: what goes, what stays, one button.
@@ -610,7 +747,8 @@ func (p *Page) showOp(w http.ResponseWriter, r *http.Request, a *appView, nav na
 	}
 	v := p.appBase(r, a, nav)
 	v.Current = "activity"
-	v.Op = newOpView(st, a, p.Settings.Domain)
+	v.Zone = p.zone(r.Context())
+	v.Op = newOpView(st, a, p.Settings.Domain, v.Zone)
 	v.Title = v.Op.Headline
 	p.render(w, r, http.StatusOK, "op", v)
 }
@@ -665,7 +803,7 @@ func (p *Page) opStatusJSON(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound)
 		return
 	}
-	steps, working, log := stepsAndLog(st)
+	steps, working, log := stepsAndLog(st, p.zone(r.Context()))
 	b, _ := json.Marshal(opStatus{State: st.State, Running: st.State == "running", Steps: steps, Working: working, Log: log})
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
@@ -674,7 +812,7 @@ func (p *Page) opStatusJSON(w http.ResponseWriter, r *http.Request) {
 // stepsAndLog are an op's steps (each split at ": " into a title and a
 // detail), what it's doing now (its last "→" line, while it runs), and its
 // log lines with a tone each.
-func stepsAndLog(st api.OpStatus) ([]stepView, string, []logLine) {
+func stepsAndLog(st api.OpStatus, z zone) ([]stepView, string, []logLine) {
 	steps := []stepView{}
 	for _, s := range st.Steps {
 		title, detail, _ := strings.Cut(s.Name, ": ")
@@ -682,10 +820,12 @@ func stepsAndLog(st api.OpStatus) ([]stepView, string, []logLine) {
 	}
 	log := []logLine{}
 	working := ""
+	stamps := logStamps{z: z, day: st.Started.UTC()}
 	for _, l := range st.Log {
 		text := l
 		if len(l) > 9 && l[2] == ':' && l[5] == ':' && l[8] == ' ' {
-			text = l[9:] // the engine stamps each line HH:MM:SS
+			text = l[9:] // the engine stamps each line HH:MM:SS, in UTC
+			l = stamps.shown(l[:8]) + " " + text
 		}
 		tone := ""
 		switch {
@@ -706,7 +846,7 @@ func stepsAndLog(st api.OpStatus) ([]stepView, string, []logLine) {
 		working = ""
 	case working == "":
 		working = "Working on the next step"
-	case strings.HasPrefix(working, "install ") || strings.HasPrefix(working, "remove "):
+	case strings.HasPrefix(working, "install ") || strings.HasPrefix(working, "remove ") || strings.HasPrefix(working, "save the tile key "):
 		working = "Starting" // the op's first line: what it is and where it came from
 	default:
 		working = sentence(working)
@@ -714,15 +854,40 @@ func stepsAndLog(st api.OpStatus) ([]stepView, string, []logLine) {
 	return steps, working, log
 }
 
-func newOpView(st api.OpStatus, a *appView, domain string) *opView {
+// logStamps shows the engine's log stamps (HH:MM:SS, UTC) in the page's
+// zone. A stamp has no date: it's the op's start's, the next day's once the
+// stamps wrap past midnight (UTC).
+type logStamps struct {
+	z    zone
+	day  time.Time // the last stamp's time (to begin, the op's start)
+	seen bool
+}
+
+func (s *logStamps) shown(hms string) string {
+	t, err := time.Parse("15:04:05", hms)
+	if err != nil || s.day.IsZero() {
+		return hms
+	}
+	d := s.day
+	at := time.Date(d.Year(), d.Month(), d.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+	// A stamp more than an hour before the last one is the next day's
+	// (the start itself can be a moment after its first line's stamp).
+	if at.Before(d.Add(-time.Hour)) {
+		at = at.AddDate(0, 0, 1)
+	}
+	s.day, s.seen = at, true
+	return s.z.logClock(at)
+}
+
+func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 	v := &opView{ID: st.ID, Kind: st.Kind, State: st.State, Running: st.State == "running",
 		Error: st.Error, Warnings: st.Warnings, Left: st.Left, Group: st.Settings.Group,
-		StatusURL: "/apps/" + a.ID + "/ops/" + st.ID + "/status", Started: st.Started}
+		StatusURL: "/apps/" + a.ID + "/ops/" + st.ID + "/status", Started: st.Started, ZoneLine: z.zoneLine(st.Started)}
 	if st.Settings.Subdomain != "" {
 		v.Host = st.Settings.Subdomain + "." + domain
 		v.Address = "https://" + v.Host
 	}
-	v.Steps, v.Working, v.Log = stepsAndLog(st)
+	v.Steps, v.Working, v.Log = stepsAndLog(st, z)
 	v.Current = a.Installed && a.InstallOp == st.ID
 	if st.State != "running" && st.State != "done" {
 		for i := len(st.Undo) - 1; i >= 0; i-- { // taken back last first
@@ -736,6 +901,10 @@ func newOpView(st api.OpStatus, a *appView, domain string) *opView {
 	}
 	server := []string{"aurora-store status " + st.ID, "aurora-store recover"}
 	install := st.Kind == "install"
+	if st.Kind == "tilekey" {
+		tileKeyOpView(v, st, a)
+		return v
+	}
 	switch st.State {
 	case "running":
 		v.Tone = "run"
@@ -750,6 +919,7 @@ func newOpView(st api.OpStatus, a *appView, domain string) *opView {
 		v.Tone = "ok"
 		if install {
 			v.Eyebrow, v.Headline = "Installed", a.Name+" is running"
+			v.Next, v.TileKey = installNext(st, a, v.Address)
 		} else {
 			v.Eyebrow, v.Headline = "Undone", a.Name+" is removed"
 			v.Lede = "Its container, address, dashboard tile and Uptime Kuma check are gone. Its settings folder and .env (its keys) are kept, so installing it again picks up where it was."
@@ -778,4 +948,63 @@ func newOpView(st api.OpStatus, a *appView, domain string) *opView {
 		v.Tone, v.Eyebrow, v.Headline = "warn", st.State, "The engine says: "+st.State
 	}
 	return v
+}
+
+// installNext is what to do after an install: sign in with the first admin
+// it made (or found), and save the tile's key when it's typed here and not
+// saved yet. tileKey says the last line is the Tile key's (a link to it).
+func installNext(st api.OpStatus, a *appView, address string) (next []string, tileKey bool) {
+	if a.Admin != "" {
+		switch st.Admin {
+		case "typed":
+			next = append(next, "Sign in at "+address+" as "+a.Admin+" with the password you just typed. You can change both in "+a.Name+", on its profile page.",
+				"The Store's copy of that password, in apps/"+a.ID+"/.env, is used only for "+a.Name+"'s first start; changing it in "+a.Name+" doesn't change that copy, and doesn't need to.")
+		case "kept":
+			next = append(next, "It kept the admin account its settings folder already had: sign in at "+address+" as that one ("+a.Admin+", unless you changed it).")
+		}
+	}
+	if a.TileKey != "" && st.ID == a.InstallOp && !a.Tile {
+		next = append(next, "Its tile shows numbers once you save its Tile key. "+a.TileKey)
+		tileKey = true
+	}
+	return next, tileKey
+}
+
+// tileKeyOpView is the page of an op that saved a tile key.
+func tileKeyOpView(v *opView, st api.OpStatus, a *appView) {
+	v.Current = a.Installed
+	server := []string{"aurora-store status " + st.ID, "aurora-store recover"}
+	switch st.State {
+	case "running":
+		v.Tone, v.Eyebrow, v.Headline = "run", "In progress", "Saving "+a.Name+"'s tile key"
+		v.Lede = "The engine checks the key opens " + a.Name + "'s API, saves it in its .env, and brings it up again so the dashboard reads it. You can leave this page: it carries on."
+	case "done":
+		v.Tone, v.Eyebrow, v.Headline = "ok", "Saved", a.Name+"'s tile key is saved"
+		v.Lede = "The dashboard's tile reads its numbers with it. They show once " + a.Name + " has a result" + scheduleSays(a) + ", and within a minute or so of the dashboard's next look."
+	case "rolled_back":
+		v.Tone, v.Eyebrow, v.Headline = "bad", "Not saved", "The tile key wasn't saved"
+		v.Lede = "A step failed, so everything the op had changed was put back: " + a.Name + " runs as before, and its tile is as it was. What failed is below."
+	case "rollback_failed":
+		v.Tone, v.Eyebrow, v.Headline = "bad", "Needs you on the server", "Putting things back didn't finish"
+		v.Lede = "Saving the tile key failed, and putting things back failed too. New installs and undos wait until it's put back. Look at it, then put it back, on the server:"
+		v.Commands = server
+	case "interrupted":
+		v.Tone, v.Eyebrow, v.Headline = "warn", "Needs you on the server", "It stopped before it ended"
+		v.Lede = "The engine stopped while it saved the tile key (a restart?), and nothing is working on it now. New installs and undos wait until it's put back. Look at it, then put it back, on the server:"
+		v.Commands = server
+	case "abandoned":
+		v.Tone, v.Eyebrow, v.Headline = "warn", "Set aside", "This was set aside on the server"
+		v.Lede = "It didn't end cleanly, and it was looked at and set aside on the server; nothing more runs on it."
+	default:
+		v.Tone, v.Eyebrow, v.Headline = "warn", st.State, "The engine says: "+st.State
+	}
+}
+
+// scheduleSays is ", which it makes once a day at 4:30 AM", for an app with
+// a schedule.
+func scheduleSays(a *appView) string {
+	if a.Schedule == "" {
+		return ""
+	}
+	return " (its tests run " + a.Schedule + "; you can run one now in " + a.Name + ")"
 }

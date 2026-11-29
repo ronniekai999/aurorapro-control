@@ -24,13 +24,16 @@ type installedView struct {
 	InstalledAt       time.Time
 	AppData           string
 	InstallOp         string // the install's op page, when the page can show it
+	// TileKey: its tile's key is typed on its page; Tile: it's saved.
+	TileKey, Tile bool
 }
 
 // activityView is one op on the Activity tab.
 type activityView struct {
 	ID, App, AppName string
 	Badge, BadgeTone string
-	Kind             string // "Install" or "Undo"
+	Kind             string // "Install", "Undo" or "Tile key"
+	Title            string // "Install Bazarr", "Undo Bazarr", "Tile key for Speedtest Tracker"
 	State, Tone      string // the state in words, and its colour: run, ok, bad, warn
 	From             string // "Store page", "Command line" or "Not recorded"
 	Started          time.Time
@@ -58,6 +61,7 @@ func (p *Page) installedList(w http.ResponseWriter, r *http.Request) {
 			InstalledAt: rec.Installed, AppData: rec.AppData, Address: rec.Address}
 		if a, ok := byID[rec.App]; ok {
 			iv.Known, iv.Name, iv.Summary, iv.Badge, iv.Tone = true, a.Name, a.Summary, a.Badge, a.Tone
+			iv.TileKey, iv.Tile = a.TileKey != "", rec.Tile
 			if opIDRE.MatchString(rec.Op) {
 				iv.InstallOp = "/apps/" + rec.App + "/ops/" + rec.Op
 			}
@@ -104,8 +108,11 @@ func (p *Page) activityList(w http.ResponseWriter, r *http.Request) {
 
 func newActivityView(op engine.Op, apps map[string]appView, i int) activityView {
 	av := activityView{ID: op.ID, App: op.App, AppName: op.App, Kind: "Install", Started: op.Started}
-	if op.Kind == "remove" {
+	switch op.Kind {
+	case "remove":
 		av.Kind = "Undo"
+	case "tilekey":
+		av.Kind = "Tile key"
 	}
 	a, known := apps[op.App]
 	if known {
@@ -115,6 +122,10 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 		}
 	} else {
 		av.Badge, av.BadgeTone = initials(op.App), tones[i%len(tones)]
+	}
+	av.Title = av.Kind + " " + av.AppName
+	if op.Kind == "tilekey" {
+		av.Title = "Tile key for " + av.AppName
 	}
 	// Where it came from, never who: the name stays in the engine's record.
 	switch op.By.Via {

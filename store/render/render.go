@@ -10,6 +10,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata" // the stack's zone is compared without the system's tz database
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/stack"
@@ -18,7 +20,7 @@ import (
 // TileKeyVar is the variable in the app's own .env that holds its tile's API
 // key. The compose file names it; the value never appears in a file the
 // Store shows.
-const TileKeyVar = "STORE_TILE_KEY"
+const TileKeyVar = catalog.TileKeyVar
 
 // StackNetwork is the stack's network, which Store apps join to reach the
 // arrs and to be reached by Homepage.
@@ -52,7 +54,7 @@ func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) strin
 	w("    image: %s\n", q(a.Image))
 	w("    container_name: %s\n", q(a.ID))
 	w("    restart: unless-stopped\n")
-	env := environment(a, st)
+	env := environment(a, s, st)
 	if len(env) > 0 {
 		w("    environment:\n")
 		for _, e := range env {
@@ -104,10 +106,11 @@ func Labels(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) [][2]s
 			[2]string{"homepage.widget.type", a.Widget.Type},
 			[2]string{"homepage.widget.url", "http://" + a.ID + ":" + strconv.Itoa(a.Port)},
 		)
-		if a.Widget.Key != nil {
-			// Compose fills this in from the app's own .env (0600).
-			l = append(l, [2]string{"homepage.widget.key", "${" + TileKeyVar + "}"})
+		if a.Widget.Version != "" {
+			l = append(l, [2]string{"homepage.widget.version", a.Widget.Version})
 		}
+		// Compose fills this in from the app's own .env (0600).
+		l = append(l, [2]string{"homepage.widget.key", "${" + TileKeyVar + "}"})
 	}
 	if s.Kuma {
 		target := "https://" + host
@@ -169,17 +172,105 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 	return b.String()
 }
 
-func environment(a catalog.App, st stack.Stack) []catalog.EnvVar {
+// environment is the container's environment, in order: the stack's own
+// (LinuxServer apps), the catalog's literals, the app's address, its
+// schedule, then its secrets, which compose fills in from the app's own
+// .env (${NAME}): never a value in the compose file.
+func environment(a catalog.App, s catalog.Settings, st stack.Stack) []catalog.EnvVar {
 	var env []catalog.EnvVar
+	tz, zone := ScheduleZone(a, st)
 	if a.LinuxServer {
 		env = append(env,
 			catalog.EnvVar{Name: "PUID", Value: st.PUID},
 			catalog.EnvVar{Name: "PGID", Value: st.PGID},
-			catalog.EnvVar{Name: "TZ", Value: st.TZ},
+			catalog.EnvVar{Name: "TZ", Value: tz},
 			catalog.EnvVar{Name: "UMASK", Value: "002"}, // as the stack's apps: the media group can manage their files
 		)
 	}
-	return append(env, a.Env...)
+	env = append(env, a.Env...)
+	if a.AddressVar != "" {
+		env = append(env, catalog.EnvVar{Name: a.AddressVar, Value: "https://" + Host(s, st)})
+	}
+	if sc := a.Schedule; sc != nil {
+		env = append(env, catalog.EnvVar{Name: sc.Var, Value: sc.Cron}, catalog.EnvVar{Name: sc.ZoneVar, Value: zone})
+	}
+	for _, v := range SecretVars(a) {
+		if v != TileKeyVar {
+			env = append(env, catalog.EnvVar{Name: v, Value: "${" + v + "}"})
+		}
+	}
+	return env
+}
+
+// SecretVars are the variables of the app's own .env that its compose file
+// names: its generated key, its first admin's password, and its tile's key
+// (which only the widget's label names).
+func SecretVars(a catalog.App) []string {
+	var out []string
+	if a.KeyVar != "" {
+		out = append(out, a.KeyVar)
+	}
+	if a.FirstLogin != nil {
+		out = append(out, a.FirstLogin.PasswordVar)
+	}
+	if a.Widget != nil {
+		out = append(out, TileKeyVar)
+	}
+	return out
+}
+
+// ScheduleZone is the container's time zone (TZ) and the zone its schedule
+// is read in, for an app with a Schedule (the stack's zone, twice, for one
+// without). The decision (Ronnie, Nov 29): the job runs at its time in the
+// schedule's own zone (Indianapolis). When the stack's zone (STACK_TZ) is
+// that zone, or one whose clock reads the same there at every hour (America/
+// New_York, say), both are the stack's: the cron is written for it as it is.
+// Otherwise both are the schedule's zone: the container's TZ alone wouldn't
+// move the job, since the app reads its cron in the zone variable (Speedtest
+// Tracker: DISPLAY_TIMEZONE), so in that case it shows its times in the
+// schedule's zone too.
+func ScheduleZone(a catalog.App, st stack.Stack) (tz, zone string) {
+	if a.Schedule == nil || SameClock(st.TZ, a.Schedule.Zone) {
+		return st.TZ, st.TZ
+	}
+	return a.Schedule.Zone, a.Schedule.Zone
+}
+
+// sameClockFrom and sameClockTo are the hours SameClock compares: ten years
+// from 2026, every hour, both ways round each change of the clocks.
+var (
+	sameClockFrom = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	sameClockTo   = time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// SameClock says whether two zones' clocks read the same at every hour from
+// 2026 to 2036: the same zone, or another that keeps the same offset all year
+// (America/Indiana/Indianapolis and America/New_York, but not America/
+// Chicago, nor UTC, nor a zone whose clocks change on other days). A name
+// that isn't a zone matches nothing.
+func SameClock(x, y string) bool {
+	if x == y {
+		return x != ""
+	}
+	if x == "" || y == "" || x == "Local" || y == "Local" {
+		return false
+	}
+	lx, err := time.LoadLocation(x)
+	if err != nil {
+		return false
+	}
+	ly, err := time.LoadLocation(y)
+	if err != nil {
+		return false
+	}
+	for t := sameClockFrom; t.Before(sameClockTo); t = t.Add(time.Hour) {
+		_, ox := t.In(lx).Zone()
+		_, oy := t.In(ly).Zone()
+		if ox != oy {
+			return false
+		}
+	}
+	return true
 }
 
 func hostPath(a catalog.App, v catalog.Volume, st stack.Stack) string {

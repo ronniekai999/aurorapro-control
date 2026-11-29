@@ -100,7 +100,7 @@ var Root = Who{Via: "root", UID: 0}
 // leaves enough to put things back at the next start.
 type Op struct {
 	ID       string           `json:"id"`
-	Kind     string           `json:"kind"` // install or remove
+	Kind     string           `json:"kind"` // install, remove or tilekey
 	App      string           `json:"app"`
 	Settings catalog.Settings `json:"settings"`
 	State    string           `json:"state"` // running, done, rolled_back, rollback_failed
@@ -115,6 +115,11 @@ type Op struct {
 	Left []string `json:"left,omitempty"`
 	// By is who started it (ops journaled before the Store page have none).
 	By Who `json:"by,omitzero"`
+	// Admin is, for an install of an app that makes its first admin account
+	// from its settings, whether this install gave it the password typed at
+	// install ("typed") or found the account there ("kept"). Never the
+	// password.
+	Admin string `json:"admin,omitempty"`
 }
 
 // Step is one finished step.

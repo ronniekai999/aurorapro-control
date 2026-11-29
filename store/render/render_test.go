@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/stack"
@@ -88,5 +89,125 @@ func TestEveryStoreRouteIsBehindTinyauth(t *testing.T) {
 func TestQuoting(t *testing.T) {
 	if got := q(`a"b\c` + "\n"); got != `"a\"b\\c\n"` {
 		t.Fatal(got)
+	}
+}
+
+func speedtest(t *testing.T) catalog.App {
+	a, ok := catalog.Get("speedtest-tracker")
+	if !ok {
+		t.Fatal("no speedtest-tracker")
+	}
+	return a
+}
+
+func TestSpeedtestTrackerFiles(t *testing.T) {
+	a := speedtest(t)
+	golden(t, "speedtest-tracker.compose.yaml", Compose(a, a.Defaults(), st, false))
+	golden(t, "speedtest-tracker.tile.compose.yaml", Compose(a, a.Defaults(), st, true))
+	golden(t, "speedtest-tracker.caddy", Caddy(a, a.Defaults()))
+}
+
+// The app's secrets reach its compose file as ${NAME}, filled in from its own
+// .env: never a value, and only the variables the catalog names.
+func TestSecretsAreNamedNeverWritten(t *testing.T) {
+	a := speedtest(t)
+	if got := SecretVars(a); strings.Join(got, " ") != "APP_KEY ADMIN_PASSWORD "+TileKeyVar {
+		t.Fatalf("secret variables: %v", got)
+	}
+	c := Compose(a, a.Defaults(), st, true)
+	for _, want := range []string{`APP_KEY: "${APP_KEY}"`, `ADMIN_PASSWORD: "${ADMIN_PASSWORD}"`, `homepage.widget.key: "${STORE_TILE_KEY}"`} {
+		if !strings.Contains(c, want) {
+			t.Errorf("compose lacks %s", want)
+		}
+	}
+	if n := strings.Count(c, "${"); n != 3 {
+		t.Errorf("%d variables in the compose file, want 3:\n%s", n, c)
+	}
+	if b := bazarr(t); strings.Join(SecretVars(b), " ") != TileKeyVar {
+		t.Errorf("Bazarr's secret variables: %v", SecretVars(b))
+	}
+}
+
+func TestTheAddressGoesToItsVariable(t *testing.T) {
+	a := speedtest(t)
+	c := Compose(a, catalog.Settings{Subdomain: "speed", Group: "Run the server"}, st, false)
+	if !strings.Contains(c, `APP_URL: "https://speed.aurorapro.app"`) {
+		t.Fatalf("compose:\n%s", c)
+	}
+}
+
+// Decision 3 (Nov 29): one test a day at 4:30 AM Indianapolis time, written
+// for the zone the app reads its cron in.
+func TestTheScheduleRunsAtFourThirtyInIndianapolis(t *testing.T) {
+	a := speedtest(t)
+	for name, c := range map[string]struct{ stackTZ, tz, zone string }{
+		// The stack's own zone, or one whose clock is the same all year:
+		// the cron as it is, the stack's zone for both.
+		"the stack's default": {"America/Indiana/Indianapolis", "America/Indiana/Indianapolis", "America/Indiana/Indianapolis"},
+		"New York":            {"America/New_York", "America/New_York", "America/New_York"},
+		"Detroit":             {"America/Detroit", "America/Detroit", "America/Detroit"},
+		// Another clock: the schedule's zone for both, so 4:30 is
+		// Indianapolis's.
+		"Chicago":         {"America/Chicago", "America/Indiana/Indianapolis", "America/Indiana/Indianapolis"},
+		"UTC":             {"UTC", "America/Indiana/Indianapolis", "America/Indiana/Indianapolis"},
+		"EST, no summer":  {"EST", "America/Indiana/Indianapolis", "America/Indiana/Indianapolis"},
+		"Panama":          {"America/Panama", "America/Indiana/Indianapolis", "America/Indiana/Indianapolis"},
+		"Toronto":         {"America/Toronto", "America/Toronto", "America/Toronto"},
+		"London":          {"Europe/London", "America/Indiana/Indianapolis", "America/Indiana/Indianapolis"},
+		"not a zone name": {"Nowhere/Special", "America/Indiana/Indianapolis", "America/Indiana/Indianapolis"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := st
+			s.TZ = c.stackTZ
+			tz, zone := ScheduleZone(a, s)
+			if tz != c.tz || zone != c.zone {
+				t.Fatalf("TZ %s, schedule zone %s; want %s, %s", tz, zone, c.tz, c.zone)
+			}
+			comp := Compose(a, a.Defaults(), s, false)
+			for _, want := range []string{`TZ: "` + c.tz + `"`, `DISPLAY_TIMEZONE: "` + c.zone + `"`, `SPEEDTEST_SCHEDULE: "30 4 * * *"`} {
+				if !strings.Contains(comp, want) {
+					t.Errorf("compose lacks %s", want)
+				}
+			}
+			// Whatever was chosen, 4:30 in the schedule's zone is 4:30 in
+			// Indianapolis, every day of the year.
+			loc, _ := time.LoadLocation(zone)
+			indy, _ := time.LoadLocation("America/Indiana/Indianapolis")
+			for d := 0; d < 366; d++ {
+				day := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, d)
+				at := time.Date(day.Year(), day.Month(), day.Day(), 4, 30, 0, 0, loc)
+				if h, m, _ := at.In(indy).Clock(); h != 4 || m != 30 {
+					t.Fatalf("on %s, 4:30 there is %02d:%02d in Indianapolis", day.Format("2 Jan"), h, m)
+				}
+			}
+		})
+	}
+	// An app without a schedule keeps the stack's zone, whatever it is.
+	s := st
+	s.TZ = "Europe/London"
+	if tz, zone := ScheduleZone(bazarr(t), s); tz != "Europe/London" || zone != "Europe/London" {
+		t.Fatalf("bazarr: %s %s", tz, zone)
+	}
+}
+
+func TestSameClock(t *testing.T) {
+	for _, c := range []struct {
+		x, y string
+		same bool
+	}{
+		{"America/Indiana/Indianapolis", "America/Indiana/Indianapolis", true},
+		{"America/Indiana/Indianapolis", "America/New_York", true},
+		{"America/Indiana/Indianapolis", "US/Eastern", true},
+		{"America/Indiana/Indianapolis", "America/Chicago", false},
+		{"America/Indiana/Indianapolis", "EST", false},
+		{"America/Indiana/Indianapolis", "UTC", false},
+		{"America/Indiana/Indianapolis", "America/Havana", false}, // the same offsets, other days
+		{"America/Indiana/Indianapolis", "", false},
+		{"America/Indiana/Indianapolis", "Local", false},
+		{"", "", false},
+	} {
+		if got := SameClock(c.x, c.y); got != c.same {
+			t.Errorf("SameClock(%q, %q) = %v", c.x, c.y, got)
+		}
 	}
 }

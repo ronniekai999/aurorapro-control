@@ -10,6 +10,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
+	_ "time/tzdata" // a schedule's zone is checked without the system's tz database
+	"unicode"
+	"unicode/utf8"
 )
 
 // App is one installable app.
@@ -28,12 +32,32 @@ type App struct {
 	// StackNetwork joins the stack's network (mediastack_default), so the app
 	// can reach sonarr, radarr and the rest by name and Homepage can reach it.
 	StackNetwork bool
+	// StackNetworkFor says why it joins, in its review ("": to reach the
+	// apps it works with).
+	StackNetworkFor string
 	// LinuxServer apps get PUID, PGID and TZ from the stack's .env, and
 	// UMASK 002 as the stack's own apps have.
 	LinuxServer bool
 
 	Volumes []Volume
 	Env     []EnvVar // literal settings, never secrets
+
+	// AddressVar, when set, is given the app's own address
+	// (https://<subdomain>.<domain>), for its links.
+	AddressVar string
+	// Schedule is a job the app runs on its own clock; nil for none.
+	Schedule *Schedule
+	// KeyVar, when set, is a key the engine writes into the app's own .env
+	// (0600) at its first install, "base64:" and 32 random bytes (the form
+	// of Laravel's APP_KEY), and never changes after: the app's stored data
+	// needs it. Its compose file passes it as ${KeyVar}; its value is never
+	// shown, logged or journaled.
+	KeyVar string
+	// FirstLogin is set for an app that makes its first admin account from
+	// its settings when it first makes its database. Its password is typed
+	// at install (the Store page asks for it) and written into the app's
+	// own .env; nil for an app that has none.
+	FirstLogin *FirstLogin
 
 	Health Health
 	Widget *Widget // the tile's numbers; nil for none
@@ -61,6 +85,30 @@ type EnvVar struct {
 	Name, Value string
 }
 
+// Schedule is a job the app runs on its own clock, at a time of day where
+// Ronnie is. The app reads Cron in the zone ZoneVar names; render sets that
+// zone (and the container's TZ) so Cron means its time in Zone (see
+// render.ScheduleZone).
+type Schedule struct {
+	Var     string // the variable that holds the cron expression
+	Cron    string // five fields, in Zone's clock
+	Zone    string // whose clock Cron is in (an IANA zone name)
+	ZoneVar string // the variable the app reads the cron's zone from (it shows its times in it too)
+	Says    string // the schedule in words, for the review: "once a day at 4:30 AM"
+}
+
+// FirstLogin is an app's first admin account, made from its settings when
+// it first makes its database (later starts ignore them).
+type FirstLogin struct {
+	PasswordVar string // the variable it reads the password from (in its .env, never the compose file)
+	User        string // the login name it makes (set by Env), shown on the done screen
+	// Database is the file, under APPDATA/<id>, that the app makes with the
+	// account. While it's there the account exists, so an install asks for
+	// no password; a settings folder without it (a new one, or one a first
+	// install left before the app had made it) gets its password typed.
+	Database string
+}
+
 // Health is how the engine knows the app is up after it starts, and what
 // Uptime Kuma checks from outside. Path is answered with a 200 by the app
 // without a login; Public lets it through Caddy without Tinyauth (only that
@@ -71,12 +119,29 @@ type Health struct {
 	Public bool
 }
 
-// Widget is the Homepage widget for the tile.
+// Widget is the Homepage widget for the tile. Its key comes from one place:
+// the app's own settings (Key), read once it has started, or a key made in
+// the app and typed into the Store page (Typed).
 type Widget struct {
-	Type string // Homepage widget type
-	// Key is where the app keeps its API key, read once it has started; nil
-	// when the widget needs none.
+	Type    string // Homepage widget type
+	Version string // homepage.widget.version, for a widget that needs one ("" for none)
+	// Key is where the app keeps its API key, read once it has started.
 	Key *KeySource
+	// Typed is a key made in the app's own pages and typed into the Store
+	// page's "Tile key" form, which the engine saves with an op of its own.
+	// Until then the tile shows no numbers.
+	Typed *TypedKey
+}
+
+// TypedKey is a tile key made in the app and typed into the Store page.
+type TypedKey struct {
+	// Where says where to make it, for the Store page: what to press, and
+	// what the key must be allowed to do.
+	Where string
+	// Check is a path the key must open: GET http://127.0.0.1:<host port>
+	// <Check> with "Authorization: Bearer <key>" answers 200. The engine
+	// checks it before the key is saved and after the app restarts with it.
+	Check string
 }
 
 // KeySource names a key the app writes into its own settings: a file under
@@ -106,10 +171,14 @@ var (
 	iconRE      = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*$`)
 	widgetRE    = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
 	keyNameRE   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	cronRE      = regexp.MustCompile(`^[0-9*/,-]+( [0-9*/,-]+){4}$`)
+	versionRE   = regexp.MustCompile(`^[0-9]{1,3}$`)
+	userRE      = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
+	tileKeyRE   = regexp.MustCompile(`^[A-Za-z0-9|._~+/=-]{16,256}$`)
 )
 
 // Apps is the catalog, in the order the Store lists it.
-var Apps = []App{bazarr}
+var Apps = []App{bazarr, speedtestTracker}
 
 // Get finds an app by ID.
 func Get(id string) (App, bool) {
@@ -178,17 +247,56 @@ func (a App) Check() error {
 		targets[v.Target] = true
 	}
 	names := map[string]bool{}
-	for _, e := range a.Env {
-		if !envNameRE.MatchString(e.Name) {
-			bad = append(bad, fmt.Sprintf("env name %q", e.Name))
+	if a.LinuxServer {
+		for _, n := range []string{"PUID", "PGID", "TZ", "UMASK"} {
+			names[n] = true
 		}
+	}
+	name := func(n, what string) {
+		if !envNameRE.MatchString(n) {
+			bad = append(bad, fmt.Sprintf("%s name %q", what, n))
+		}
+		if names[n] || n == TileKeyVar {
+			bad = append(bad, fmt.Sprintf("env %s set twice", n))
+		}
+		names[n] = true
+	}
+	for _, e := range a.Env {
+		name(e.Name, "env")
 		if strings.ContainsAny(e.Value, "\n\r\"\\$`") {
 			bad = append(bad, fmt.Sprintf("env %s: value must be one line with no quotes, backslashes or $", e.Name))
 		}
-		if names[e.Name] || (a.LinuxServer && (e.Name == "PUID" || e.Name == "PGID" || e.Name == "TZ" || e.Name == "UMASK")) {
-			bad = append(bad, fmt.Sprintf("env %s set twice", e.Name))
+	}
+	if a.AddressVar != "" {
+		name(a.AddressVar, "address variable")
+	}
+	if sc := a.Schedule; sc != nil {
+		name(sc.Var, "schedule variable")
+		name(sc.ZoneVar, "schedule zone variable")
+		if !cronRE.MatchString(sc.Cron) {
+			bad = append(bad, "schedule cron must be five plain fields")
 		}
-		names[e.Name] = true
+		if _, err := time.LoadLocation(sc.Zone); err != nil || sc.Zone == "" || sc.Zone == "Local" {
+			bad = append(bad, "schedule zone must be a time zone name")
+		}
+		if strings.TrimSpace(sc.Says) == "" || strings.ContainsAny(sc.Says, "\n\r") {
+			bad = append(bad, "schedule must say itself in words, on one line")
+		}
+	}
+	if a.KeyVar != "" {
+		name(a.KeyVar, "key variable")
+	}
+	if fl := a.FirstLogin; fl != nil {
+		name(fl.PasswordVar, "first login's password variable")
+		if !userRE.MatchString(fl.User) {
+			bad = append(bad, "first login's user must be a plain login name")
+		}
+		if fl.Database == "" || path.IsAbs(fl.Database) || path.Clean(fl.Database) != fl.Database || strings.HasPrefix(fl.Database, "..") {
+			bad = append(bad, "first login's database must be a clean relative path")
+		}
+		if !hasVolume(a, "appdata") {
+			bad = append(bad, "a first login needs the app's settings folder (its database is there)")
+		}
 	}
 	if !strings.HasPrefix(a.Health.Path, "/") || strings.ContainsAny(a.Health.Path, " \n\"{}*") || path.Clean(a.Health.Path) != a.Health.Path {
 		bad = append(bad, "health path must be a clean absolute path")
@@ -200,8 +308,19 @@ func (a App) Check() error {
 		if !widgetRE.MatchString(w.Type) {
 			bad = append(bad, "widget type must be a plain name")
 		}
-		if w.Key == nil {
-			bad = append(bad, "a widget needs its key's source (keyless widgets aren't supported yet)")
+		if w.Version != "" && !versionRE.MatchString(w.Version) {
+			bad = append(bad, "widget version must be a number")
+		}
+		if (w.Key == nil) == (w.Typed == nil) {
+			bad = append(bad, "a widget needs exactly one source for its key: the app's settings or a key typed on the Store page (keyless widgets aren't supported yet)")
+		}
+		if k := w.Typed; k != nil {
+			if strings.TrimSpace(k.Where) == "" || strings.ContainsAny(k.Where, "\n\r") {
+				bad = append(bad, "a typed key says where to make it, on one line")
+			}
+			if !strings.HasPrefix(k.Check, "/") || strings.ContainsAny(k.Check, " \n\"{}*?#") || path.Clean(k.Check) != k.Check {
+				bad = append(bad, "a typed key's check must be a clean absolute path")
+			}
 		}
 		if k := w.Key; k != nil {
 			if k.File == "" || path.IsAbs(k.File) || path.Clean(k.File) != k.File || strings.HasPrefix(k.File, "..") {
@@ -217,10 +336,13 @@ func (a App) Check() error {
 	default:
 		bad = append(bad, `login must be "none" or "own"`)
 	}
-	for _, s := range append(append([]string{}, a.Notes...), a.Risks...) {
+	for _, s := range append(append([]string{a.StackNetworkFor}, a.Notes...), a.Risks...) {
 		if strings.ContainsAny(s, "\n\r") {
 			bad = append(bad, "notes and risks are one line each")
 		}
+	}
+	if a.StackNetworkFor != "" && !a.StackNetwork {
+		bad = append(bad, "a reason to join the stack's network, for an app that doesn't")
 	}
 	if len(bad) > 0 {
 		return fmt.Errorf("catalog %s: %s", a.ID, strings.Join(bad, "; "))
@@ -252,6 +374,59 @@ func (s Settings) Validate() error {
 		return fmt.Errorf("the dashboard group must be one of: %s", strings.Join(Groups, ", "))
 	}
 	return nil
+}
+
+// TileKeyVar is the variable in the app's own .env that holds its tile's API
+// key (the compose file names it as ${STORE_TILE_KEY}). No catalog
+// variable may take its name.
+const TileKeyVar = "STORE_TILE_KEY"
+
+// ValidTileKey says whether key may be saved as an app's typed tile key: 16
+// to 256 letters, digits and |._~+/=- (an API token: Speedtest Tracker's are
+// "<id>|<random>"). Nothing in it needs quoting in a .env, or could end a
+// line or start a variable there.
+func ValidTileKey(key string) bool { return tileKeyRE.MatchString(key) }
+
+// MinPassword and MaxPassword bound a first admin's password, in characters.
+const (
+	MinPassword = 12
+	MaxPassword = 128
+)
+
+// CheckAdminPassword says what's wrong with a first admin's password typed
+// at install, in words for the Store page (never quoting it): 12 to 128
+// characters, none of them control characters, and not wrapped in a pair of
+// the same quote mark, which the apps' settings reader (Laravel's env())
+// takes off.
+func CheckAdminPassword(p string) error {
+	if !utf8.ValidString(p) {
+		return fmt.Errorf("the password must be text (UTF-8)")
+	}
+	n := utf8.RuneCountInString(p)
+	switch {
+	case n < MinPassword:
+		return fmt.Errorf("the password must be at least %d characters", MinPassword)
+	case n > MaxPassword:
+		return fmt.Errorf("the password must be at most %d characters", MaxPassword)
+	}
+	for _, r := range p {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("the password can't hold control characters (a tab, a line break and the like)")
+		}
+	}
+	if (p[0] == '"' || p[0] == '\'') && p[len(p)-1] == p[0] {
+		return fmt.Errorf("the password can't start and end with the same quote mark: the app would take both off")
+	}
+	return nil
+}
+
+func hasVolume(a App, kind string) bool {
+	for _, v := range a.Volumes {
+		if v.Kind == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func contains(list []string, s string) bool {

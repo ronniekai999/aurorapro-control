@@ -1,11 +1,18 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/ronniekai999/aurorapro-control/store/api"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 // -y and -yes (with one dash or two) both mean "don't ask first", under
@@ -98,5 +105,53 @@ func TestLookupPageUser(t *testing.T) {
 		if uid, note := lookupPageUser(name); uid != -1 || note == "" {
 			t.Errorf("%s: %d %q", name, uid, note)
 		}
+	}
+}
+
+// The command line installs an app whose first admin's password must be
+// typed (Speedtest Tracker on a new settings folder) from the Store page
+// only: it reviews, then refuses, and sends no install. On a kept folder it
+// installs as for any app.
+func TestTheCommandLineLeavesATypedPasswordToThePage(t *testing.T) {
+	for name, ask := range map[string]bool{"a new folder": true, "a kept folder": false} {
+		t.Run(name, func(t *testing.T) {
+			installs := 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /v1/review", func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(engine.Review{App: "speedtest-tracker", Name: "Speedtest Tracker", Address: "https://speedtest-tracker.example.org",
+					OK: true, Hash: "h", FirstAdmin: &engine.FirstAdmin{Ask: ask, User: "admin@example.com"}})
+			})
+			mux.HandleFunc("POST /v1/install", func(w http.ResponseWriter, r *http.Request) {
+				installs++
+				var req api.Request
+				json.NewDecoder(r.Body).Decode(&req)
+				if req.Password != "" {
+					t.Error("the command line sent a password")
+				}
+				json.NewEncoder(w).Encode(api.Started{Op: "20261129T000000000000000-install-speedtest-tracker"})
+			})
+			mux.HandleFunc("GET /v1/ops/{id}", func(w http.ResponseWriter, r *http.Request) {
+				json.NewEncoder(w).Encode(api.OpStatus{Op: engine.Op{State: "done"}})
+			})
+			sock := filepath.Join(t.TempDir(), "s.sock")
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := &http.Server{Handler: mux}
+			go srv.Serve(ln)
+			defer srv.Close()
+			t.Setenv("AURORA_STORE_SOCKET", sock)
+			stdout := os.Stdout
+			os.Stdout, _ = os.Open(os.DevNull)
+			err = install([]string{"speedtest-tracker", "-y"})
+			os.Stdout = stdout
+			if ask && (err == nil || !strings.Contains(err.Error(), "on the Store page: install it from there (https://store.example.org/apps/speedtest-tracker)") || installs != 0) {
+				t.Fatalf("%v, %d installs sent", err, installs)
+			}
+			if !ask && (err != nil || installs != 1) {
+				t.Fatalf("%v, %d installs sent", err, installs)
+			}
+		})
 	}
 }

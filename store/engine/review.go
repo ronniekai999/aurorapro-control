@@ -28,13 +28,28 @@ type Review struct {
 	AppData  string           `json:"appdata"`
 	// AppDataKept says the settings folder exists already (an earlier
 	// install's), so the app starts with those settings.
-	AppDataKept bool         `json:"appdata_kept"`
-	Files       []FileChange `json:"files"`
-	Checks      []Check      `json:"checks"`
-	Notes       []string     `json:"notes"`
-	Risks       []string     `json:"risks"`
-	OK          bool         `json:"ok"`   // every check passed
-	Hash        string       `json:"hash"` // install refuses a review whose hash no longer matches
+	AppDataKept bool `json:"appdata_kept"`
+	// FirstAdmin is set for an app that makes its first admin account from
+	// its settings (catalog FirstLogin): whether this install must carry its
+	// password, and the login it makes.
+	FirstAdmin *FirstAdmin  `json:"first_admin,omitempty"`
+	Files      []FileChange `json:"files"`
+	Checks     []Check      `json:"checks"`
+	Notes      []string     `json:"notes"`
+	Risks      []string     `json:"risks"`
+	OK         bool         `json:"ok"`   // every check passed
+	Hash       string       `json:"hash"` // install refuses a review whose hash no longer matches
+}
+
+// FirstAdmin is what an install does about an app's first admin account.
+type FirstAdmin struct {
+	// Ask says the install must carry the account's password, typed at
+	// install: the app's settings folder holds no database yet, so the app
+	// makes the account at its first start. Without Ask the account is
+	// there already (the folder and its database are kept from before) and
+	// an install carries no password.
+	Ask  bool   `json:"ask"`
+	User string `json:"user"` // the login it makes (or made)
 }
 
 // FileChange is one file the install writes.
@@ -87,26 +102,33 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	if fi, err := os.Stat(r.AppData); err == nil && fi.IsDir() {
 		r.AppDataKept = true
 	}
+	if fl := a.FirstLogin; fl != nil {
+		r.FirstAdmin = &FirstAdmin{Ask: !e.hasDatabase(a, st), User: fl.User}
+	}
 	rel := func(p string) string { x, _ := filepath.Rel(e.StackDir, p); return x }
 	shown := compose
 	composeNote := ""
-	envNote := "Its secrets, mode 0600; not shown."
-	if a.Widget != nil {
-		// The file as it ends up: the widget's labels go in once the app has
-		// written its key (until then, and if it never does, it runs without them).
+	if w := a.Widget; w != nil {
+		// The file as it ends up: the widget's labels go in once the tile's
+		// key is in its .env (until then, and if it never is, it runs without them).
 		shown = render.Compose(a, s, st, true)
 		composeNote = "Starts without the homepage.widget labels; they go in, with the restart, once " + a.Name + " has written its API key."
-		envNote = render.TileKeyVar + ": " + a.Name + "'s API key, read from its settings for the tile. Mode 0600; not shown."
+		if w.Typed != nil {
+			composeNote = "Starts without the homepage.widget labels; they go in, with a restart, once you save its Tile key on its Store page (a key made in " + a.Name + ")."
+		}
 	}
 	r.Files = append(r.Files,
 		FileChange{Path: rel(e.composePath(a.ID)), Action: "new", Lines: lines(shown), Note: composeNote},
 		FileChange{Path: rel(e.routePath(a.ID)), Action: "new", Lines: lines(route)},
 	)
 	envAction := "new"
-	if _, err := os.Stat(e.envPath(a.ID)); err == nil {
+	vars, err := envNames(e.envPath(a.ID))
+	if err == nil {
 		envAction = "keep"
-		envNote = "Kept from an earlier install. " + envNote
+	} else if !os.IsNotExist(err) {
+		return Review{}, fmt.Errorf("reading the names in %s: %v", e.envPath(a.ID), err)
 	}
+	envNote := envFileNote(a, envAction == "keep", vars, r.FirstAdmin)
 	r.Files = append(r.Files,
 		FileChange{Path: rel(e.envPath(a.ID)), Action: envAction, Note: envNote},
 		FileChange{Path: rel(e.recordPath(a.ID)), Action: "new", Lines: recordLines(a, s), Note: "The Store's record of the install."},
@@ -152,7 +174,8 @@ func reviewHash(r Review) string {
 		Files    []FileChange
 		Kept     bool
 		Checks   []Check
-	}{r.App, r.Settings, r.Files, r.AppDataKept, r.Checks})
+		Admin    *FirstAdmin
+	}{r.App, r.Settings, r.Files, r.AppDataKept, r.Checks, r.FirstAdmin})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -342,7 +365,15 @@ func (e *Engine) checkCompose(ctx context.Context, a catalog.App, compose string
 	if err := os.WriteFile(file, []byte(compose), 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(render.TileKeyVar+"=placeholder\n"), 0o600); err != nil {
+	// Placeholders for the variables the compose file names (never the
+	// real values, which stay in the app's own .env).
+	placeholders := render.TileKeyVar + "=placeholder\n"
+	for _, v := range render.SecretVars(a) {
+		if v != render.TileKeyVar {
+			placeholders += v + "=placeholder\n"
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(placeholders), 0o600); err != nil {
 		return err
 	}
 	if out, err := e.Run.Run(ctx, "docker", "compose", "-f", file, "config", "-q"); err != nil {
@@ -451,8 +482,81 @@ func hasName(list []string, s string) bool {
 // there reach this one directly, past Tinyauth, and it reaches them,
 // Homepage (which has no login) included.
 func stackNetworkRisk(a catalog.App) string {
-	if a.Login == "none" {
-		return "It joins the stack's network (" + render.StackNetwork + ") to reach the apps it works with. Every app there can reach " + a.Name + " directly, without Tinyauth, and " + a.Name + " has no login: they get all of it, the keys you give it included. It can reach their ports too, Homepage's (no login) among them."
+	why := "to reach the apps it works with"
+	if a.StackNetworkFor != "" {
+		why = a.StackNetworkFor
 	}
-	return "It joins the stack's network (" + render.StackNetwork + ") to reach the apps it works with. Every app there can reach " + a.Name + " directly, without Tinyauth (its own login still applies). It can reach their ports too, Homepage's (no login) among them."
+	if a.Login == "none" {
+		return "It joins the stack's network (" + render.StackNetwork + ") " + why + ". Every app there can reach " + a.Name + " directly, without Tinyauth, and " + a.Name + " has no login: they get all of it, the keys you give it included. It can reach their ports too, Homepage's (no login) among them."
+	}
+	return "It joins the stack's network (" + render.StackNetwork + ") " + why + ". Every app there can reach " + a.Name + " directly, without Tinyauth (its own login still applies). It can reach their ports too, Homepage's (no login) among them."
+}
+
+// hasDatabase says whether the app's settings folder holds the database
+// its first start makes with its first admin account (catalog FirstLogin):
+// a regular file, not empty. Only its metadata is read.
+func (e *Engine) hasDatabase(a catalog.App, st stack.Stack) bool {
+	if a.FirstLogin == nil {
+		return false
+	}
+	fi, err := os.Lstat(filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
+	return err == nil && fi.Mode().IsRegular() && fi.Size() > 0
+}
+
+// envNames reads the names of the variables in an app's .env (the engine's
+// own file, root's 0600), never their values.
+func envNames(file string) (map[string]bool, error) {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, _, ok := strings.Cut(l, "="); ok && !strings.HasPrefix(strings.TrimSpace(k), "#") {
+			out[strings.TrimSpace(k)] = true
+		}
+	}
+	return out, nil
+}
+
+// envFileNote says what an app's .env holds, by name, for its review: never
+// a value.
+func envFileNote(a catalog.App, kept bool, vars map[string]bool, admin *FirstAdmin) string {
+	var parts []string
+	if kept {
+		parts = append(parts, "Kept from an earlier install.")
+	}
+	if a.KeyVar != "" {
+		if vars[a.KeyVar] {
+			parts = append(parts, a.KeyVar+": "+a.Name+"'s key, kept as it is (it's never changed: its stored data needs it); not shown.")
+		} else {
+			parts = append(parts, a.KeyVar+": "+a.Name+"'s key, generated at its first install and never changed after; not shown.")
+		}
+	}
+	if fl := a.FirstLogin; fl != nil {
+		switch {
+		case admin != nil && admin.Ask:
+			parts = append(parts, fl.PasswordVar+": the first admin's password ("+fl.User+"), typed at install, not shown. "+a.Name+" reads it only when it first makes its database.")
+		case vars[fl.PasswordVar]:
+			parts = append(parts, fl.PasswordVar+": kept from before; its admin account is there already, in its kept database; not shown.")
+		default:
+			parts = append(parts, fl.PasswordVar+": none; its admin account is there already, in its kept database.")
+		}
+	}
+	if w := a.Widget; w != nil {
+		switch {
+		case w.Typed != nil && vars[render.TileKeyVar]:
+			parts = append(parts, render.TileKeyVar+": the tile's key, kept from before: if it still opens "+a.Name+"'s API, the tile shows numbers at once; not shown.")
+		case w.Typed != nil:
+			parts = append(parts, render.TileKeyVar+": the tile's key, added later, when you save its Tile key on its Store page; not shown.")
+		default:
+			parts = append(parts, render.TileKeyVar+": "+a.Name+"'s API key, read from its settings for the tile. Mode 0600; not shown.")
+		}
+	}
+	if len(parts) == 0 || (len(parts) == 1 && kept) {
+		parts = append(parts, "Its secrets, mode 0600; not shown.")
+	} else if a.Widget == nil || a.Widget.Typed != nil {
+		parts = append(parts, "Mode 0600.")
+	}
+	return strings.Join(parts, " ")
 }

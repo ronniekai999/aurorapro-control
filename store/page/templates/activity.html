@@ -3,7 +3,7 @@
 <div class="hero-text">
 <span class="eyebrow">Activity · {{len .Activity}} {{plural (len .Activity) "operation" "operations"}}</span>
 <h1>What the Store has done</h1>
-<p class="lede">Its installs and undos, newest first, whether they were started here or on the server's command line. Each one opens its steps and log.</p>
+<p class="lede">Its installs, undos and tile keys, newest first, whether they were started here or on the server's command line. Each one opens its steps and log.</p>
 </div>
 </section>
 {{if .Activity}}
@@ -14,11 +14,11 @@
 <tbody>
 {{range .Activity}}
 <tr>
-<td class="act-op"><div class="act-op-in"><div class="badge badge-sm tone-{{.BadgeTone}}" aria-hidden="true">{{.Badge}}</div><div class="act-what"><span class="act-title">{{.Kind}} {{.AppName}}</span><span class="act-id">{{.ID}}</span></div></div></td>
+<td class="act-op"><div class="act-op-in"><div class="badge badge-sm tone-{{.BadgeTone}}" aria-hidden="true">{{.Badge}}</div><div class="act-what"><span class="act-title">{{.Title}}</span><span class="act-id">{{.ID}}</span></div></div></td>
 <td class="act-state"><span class="state state-{{.Tone}}">{{if eq .Tone "run"}}<span class="spinner spinner-small" aria-hidden="true"></span>{{else if eq .Tone "ok"}}{{template "icon-check"}}{{else if eq .Tone "bad"}}{{template "icon-x"}}{{else}}{{template "icon-warn"}}{{end}}{{.State}}</span></td>
 <td class="act-from"><span class="act-label">Started from: </span>{{.From}}</td>
-<td class="act-when">{{date .Started}}{{if .Took}}<span class="act-took">took {{.Took}}</span>{{end}}</td>
-<td class="act-link">{{if .Link}}<a class="btn btn-secondary btn-small" href="{{.Link}}">Steps and log<span class="sr-only">: {{.Kind}} {{.AppName}}, {{date .Started}}</span>{{template "icon-arrow"}}</a>{{end}}</td>
+<td class="act-when">{{$.Zone.Date .Started}}{{if .Took}}<span class="act-took">took {{.Took}}</span>{{end}}</td>
+<td class="act-link">{{if .Link}}<a class="btn btn-secondary btn-small" href="{{.Link}}">Steps and log<span class="sr-only">: {{.Title}}, {{$.Zone.Date .Started}}</span>{{template "icon-arrow"}}</a>{{end}}</td>
 </tr>
 {{end}}
 </tbody>

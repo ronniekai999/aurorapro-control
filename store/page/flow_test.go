@@ -515,7 +515,9 @@ func TestTheOpsStatus(t *testing.T) {
 	for _, l := range got.Log {
 		tones = append(tones, l.Tone)
 	}
-	if strings.Join(tones, ",") != "step,ok,ok,step,warn" || got.Log[0].Text != st.Log[0] {
+	// The engine's stamps (UTC) are shown in the stack's zone (here none was
+	// named: UTC).
+	if strings.Join(tones, ",") != "step,ok,ok,step,warn" || got.Log[0].Text != "12:00:00 PM"+st.Log[0][8:] {
 		t.Fatalf("log: %+v", got.Log)
 	}
 	// Once a step is done, nothing is "working" until the next arrow.

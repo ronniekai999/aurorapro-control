@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +27,16 @@ import (
 // put back) whatever happens to ctx's caller, as long as ctx itself lives,
 // so pass the engine's own lifetime, not a request's.
 func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, hash string, by Who, started func(opID string)) (Op, error) {
+	return e.InstallWithPassword(ctx, id, s, hash, "", by, started)
+}
+
+// InstallWithPassword is Install for an app whose first admin account is
+// made from its settings (catalog FirstLogin): when the review asks for its
+// password (FirstAdmin.Ask), password is it, typed at install, and must pass
+// catalog.CheckAdminPassword; otherwise it must be "". The engine writes it
+// into the app's own .env (0600) only: never into a log line, the journal's
+// record or an error.
+func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.Settings, hash, password string, by Who, started func(opID string)) (Op, error) {
 	if err := by.Check(); err != nil {
 		return Op{}, err
 	}
@@ -52,6 +64,17 @@ func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, has
 	if hash != r.Hash {
 		return Op{}, errors.New("the server changed since this review was made; review it again")
 	}
+	ask := r.FirstAdmin != nil && r.FirstAdmin.Ask
+	switch {
+	case ask && password == "":
+		return Op{}, errors.New("this install needs the first admin's password, typed at install (the Store page asks for it)")
+	case ask:
+		if err := catalog.CheckAdminPassword(password); err != nil {
+			return Op{}, err // its words never quote it
+		}
+	case password != "":
+		return Op{}, errors.New("this install takes no password: its admin account is there already")
+	}
 	a, _ := e.app(id)
 	st, err := e.stack()
 	if err != nil {
@@ -61,11 +84,19 @@ func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, has
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
 	}
+	if r.FirstAdmin != nil {
+		// For the done screen: whether this install made the admin's
+		// password (never the password itself). Saved with its first step.
+		op.Admin = "kept"
+		if ask {
+			op.Admin = "typed"
+		}
+	}
 	if started != nil {
 		started(op.ID)
 	}
 	e.logf(op.ID, "→ install %s at %s (%s)", a.Name, r.Address, by.from())
-	if err := e.install(ctx, op, a, s, st); err != nil {
+	if err := e.install(ctx, op, a, s, st, ask, password); err != nil {
 		if errors.Is(err, errCrash) {
 			return *op, err // the test seam's dead process: nothing more runs
 		}
@@ -75,7 +106,7 @@ func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, has
 	return *op, e.finish(op)
 }
 
-func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack) error {
+func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack, ask bool, password string) error {
 	uid, _ := strconv.Atoi(st.PUID)
 	gid, _ := strconv.Atoi(st.PGID)
 
@@ -112,15 +143,11 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		}
 	}
 
-	// 3. Its .env (secrets only; 0600). An earlier install's is kept.
-	if _, err := os.Stat(e.envPath(a.ID)); os.IsNotExist(err) {
-		if err := e.push(op, Undo{Kind: "remove_file", Path: e.envPath(a.ID)}); err != nil {
-			return err
-		}
-		head := "# " + a.Name + "'s secrets, written by the Store. Kept when it's removed.\n"
-		if err := writeAtomic(e.envPath(a.ID), []byte(head), 0o600); err != nil {
-			return err
-		}
+	// 3. Its .env (secrets only; 0600). An earlier install's is kept, with
+	// its key; a generated key goes in when it has none, and the first
+	// admin's password when the review asked for it.
+	if err := e.writeEnv(op, a, ask, password); err != nil {
+		return err
 	}
 
 	// 4. The compose file and the Store's record.
@@ -193,8 +220,20 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	// look like one) changes nothing and leaves the tile without numbers,
 	// with a warning. Once the key is in, the restart with the widget is
 	// proven like every other step, or the whole install is put back.
-	if a.Widget != nil {
-		key, err := e.readTileKey(ctx, a, st)
+	if w := a.Widget; w != nil {
+		var key string
+		var err error
+		if w.Typed != nil {
+			// A key typed on the Store page: none yet, or one an earlier
+			// install's .env kept, which must still open the app's API.
+			key, err = e.keptTileKey(ctx, a)
+			if errors.Is(err, errNoTileKey) {
+				e.logf(op.ID, "→ the tile waits for its key, typed on %s's Store page", a.Name)
+				return nil
+			}
+		} else {
+			key, err = e.readTileKey(ctx, a, st)
+		}
 		if err != nil {
 			op.Warnings = append(op.Warnings, "Tile numbers: "+err.Error())
 			e.logf(op.ID, "! tile numbers: %v", err)
@@ -203,6 +242,151 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		return e.tileOn(ctx, op, a, s, st, rec, key)
 	}
 	return nil
+}
+
+// writeEnv writes the app's .env, 0600: a new one with its header, or an
+// earlier install's, kept, with what it lacks added (backed up first). It
+// adds a generated key when the app has one (catalog KeyVar) and the .env
+// has none, and the first admin's password when ask. Neither value goes
+// anywhere else: the step names the variables only.
+func (e *Engine) writeEnv(op *Op, a catalog.App, ask bool, password string) error {
+	path := e.envPath(a.ID)
+	vars, err := envNames(path)
+	isNew := os.IsNotExist(err)
+	if err != nil && !isNew {
+		return err
+	}
+	type line struct{ name, value, says string }
+	var add []line
+	if a.KeyVar != "" && !vars[a.KeyVar] {
+		key, err := e.newAppKey()
+		if err != nil {
+			return fmt.Errorf("generating %s's key: %v", a.Name, err)
+		}
+		add = append(add, line{a.KeyVar, key, a.KeyVar + " generated"})
+	}
+	if a.FirstLogin != nil && ask {
+		add = append(add, line{a.FirstLogin.PasswordVar, envQuote(password), a.FirstLogin.PasswordVar + " as typed"})
+	}
+	var says []string
+	for _, l := range add {
+		says = append(says, l.says)
+	}
+	if isNew {
+		if err := e.push(op, Undo{Kind: "remove_file", Path: path}); err != nil {
+			return err
+		}
+		b := "# " + a.Name + "'s secrets, written by the Store. Kept when it's removed.\n"
+		for _, l := range add {
+			b += l.name + "=" + l.value + "\n"
+		}
+		if err := writeAtomic(path, []byte(b), 0o600); err != nil {
+			return err
+		}
+	} else if len(add) > 0 {
+		bk, err := e.backup(op, path)
+		if err != nil {
+			return err
+		}
+		if err := e.push(op, Undo{Kind: "restore_file", Path: path, Backup: bk}); err != nil {
+			return err
+		}
+		for _, l := range add {
+			if err := setEnv(path, l.name, l.value); err != nil {
+				return err
+			}
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	return e.step(op, "Wrote apps/"+a.ID+"/.env: "+strings.Join(says, ", ")+" (not shown)")
+}
+
+// newAppKey is a key in Laravel's APP_KEY form: "base64:" and 32 random
+// bytes, base64-encoded.
+func (e *Engine) newAppKey() (string, error) {
+	r := e.Rand
+	if r == nil {
+		r = rand.Reader
+	}
+	b := make([]byte, 32)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return "", err
+	}
+	return "base64:" + base64.StdEncoding.EncodeToString(b), nil
+}
+
+// envQuote writes a value for an app's .env so that compose reads it back
+// exactly, whatever it holds: double-quoted, with \, " and $ escaped
+// (compose's dotenv reader takes \\ and \" as themselves and \$ as a $ that
+// starts no variable). The values it takes have no control characters
+// (catalog.CheckAdminPassword).
+func envQuote(v string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`)
+	return `"` + r.Replace(v) + `"`
+}
+
+// errNoTileKey: the app's .env holds no tile key yet.
+var errNoTileKey = errors.New("no tile key yet")
+
+// keptTileKey is the tile key an earlier install's .env kept, for an app
+// whose key is typed on the Store page, once it opens the app's API.
+func (e *Engine) keptTileKey(ctx context.Context, a catalog.App) (string, error) {
+	key, ok, err := envValue(e.envPath(a.ID), render.TileKeyVar)
+	if err != nil {
+		return "", err
+	}
+	if !ok || key == "" {
+		return "", errNoTileKey
+	}
+	if !catalog.ValidTileKey(key) {
+		return "", fmt.Errorf("the tile key kept in apps/%s/.env doesn't look like one; save a new one on its Store page", a.ID)
+	}
+	if err := e.waitKey(ctx, a, key); err != nil {
+		return "", fmt.Errorf("the tile key kept from before didn't open %s's API (%v); save a new one on its Store page", a.Name, err)
+	}
+	return key, nil
+}
+
+// waitKey waits (KeyTimeout) for key to open the app's API at its typed
+// key's check path; a key the app refuses ends the wait at once.
+func (e *Engine) waitKey(ctx context.Context, a catalog.App, key string) error {
+	var refused error
+	err := e.wait(ctx, e.KeyTimeout, func(c context.Context) error {
+		if refused != nil {
+			return nil
+		}
+		err := e.Probe.Key(c, a.HostPort, a.Widget.Typed.Check, key)
+		var kr *KeyRefused
+		if errors.As(err, &kr) {
+			refused = err
+			return nil
+		}
+		return err
+	})
+	if refused != nil {
+		return refused
+	}
+	return err
+}
+
+// envValue reads one variable's value from an app's .env (the engine's own
+// file), as setEnv writes it: the first KEY= line, unquoted values only.
+func envValue(file, key string) (string, bool, error) {
+	b, err := os.ReadFile(file)
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, key+"="); ok {
+			return v, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // readTileKey waits for the app to write its API key into its settings.

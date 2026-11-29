@@ -43,7 +43,9 @@
 <div><dt>Dashboard group</dt><dd>{{.Group}}</dd></div>
 <div><dt>Uptime Kuma check</dt><dd>{{if .Kuma}}Yes{{else}}No{{end}}</dd></div>
 {{if .AppData}}<div><dt>Settings folder</dt><dd class="mono">{{.AppData}}</dd></div>{{end}}
-{{if not .InstalledAt.IsZero}}<div><dt>Installed</dt><dd>{{date .InstalledAt}}</dd></div>{{end}}
+{{if not .InstalledAt.IsZero}}<div><dt>Installed</dt><dd>{{$v.Zone.Date .InstalledAt}}</dd></div>{{end}}
+{{if .Admin}}<div><dt>Its own login</dt><dd class="mono">{{.Admin}}</dd></div>{{end}}
+{{if .Schedule}}<div><dt>Schedule</dt><dd>{{sentence .Schedule}}</dd></div>{{end}}
 </dl>
 <div class="actions">
 <a class="btn btn-primary" href="{{.Address}}" target="_blank" rel="noopener noreferrer">Open {{.Name}}{{template "icon-external"}}</a>
@@ -52,6 +54,7 @@
 <a class="btn btn-danger btn-wide" href="/apps/{{.ID}}/undo">{{template "icon-undo"}}Undo install</a>
 <p class="note">Undo asks first. It takes out the container, its address, tile and check, and keeps its settings folder and keys. Or on the server: <code>stack undo {{.ID}}</code></p>
 </section>
+{{if .TileKey}}{{template "tile-key" $v}}{{end}}
 {{else if $v.Review}}
 {{template "review" (args $v $v.Review)}}
 {{else}}
@@ -69,6 +72,30 @@
 </aside>
 </div>
 {{end}}
+{{end}}
+
+{{define "tile-key"}}
+{{$a := .App}}
+<section class="card stack" id="tile-key" aria-labelledby="tile-key-title">
+<div class="panel-head"><h2 id="tile-key-title">Tile key</h2>{{if $a.Tile}}<span class="chip chip-green">{{template "icon-check"}}Saved: the tile shows numbers</span>{{else}}<span class="chip chip-amber">None yet: the tile shows no numbers</span>{{end}}</div>
+<p class="note">{{$a.TileKey}} Saving it brings {{$a.Name}} up again (a few seconds) so the dashboard reads it; the key goes into its .env only, and isn't shown again.</p>
+<form class="settings" method="post" action="/apps/{{$a.ID}}/tilekey" data-once>
+<input type="hidden" name="token" value="{{.Token}}">
+<input type="hidden" name="install" value="{{$a.InstallOp}}">
+<div class="field">
+<label for="tile-key-input">{{if $a.Tile}}A new key{{else}}Its key{{end}}</label>
+<div class="suffix-input{{if .TileKeyError}} invalid{{end}}">
+<input id="tile-key-input" name="key" type="password" required minlength="16" maxlength="256" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="tile-key-hint{{if .TileKeyError}} tile-key-error{{end}}"{{if .TileKeyError}} aria-invalid="true"{{end}}>
+</div>
+{{with .TileKeyError}}<span class="field-error" id="tile-key-error" role="alert">{{template "icon-warn"}}{{.}}</span>{{end}}
+<span class="hint" id="tile-key-hint">Pasted, never shown. The engine checks it opens {{$a.Name}}'s API before it saves it.</span>
+</div>
+<div class="actions">
+<button class="btn btn-primary" type="submit"{{if .Locked}} disabled aria-describedby="tile-key-locked"{{end}} data-busy="Saving…">{{template "icon-key"}}Save the tile key</button>
+{{if .Locked}}<span class="note" id="tile-key-locked">Saving waits until the operation above has ended.</span>{{end}}
+</div>
+</form>
+</section>
 {{end}}
 
 {{define "settings"}}
@@ -143,14 +170,39 @@
 </details>
 {{end}}
 {{if $r.OK}}
-<form class="actions" method="post" action="/apps/{{$a.ID}}/install" data-once>
+<form class="install-form" method="post" action="/apps/{{$a.ID}}/install" data-once>
 <input type="hidden" name="token" value="{{$v.Token}}">
 <input type="hidden" name="subdomain" value="{{$r.Settings.Subdomain}}">
 <input type="hidden" name="group" value="{{$r.Settings.Group}}">
 {{if $r.Settings.Kuma}}<input type="hidden" name="kuma" value="on">{{end}}
 <input type="hidden" name="hash" value="{{$r.Hash}}">
+{{if and $r.FirstAdmin $r.FirstAdmin.Ask}}
+<input type="hidden" name="admin" value="ask">
+<fieldset class="first-admin" id="first-admin">
+<legend>{{$a.Name}}'s first admin</legend>
+<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into its .env only, is never shown again, and {{$a.Name}} reads it only when it first makes its database. You can change both in {{$a.Name}} later.</p>
+<div class="fields">
+<div class="field">
+<label for="admin-password">Password</label>
+<div class="suffix-input{{if $v.PasswordError}} invalid{{end}}">
+<input id="admin-password" name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="admin-password-hint{{if $v.PasswordError}} admin-password-error{{end}}"{{if $v.PasswordError}} aria-invalid="true"{{end}}>
+</div>
+{{with $v.PasswordError}}<span class="field-error" id="admin-password-error" role="alert">{{template "icon-warn"}}{{.}}</span>{{end}}
+<span class="hint" id="admin-password-hint">12 to 128 characters.</span>
+</div>
+<div class="field">
+<label for="admin-password-again">Type it again</label>
+<div class="suffix-input{{if $v.PasswordError}} invalid{{end}}">
+<input id="admin-password-again" name="password_again" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+</div>
+</div>
+</div>
+</fieldset>
+{{end}}
+<div class="actions">
 <button class="btn btn-primary btn-grow" type="submit"{{if $v.Locked}} disabled{{end}} data-install data-busy="Starting…">{{template "icon-play"}}Install {{$a.Name}}</button>
 <a class="btn btn-secondary" href="/apps/{{$a.ID}}">Cancel</a>
+</div>
 </form>
 {{else}}
 <div class="actions"><a class="btn btn-secondary" href="/apps/{{$a.ID}}">Cancel</a></div>
