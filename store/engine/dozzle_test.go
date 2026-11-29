@@ -331,6 +331,9 @@ func TestDozzlesFirstInstallWritesItsLogin(t *testing.T) {
 	if b, _ := os.ReadFile(w.path("apps/dozzle/compose.yaml")); strings.Contains(string(b), "users.yml") || strings.Contains(string(b), "FILE__") || strings.Contains(string(b), fakeDozzlePassword) {
 		t.Errorf("compose.yaml:\n%s", b)
 	}
+	if w.exists(w.path("apps/dozzle/secrets")) {
+		t.Errorf("a secrets folder for a users-file login: %v", w.tree())
+	}
 	w.secretsLeft(r, fakeDozzlePassword, "fake: dozzle", hash, hash[7:29])
 }
 
@@ -467,5 +470,16 @@ func TestDozzlesLoginIsntWrittenThroughALink(t *testing.T) {
 	}
 	if !w.exists(filepath.Join(other, "users.yml")) {
 		t.Error("the file the link points at went")
+	}
+	// Nor into a folder others may write in (one could be swapped in after
+	// the review), and nothing is left there.
+	os.Remove(dir)
+	os.Mkdir(dir, 0o777)
+	os.Chmod(dir, 0o777)
+	if err := w.e.writeLogin(op, a, st, fakeDozzlePassword); err == nil || !strings.Contains(err.Error(), "isn't root's alone") {
+		t.Fatalf("written into a folder others may write in: %v", err)
+	}
+	if w.exists(filepath.Join(dir, "users.yml")) {
+		t.Error("a login file was left there")
 	}
 }
