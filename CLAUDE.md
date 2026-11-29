@@ -145,6 +145,9 @@ ClickUp (AuroraPro › Lumi › Server).
   its API key. It was fixed by hand on the server until 3.2's deploy, which undoes and
   reinstalls Bazarr from the page right after Dozzle (checked by status codes), so its
   route is written with the exact matcher; don't undo or reinstall Bazarr before then.
+  Speedtest Tracker's route, if it was installed before 3.2, has `path` alone too (only
+  spellings of `/api/healthcheck` get through, to an app behind its own login); the same
+  deploy reinstalls it from the page.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
 - The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
