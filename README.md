@@ -10,9 +10,11 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   `docker-compose.override.yml` (the HUD theme) is managed by its own install script and
   stays on the server.
 - `plans/`: the plans this work follows (`store-plan.md` for the Store).
-- The Store (`store/`, `cmd/aurora-store`, `deploy/`): a root engine on the server
-  that reviews, installs and removes apps from a built-in catalog (Bazarr so far), and,
-  from S2, the Store page behind Tinyauth.
+- The Store (`store/`, `cmd/`, `deploy/`): a root engine on the server
+  (`cmd/aurora-store`) that reviews, installs and removes apps from a built-in catalog
+  (Bazarr so far), and the Store page (`cmd/aurora-store-page`, `store/page`) at
+  `store.<DOMAIN>`, behind Tinyauth, for the Tinyauth names in its settings only. Until
+  S2.2 the page shows the catalog and each app; installs still go through `stack`.
 
 ## The Store on the server
 
@@ -24,7 +26,7 @@ stack undo bazarr       take it out again (its settings folder and .env are kept
 ```
 
 Settings: `--subdomain <name>` (its address is `<name>.<DOMAIN>`), `--group <dashboard
-group>`, `--no-kuma` (no Uptime Kuma check), `--yes` (don't ask).
+group>`, `--no-kuma` (no Uptime Kuma check), `-y` or `--yes` (don't ask first).
 
 An install writes `apps/<app>/` and `caddy-apps/<app>.caddy` in `/opt/mediastack`, and
 `APPDATA/<app>` for its settings. It checks each step (the app answers, Caddy serves
@@ -51,8 +53,10 @@ Known gaps:
 - An app's settings folder and `.env` are never deleted by the Store; delete them by hand
   to start an app from scratch.
 
-Install or update the engine: unpack the source into `/opt/mediastack/store/src`, then
-`cd /opt/mediastack/store && cp src/deploy/install.sh . && sudo bash install.sh`.
+Install or update the engine and the page: unpack the source into
+`/opt/mediastack/store/src`, then
+`cd /opt/mediastack/store && cp src/deploy/install.sh . && sudo bash install.sh`. The
+first run asks for your Tinyauth user name (not shown as you type it) for the page.
 
 ## Rules
 

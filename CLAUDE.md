@@ -35,12 +35,28 @@ ClickUp (AuroraPro › Lumi › Server).
   them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must have local users
   only: an OAuth or LDAP login can carry the same name), and it listens only on a socket
   that Caddy alone can open.
+- The engine's socket is root:aurora-store 0660 (root's alone if the group is missing).
+  It reads each caller's uid with `SO_PEERCRED`: root may call every route, any other
+  caller only the routes `store/api` marks for the page (catalog, groups, installed,
+  review, install, remove, ops, activity), so a new route is root's until it's marked.
+  Each op records who started it (`engine.Who`): root, or the page with the Tinyauth
+  name it passed (1 to 64 letters, digits and `._@-`, refused otherwise), for the
+  record only. No log line carries that name.
+- The page (`aurora-store-page.service`) runs as its own system user, in its own group
+  and aurora-store only, sandboxed (no network, no capabilities, writes only its socket
+  folder). It listens on `/var/lib/aurora-store-page/sock/page.sock`, a folder 0700
+  its own, which only Caddy's container mounts (read-only). Its settings
+  (allowed names, the forms' key) are `/etc/aurora-store-page/settings`, root 0600,
+  handed over by `LoadCredential`; never print them. Every response forbids framing,
+  every request needs one allowed `Remote-User` and no `Remote-Sub`/`Remote-Groups`, and
+  anything but GET and HEAD needs the page's Origin and its token. A GET never changes
+  anything.
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
-  `caddy-apps/.aurora-store-check/` during a review, removed after), `APPDATA/<app>`
-  (created, never deleted), its own state in `/var/lib/aurora-store/` (journal,
-  backups, review scratch) and its socket in `/run/aurora-store/`. Never the main
-  Caddyfile, `docker-compose.yml` or `.env`.
+  `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),
+  `APPDATA/<app>` (created, never deleted), its own state in `/var/lib/aurora-store/`
+  (journal, backups, review scratch) and its socket in `/run/aurora-store/`. Never the
+  main Caddyfile, `docker-compose.yml` or `.env`.
 - Once steps 2.0 and 2.0b are deployed: Caddy's admin API is a socket inside its own
   container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and no
   Docker proxy hands a host process a container's environment, files or logs (the
@@ -87,6 +103,10 @@ ClickUp (AuroraPro › Lumi › Server).
   installer). Both strip Tinyauth's cookies; re-running Lumi's installer would write
   `seerr.caddy` without that, so bring it back from here. `tinyauth.caddy`
   (install-phase1.sh) stays server-only: Tinyauth's own site keeps its cookies.
+  `store.caddy` is the Store page's route: its source is `deploy/store.caddy` (pinned
+  by `store/page/route_test.go`), and `deploy/install.sh` writes it, validates and
+  reloads, putting the old one back if Caddy refuses. Neither the engine nor `stack`
+  writes it.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
   byte once step 2.0b is deployed: the Beszel agent reads the hub's key from

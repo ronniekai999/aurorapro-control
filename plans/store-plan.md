@@ -269,6 +269,28 @@ How the page is built (decided Nov 28, see the decision log):
   store.aurorapro.app, and a 403 for a missing or other name.
 - Test seams: page handlers with a fake engine client; the engine's socket API.
 - Blocked by: 2.0b.
+- As built (PR #8; the decisions it needed are in the log, marked 2.1):
+  - Engine: socket root:aurora-store 0660 (root's alone, 0600, if the group is missing);
+    each connection's uid read with `SO_PEERCRED` (`api.ConnContext`); the routes are
+    one table with a `page` mark, and only marked routes answer a uid other than 0.
+    `engine.Who` on every op (`by`: root, or the page with its uid and the Tinyauth
+    name from the request's `user` field); a page install or remove without a valid
+    name is a 400. The op's log says "from the Store page" or "from the command line",
+    never the name; `aurora-store status` shows it. The review's
+    `caddy-apps/.aurora-store-check/` is 0700, its files 0600. `-y` and `-yes` (one
+    dash or two) under install, remove and abandon.
+  - Page: `cmd/aurora-store-page`, `store/page` (templates, CSS, `app.js` for the
+    catalog's search, Orbitron/Outfit/JetBrains Mono woff2 under the SIL OFL, all
+    embedded). Screens: Catalog (one section, "All apps"), an app's page (what it can
+    reach, good to know, and an Install panel with the install's settings and, until
+    2.2, the `stack` commands to run), the empty catalog, 404, the engine-down 503, and
+    the 403 refusal; a phone width. The nav has Catalog only until 2.3.
+  - Settings `/etc/aurora-store-page/settings` (root 0600; `domain`, `dashboard`,
+    `allow`, `token_key`), handed over by `LoadCredential`; the page's Origin is
+    `https://store.<domain>`. Socket `/var/lib/aurora-store-page/sock/page.sock` (0600).
+  - Route `deploy/store.caddy` (pinned by `store/page/route_test.go`), written by
+    install.sh into `caddy-apps/store.caddy`, validated, put back if Caddy refuses.
+  - Deploy steps: `deliver/server-steps-s2-1.md`.
 
 #### Step 2.2: review, install, installed, undo (Size: M)
 - Acceptance: settings form (address, dashboard group, Uptime Kuma check) → review
@@ -331,6 +353,13 @@ Dozzle shows logs and can't stop or start anything.
 | Proxies' user | Root with no capabilities, read-only, `no-new-privileges`, not `65534:<docker gid>` (built at 2.0b; Nov 28, Ronnie) | Opening the Docker socket is root's power whichever uid holds it; the image is from scratch (nothing else to run); a gid pinned in the repo breaks both proxies if Docker is reinstalled with another |
 | Proxies' callers | Homepage's: by address (10.42.43.2 to .7, never the gateway .1), not by name; the monitoring one's: anyone, by path only (2.0b; Nov 28, Ronnie) | A hostname is looked up on every request; the host reaches a bridge from its gateway, and every caller of a published port arrives from one |
 | Proxies' paths | No path segment may start with a dot, on both proxies, instead of the plan's `.+` for image references (2.0b; Nov 28, Ronnie) | The proxy matches the decoded path and forwards it uncleaned, so `..` could turn an allowed path into container inspect; no real container or image name starts with a dot |
+| Page: who's on record | The page sends the Tinyauth name in the request body (`user`) of a review, install or remove; reads carry none (nothing is recorded for them). A bad name is refused (400), never cut down; root's ops record root only, whatever name they carry; the caller's uid is recorded too (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The engine is the record's last check; a cut-down name would be a name nobody typed |
+| Page: refusals | A 403 page carries its own styles (two fonts inlined), allowed by their hash, so even static files need an allowed name: no exception to the name check (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The plan says every request without an allowed name is refused |
+| Page: the token | HMAC-SHA256 of the name and the UTC day with the settings' key, in the form's `token` field or an `X-Store-Token` header; `Sec-Fetch-Site`, when sent, must be `same-origin` (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The header is for 2.2's polling and buttons; a UTC day is the same for every clock on the way |
+| Page: before 2.2 | An app's page shows what an install would use and the `stack review`/`stack install` (or `stack undo`) commands; cards keep the mockup's "Install" (to the app's page); the nav shows Catalog only; the search box is kept, filtering the cards in the browser (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | No button that doesn't work; search isn't on the left-out list |
+| Page: settings file | `/etc/aurora-store-page/settings`: `domain`, `dashboard` (for its link), `allow` and `token_key` (32 random bytes); install.sh asks for the name before anything changes (typed twice, never shown), or reads a root-only file (`PAGE_NAMES_FILE`), and refuses a name that isn't one of Tinyauth's users when its user list is in its settings (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | A hidden name is easy to mistype, and a wrong one locks the page |
+| Page: sandbox extras | Beyond the plan's list: `PrivateNetwork`, no capabilities, `InaccessiblePaths` for the stack, app data, the engine's state and Docker's socket, a system-call filter; install.sh needs systemd 250 or later (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The page needs nothing else; `systemd-analyze security` rates it 0.4 |
+| Engine: missing group | With no aurora-store group the engine still starts, its socket root's alone (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | `stack` keeps working; the page just can't reach it |
 
 ## Not yet specified
 - S3: Speedtest Tracker's settings for the first admin and the schedule: check at 3.1.
@@ -338,7 +367,8 @@ Dozzle shows logs and can't stop or start anything.
   needs a proxy of its own that only Dozzle can reach (logs, info, events, the list):
   settle at 3.2.
 - S2: anything visual the mockups don't show (empty states, errors, a narrow screen):
-  settled at 2.1 and 2.2.
+  settled at 2.1 and 2.2. 2.1 drew the empty catalog, the 403, 404 and 503 pages and a
+  phone width in the HUD look, for Ronnie to judge from the PR's screenshots.
 - S3: Homepage reaches a tile's widget by container name on `mediastack_default`, so
   Speedtest Tracker joins it for its tile though it needs no arrs; through its address
   the API sits behind Tinyauth.
@@ -360,8 +390,9 @@ Dozzle shows logs and can't stop or start anything.
 | S1 engine + stack + Bazarr | Done (PR #2), deployed Nov 28: Bazarr installed, undone and reinstalled on the server |
 | S2.0 Caddy admin socket, Tinyauth cookie | Done (PR #6), deployed Nov 28: nothing on :2019, the cookie test app got `Cookie: keep=1`, Bazarr renewed |
 | S2.0b Docker proxies | Built (PR #7), with the Caddyfile's format fix (2.0 left a blank line `caddy fmt` drops) |
-| S2.1 to 2.3 page | Not started |
+| S2.1 to 2.3 page | 2.1 built (PR #8), not deployed; 2.2 and 2.3 not started |
 | S3 Speedtest Tracker, Dozzle | Not started |
 
 Follow-up for 2.1, which rebuilds the engine anyway: the engine's `-yes` help reads
 "don't ask before installing" under `remove` too; say "don't ask first" and accept `-y`.
+(Done in 2.1.)
