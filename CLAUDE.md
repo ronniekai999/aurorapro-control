@@ -46,8 +46,16 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   Tinyauth name, for the record only. It never sends an image, a path or compose text.
   The password is one secret, sent only for an app whose catalog entry asks for it
   (`FirstLogin`), and only when the engine's review asks for it: its settings folder
-  is new, or holds no database yet (step 3.1), or, for an app whose login file the
-  engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login file yet. The page never shows, logs or keeps the
+  is new, or holds no database yet (step 3.1), or holds one the journal doesn't vouch
+  for (`firstAdminMade`, step 3.3): the newest install that typed the password must
+  have finished, or answered with its database made (`AdminMade`), else it's asked
+  again. A first start stopped between its migrations leaves a database without the
+  admin, which a start without the password would make with the app's default one.
+  `AdminMade` assumes the image runs its migrations before it answers its health
+  check (LinuxServer's init); a journal deleted or not restored with a backup asks
+  again (the safe side: the app keeps an admin it has). Or, for an app whose
+  login file the engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login
+  file yet. The page never shows, logs or keeps the
   password or a tile key (a refused one is drawn again with its field empty), and a
   review names them, never their values. Where each secret is, and nowhere else (never
   in a log line, an op's record or log, an error, or a compose file, which names them
@@ -55,7 +63,10 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   - An app's generated key (`KeyVar`, Speedtest Tracker's `APP_KEY`):
     `apps/<app>/secrets/app_key` (the folder root's 0700, the file 0600, one value
     with no line break), mounted read-only into its container at
-    `/run/store-secrets/app_key`, whose `FILE__APP_KEY` names it; LinuxServer's init
+    `/run/store-secrets/app_key` (the long form with `create_host_path: false`, since
+    step 3.3: a missing file stops the container instead of coming back as an empty
+    folder Docker makes; a compose file from before keeps the short form until the
+    Store next writes it), whose `FILE__APP_KEY` names it; LinuxServer's init
     reads it, as root, into the container's environment at every start (the app needs
     it). `docker inspect` shows the path only.
   - The first admin's password: `apps/<app>/secrets/admin_password` (0600), mounted
@@ -69,7 +80,12 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     engine writes it through the folder opened without following a link, before
     Dozzle's first start, only when it isn't there; a kept one is used as it is, and the
     review fails while the folder or the file isn't root's alone. bcrypt reads 72 bytes,
-    so that's the password's longest there. A failed first install removes it.
+    so that's the password's longest there. A failed first install removes it, and only
+    a file it wrote: one that turns up between the review and the write (`O_EXCL`
+    refuses it) takes the undo off the journal again (step 3.3). Dozzle's login has no
+    rate limit of its own: any program on the server can try passwords at
+    127.0.0.1:9988, slowed only by bcrypt, so its password should be a long generated
+    one (the Store enforces 12 characters).
   - A tile key (Bazarr's, read from its settings; Speedtest Tracker's, typed):
     `apps/<app>/.env` (0600), and the container's `homepage.widget.key` label, where
     Homepage reads it. Labels are in both proxies' container lists: Homepage's, and
@@ -242,7 +258,10 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   (`TestTheDashboardBlockIsTheSameInBoth`; change both, and add stack's new sha256).
   Its child runs as the folder's owner with that user's own group from `/etc/passwd`
   (`setpriv`, no other groups, `--no-new-privs`; an owner who isn't a user here is
-  left alone), with a clean environment (`env -i`, PATH alone), in a session of its
+  left alone), looked up once per update (`dash_ids_now`, step 3.3) and checked
+  against the folder's owner before the write and before each child, so a change of
+  owner in between stops the update rather than switching whom it writes as, with a
+  clean environment (`env -i`, PATH alone), in a session of its
   own (`setsid -w`), with no terminal, fds 3 to 9 closed and its errors to
   `/dev/null`. Root's own `timeout -k` bounds it to 30 s and root's own `head -c` takes
   at most 1 MiB + 1 byte of what it reads, so neither limit rests on the owner's
@@ -255,8 +274,9 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   `setpriv`; without them the file is left alone, with a warning. A card stack can't
   write leaves the app installed, with a warning; one it can't even put back stops
   stack. A failed put-back's message (both scripts) gives the command that puts the
-  file back as the folder's owner (`setpriv ... sh -c 'cat > "$1"'`), never a root
-  copy into a path the owner controls, where a link could be waiting.
+  file back as the folder's owner, isolated as the child is (`setsid -w env -i
+  PATH=... setpriv ... --no-new-privs -- sh -c 'cat > "$1"'`, since step 3.3), never a
+  root copy into a path the owner controls, where a link could be waiting.
   `tests/stack-cards.sh` runs stack's, in CI. On the server, install.sh's tile has run
   the block (at 3.2's deploy it only read: the card was unchanged), but `stack`'s cards
   haven't gone through it yet: the first `stack install` or `stack remove` of one of

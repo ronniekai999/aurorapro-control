@@ -120,6 +120,10 @@ type Op struct {
 	// install ("typed") or found the account there ("kept"). Never the
 	// password.
 	Admin string `json:"admin,omitempty"`
+	// AdminMade is, for such an install that typed the password, that the app
+	// answered its health check with its database made, so its first admin is
+	// in it (firstAdminMade reads it, from a put-back op too).
+	AdminMade bool `json:"admin_made,omitempty"`
 }
 
 // Step is one finished step.
@@ -256,9 +260,11 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 			e.logf(op.ID, "✓ kept %s: %s made its database with it", u.Path, u.App)
 			continue
 		}
-		if err := e.undo(ctx, u); err != nil {
-			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.What(), err))
-			e.logf(op.ID, "✗ couldn't %s %s: %v", strings.ReplaceAll(u.Kind, "_", " "), u.What(), err)
+		uerr := e.undo(ctx, u)
+		kept := errors.Is(uerr, errLeftInPlace)
+		if uerr != nil && !kept {
+			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.What(), uerr))
+			e.logf(op.ID, "✗ couldn't %s %s: %v", strings.ReplaceAll(u.Kind, "_", " "), u.What(), uerr)
 			continue
 		}
 		op.Undo[i].Done = true
@@ -266,7 +272,11 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 			e.setUnsaved(op, err)
 			return fmt.Errorf("%v; and the journal couldn't be saved while putting things back: %v", cause, err)
 		}
-		e.logf(op.ID, "✓ %s %s", strings.ReplaceAll(u.Kind, "_", " "), u.What())
+		if kept {
+			e.logf(op.ID, "✓ kept %s: it isn't empty (the Store never empties a folder)", u.What())
+		} else {
+			e.logf(op.ID, "✓ %s %s", strings.ReplaceAll(u.Kind, "_", " "), u.What())
+		}
 	}
 	op.Ended = e.Now().UTC()
 	op.State = "rolled_back"
@@ -296,6 +306,10 @@ func (e *Engine) finish(op *Op) error {
 	return nil
 }
 
+// errLeftInPlace is an undo that found its folder holding something else
+// now and left it: done, and logged as kept, not as removed.
+var errLeftInPlace = errors.New("left in place: it isn't empty")
+
 func (e *Engine) undo(ctx context.Context, u Undo) error {
 	switch u.Kind {
 	case "remove_file", "remove_key":
@@ -319,7 +333,7 @@ func (e *Engine) undo(ctx context.Context, u Undo) error {
 		// Only an empty folder: the Store never deletes what's inside one.
 		if err := os.Remove(u.Path); err != nil && !os.IsNotExist(err) {
 			if entries, rerr := os.ReadDir(u.Path); rerr == nil && len(entries) > 0 {
-				return nil // something else is in it now; leave it
+				return errLeftInPlace // something else is in it now; leave it
 			}
 			return err
 		}

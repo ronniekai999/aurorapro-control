@@ -56,6 +56,9 @@ type FirstAdmin struct {
 	// the password may have (catalog FirstLogin.MaxChars).
 	File string `json:"file,omitempty"`
 	Max  int    `json:"max,omitempty"`
+	// Again: Ask, though the kept settings folder holds a database, because
+	// no install the journal records made the admin in it (firstAdminMade).
+	Again bool `json:"again,omitempty"`
 }
 
 // FileChange is one file the install writes.
@@ -107,10 +110,19 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	if fi, err := os.Stat(r.AppData); err == nil && fi.IsDir() {
 		r.AppDataKept = true
 	}
-	ask := false
+	ask, again := false, false
 	if fl := a.FirstLogin; fl != nil {
-		ask = !e.hasDatabase(a, st)
-		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars()}
+		if fl.Users {
+			ask = !e.hasDatabase(a, st) // the engine's own file, written whole
+		} else {
+			made, unrecorded := e.firstAdminMade(a, st)
+			ask = !made
+			again = unrecorded
+			if unrecorded {
+				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account's password and doesn't use this one.")
+			}
+		}
+		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars(), Again: again}
 		if fl.Users {
 			r.FirstAdmin.File = usersFile(a, st)
 		}
@@ -504,6 +516,38 @@ func stackNetworkRisk(a catalog.App) string {
 		return "It joins the stack's network (" + render.StackNetwork + ") " + why + ". Every app there can reach " + a.Name + " directly, without Tinyauth, and " + a.Name + " has no login: they get all of it, the keys you give it included. It can reach their ports too, Homepage's (no login) among them."
 	}
 	return "It joins the stack's network (" + render.StackNetwork + ") " + why + ". Every app there can reach " + a.Name + " directly, without Tinyauth (its own login still applies). It can reach their ports too, Homepage's (no login) among them."
+}
+
+// firstAdminMade says whether the app's first admin is in its database, for
+// an app that makes it from its settings at its first start: the database
+// is there, and the newest install that gave it the password (Op.Admin
+// "typed": the one whose first start made this database, as far as the
+// Store knows) finished, or answered with the database made (Op.AdminMade,
+// a put-back op's included). Only the newest counts: an older install's
+// admin was in an older database, which a settings folder moved away since
+// no longer holds. A database alone isn't enough: a first start stopped
+// between its migrations leaves one without the admin, which a start
+// without the password would then make with the app's default password.
+// unrecorded is a database with no such install (asked again; the review
+// says why). The journal unread counts as no record.
+func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded bool) {
+	if !e.hasDatabase(a, st) {
+		return false, false
+	}
+	ops, err := e.ops()
+	if err != nil {
+		return false, true
+	}
+	var newest *Op // ops come oldest first
+	for _, op := range ops {
+		if op.App == a.ID && op.Kind == "install" && op.Admin == "typed" {
+			newest = op
+		}
+	}
+	if newest != nil && (newest.State == "done" || newest.AdminMade) {
+		return true, false
+	}
+	return false, true
 }
 
 // hasDatabase says whether the app's settings folder holds the database

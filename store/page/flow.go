@@ -521,7 +521,11 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 		case fa.Ask && fa.File != "":
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its login", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. Only its bcrypt hash is kept, in " + fa.File + " (root's alone), which " + a.Name + " reads; the password itself goes nowhere."})
 		case fa.Ask:
-			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. It goes into apps/" + a.ID + "/secrets/admin_password only (root's), and its container gets it for its first start only, when " + a.Name + " makes its database with it."})
+			note := "Typed at install, not shown. It goes into apps/" + a.ID + "/secrets/admin_password only (root's), and its container gets it for its first start only, when " + a.Name + " makes its database with it."
+			if fa.Again {
+				note += " Its kept settings folder already holds a database, but the Store's records don't show its admin was made in it (a first start stopped in the middle, or a folder from elsewhere), so it's asked again. If that database already holds its admin account, " + a.Name + " keeps that account's password and doesn't use this one."
+			}
+			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: fa.User + ", with the password you type below", Note: note})
 		case fa.File != "":
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its login, there already", Detail: fa.User + ", in " + fa.File + ", kept from before", Note: "No password is asked: it keeps the login and the password it has."})
 		default:

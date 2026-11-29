@@ -117,8 +117,8 @@ func TestSecretsReachTheContainerAsFilesNeverValues(t *testing.T) {
 	a := speedtest(t)
 	first := ComposeParts(a, a.Defaults(), st, Parts{First: true})
 	for _, want := range []string{`FILE__APP_KEY: "/run/store-secrets/app_key"`, `FILE__ADMIN_PASSWORD: "/run/store-secrets/admin_password"`,
-		`- "/opt/mediastack/apps/speedtest-tracker/secrets/app_key:/run/store-secrets/app_key:ro"`,
-		`- "/opt/mediastack/apps/speedtest-tracker/secrets/admin_password:/run/store-secrets/admin_password:ro"`} {
+		"      - type: bind\n        source: \"/opt/mediastack/apps/speedtest-tracker/secrets/app_key\"\n        target: \"/run/store-secrets/app_key\"\n        read_only: true\n        bind:\n          create_host_path: false\n",
+		"      - type: bind\n        source: \"/opt/mediastack/apps/speedtest-tracker/secrets/admin_password\"\n        target: \"/run/store-secrets/admin_password\"\n        read_only: true\n        bind:\n          create_host_path: false\n"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("the first start's compose lacks %s", want)
 		}

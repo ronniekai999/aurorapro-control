@@ -398,6 +398,41 @@ func TestDozzlesFailedInstallTakesItsLoginBack(t *testing.T) {
 	w.secretsLeft(nil, fakeDozzlePassword, "fake: dozzle")
 }
 
+// A login file that turns up after the review (another program, a hand)
+// isn't overwritten, and the failed install's put-back leaves it alone: it
+// isn't the op's to remove.
+func TestDozzlesPutBackLeavesALoginItDidntWrite(t *testing.T) {
+	w, _ := dozzleWorld(t)
+	s := dozzleDefaults(t)
+	r, _ := w.e.Review(context.Background(), "dozzle", s)
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask {
+		t.Fatalf("the review must ask for a password: %+v", r.FirstAdmin)
+	}
+	file := filepath.Join(w.appdata, "dozzle", "users.yml")
+	w.e.crash = func(step string) bool {
+		if strings.HasPrefix(step, "Made ") && strings.HasSuffix(step, "/dozzle") {
+			if err := os.WriteFile(file, []byte("theirs\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return false
+	}
+	op, err := w.e.InstallWithPassword(context.Background(), "dozzle", s, r.Hash, fakeDozzlePassword, Root, nil)
+	w.e.crash = nil
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if b, err := os.ReadFile(file); err != nil || string(b) != "theirs\n" {
+		t.Fatalf("the file it didn't write: %q %v", b, err)
+	}
+	for _, u := range op.Undo {
+		if u.Kind == "remove_login" {
+			t.Fatalf("the op kept an undo for a file it didn't write: %+v", op.Undo)
+		}
+	}
+	w.secretsLeft(nil, fakeDozzlePassword, "fake: dozzle")
+}
+
 // A kept settings folder or login file that isn't root's alone fails the
 // review (its login could have been swapped), and so does a link.
 func TestDozzlesReviewWantsItsLoginRootsAlone(t *testing.T) {

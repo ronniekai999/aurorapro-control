@@ -694,3 +694,26 @@ func TestTheFlowLogsNoName(t *testing.T) {
 		}
 	}
 }
+
+// A password asked again over a kept database says why on the review's
+// first-admin row, and that the app may keep its own.
+func TestTheFirstAdminRowSaysWhyThePasswordIsAskedAgain(t *testing.T) {
+	a := &appView{ID: "speedtest-tracker", Name: "Speedtest Tracker"}
+	rv := engine.Review{FirstAdmin: &engine.FirstAdmin{Ask: true, User: "admin@example.com"}}
+	note := func(rv engine.Review) string {
+		for _, r := range newReview(rv, a).Rows {
+			if r.Title == "Its first admin account" {
+				return r.Note
+			}
+		}
+		t.Fatalf("no first admin row: %+v", newReview(rv, a).Rows)
+		return ""
+	}
+	if n := note(rv); strings.Contains(n, "asked again") {
+		t.Errorf("a first install says it's asked again: %q", n)
+	}
+	rv.FirstAdmin.Again = true
+	if n := note(rv); !strings.Contains(n, "so it's asked again") || !strings.Contains(n, "keeps that account's password") {
+		t.Errorf("asked again over a kept database: %q", n)
+	}
+}

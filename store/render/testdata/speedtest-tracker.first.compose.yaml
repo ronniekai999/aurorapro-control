@@ -22,8 +22,18 @@ services:
       FILE__ADMIN_PASSWORD: "/run/store-secrets/admin_password"
     volumes:
       - "/srv/appdata/speedtest-tracker:/config"
-      - "/opt/mediastack/apps/speedtest-tracker/secrets/app_key:/run/store-secrets/app_key:ro"
-      - "/opt/mediastack/apps/speedtest-tracker/secrets/admin_password:/run/store-secrets/admin_password:ro"
+      - type: bind
+        source: "/opt/mediastack/apps/speedtest-tracker/secrets/app_key"
+        target: "/run/store-secrets/app_key"
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "/opt/mediastack/apps/speedtest-tracker/secrets/admin_password"
+        target: "/run/store-secrets/admin_password"
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:8765:80"
     networks: [stack]
