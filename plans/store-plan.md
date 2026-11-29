@@ -269,7 +269,7 @@ How the page is built (decided Nov 28, see the decision log):
   store.aurorapro.app, and a 403 for a missing or other name.
 - Test seams: page handlers with a fake engine client; the engine's socket API.
 - Blocked by: 2.0b.
-- As built (PR #8; the decisions it needed are in the log, marked 2.1):
+- As built (PR #9; the decisions it needed are in the log, marked 2.1):
   - Engine: socket root:aurora-store 0660 (root's alone, 0600, if the group is missing);
     each connection's uid read with `SO_PEERCRED` (`api.ConnContext`); the routes are
     one table with a `page` mark, and only marked routes answer a uid other than 0.
@@ -390,7 +390,7 @@ Dozzle shows logs and can't stop or start anything.
 | S1 engine + stack + Bazarr | Done (PR #2), deployed Nov 28: Bazarr installed, undone and reinstalled on the server |
 | S2.0 Caddy admin socket, Tinyauth cookie | Done (PR #6), deployed Nov 28: nothing on :2019, the cookie test app got `Cookie: keep=1`, Bazarr renewed |
 | S2.0b Docker proxies | Built (PR #7), with the Caddyfile's format fix (2.0 left a blank line `caddy fmt` drops) |
-| S2.1 to 2.3 page | 2.1 built (PR #8), not deployed; 2.2 and 2.3 not started |
+| S2.1 to 2.3 page | 2.1 built (PR #9), not deployed; 2.2 and 2.3 not started |
 | S3 Speedtest Tracker, Dozzle | Not started |
 
 Follow-up for 2.1, which rebuilds the engine anyway: the engine's `-yes` help reads
