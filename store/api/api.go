@@ -85,6 +85,11 @@ type Server struct {
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	running map[string]bool // ops whose goroutine hasn't returned (the engine still holds its lock)
+
+	// journalRead, when set, runs right after a read of the journal and
+	// before the second look at the held ops (heldAround): tests start an op
+	// there.
+	journalRead func()
 }
 
 // Wait waits for running ops to end.
@@ -435,8 +440,12 @@ func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine
 }
 
 func (s *Server) op(w http.ResponseWriter, r *http.Request) {
-	held := s.heldNow() // before the journal is read: see heldNow
-	op, ok, err := s.Engine.OpByID(r.PathValue("id"))
+	var op engine.Op
+	var ok bool
+	held, err := s.heldAround(func() (err error) {
+		op, ok, err = s.Engine.OpByID(r.PathValue("id"))
+		return err
+	})
 	if err != nil {
 		fail(w, 500, err)
 		return
@@ -499,8 +508,11 @@ func (s *Server) abandon(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {
-	held := s.heldNow() // before the journal is read: see heldNow
-	ops, err := s.Engine.Activity(50)
+	var ops []engine.Op
+	held, err := s.heldAround(func() (err error) {
+		ops, err = s.Engine.Activity(50)
+		return err
+	})
 	if err != nil {
 		fail(w, 500, err)
 		return
@@ -514,9 +526,34 @@ func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {
 	reply(w, 200, ops)
 }
 
-// heldNow is the ops the engine is working on now. It's read before the
-// journal: an op the engine lets go of in between was journaled as ended
-// first, so it reads as ended, never as interrupted.
+// heldAround runs read (a read of the journal) between two looks at the ops
+// the engine is working on, and returns every op held in either look. An op
+// is journaled as running before the engine holds it (newOp saves it, then
+// start's started marks it held), and journaled as ended before it lets go:
+//   - an op that ends between the looks is held in the first, so it reads
+//     as running (as it would have a moment before), never as interrupted;
+//   - an op that starts between them is held in the second, so a reader
+//     whose journal read caught it just journaled reads it as running,
+//     not as interrupted (which would lock the page's Install and Undo).
+//
+// What's left is a reader whose second look comes in the instant between
+// the op's journal save and its started call (no file read in between): it
+// sees "interrupted" until its next read.
+func (s *Server) heldAround(read func() error) (map[string]bool, error) {
+	held := s.heldNow()
+	if err := read(); err != nil {
+		return nil, err
+	}
+	if s.journalRead != nil {
+		s.journalRead()
+	}
+	for id := range s.heldNow() {
+		held[id] = true
+	}
+	return held, nil
+}
+
+// heldNow is the ops the engine is working on now (heldAround looks twice).
 func (s *Server) heldNow() map[string]bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()

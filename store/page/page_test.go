@@ -37,6 +37,8 @@ type fakeEngine struct {
 	seq      map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
 	review   *engine.Review            // nil: a passing review of what was asked
 	err      error                     // every call's
+	block    chan struct{}             // non-nil: Catalog waits until it's closed
+	ctxAware bool                      // Catalog fails, as the real client does, once its context has ended
 	stepErr  error                     // review, install and remove's
 	opID     string                    // what install and remove start
 	calls    int
@@ -55,10 +57,19 @@ func (f *fakeEngine) note(name string) {
 	f.asked = append(f.asked, name)
 }
 
-func (f *fakeEngine) Catalog(context.Context) ([]api.CatalogApp, error) {
+func (f *fakeEngine) Catalog(ctx context.Context) ([]api.CatalogApp, error) {
+	f.mu.Lock()
+	f.note("Catalog")
+	block := f.block
+	f.mu.Unlock()
+	if block != nil {
+		<-block
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.note("Catalog")
+	if f.ctxAware && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	return f.apps, f.err
 }
 
@@ -145,6 +156,19 @@ func (f *fakeEngine) Remove(_ context.Context, app, user string) (string, error)
 
 func (f *fakeEngine) count() int { f.mu.Lock(); defer f.mu.Unlock(); return f.calls }
 
+// times says how many times the page asked for name.
+func (f *fakeEngine) times(name string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, a := range f.asked {
+		if a == name {
+			n++
+		}
+	}
+	return n
+}
+
 func (f *fakeEngine) sentNow() []sent {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -186,6 +210,7 @@ type harness struct {
 	eng     *fakeEngine
 	h       http.Handler
 	reached int // the test form route's hits
+	logMu   sync.Mutex
 	logs    []string
 }
 
@@ -205,7 +230,11 @@ func newPageHarness(t *testing.T, eng Engine) *harness {
 		Settings: Settings{Domain: "example.org", Dashboard: "dash.example.org", Allow: []string{allowed, other}, TokenKey: testKey},
 		Engine:   eng,
 		Now:      func() time.Time { return noon },
-		Log:      func(f string, a ...any) { hs.logs = append(hs.logs, fmt.Sprintf(f, a...)) },
+		Log: func(f string, a ...any) {
+			hs.logMu.Lock()
+			defer hs.logMu.Unlock()
+			hs.logs = append(hs.logs, fmt.Sprintf(f, a...))
+		},
 	}
 	// The forms check is tested on a route only tests have, which the
 	// engine plays no part in.
@@ -278,6 +307,15 @@ func TestWhoMayUseThePage(t *testing.T) {
 		{"another name, an app's page", "/apps/bazarr", []string{as("intruder")}, 403},
 		{"no name, a page that isn't there", "/nowhere", nil, 403},
 		{"no name, HEAD", "/", nil, 403},
+		{"an allowed name, the Installed tab", "/installed", []string{as(allowed)}, 200},
+		{"an allowed name, the Activity tab", "/activity", []string{as(allowed)}, 200},
+		{"no name, the Installed tab", "/installed", nil, 403},
+		{"no name, the Activity tab", "/activity", nil, 403},
+		{"another name, the Activity tab", "/activity", []string{as("intruder")}, 403},
+		// The dashboard tile's counts are the one exception (summary_test.go).
+		{"no name, the tile's counts", "/api/summary", nil, 200},
+		{"another name, the tile's counts", "/api/summary", []string{as("intruder")}, 200},
+		{"no name, next to the tile's counts", "/api/summary/", nil, 403},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -336,20 +374,26 @@ func TestFramingHeadersOnEveryResponse(t *testing.T) {
 	hs := newHarness(t, catalogEngine())
 	tok := Token(testKey, allowed, noon)
 	for name, w := range map[string]*httptest.ResponseRecorder{
-		"the catalog":          hs.do("GET", "/", "", as(allowed)),
-		"an app's page":        hs.do("GET", "/apps/bazarr", "", as(allowed)),
-		"an app not there":     hs.do("GET", "/apps/portainer", "", as(allowed)),
-		"a page not there":     hs.do("GET", "/nowhere", "", as(allowed)),
-		"a static file":        hs.do("GET", "/static/app.js", "", as(allowed)),
-		"a font":               hs.do("GET", "/static/fonts/orbitron-latin-600-normal.woff2", "", as(allowed)),
-		"a static file absent": hs.do("GET", "/static/nope.css", "", as(allowed)),
-		"HEAD":                 hs.do("HEAD", "/", "", as(allowed)),
-		"a refused name":       hs.do("GET", "/", "", as("intruder")),
-		"no name":              hs.do("GET", "/static/style.css", ""),
-		"a refused form":       hs.do("POST", "/test-form", "token=x", as(allowed), "Origin: "+origin),
-		"a form taken":         hs.do("POST", "/test-form", "token="+tok, as(allowed), "Origin: "+origin),
-		"a method not allowed": hs.do("PUT", "/apps/bazarr", "token="+tok, as(allowed), "Origin: "+origin),
-		"the engine down":      hsDown.do("GET", "/", "", as(allowed)),
+		"the catalog":           hs.do("GET", "/", "", as(allowed)),
+		"an app's page":         hs.do("GET", "/apps/bazarr", "", as(allowed)),
+		"an app not there":      hs.do("GET", "/apps/portainer", "", as(allowed)),
+		"a page not there":      hs.do("GET", "/nowhere", "", as(allowed)),
+		"a static file":         hs.do("GET", "/static/app.js", "", as(allowed)),
+		"a font":                hs.do("GET", "/static/fonts/orbitron-latin-600-normal.woff2", "", as(allowed)),
+		"a static file absent":  hs.do("GET", "/static/nope.css", "", as(allowed)),
+		"HEAD":                  hs.do("HEAD", "/", "", as(allowed)),
+		"a refused name":        hs.do("GET", "/", "", as("intruder")),
+		"no name":               hs.do("GET", "/static/style.css", ""),
+		"a refused form":        hs.do("POST", "/test-form", "token=x", as(allowed), "Origin: "+origin),
+		"a form taken":          hs.do("POST", "/test-form", "token="+tok, as(allowed), "Origin: "+origin),
+		"a method not allowed":  hs.do("PUT", "/apps/bazarr", "token="+tok, as(allowed), "Origin: "+origin),
+		"the engine down":       hsDown.do("GET", "/", "", as(allowed)),
+		"the Installed tab":     hs.do("GET", "/installed", "", as(allowed)),
+		"the Activity tab":      hs.do("GET", "/activity", "", as(allowed)),
+		"the tile's counts":     hs.do("GET", "/api/summary", ""),
+		"the tile's HEAD":       hs.do("HEAD", "/api/summary", ""),
+		"the tile, engine down": hsDown.do("GET", "/api/summary", ""),
+		"a POST to the tile":    hs.do("POST", "/api/summary", ""),
 	} {
 		h := w.Header()
 		if h.Get("X-Frame-Options") != "DENY" {
@@ -370,11 +414,48 @@ func TestFramingHeadersOnEveryResponse(t *testing.T) {
 	}
 }
 
+// referrerMetas are the referrer policies a page's <meta> tags set: every
+// <meta> naming the referrer (name="referrer", or http-equiv
+// "Referrer-Policy"), whatever its attributes' order, case and quoting,
+// with its content.
+func referrerMetas(page string) []string {
+	var out []string
+	attr := regexp.MustCompile(`([A-Za-z_:][-A-Za-z0-9_:.]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + "`" + `]+)))?`)
+	for _, tag := range regexp.MustCompile(`(?is)<meta\b([^>]*)>`).FindAllStringSubmatch(page, -1) {
+		attrs := map[string]string{}
+		for _, a := range attr.FindAllStringSubmatch(tag[1], -1) {
+			attrs[strings.ToLower(a[1])] = a[2] + a[3] + a[4]
+		}
+		if strings.EqualFold(strings.TrimSpace(attrs["name"]), "referrer") || strings.EqualFold(strings.TrimSpace(attrs["http-equiv"]), "referrer-policy") {
+			out = append(out, html.UnescapeString(attrs["content"]))
+		}
+	}
+	return out
+}
+
+func TestReferrerMetas(t *testing.T) {
+	for page, want := range map[string]string{
+		`<meta name="referrer" content="same-origin">`:                                         "same-origin",
+		`<meta content="no-referrer" name="referrer">`:                                         "no-referrer",
+		`<META NAME=referrer CONTENT=no-referrer>`:                                             "no-referrer",
+		`<meta name='referrer' content='unsafe-url'>`:                                          "unsafe-url",
+		"<meta\n  charset=utf-8 content = \"origin\"\tname = 'Referrer' />":                    "origin",
+		`<meta http-equiv="Referrer-Policy" content="no-referrer">`:                            "no-referrer",
+		`<meta name="referrer" content="same-origin"><meta name=referrer content=no-referrer>`: "same-origin,no-referrer",
+		`<meta name="viewport" content="referrer"><meta name="store-token" content="x">`:       "",
+	} {
+		if got := strings.Join(referrerMetas(page), ","); got != want {
+			t.Errorf("%s: %q, want %q", page, got, want)
+		}
+	}
+}
+
 // A page's <meta name="referrer"> overrides the header, and a form's
 // rel="noreferrer" overrides both: each page says same-origin once, and no
 // form says noreferrer, so the browser sends the page's Origin with it.
+// (Chrome sends the Origin under a form's noreferrer all the same; Safari
+// sends "Origin: null", so only this test guards the forms against it.)
 func TestThePagesLetTheirFormsCarryTheirOrigin(t *testing.T) {
-	meta := regexp.MustCompile(`(?i)<meta\s+name="referrer"\s+content="([^"]*)"`)
 	form := regexp.MustCompile(`(?is)<form\b[^>]*>`)
 	forms := 0
 	for name, w := range map[string]*httptest.ResponseRecorder{
@@ -383,10 +464,12 @@ func TestThePagesLetTheirFormsCarryTheirOrigin(t *testing.T) {
 		"the undo's confirm": newHarness(t, installed("subs", "Download", true)).do("GET", "/apps/bazarr/undo", "", as(allowed)),
 		"a review": newHarness(t, catalogEngine()).do("POST", "/apps/bazarr/review",
 			"subdomain=subs&group=Download&kuma=on&token="+Token(testKey, allowed, noon), as(allowed), "Origin: "+origin),
-		"a refusal": newHarness(t, catalogEngine()).do("GET", "/", "", as("intruder")),
+		"a refusal":         newHarness(t, catalogEngine()).do("GET", "/", "", as("intruder")),
+		"the Installed tab": newHarness(t, installed("subs", "Download", true)).do("GET", "/installed", "", as(allowed)),
+		"the Activity tab":  newHarness(t, catalogEngine()).do("GET", "/activity", "", as(allowed)),
 	} {
 		page := w.Body.String()
-		if m := meta.FindAllStringSubmatch(page, -1); len(m) != 1 || m[0][1] != "same-origin" {
+		if m := referrerMetas(page); len(m) != 1 || m[0] != "same-origin" {
 			t.Errorf("%s (%d): referrer <meta> %q", name, w.Code, m)
 		}
 		for _, f := range form.FindAllString(page, -1) {
@@ -636,7 +719,8 @@ func TestTheLogNamesNoOne(t *testing.T) {
 	hs.do("GET", "/", "", as("intruder-name"))
 	hs.do("POST", "/test-form", "token="+tok, as(allowed), "Origin: "+origin)
 	hs.do("POST", "/test-form", "token=bad", as(allowed), "Origin: "+origin)
-	if len(hs.logs) != 5 {
+	hs.do("GET", "/api/summary?token="+tok, "", as("intruder-name"))
+	if len(hs.logs) != 6 {
 		t.Fatalf("log lines: %v", hs.logs)
 	}
 	for _, l := range hs.logs {

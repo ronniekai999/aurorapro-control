@@ -262,6 +262,52 @@ func TestAnOpReadsAsRunningUntilTheEngineLetsGo(t *testing.T) {
 	}
 }
 
+// An op is journaled as running a moment before the engine holds it. A
+// reader whose journal read catches it in that moment, after its first look
+// at the held ops, still reads it as running: the second look, after the
+// journal, sees it held. (Read as interrupted, it would lock the page's
+// Install and Undo until the next read.)
+func TestAnOpThatStartsDuringAReadReadsAsRunning(t *testing.T) {
+	c, e, srv := setupServer(t, slowProbe{})
+	id := "20261128T090000000000000-install-bazarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Journaled as running (newOp has saved it), not held yet.
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(`{"id":"`+id+`","kind":"install","app":"bazarr","state":"running"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// started() marks it held while the reader reads the journal.
+	srv.journalRead = func() {
+		srv.mu.Lock()
+		srv.running = map[string]bool{id: true}
+		srv.mu.Unlock()
+	}
+	var s OpStatus
+	if err := c.Do(context.Background(), "GET", "/v1/ops/"+id, nil, &s); err != nil || s.State != "running" {
+		t.Fatalf("an op that started during the read: %q %v", s.State, err)
+	}
+	srv.mu.Lock()
+	srv.running = nil
+	srv.mu.Unlock()
+	var ops []engine.Op
+	if err := c.Do(context.Background(), "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 || ops[0].State != "running" {
+		t.Fatalf("activity, an op that started during the read: %v %+v", err, ops)
+	}
+	// Nothing holds it in either look: the engine stopped during it.
+	srv.journalRead = nil
+	srv.mu.Lock()
+	srv.running = nil
+	srv.mu.Unlock()
+	if err := c.Do(context.Background(), "GET", "/v1/ops/"+id, nil, &s); err != nil || s.State != "interrupted" {
+		t.Fatalf("an op nothing holds: %q %v", s.State, err)
+	}
+	if err := c.Do(context.Background(), "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 || ops[0].State != "interrupted" {
+		t.Fatalf("activity, an op nothing holds: %v %+v", err, ops)
+	}
+}
+
 // status sends a request and returns only its HTTP status.
 func status(t *testing.T, c *Client, method, path string, body string) int {
 	t.Helper()

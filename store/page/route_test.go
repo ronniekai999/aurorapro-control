@@ -15,9 +15,11 @@ import (
 // Remote-* and Connection headers go (a Connection header names headers the
 // proxy then drops, Tinyauth's among them), Tinyauth's forward_auth copies
 // its own, an OAuth or LDAP login is refused there and then, its cookies go,
-// and the request reaches the page's socket. Responses default to no
-// framing, Caddy's own errors included. TestTheRouteThroughARealCaddy runs
-// it in Caddy itself.
+// and the request reaches the page's socket. The one request that skips
+// Tinyauth is the dashboard tile's: exactly GET of exactly /api/summary, after
+// the Remote-* and Connection headers have gone, with no cookie. Responses
+// default to no framing, Caddy's own errors included.
+// TestTheRouteThroughARealCaddy runs it in Caddy itself.
 func TestThePagesRoute(t *testing.T) {
 	b, err := os.ReadFile("../../deploy/store.caddy")
 	if err != nil {
@@ -36,6 +38,13 @@ func TestThePagesRoute(t *testing.T) {
 		`header ?Content-Security-Policy "frame-ancestors 'none'"`,
 		"request_header -Remote-*",
 		"request_header -Connection",
+		"@summary {",
+		"method GET",
+		"path /api/summary",
+		"expression `{http.request.orig_uri} == '/api/summary'`",
+		"}",
+		"request_header @summary -Cookie",
+		"reverse_proxy @summary unix//var/lib/aurora-store-page/sock/page.sock",
 		"forward_auth " + render.TinyauthAddr + " {",
 		"uri /api/auth/caddy",
 		"copy_headers Remote-User Remote-Email Remote-Sub Remote-Groups",
@@ -57,6 +66,11 @@ func TestThePagesRoute(t *testing.T) {
 	}
 	if strings.Join(lines, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("deploy/store.caddy:\n%s\n\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
+	}
+	// The path the route lets past Tinyauth is the one the page answers
+	// without a name.
+	if !strings.Contains(string(b), "\t\t\tpath "+SummaryPath+"\n") || !strings.Contains(string(b), "{http.request.orig_uri} == '"+SummaryPath+"'") {
+		t.Fatalf("the route's summary path isn't the page's %s", SummaryPath)
 	}
 	// Formatted as caddy fmt writes it: tabs, no trailing spaces.
 	if regexp.MustCompile(`(?m)^ +\S|[ \t]+$`).Match(b) {

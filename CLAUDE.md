@@ -33,8 +33,9 @@ ClickUp (AuroraPro › Lumi › Server).
   name, for the record only. It never sends an image, a path or compose text. (The
   socket also answers `recover` and `abandon`, to root only, for the command line; the
   page never offers them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must
-  have local users only: an OAuth or LDAP login can carry the same name), and it
-  listens only on a socket that Caddy alone can open.
+  have local users only: an OAuth or LDAP login can carry the same name), but for the
+  dashboard tile's two counts (below), and it listens only on a socket that Caddy
+  alone can open.
 - The engine's socket is root:aurora-store 0660 (root's alone if the group is missing),
   and the group has the page's user only. The engine reads each caller's uid with
   `SO_PEERCRED`: root may call every route; the page's user (`aurora-store-page`,
@@ -47,7 +48,9 @@ ClickUp (AuroraPro › Lumi › Server).
   found local users only lets that op run): an OAuth or LDAP setting, a config file,
   or no answer from Docker means 503 `page_off` for the page. Each op records who started it (`engine.Who`): root, or
   the page with the Tinyauth name it passed (1 to 64 letters, digits and `._@-`,
-  refused otherwise), for the record only. No log line carries that name.
+  refused otherwise), for the record only. No log line carries that name, and no page
+  shows it (the Activity tab says only "Store page" or "Command line"); `aurora-store
+  status <op>` on the server is the one place it's shown.
 - The page (`aurora-store-page.service`) runs as its own system user, in its own group
   and aurora-store only, sandboxed (no network, no capabilities, writes nowhere). Its
   socket is systemd's (`aurora-store-page.socket`): `/var/lib/aurora-store-page/sock/
@@ -60,10 +63,27 @@ ClickUp (AuroraPro › Lumi › Server).
   are left out when empty, so the engine's settings check is the one that holds), and
   anything but GET and HEAD needs the page's Origin and its token. A GET never changes
   anything.
+  The one exception to these header checks: `GET /api/summary`, exactly that path as sent
+  (no other case, escape or slash; a query is ignored, though the route lets none
+  through), and `HEAD` the same (Go's mux
+  serves a GET route's HEAD, so the page answers it identically, without the body).
+  It answers the dashboard tile `{"installed":N,"catalog":N}` and nothing else (public
+  by Ronnie's choice), served before the name check by no route of the mux; the counts
+  (or a failure, a fixed 503 body, never the engine's words) are kept 30 s, one engine
+  read at a time. Every other method and path keeps every check. Its route
+  (`deploy/store.caddy`) lets exactly `GET` of that path past Tinyauth, after dropping
+  the browser's `Remote-*` and `Connection` and with every cookie dropped; HEAD and
+  every other method go to Tinyauth. The matcher also needs the request-target exactly
+  `/api/summary` as sent (`{http.request.orig_uri}`), since Caddy's `path` alone also
+  takes other cases, escapes, doubled slashes and dot segments: those, and the path with
+  a query, go to Tinyauth (pinned by `TestTheRouteThroughARealCaddy`).
   Its Referrer-Policy is `same-origin`, in the header and each page's `<meta>`, never
   `no-referrer`: under that a browser sends `Origin: null` with the page's own forms,
   and it refuses them all (the 2.2 deploy found it). `store/page/browser_test.go` sends
-  them from a real browser; CI runs it in Chromium.
+  them from a real browser; CI runs it in Chromium. No form may carry
+  `rel="noreferrer"`: Safari then sends `Origin: null` too, but Chrome still sends the
+  page's Origin, so the browser test can't see it and only the regex test
+  (`TestThePagesLetTheirFormsCarryTheirOrigin`) guards it.
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),
@@ -116,8 +136,18 @@ ClickUp (AuroraPro › Lumi › Server).
   `STORE_CADDY` names a binary), and `deploy/install.sh` validates a scratch copy, then
   writes it and reloads, putting the old one back if Caddy refuses. Neither the engine
   nor `stack` writes it. Keep its steps in order: drop the browser's `Remote-*` and
-  `Connection`, Tinyauth, refuse `Remote-Sub`/`Remote-Groups`, drop Tinyauth's cookies,
-  then the page.
+  `Connection`, (the tile's exact `GET /api/summary`, with no cookie, to the page),
+  Tinyauth, refuse `Remote-Sub`/`Remote-Groups`, drop Tinyauth's cookies, then the page.
+- `deploy/install.sh` also puts the Store's card in Homepage's `services.yaml` (as
+  `stack` finds it: `APPDATA/homepage/services.yaml`), first in the "Run the server"
+  group, between `# aurora-store:tile begin`/`end` lines, backed up first to
+  `/var/backups/aurora-store/` (root's, 0700; the copies root's, 0600). That folder is
+  the apps' user's (Homepage's container writes it), so install.sh reads and writes the
+  file as the folder's owner (`setpriv`), never as root: a link swapped in can't make
+  root read or write anything else. It reads a plain file only (at most 1 MiB, within
+  30 s), and leaves a link, a file its folder's owner doesn't own, or a folder of root's
+  that others may write in, alone. `install-dashboard.sh` rewrites that file from its template and
+  drops the card: run the Store's install.sh again after it.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
   byte (since step 2.0b): the Beszel agent reads the hub's key from

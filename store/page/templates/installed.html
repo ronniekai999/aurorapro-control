@@ -1,0 +1,49 @@
+{{define "content"}}
+<section class="hero">
+<div class="hero-text">
+<span class="eyebrow">Installed · {{len .Installed}} {{plural (len .Installed) "app" "apps"}}</span>
+<h1>Installed apps</h1>
+<p class="lede">What the Store has installed on the server, each at its own address behind your Tinyauth login. Undo takes an app out again, and keeps its settings folder and keys.</p>
+</div>
+</section>
+{{if .Installed}}
+<section class="section" aria-label="Installed apps">
+<div class="grid">
+{{range .Installed}}
+<article class="card app-card installed-card">
+<div class="card-top">
+<div class="badge tone-{{.Tone}}" aria-hidden="true">{{.Badge}}</div>
+<div class="card-title">
+<h2>{{if .Known}}<a href="/apps/{{.ID}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</h2>
+<span class="kicker">{{if .Group}}{{.Group}}{{else}}No dashboard group{{end}}</span>
+</div>
+</div>
+{{if .Summary}}<p class="summary">{{.Summary}}</p>{{end}}
+<dl class="kv">
+<div><dt>Address</dt><dd>{{if .Address}}<a class="mono" href="{{.Address}}" target="_blank" rel="noopener noreferrer">{{.Host}}</a>{{else}}<span class="muted">Not known</span>{{end}}</dd></div>
+<div><dt>Uptime Kuma check</dt><dd>{{if .Kuma}}Yes{{else}}No{{end}}</dd></div>
+{{if .AppData}}<div><dt>Settings folder</dt><dd class="mono">{{.AppData}}</dd></div>{{end}}
+{{if not .InstalledAt.IsZero}}<div><dt>Installed</dt><dd>{{if .InstallOp}}<a href="{{.InstallOp}}">{{date .InstalledAt}}</a>{{else}}{{date .InstalledAt}}{{end}}</dd></div>{{end}}
+</dl>
+{{if not .Known}}<p class="note">It isn't in the Store's catalog any more, so the Store can't undo it, from this page or with <code>stack undo</code>.</p>{{end}}
+<div class="card-foot">
+<span class="ok">{{template "icon-check"}}Installed</span>
+<span class="card-actions">
+{{if .Address}}<a class="btn btn-secondary btn-small" href="{{.Address}}" target="_blank" rel="noopener noreferrer">Open{{template "icon-external"}}</a>{{end}}
+{{if .Known}}<a class="btn btn-danger btn-small" href="/apps/{{.ID}}/undo">{{template "icon-undo"}}Undo</a>{{end}}
+</span>
+</div>
+</article>
+{{end}}
+</div>
+<p class="note">Undo asks first, on a screen that lists what goes and what stays.{{if $.Dashboard}} Each app's tile is on <a href="{{$.Dashboard}}">the dashboard</a>, in its group.{{end}}</p>
+</section>
+{{else}}
+<section class="card empty" aria-labelledby="empty-title">
+<div class="empty-icon">{{template "icon-box"}}</div>
+<h2 id="empty-title">Nothing installed from the Store yet</h2>
+<p class="muted">An app you install from the catalog shows here, with its address and settings folder, and a way to undo it.</p>
+<p class="actions"><a class="btn btn-primary" href="/">Go to the catalog{{template "icon-arrow"}}</a></p>
+</section>
+{{end}}
+{{end}}

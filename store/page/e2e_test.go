@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
@@ -325,5 +327,65 @@ func TestTheEngineRechecksTinyauthBeforeThePagesInstall(t *testing.T) {
 	// And from then on the page is off, until the check says otherwise.
 	if w := x.do("GET", "/apps/bazarr", "", as(allowed)); w.Code != 503 {
 		t.Fatalf("the page after the check: %d", w.Code)
+	}
+}
+
+// The tile's counts and the Installed and Activity tabs, through the real
+// engine: what an install from the page shows, and that no list shows who
+// started it (the engine records the name; only aurora-store status shows
+// it).
+func TestTheListsAndTheTileThroughTheRealEngine(t *testing.T) {
+	x := newE2E(t)
+	var mu sync.Mutex
+	now := noon
+	x.p.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	n := len(catalog.Apps)
+
+	if w := x.do("GET", "/api/summary", ""); w.Code != 200 || w.Body.String() != fmt.Sprintf(`{"installed":0,"catalog":%d}`, n) {
+		t.Fatalf("the tile before: %d %s", w.Code, w.Body.String())
+	}
+	page := x.do("GET", "/activity", "", as(allowed)).Body.String()
+	mustHave(t, "the Activity tab before", page, "No operations yet", `>Activity<span class="count">0</span>`)
+
+	_, hash := x.review(formOf("bazarr", "Find and add", true))
+	id := x.start("/apps/bazarr/install", url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}, "hash": {hash}})
+	if st := x.wait(id); st.State != "done" {
+		t.Fatalf("install: %+v", st)
+	}
+
+	// The tile keeps its counts 30 s, then sees the install.
+	if w := x.do("GET", "/api/summary", ""); w.Body.String() != fmt.Sprintf(`{"installed":0,"catalog":%d}`, n) {
+		t.Fatalf("the tile within 30 s: %s", w.Body.String())
+	}
+	mu.Lock()
+	now = noon.Add(31 * time.Second)
+	mu.Unlock()
+	if w := x.do("GET", "/api/summary", ""); w.Body.String() != fmt.Sprintf(`{"installed":1,"catalog":%d}`, n) {
+		t.Fatalf("the tile after: %s", w.Body.String())
+	}
+
+	page = x.do("GET", "/installed", "", as(allowed)).Body.String()
+	mustHave(t, "the Installed tab", page, `<a href="/apps/bazarr">Bazarr</a>`, `href="https://bazarr.example.org"`, "Find and add",
+		filepath.Join(x.appdata, "bazarr"), `href="/apps/bazarr/ops/`+id+`"`, `href="/apps/bazarr/undo"`, `>Installed<span class="count">1</span>`)
+	page = x.do("GET", "/activity", "", as(allowed)).Body.String()
+	mustHave(t, "the Activity tab", page, "Install Bazarr", "Done", "Started from: </span>Store page", `href="/apps/bazarr/ops/`+id+`"`, id,
+		`>Activity<span class="count">1</span>`)
+	// The engine has the name on record; the tab shows none (the signed-in
+	// name is in the top bar only, outside <main>).
+	if ops, _ := x.eng.Activity(10); len(ops) != 1 || ops[0].By.Name != allowed {
+		t.Fatalf("the engine's record: %+v", ops)
+	}
+	for _, path := range []string{"/activity", "/installed", "/apps/bazarr/ops/" + id, "/apps/bazarr/ops/" + id + "/status", "/api/summary"} {
+		w := x.do("GET", path, "", as(allowed))
+		body := w.Body.String()
+		if strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
+			body = mainOf(body)
+			if body == "" {
+				t.Fatalf("%s has no <main>", path)
+			}
+		}
+		if strings.Contains(body, allowed) {
+			t.Errorf("%s shows who started the op", path)
+		}
 	}
 }

@@ -139,33 +139,34 @@ type opStatus struct {
 	Log     []logLine  `json:"log"`
 }
 
-// findApp reads the catalog and finds the app the path names. When it
-// can't, it has answered already (404, or the engine down).
-func (p *Page) findApp(w http.ResponseWriter, r *http.Request) (*appView, int, bool) {
-	apps, err := p.apps(r.Context())
+// findApp reads the catalog and finds the app the path names, with the
+// nav's counts. When it can't, it has answered already (404, or the engine
+// down).
+func (p *Page) findApp(w http.ResponseWriter, r *http.Request) (*appView, navCounts, bool) {
+	apps, _, nav, err := p.apps(r.Context())
 	if err != nil {
 		p.engineDown(w, r, err)
-		return nil, 0, false
+		return nil, noCounts, false
 	}
 	id := r.PathValue("id")
 	for i := range apps {
 		if apps[i].ID == id {
-			return &apps[i], len(apps), true
+			return &apps[i], nav, true
 		}
 	}
 	v := p.base(r, "Not in the catalog")
-	v.Current, v.Count = "catalog", len(apps)
+	v.Current, v.Nav = "catalog", nav
 	v.Problem = &problem{Code: 404, Kind: "Not in the catalog", Title: "That app isn't in the catalog",
 		Message: "The Store installs the apps in its own catalog only. This one isn't there, or its name is spelled differently."}
-	p.render(w, http.StatusNotFound, "problem", v)
-	return nil, 0, false
+	p.render(w, r, http.StatusNotFound, "problem", v)
+	return nil, noCounts, false
 }
 
 // state is what the engine is doing: the op running now (the engine shows
 // one it still holds as running), and an op that needs the server (one a
 // restart cut off, or whose put-back failed), which stops new ones.
 func (p *Page) state(ctx context.Context) (running, attention *engine.Op, err error) {
-	ops, err := p.Engine.Activity(ctx)
+	ops, err := p.activity(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -236,7 +237,7 @@ func (p *Page) names(ctx context.Context) map[string]string {
 // with whatever the engine is doing. A running op for this app shows as its
 // live steps instead.
 func (p *Page) app(w http.ResponseWriter, r *http.Request) {
-	a, count, ok := p.findApp(w, r)
+	a, nav, ok := p.findApp(w, r)
 	if !ok {
 		return
 	}
@@ -246,10 +247,10 @@ func (p *Page) app(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if running != nil && running.App == a.ID {
-		p.showOp(w, r, a, count, running.ID)
+		p.showOp(w, r, a, nav, running.ID)
 		return
 	}
-	v := p.appBase(r, a, count)
+	v := p.appBase(r, a, nav)
 	if !a.Installed {
 		form, err := p.defaultForm(r.Context(), a)
 		if err != nil {
@@ -259,12 +260,12 @@ func (p *Page) app(w http.ResponseWriter, r *http.Request) {
 		v.Form = form
 	}
 	p.withState(r.Context(), &v, running, attention)
-	p.render(w, http.StatusOK, "app", v)
+	p.render(w, r, http.StatusOK, "app", v)
 }
 
-func (p *Page) appBase(r *http.Request, a *appView, count int) view {
+func (p *Page) appBase(r *http.Request, a *appView, nav navCounts) view {
 	v := p.base(r, a.Name)
-	v.Current, v.Count, v.App = "catalog", count, a
+	v.Current, v.Nav, v.App = "catalog", nav, a
 	return v
 }
 
@@ -326,7 +327,7 @@ func (p *Page) readForm(ctx context.Context, r *http.Request) (catalog.Settings,
 // review shows what an install with the form's settings would do. It
 // changes nothing; the engine runs its checks.
 func (p *Page) review(w http.ResponseWriter, r *http.Request) {
-	a, count, ok := p.findApp(w, r)
+	a, nav, ok := p.findApp(w, r)
 	if !ok {
 		return
 	}
@@ -339,7 +340,7 @@ func (p *Page) review(w http.ResponseWriter, r *http.Request) {
 		p.engineDown(w, r, err)
 		return
 	}
-	v := p.appBase(r, a, count)
+	v := p.appBase(r, a, nav)
 	v.Form = form
 	running, attention, err := p.state(r.Context())
 	if err != nil {
@@ -348,7 +349,7 @@ func (p *Page) review(w http.ResponseWriter, r *http.Request) {
 	}
 	p.withState(r.Context(), &v, running, attention)
 	if len(form.Errors) > 0 || running != nil {
-		p.render(w, http.StatusOK, "app", v)
+		p.render(w, r, http.StatusOK, "app", v)
 		return
 	}
 	rv, err := p.Engine.Review(r.Context(), a.ID, s, signedIn(r))
@@ -356,11 +357,11 @@ func (p *Page) review(w http.ResponseWriter, r *http.Request) {
 		if !p.engineRefused(w, r, &v, err, "The engine didn't review it") {
 			return
 		}
-		p.render(w, http.StatusOK, "app", v)
+		p.render(w, r, http.StatusOK, "app", v)
 		return
 	}
 	v.Review = newReview(rv, a)
-	p.render(w, http.StatusOK, "app", v)
+	p.render(w, r, http.StatusOK, "app", v)
 }
 
 // maybeStarted answers an install or remove whose answer didn't come (the
@@ -368,19 +369,24 @@ func (p *Page) review(w http.ResponseWriter, r *http.Request) {
 // side): the op may have started all the same, so the page can't say
 // nothing changed. It points to the app's page, which shows the op if it
 // did. A refusal (4xx) or the page switched off are engineRefused's.
-func (p *Page) maybeStarted(w http.ResponseWriter, r *http.Request, a *appView, err error, what string) bool {
+func (p *Page) maybeStarted(w http.ResponseWriter, r *http.Request, a *appView, nav navCounts, err error, what string) bool {
 	var ae *api.Error
 	if errors.As(err, &ae) && (ae.Status < 500 || ae.Reason == api.ReasonPageOff) {
 		return false
 	}
 	p.logEngine(err)
-	v := p.appBase(r, a, -1)
+	// The nav shows the catalog's and the installed counts read before the
+	// install or remove was sent. The activity's isn't asked for: the
+	// engine has just not answered, and asking again could keep this screen
+	// waiting as long.
+	v := p.appBase(r, a, nav)
+	v.quiet = true
 	v.Title = "No answer from the engine"
 	v.Problem = &problem{Code: 504, Kind: "No answer", Title: "The engine didn't say whether the " + what + " started",
 		Message: "Its answer didn't come back, so the " + what + " may have started anyway, or not at all. " + a.Name + "'s page shows its live steps if it did. Nothing more was sent from here.",
 		Hint:    "aurora-store activity", HintSays: "On the server, the latest operations",
 		Back: "/apps/" + a.ID, BackText: "Go to " + a.Name + "'s page"}
-	p.render(w, http.StatusGatewayTimeout, "problem", v)
+	p.render(w, r, http.StatusGatewayTimeout, "problem", v)
 	return true
 }
 
@@ -479,7 +485,7 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 
 // install starts the install, as reviewed, and goes to its op's page.
 func (p *Page) install(w http.ResponseWriter, r *http.Request) {
-	a, count, ok := p.findApp(w, r)
+	a, nav, ok := p.findApp(w, r)
 	if !ok {
 		return
 	}
@@ -494,21 +500,21 @@ func (p *Page) install(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := r.PostFormValue("hash")
 	if len(form.Errors) > 0 || !hashRE.MatchString(hash) {
-		v := p.appBase(r, a, count)
+		v := p.appBase(r, a, nav)
 		v.Form = form
 		v.Notices = append(v.Notices, notice{Tone: "bad", Title: "That install didn't come from a review", Message: "Review the settings first; Install starts only what a review showed. Nothing was changed."})
-		p.render(w, http.StatusOK, "app", v)
+		p.render(w, r, http.StatusOK, "app", v)
 		return
 	}
 	op, err := p.Engine.Install(r.Context(), a.ID, s, hash, signedIn(r))
 	if err != nil {
-		if p.maybeStarted(w, r, a, err, "install") {
+		if p.maybeStarted(w, r, a, nav, err, "install") {
 			return
 		}
-		v := p.appBase(r, a, count)
+		v := p.appBase(r, a, nav)
 		v.Form = form
 		if p.engineRefused(w, r, &v, err, "The install didn't start") {
-			p.render(w, http.StatusOK, "app", v)
+			p.render(w, r, http.StatusOK, "app", v)
 		}
 		return
 	}
@@ -518,7 +524,7 @@ func (p *Page) install(w http.ResponseWriter, r *http.Request) {
 
 // undoConfirm asks before an undo: what goes, what stays, one button.
 func (p *Page) undoConfirm(w http.ResponseWriter, r *http.Request) {
-	a, count, ok := p.findApp(w, r)
+	a, nav, ok := p.findApp(w, r)
 	if !ok {
 		return
 	}
@@ -531,13 +537,13 @@ func (p *Page) undoConfirm(w http.ResponseWriter, r *http.Request) {
 		p.engineDown(w, r, err)
 		return
 	}
-	v := p.undoBase(r, a, count)
+	v := p.undoBase(r, a, nav)
 	p.withState(r.Context(), &v, running, attention)
-	p.render(w, http.StatusOK, "undo", v)
+	p.render(w, r, http.StatusOK, "undo", v)
 }
 
-func (p *Page) undoBase(r *http.Request, a *appView, count int) view {
-	v := p.appBase(r, a, count)
+func (p *Page) undoBase(r *http.Request, a *appView, nav navCounts) view {
+	v := p.appBase(r, a, nav)
 	v.Title = "Undo " + a.Name
 	v.Undo = &undoView{
 		Container: a.ID, Route: "caddy-apps/" + a.ID + ".caddy", Compose: "apps/" + a.ID + "/compose.yaml", Env: "apps/" + a.ID + "/.env",
@@ -548,7 +554,7 @@ func (p *Page) undoBase(r *http.Request, a *appView, count int) view {
 
 // remove starts the undo and goes to its op's page.
 func (p *Page) remove(w http.ResponseWriter, r *http.Request) {
-	a, count, ok := p.findApp(w, r)
+	a, nav, ok := p.findApp(w, r)
 	if !ok {
 		return
 	}
@@ -564,21 +570,21 @@ func (p *Page) remove(w http.ResponseWriter, r *http.Request) {
 			p.engineDown(w, r, err)
 			return
 		}
-		v := p.undoBase(r, a, count)
+		v := p.undoBase(r, a, nav)
 		v.Notices = append(v.Notices, notice{Tone: "warn", Title: a.Name + "'s install changed since that screen",
 			Message: "It was installed again since the undo screen was drawn, so nothing was undone. Look at what's there now, then undo it here if you still want to."})
 		p.withState(r.Context(), &v, running, attention)
-		p.render(w, http.StatusConflict, "undo", v)
+		p.render(w, r, http.StatusConflict, "undo", v)
 		return
 	}
 	op, err := p.Engine.Remove(r.Context(), a.ID, signedIn(r))
 	if err != nil {
-		if p.maybeStarted(w, r, a, err, "undo") {
+		if p.maybeStarted(w, r, a, nav, err, "undo") {
 			return
 		}
-		v := p.undoBase(r, a, count)
+		v := p.undoBase(r, a, nav)
 		if p.engineRefused(w, r, &v, err, "The undo didn't start") {
-			p.render(w, http.StatusOK, "undo", v)
+			p.render(w, r, http.StatusOK, "undo", v)
 		}
 		return
 	}
@@ -588,22 +594,25 @@ func (p *Page) remove(w http.ResponseWriter, r *http.Request) {
 
 // opPage shows an op: live while it runs, its result once it has ended.
 func (p *Page) opPage(w http.ResponseWriter, r *http.Request) {
-	a, count, ok := p.findApp(w, r)
+	a, nav, ok := p.findApp(w, r)
 	if !ok {
 		return
 	}
-	p.showOp(w, r, a, count, r.PathValue("op"))
+	p.showOp(w, r, a, nav, r.PathValue("op"))
 }
 
-func (p *Page) showOp(w http.ResponseWriter, r *http.Request, a *appView, count int, id string) {
+// showOp draws an op's page, under the nav's Activity (as the mockup has
+// its installed screen).
+func (p *Page) showOp(w http.ResponseWriter, r *http.Request, a *appView, nav navCounts, id string) {
 	st, ok := p.readOp(w, r, a, id)
 	if !ok {
 		return
 	}
-	v := p.appBase(r, a, count)
+	v := p.appBase(r, a, nav)
+	v.Current = "activity"
 	v.Op = newOpView(st, a, p.Settings.Domain)
 	v.Title = v.Op.Headline
-	p.render(w, http.StatusOK, "op", v)
+	p.render(w, r, http.StatusOK, "op", v)
 }
 
 // readOp reads op id, which must be one of a's. When it can't, it has
