@@ -490,12 +490,18 @@ tile_as_owner() {
     setpriv --reuid="${own%%:*}" --regid="${own#*:}" --clear-groups -- "${@:2}"
   fi
 }
-# tile_read <file>: the file, read as its folder's owner (to stdout).
-tile_read() { tile_as_owner "$1" cat "$1"; }
+# tile_read <file>: the file, read as its folder's owner (to stdout): a
+# plain file only, at most TILE_MAX+1 bytes, within 30 s, so a device or a
+# pipe swapped in can neither fill root's disk nor hold install.sh up.
+TILE_MAX=1048576
+tile_read() {
+  tile_as_owner "$1" timeout 30 sh -c '[ -f "$1" ] && [ ! -L "$1" ] && exec head -c "$2" "$1"' sh "$1" "$((TILE_MAX + 1))"
+}
 # tile_copy_in <from> <file>: <from> (root's, read by this shell) written
-# through <file> as its folder's owner. tile_write is the card's write (a
-# test swaps it for a failing one), tile_put_back the put-back's.
-tile_copy_in() { tile_as_owner "$2" sh -c 'cat > "$1"' sh "$2" < "$1"; }
+# through <file> as its folder's owner, within 30 s. tile_write is the
+# card's write (a test swaps it for a failing one), tile_put_back the
+# put-back's.
+tile_copy_in() { tile_as_owner "$2" timeout 30 sh -c 'cat > "$1"' sh "$2" < "$1"; }
 tile_write() { tile_copy_in "$1" "$2"; }
 tile_file="" tile_bak="" tile_work=""
 # tile_put_back: the file as it was before store_tile wrote it. tile_bak is
@@ -529,6 +535,10 @@ store_tile() {
     tile_done 1 "skipped: ${file%/*} is root's but others may write in it, so no card was added"
     return 0
   fi
+  if [[ "$own" != 0:* && "$(stat -c '%u' "$file")" != "${own%%:*}" ]]; then
+    tile_done 1 "skipped: $file isn't owned by its folder's owner, as whom install.sh writes it, so no card was added"
+    return 0
+  fi
   if [[ "$own" != 0:* ]] && ! setpriv --help 2>/dev/null | grep -q -- '--reuid'; then
     tile_done 1 "skipped: writing $file as its folder's owner needs setpriv (util-linux), so no card was added"
     return 0
@@ -537,7 +547,11 @@ store_tile() {
   tile_work="$(mktemp -d "$backups/.tile.XXXXXX")"
   orig="$tile_work/orig" rest="$tile_work/rest" new="$tile_work/new"
   if ! tile_read "$file" > "$orig"; then
-    tile_done 0 "couldn't read $file as its folder's owner; nothing was changed"
+    tile_done 0 "couldn't read $file as its folder's owner (a plain file, read within 30 s); nothing was changed"
+    return 0
+  fi
+  if (( $(stat -c '%s' "$orig") > TILE_MAX )); then
+    tile_done 0 "$file is bigger than $((TILE_MAX / 1048576)) MiB, which no dashboard file is; nothing was changed"
     return 0
   fi
   # Its markers: none, or one of each, in order.

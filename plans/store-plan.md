@@ -399,8 +399,9 @@ How the page is built (decided Nov 28, see the decision log):
     else a new top-level group as `stack` makes one; backed up to
     `/var/backups/aurora-store/` first (root's copy, 0600, whole before it can be put
     back), read and written through the file as its folder's owner (`setpriv`; its
-    owner and mode stay; a link or a folder of root's others may write in is left
-    alone), brought up to date on a re-run (or left as it is), put back if the write
+    owner and mode stay; a plain file of at most 1 MiB, read within 30 s; a link, a
+    file its folder's owner doesn't own, or a folder of root's others may write in
+    is left alone), brought up to date on a re-run (or left as it is), put back if the write
     doesn't come out as meant; tested by cutting its functions out, as
     `read_settings` is.
   - The 2.2 follow-ups: the engine reads its held ops before and after the journal (an

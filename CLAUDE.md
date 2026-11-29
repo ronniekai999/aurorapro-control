@@ -144,8 +144,9 @@ ClickUp (AuroraPro › Lumi › Server).
   `/var/backups/aurora-store/` (root's, 0700; the copies root's, 0600). That folder is
   the apps' user's (Homepage's container writes it), so install.sh reads and writes the
   file as the folder's owner (`setpriv`), never as root: a link swapped in can't make
-  root read or write anything else. It leaves a link, or a folder of root's that others
-  may write in, alone. `install-dashboard.sh` rewrites that file from its template and
+  root read or write anything else. It reads a plain file only (at most 1 MiB, within
+  30 s), and leaves a link, a file its folder's owner doesn't own, or a folder of root's
+  that others may write in, alone. `install-dashboard.sh` rewrites that file from its template and
   drops the card: run the Store's install.sh again after it.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for

@@ -479,3 +479,44 @@ func TestInstallsTileLeavesUnsafePlacesAlone(t *testing.T) {
 		t.Fatal("wrote in a folder others may write in")
 	}
 }
+
+// The read takes a plain file only, and not much of one: a device or a pipe
+// swapped in for the file can't fill root's disk or hold install.sh up, and
+// a file bigger than any dashboard's is left alone.
+func TestInstallsTileReadsOnlyAPlainFileOfASaneSize(t *testing.T) {
+	if out, err := tileShell(t, `tile_read /dev/zero | wc -c`); strings.TrimSpace(out) != "0" {
+		t.Errorf("read a device: %v %q", err, out)
+	}
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "pipe")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := tileShell(t, `tile_read "$1" | wc -c`, fifo); strings.TrimSpace(out) != "0" {
+		t.Errorf("read a pipe: %v %q", err, out)
+	}
+	file := filepath.Join(dir, "services.yaml")
+	big := dashboard + strings.Repeat("# padding\n", 110000) // over 1 MiB
+	os.WriteFile(file, []byte(big), 0o644)
+	if ok, said := runTile(t, file, "example.org", filepath.Join(dir, "b"), ""); ok != "0" || !strings.Contains(said, "bigger than 1 MiB") {
+		t.Fatalf("a big file: ok=%s said=%q", ok, said)
+	}
+	if got, _ := os.ReadFile(file); string(got) != big {
+		t.Fatal("a big file changed")
+	}
+}
+
+// A file the folder's owner doesn't own can't be written as that owner: it is
+// left alone with a word why, not failed and "put back".
+func TestInstallsTileLeavesAFileOfAnotherOwnerAlone(t *testing.T) {
+	dir := otherUsersFolder(t)
+	file := filepath.Join(dir, "services.yaml")
+	os.WriteFile(file, []byte(dashboard), 0o644) // root's, in nobody's folder
+	ok, said := runTile(t, file, "example.org", filepath.Join(filepath.Dir(dir), "b"), "")
+	if ok != "1" || !strings.Contains(said, "isn't owned by its folder's owner") {
+		t.Fatalf("ok=%s said=%q", ok, said)
+	}
+	if got, _ := os.ReadFile(file); string(got) != dashboard {
+		t.Fatal("the file changed")
+	}
+}

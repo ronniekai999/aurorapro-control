@@ -293,10 +293,15 @@ func (e *panicOnce) Catalog(ctx context.Context) ([]api.CatalogApp, error) {
 	return e.fakeEngine.Catalog(ctx)
 }
 
-// A read that panics (net/http recovers it) frees its slot: the next request
-// reads the engine again rather than waiting on it for ever.
+// A read that panics (net/http recovers it) frees its slot, kept as a failure
+// for 30 s: the next request answers at once, without waiting on it for
+// ever or reading the engine again, and once the 30 s are up the engine is
+// read again.
 func TestASummaryReadThatPanicsFreesItsSlot(t *testing.T) {
-	hs := newPageHarness(t, &panicOnce{fakeEngine: catalogEngine()})
+	eng := &panicOnce{fakeEngine: catalogEngine()}
+	hs := newPageHarness(t, eng)
+	now := noon
+	hs.p.Now = func() time.Time { return now }
 	func() {
 		defer func() {
 			if recover() == nil {
@@ -309,10 +314,14 @@ func TestASummaryReadThatPanicsFreesItsSlot(t *testing.T) {
 	go func() { got <- hs.do("GET", "/api/summary", "") }()
 	select {
 	case w := <-got:
-		if w.Code != 200 || w.Body.String() != `{"installed":0,"catalog":1}` {
-			t.Fatalf("after the panic: %d %q", w.Code, w.Body.String())
+		if w.Code != 503 || strings.Contains(w.Body.String(), "blew up") || eng.askedFor("Installed") {
+			t.Fatalf("after the panic: %d %q, engine asked again: %v", w.Code, w.Body.String(), eng.askedFor("Installed"))
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the next request waited on the read that panicked")
+	}
+	now = now.Add(31 * time.Second)
+	if w := hs.do("GET", "/api/summary", ""); w.Code != 200 || w.Body.String() != `{"installed":0,"catalog":1}` {
+		t.Fatalf("30 s after the panic: %d %q", w.Code, w.Body.String())
 	}
 }
