@@ -110,13 +110,33 @@ services_yaml() { printf '%s/homepage/services.yaml\n' "$(env_get APPDATA)"; }
 # /dev/null, its output a file or a pipe, its errors nowhere), so it can
 # reach neither root's terminal nor root's settings. It reads a plain file
 # only, at most DASH_MAX+1 bytes, within 30 s, so nothing swapped in can fill
-# root's disk or hold the command up. Root's own copies (the file as read,
-# the backup) stay in a folder of root's, 0700.
+# root's disk or hold the command up, and writes nothing it couldn't read
+# back. In a folder of root's, it writes only when every folder above is
+# root's alone too. Root's own copies (the file as read, the backup) stay in
+# a folder of root's, 0700.
 DASH_MAX=1048576
 DASH_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 dash_file="" dash_bak="" dash_work="" dash_state="" dash_said=""
 # dash_owner <file>: the uid:gid that owns the file's folder.
 dash_owner() { stat -c '%u:%g' "${1%/*}"; }
+# dash_unsafe_above <folder>: the first folder above <folder>, up to /, that
+# isn't root's, is a link, or that group or others may write in (printed);
+# nothing when every one is root's alone to change. Root writes in a folder
+# of root's only then, or one of those could be swapped for another under it.
+dash_unsafe_above() {
+  local d="${1%/*}" o m t
+  [[ "$1" == /* ]] || { printf '%s\n' "$1"; return 0; } # a relative path: nothing above it is known
+  while :; do
+    [[ -n "$d" ]] || d=/
+    IFS='|' read -r o m t < <(stat -c '%u|%a|%F' "$d" 2>/dev/null || echo '-|777|unknown')
+    if [[ "$o" != 0 || "$t" != directory ]] || (( 8#$m & 8#022 )); then
+      printf '%s\n' "$d"
+      return 0
+    fi
+    [[ "$d" != / ]] || return 0
+    d="${d%/*}"
+  done
+}
 # dash_as_owner <file> <command...>: the command as the owner of the file's
 # folder (in a folder of root's, as root), as above. The caller gives it
 # its input and output, which may not be a terminal.
@@ -165,7 +185,7 @@ dash_end() {
 # dash_said, a phrase the caller ends: skip's say why the file was left alone
 # ("…, so no card was added"), fail's what came of it.
 dash_update() {
-  local file="$1" backups="$2" own orig new base bk n
+  local file="$1" backups="$2" own above="" orig new base bk n
   dash_file="$file" dash_bak="" dash_work="" dash_state="" dash_said=""
   if [[ -L "$file" ]]; then
     dash_end skip "$file is a link, and only a plain file is written"
@@ -180,12 +200,21 @@ dash_update() {
     dash_end skip "${file%/*} is root's but others may write in it"
     return 0
   fi
+  if [[ "$own" == 0:* ]]; then above="$(dash_unsafe_above "${file%/*}")"; fi
+  if [[ -n "$above" ]]; then
+    dash_end skip "${file%/*} is root's, but $above above it isn't root's alone to change (another owner, a link, or group or others may write in it)"
+    return 0
+  fi
   if [[ "$own" != 0:* && "$(stat -c '%u' "$file")" != "${own%%:*}" ]]; then
     dash_end skip "$file isn't owned by its folder's owner, as whom it's written"
     return 0
   fi
-  if [[ "$(setsid --help 2>&1)" != *--wait* ]] || { [[ "$own" != 0:* ]] && [[ "$(setpriv --help 2>&1)" != *--reuid* ]]; }; then
-    dash_end skip "reading and writing $file safely needs util-linux's setsid and setpriv"
+  if [[ "$own" != 0:* && "$(setpriv --help 2>&1)" != *--reuid* ]]; then
+    dash_end skip "writing $file as its folder's owner needs setpriv (util-linux)"
+    return 0
+  fi
+  if [[ "$(setsid --help 2>&1)" != *--wait* ]]; then
+    dash_end skip "reading and writing $file in a session of its own needs setsid with --wait (util-linux)"
     return 0
   fi
   install -d -m 0700 "$backups"
@@ -206,6 +235,12 @@ dash_update() {
   fi
   if cmp -s "$new" "$orig"; then
     dash_end same ""
+    return 0
+  fi
+  # The write is read back to check it, at most DASH_MAX bytes: a file that
+  # would come out bigger couldn't be, so it isn't written.
+  if (( $(stat -c '%s' "$new") > DASH_MAX )); then
+    dash_end fail "$file would be bigger than $((DASH_MAX / 1048576)) MiB with this change, more than is read back to check a write; nothing was changed"
     return 0
   fi
   # The backup: root's own copy, 0600, whole before it can ever be put back.

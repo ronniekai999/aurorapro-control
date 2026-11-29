@@ -165,10 +165,12 @@ ClickUp (AuroraPro › Lumi › Server).
   change both, and add stack's new sha256). Its child runs as the folder's owner
   (`setpriv`, no groups, `--no-new-privs`), with a clean environment (`env -i`, PATH
   alone), in a session of its own (`setsid -w`), with no terminal, no other open files
-  and its errors to `/dev/null`. The file is backed up first to a root-only folder
-  (install.sh: `/var/backups/aurora-store/`; stack: `/var/backups/mediastack/`, or
-  `STACK_BACKUPS`), the copy checked whole, and put back if the write doesn't read back
-  as meant. Both need util-linux's `setsid` (busybox's has no `--wait`) and `setpriv`;
+  and its errors to `/dev/null`. In a folder of root's, it writes only when every
+  folder above is root's alone too (not a link, nobody else may write in it), and it
+  writes nothing bigger than it reads back (1 MiB). The file is backed up first to a
+  root-only folder (install.sh: `/var/backups/aurora-store/`; stack:
+  `/var/backups/mediastack/`, or `STACK_BACKUPS`), the copy checked whole, and put back
+  if the write doesn't read back as meant. Both need util-linux's `setsid` (busybox's has no `--wait`) and `setpriv`;
   without them the file is left alone, with a warning. A card stack can't write leaves
   the app installed, with a warning; one it can't even put back stops stack, naming the
   backup to copy over it. `tests/stack-cards.sh` runs stack's.

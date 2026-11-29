@@ -14,6 +14,24 @@ tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 chmod 0755 "$tmp" # the owner's cases need to reach their folder
 mkdir -p "$tmp/bin"
+# Root's cases need a folder whose every folder above is root's alone: stack
+# writes in a folder of root's only then (/tmp, which everyone may write in,
+# isn't one).
+roots_alone() {
+  local d="$1"
+  while :; do
+    [[ -d "$d" && ! -L "$d" && "$(stat -c %u "$d")" == 0 ]] && (( (8#$(stat -c %a "$d") & 8#022) == 0 )) || return 1
+    [[ "$d" != / ]] || return 0
+    d="$(dirname "$d")"
+  done
+}
+roots=""
+for b in /root /var/lib /opt /usr/local /; do
+  if roots_alone "$b" && roots="$(mktemp -d "${b%/}/stack-cards-test.XXXXXX" 2>/dev/null)"; then break; fi
+  roots=""
+done
+[[ -n "$roots" ]] || { echo "no folder here whose every folder above is root's alone"; exit 1; }
+trap 'rm -rf -- "$tmp" "$roots"' EXIT
 
 # Fakes: docker answers nothing (Caddy isn't running, so no reload), and
 # hostname gives a documentation address. setsid is the real one, unless a
@@ -70,16 +88,19 @@ check() { # check <name> <condition...>
   if "$@"; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi
 }
 
-# setup <case> <folder owner uid:gid> <folder mode>: a fresh stack and an
-# empty homepage folder; sets st (the stack), file (services.yaml) and bk
-# (the backups folder).
+# setup <case> <folder owner uid:gid> <folder mode> [<top>]: a fresh stack
+# and an empty homepage folder, under <top> (by default: root's folder for a
+# homepage folder of root's, the test's /tmp folder for another user's); sets
+# st (the stack), file (services.yaml) and bk (the backups folder).
 setup() {
-  st="$tmp/$1/stack" file="$tmp/$1/appdata/homepage/services.yaml" bk="$tmp/$1/backups"
-  mkdir -p "$st" "$tmp/$1/appdata/homepage"
-  chmod 0755 "$tmp/$1" "$tmp/$1/appdata"
-  chown "$2" "$tmp/$1/appdata/homepage"
-  chmod "$3" "$tmp/$1/appdata/homepage"
-  printf 'COMPOSE_PROFILES=proxy\nAPPDATA=%s/appdata\nPUID=1\nPGID=1\nDOMAIN=example.org\n' "$tmp/$1" > "$st/.env"
+  local top="${4:-}"
+  if [[ -z "$top" && "$2" == 0:* ]]; then top="$roots"; elif [[ -z "$top" ]]; then top="$tmp"; fi
+  st="$top/$1/stack" file="$top/$1/appdata/homepage/services.yaml" bk="$top/$1/backups"
+  mkdir -p "$st" "$top/$1/appdata/homepage"
+  chmod 0755 "$top/$1" "$top/$1/appdata"
+  chown "$2" "$top/$1/appdata/homepage"
+  chmod "$3" "$top/$1/appdata/homepage"
+  printf 'COMPOSE_PROFILES=proxy\nAPPDATA=%s/appdata\nPUID=1\nPGID=1\nDOMAIN=example.org\n' "$top/$1" > "$st/.env"
 }
 # put <owner uid:gid> <mode> <content>: services.yaml as given.
 put() { printf '%s\n' "$3" > "$file"; chown "$1" "$file"; chmod "$2" "$file"; }
@@ -186,6 +207,25 @@ out="$(run install plex)"
 check "over 1 MiB: not changed, with a word why" grep -q "is bigger than 1 MiB, which no dashboard file is; nothing was changed\." <<<"$out"
 check "unchanged" is "$big"
 check "nothing of its work is left" test "$(left)" = 0
+
+# A folder of root's under one others may write in (/tmp): left alone, since
+# that one could be swapped for a link under it.
+setup undertmp 0:0 0755 "$tmp"
+put 0:0 0644 "$dashboard"
+out="$(run install plex)"
+check "a folder of root's under /tmp: left alone, naming the folder above" bash -c 'grep -q "is root.s, but $1 above it isn.t root.s alone to change (another owner, a link, or group or others may write in it), so no card was added\." <<<"$2"' _ "$(dirname "$tmp")" "$out"
+check "unchanged" is "$dashboard"
+
+# A card that would take the file past what's read back (1 MiB): refused
+# before anything is written.
+setup nearly 0:0 0755
+nearly="$dashboard$(printf '\n%099d' $(seq $(( (1048576 - 300 - ${#dashboard}) / 100 ))) | tr 0 '#')"
+put 0:0 0644 "$nearly"
+check "(the file is under 1 MiB by less than Plex's card)" test "$(stat -c %s "$file")" -gt $((1048576 - 400))
+out="$(run install plex)"
+check "a card that would pass 1 MiB: not written, with a word why" grep -q "would be bigger than 1 MiB with this change, more than is read back to check a write; nothing was changed\." <<<"$out"
+check "unchanged" is "$nearly"
+check "no backup" test "$(backups)" = 0
 
 # No dashboard at all: install says so, remove says nothing.
 setup none 0:0 0755

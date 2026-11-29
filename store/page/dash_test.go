@@ -184,3 +184,77 @@ func TestTheDashboardChildGetsNoTerminal(t *testing.T) {
 		t.Error("the child didn't run with a pipe and /dev/null")
 	}
 }
+
+// In a folder of root's, the file is written only when every folder above it
+// is root's alone to change (2.3's review, N3): otherwise one of them could
+// be swapped for a link under it. As install.sh's tile sees it.
+func TestTheDashboardFileWantsRootsFoldersAllTheWayUp(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root, for folders of root's and another user's")
+	}
+	base := tileDir(t)
+	for name, c := range map[string]func() (file, says string){
+		"under /tmp, which everyone may write in": func() (string, string) {
+			dir := filepath.Join(t.TempDir(), "homepage")
+			os.Mkdir(dir, 0o755)
+			return filepath.Join(dir, "services.yaml"), "/tmp above it isn't root's alone to change"
+		},
+		"a folder above of another owner": func() (string, string) {
+			mid := filepath.Join(base, "theirs")
+			os.Mkdir(mid, 0o755)
+			os.Chown(mid, 65534, 65534)
+			os.Mkdir(filepath.Join(mid, "homepage"), 0o755)
+			return filepath.Join(mid, "homepage", "services.yaml"), mid + " above it"
+		},
+		"a folder above its group may write in": func() (string, string) {
+			mid := filepath.Join(base, "grouped")
+			os.Mkdir(mid, 0o775)
+			os.Chmod(mid, 0o775)
+			os.Mkdir(filepath.Join(mid, "homepage"), 0o755)
+			return filepath.Join(mid, "homepage", "services.yaml"), mid + " above it"
+		},
+		"a link above": func() (string, string) {
+			os.MkdirAll(filepath.Join(base, "real", "homepage"), 0o755)
+			os.Symlink(filepath.Join(base, "real"), filepath.Join(base, "linked"))
+			return filepath.Join(base, "linked", "homepage", "services.yaml"), filepath.Join(base, "linked") + " above it"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			file, says := c()
+			if err := os.WriteFile(file, []byte(dashboard), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ok, said := runTile(t, file, "example.org", filepath.Join(base, "b"), "")
+			if ok != "1" || !strings.HasPrefix(said, "skipped: "+filepath.Dir(file)+" is root's, but ") || !strings.Contains(said, says) {
+				t.Fatalf("ok=%s said=%q", ok, said)
+			}
+			if got, _ := os.ReadFile(file); string(got) != dashboard {
+				t.Fatal("the file changed")
+			}
+		})
+	}
+}
+
+// A change that would take the file past what's read back to check the write
+// (1 MiB) is refused before anything is written (2.3's review, L7), not
+// written and "put back".
+func TestTheDashboardFileIsntWrittenPastWhatsReadBack(t *testing.T) {
+	dir := tileDir(t)
+	file := filepath.Join(dir, "services.yaml")
+	pad := strings.Repeat("#", 99) + "\n"
+	big := dashboard + strings.Repeat(pad, (1048576-100-len(dashboard))/len(pad)) // under the limit by less than the card
+	if err := os.WriteFile(file, []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	backups := filepath.Join(dir, "b")
+	ok, said := runTile(t, file, "example.org", backups, "")
+	if ok != "0" || said != file+" would be bigger than 1 MiB with this change, more than is read back to check a write; nothing was changed" {
+		t.Fatalf("ok=%s said=%q", ok, said)
+	}
+	if got, _ := os.ReadFile(file); string(got) != big {
+		t.Fatal("the file changed")
+	}
+	for _, n := range backupsIn(t, backups) {
+		t.Errorf("left %s", n)
+	}
+}

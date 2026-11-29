@@ -4,4 +4,4 @@
 ad1603b9c87759bee3360f524e587f32d9aca06e31f087bd984eb321e8e95b5b  server copy, Nov 28, 2026 (before the Store)
 a8b895688dbaddf0c9b9ef3398b9a74a22e7fddd7093fb86d58d6c388744eca1  Store S1 (hands catalog apps to aurora-store)
 cab617a32db89612fdd044d1a6509e4413c542523d4a33c1278ae5f976125b45  Store S2.0 (stack's routes strip Tinyauth's cookies)
-4dffb707691f3a4f75f963383447bdac3fbfc9290b6bac97037ef02b0ced230a  Store S3.2a (its dashboard cards are read and written as their folder's owner)
+c5176aae056823d0be805f2bd8d8ea5a858f5fb243d6fcb7d5434daed8ad396c  Store S3.2a (its dashboard cards are read and written as their folder's owner)

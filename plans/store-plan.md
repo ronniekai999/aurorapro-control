@@ -461,8 +461,10 @@ so "no Store app gets the raw Docker socket" holds (Ronnie, Nov 29).
     both scripts. The child runs as the file's folder's owner (`setpriv`, no groups,
     `--no-new-privs`), with `env -i` and a fixed PATH, under `setsid -w`, with no
     terminal (it refuses one) and nothing open but its input and output; a plain file
-    only, at most 1 MiB, within 30 s; a link, a file its folder's owner doesn't own,
-    or a folder of root's others may write in, left alone. Backed up first to
+    only, at most 1 MiB, within 30 s, and nothing written bigger than that (it couldn't
+    be read back); a link, a file its folder's owner doesn't own, a folder of root's
+    others may write in, or one with a folder above it that isn't root's alone, left
+    alone (the 2.3 review's N3, L7 and N5, which 3.1 also takes up). Backed up first to
     `/var/backups/mediastack/` (0700; copies 0600, checked whole; a second backup in the
     same second gets `.2`), put back if the write doesn't read back as meant. The cards
     come out byte for byte as before. `deploy/stack.known.sha256` lists the new `stack`.
