@@ -48,7 +48,7 @@ var speedtestTracker = App{
 
 	Health: Health{Path: "/api/healthcheck", Public: true},
 	Widget: &Widget{Type: "speedtest", Version: "2", Typed: &TypedKey{
-		Where: "In Speedtest Tracker, make an API token (its API Tokens page, at /admin/api-tokens) with the Read Results ability, and paste it here.",
+		Where: "In Speedtest Tracker, make an API token (its API Tokens page, at /admin/api-tokens) with the Read Results ability.",
 		Check: "/api/v1/results",
 	}},
 	Login: "own",

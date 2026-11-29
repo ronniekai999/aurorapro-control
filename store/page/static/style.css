@@ -461,3 +461,4 @@ table.activity { width: 100%; border-collapse: collapse; font-size: 14px; }
 .first-admin legend { padding: 0 6px; font-weight: 600; font-size: 14px; }
 .first-admin .suffix-input input, #tile-key .suffix-input input { border-radius: 10px; font-family: var(--mono); letter-spacing: 0.08em; }
 .facts.next { margin-top: 2px; }
+.col-side > #tile-key { margin-top: 20px; }

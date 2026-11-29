@@ -602,6 +602,10 @@ func (p *Page) reviewAgain(w http.ResponseWriter, r *http.Request, a *appView, n
 	}
 	v.Review = newReview(rv, a)
 	v.PasswordError = why
+	// The field is at the review's foot, by Install: a notice up top says
+	// why nothing started, and takes the reader there.
+	v.Notices = append(v.Notices, notice{Tone: "bad", Title: "The install didn't start: its first admin's password wasn't taken",
+		Message: why + " Nothing was changed. Type it again, twice, by Install at the foot of the review.", Link: "#first-admin", LinkText: "Go to the password"})
 	p.render(w, r, http.StatusOK, "app", v)
 }
 
