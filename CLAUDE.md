@@ -200,8 +200,8 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     subnet, nothing on it but the proxy) and the proxy is running on it alone at
     10.42.44.2, and says to deploy 3.2a first when either is missing. Dozzle also asks
     it for `/system/df` (disk usage; seen once on Nov 29), which the list, taken from
-    Dozzle's client calls, missed; it's refused, Dozzle works without it, and it stays
-    off the list unless Ronnie wants Dozzle's disk figures.
+    Dozzle's client calls, missed; it's refused, Dozzle works without it, and adding
+    it to the list (for Dozzle's disk figures) is Ronnie's call.
 
 ## `server/`
 
@@ -304,7 +304,7 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
     Undo first any app the older engine's catalog lacks (it can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
-    an op one engine started only that engine can finish or put back), stop the page's
+    an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
     files didn't change in between (S3 changed none); and see above: an older engine
