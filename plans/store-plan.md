@@ -154,12 +154,15 @@ How the page is built (decided Nov 28, see the decision log):
   `reverse_proxy unix//…`. (In a plain Caddyfile `forward_auth` sorts before
   `request_header`, so the order needs the `route`; and Caddy 2.10.0 to 2.11.1 pass a
   browser's `Remote-User` through when Tinyauth answers without one, GHSA-7r4p-vjf4-gxv4.
-  The server runs 2.11.9.) This rests on 2.0 and 2.0b: until Caddy's admin API is off
-  localhost and the Docker proxies stop handing out container files, any host process
-  could rewrite this route or copy Ronnie's Tinyauth session. Trusted still: root; the
-  two containers that hold the raw Docker socket (`socket-proxy`, `mon-socket-proxy`;
-  checked Nov 28); Homepage, whose proxy shows it every container's environment; and
-  uid 999 (`media`), which owns Tinyauth's files.
+  The server runs 2.11.9.) This rests on 2.0 and 2.0b, both deployed Nov 28: Caddy's
+  admin API is off localhost and the Docker proxies no longer hand out container files.
+  Without them, any host process could rewrite this route or copy Ronnie's Tinyauth
+  session. Trusted still: root; the two containers that hold the raw Docker socket
+  (`socket-proxy`, `mon-socket-proxy`; checked Nov 28); Homepage, whose proxy shows it
+  every container's environment; and uid 999 (`media`), which owns Tinyauth's files. The
+  `docker` group's members could use the raw socket: on Nov 28, once `lumi-ops` was
+  removed, `getent group docker` listed none (users with it as their primary group
+  weren't checked then; CLAUDE.md has the full check).
 - Who may use it: only the Tinyauth names in the page's settings (Ronnie's, typed on the
   server at install); any other name, or none, gets a 403. Tinyauth's `Remote-User` is
   the same for local, LDAP and OAuth logins, so this needs local users only. The server's
@@ -353,6 +356,7 @@ Dozzle shows logs and can't stop or start anything.
 | Proxies' user | Root with no capabilities, read-only, `no-new-privileges`, not `65534:<docker gid>` (built at 2.0b; Nov 28, Ronnie) | Opening the Docker socket is root's power whichever uid holds it; the image is from scratch (nothing else to run); a gid pinned in the repo breaks both proxies if Docker is reinstalled with another |
 | Proxies' callers | Homepage's: by address (10.42.43.2 to .7, never the gateway .1), not by name; the monitoring one's: anyone, by path only (2.0b; Nov 28, Ronnie) | A hostname is looked up on every request; the host reaches a bridge from its gateway, and every caller of a published port arrives from one |
 | Proxies' paths | No path segment may start with a dot, on both proxies, instead of the plan's `.+` for image references (2.0b; Nov 28, Ronnie) | The proxy matches the decoded path and forwards it uncleaned, so `..` could turn an allowed path into container inspect; no real container or image name starts with a dot |
+| The `lumi-ops` login | Removed (Nov 28, Ronnie): the user, its home and its sudoers file; `getent group docker` then listed no members. Its key pair on Ronnie's Mac (`~/lumi/keys/lumi-ops_ed25519` and `.pub`) is still to be deleted, on his side. uid and gid 1000 are free on the host but own Seerr's files, so no new user or group may take them (CLAUDE.md) | It was the SSH login made Nov 15 for Claude sessions, with passwordless sudo and the `docker` group: root for anyone holding its key, and unused since Claude stopped running commands on the server directly. Lumi never used it (its restarts go through `lumi-gate`, a root service) |
 | Page: who's on record | The page sends the Tinyauth name in the request body (`user`) of a review, install or remove; reads carry none (nothing is recorded for them). A bad name is refused (400), never cut down; root's ops record root only, whatever name they carry; the caller's uid is recorded too (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The engine is the record's last check; a cut-down name would be a name nobody typed |
 | Page: refusals | A 403 page carries its own styles (two fonts inlined), allowed by their hash, so even static files need an allowed name: no exception to the name check (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The plan says every request without an allowed name is refused |
 | Page: the token | HMAC-SHA256 of the name and the UTC day with the settings' key, in the form's `token` field or an `X-Store-Token` header; `Sec-Fetch-Site`, when sent, must be `same-origin` (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The header is for 2.2's polling and buttons; a UTC day is the same for every clock on the way |
@@ -389,10 +393,17 @@ Dozzle shows logs and can't stop or start anything.
 | Socket proxy on Homepage's own network | Done (PR #3), deployed Nov 28 |
 | S1 engine + stack + Bazarr | Done (PR #2), deployed Nov 28: Bazarr installed, undone and reinstalled on the server |
 | S2.0 Caddy admin socket, Tinyauth cookie | Done (PR #6), deployed Nov 28: nothing on :2019, the cookie test app got `Cookie: keep=1`, Bazarr renewed |
-| S2.0b Docker proxies | Built (PR #7), with the Caddyfile's format fix (2.0 left a blank line `caddy fmt` drops) |
+| S2.0b Docker proxies | Done (PR #7), deployed Nov 28: Homepage's proxy refuses the host (403) and logs even to Homepage; the monitoring one refuses container inspect, logs, archive, export, events and the dot-dot path (403) and POST (405); Homepage's dots, Beszel (key read from the file), AutoKuma (no check lost) and Diun run as before; Caddy reloads with no format warning; the leftovers check found no `media` process outside a container, no Docker TCP port, the socket at 660 root:docker, and no container but Tinyauth and the two proxies mounting Tinyauth's files or the socket; the live files are the repo's |
 | S2.1 to 2.3 page | 2.1 built (PR #9), not deployed; 2.2 and 2.3 not started |
 | S3 Speedtest Tracker, Dozzle | Not started |
 
 Follow-up for 2.1, which rebuilds the engine anyway: the engine's `-yes` help reads
 "don't ask before installing" under `remove` too; say "don't ask first" and accept `-y`.
 (Done in 2.1.)
+
+Known issue, older than 2.0b: Diun reports `failed=9` on every run, before and after the
+deploy (the 18:00 and 18:57 runs on Nov 28). Diagnosis, confirmed on the server: they're
+Lumi's nine containers on its locally built `lumi:local`, which has a repo digest
+(Docker's containerd image store), so Diun takes it for a Docker Hub image and is
+refused. Fix: Lumi PR #66 labels the image `diun.enable=false`, effective at Lumi's next
+deploy.
