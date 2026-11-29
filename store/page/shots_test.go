@@ -166,9 +166,7 @@ func TestScreenshots(t *testing.T) {
 		e.ops = map[string]api.OpStatus{}
 		for _, st := range sts {
 			e.ops[st.ID] = st
-			if st.State == "running" || st.State == "interrupted" || st.State == "rollback_failed" {
-				e.activity = append(e.activity, st.Op)
-			}
+			e.activity = append(e.activity, st.Op) // as the engine lists it
 		}
 		return e
 	}
