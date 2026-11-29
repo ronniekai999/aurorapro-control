@@ -223,7 +223,9 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		return err
 	}
 	// It answers with its database there: the image runs the migrations that
-	// make the database and its first admin before it answers. Recorded, so a
+	// make the database and its first admin before it answers (LinuxServer's
+	// init holds its web server back until they've run; an assumption the
+	// repo can't test, checked on the server at 3.3's deploy). Recorded, so a
 	// later review knows the database isn't one a first start stopped in the
 	// middle of making (whose admin, made later without the password, would
 	// get the app's default one).

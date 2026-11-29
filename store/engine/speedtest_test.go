@@ -388,7 +388,7 @@ func TestOnlyARealDatabaseKeepsThePasswordOut(t *testing.T) {
 	}
 	said := false
 	for _, n := range r.Notes {
-		said = said || strings.Contains(n, "no record of an install making with its admin")
+		said = said || strings.Contains(n, "records don't show its admin was made in")
 	}
 	if !said {
 		t.Errorf("the review doesn't say why it asks again: %q", r.Notes)
@@ -429,7 +429,7 @@ func TestAnInstallWhoseFirstStartMadeNoDatabaseIsPutBack(t *testing.T) {
 	w := newWorld(t)
 	w.run.onUp = func() {} // starts, answers, makes nothing
 	op, err := w.installSpeedtest(fakePassword)
-	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "its database") {
+	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "its database") || op.AdminMade {
 		t.Fatalf("%v %+v", err, op)
 	}
 }
@@ -800,5 +800,53 @@ func TestAFirstStartWithAKeptTileKeyDropsThePasswordWithTheTilesRestart(t *testi
 	if n < 2 || op.Steps[n-2].Name != "Started container speedtest-tracker again without its first admin's password (its database is made)" ||
 		!strings.HasPrefix(op.Steps[n-1].Name, "Tile numbers on:") {
 		t.Fatalf("steps: %+v", op.Steps)
+	}
+}
+
+// Only the newest install that typed the password decides: a settings folder
+// moved away after a finished install, whose next first start then never
+// answers, is asked again (the older install's admin was in the older
+// database).
+func TestAnOlderInstallDoesntVouchForANewDatabase(t *testing.T) {
+	w := newWorld(t)
+	if op, err := w.installSpeedtest(fakePassword); err != nil || op.State != "done" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if op, err := w.e.Remove(context.Background(), "speedtest-tracker", Root, nil); err != nil || op.State != "done" {
+		t.Fatalf("undo: %v %+v", err, op)
+	}
+	dir := filepath.Join(w.appdata, "speedtest-tracker")
+	must(t, os.Rename(dir, dir+".moved"))
+	w.probe.healthErr = errors.New("still migrating")
+	if op, err := w.installSpeedtest(fakePassword); err == nil || op.State != "rolled_back" {
+		t.Fatalf("the second install: %v %+v", err, op)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "database.sqlite")); err != nil {
+		t.Fatalf("the test needs the new first start's database: %v", err)
+	}
+	if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("a new database the older install didn't make: %+v", r.FirstAdmin)
+	}
+}
+
+// An install recorded before AdminMade existed (the live server's, from 3.1
+// and 3.2) that finished with the password typed vouches for its database:
+// no password asked. A journal that can't be read vouches for nothing.
+func TestAnOldStyleFinishedInstallVouchesAndAnUnreadableJournalDoesnt(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.appdata, "speedtest-tracker")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "database.sqlite"), []byte("SQLite format 3\x00"), 0o644))
+	op := filepath.Join(w.e.journalDir(), "20261129T164547740081060-install-speedtest-tracker")
+	must(t, os.MkdirAll(op, 0o700))
+	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte(`{"id":"20261129T164547740081060-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"done","admin":"typed","steps":[],"undo":[]}`), 0o600))
+	if r := w.speedtestReview(); r.FirstAdmin == nil || r.FirstAdmin.Ask || r.FirstAdmin.Again {
+		t.Fatalf("an old-style finished install: %+v", r.FirstAdmin)
+	}
+	bad := filepath.Join(w.e.journalDir(), "20261129T170000000000000-install-speedtest-tracker")
+	must(t, os.MkdirAll(bad, 0o700))
+	must(t, os.WriteFile(filepath.Join(bad, "op.json"), []byte("{not json"), 0o600))
+	if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("an unreadable journal: %+v", r.FirstAdmin)
 	}
 }

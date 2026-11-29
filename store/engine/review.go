@@ -119,7 +119,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 			ask = !made
 			again = unrecorded
 			if unrecorded {
-				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store has no record of an install making with its admin (a first start stopped in the middle, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account's password and doesn't use this one.")
+				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account's password and doesn't use this one.")
 			}
 		}
 		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars(), Again: again}
@@ -520,12 +520,16 @@ func stackNetworkRisk(a catalog.App) string {
 
 // firstAdminMade says whether the app's first admin is in its database, for
 // an app that makes it from its settings at its first start: the database
-// is there and an install of it finished, or answered with the database made
-// (Op.AdminMade, a put-back op's included). A database alone isn't enough:
-// a first start stopped between its migrations leaves one without the admin,
-// which a start without the password would then make with the app's
-// default password. unrecorded is a database with no such install (asked
-// again; the review says why). The journal unread counts as no record.
+// is there, and the newest install that gave it the password (Op.Admin
+// "typed": the one whose first start made this database, as far as the
+// Store knows) finished, or answered with the database made (Op.AdminMade,
+// a put-back op's included). Only the newest counts: an older install's
+// admin was in an older database, which a settings folder moved away since
+// no longer holds. A database alone isn't enough: a first start stopped
+// between its migrations leaves one without the admin, which a start
+// without the password would then make with the app's default password.
+// unrecorded is a database with no such install (asked again; the review
+// says why). The journal unread counts as no record.
 func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded bool) {
 	if !e.hasDatabase(a, st) {
 		return false, false
@@ -534,10 +538,14 @@ func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded
 	if err != nil {
 		return false, true
 	}
+	var newest *Op // ops come oldest first
 	for _, op := range ops {
-		if op.App == a.ID && op.Kind == "install" && (op.State == "done" || op.AdminMade) {
-			return true, false
+		if op.App == a.ID && op.Kind == "install" && op.Admin == "typed" {
+			newest = op
 		}
+	}
+	if newest != nil && (newest.State == "done" || newest.AdminMade) {
+		return true, false
 	}
 	return false, true
 }

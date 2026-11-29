@@ -46,11 +46,14 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   Tinyauth name, for the record only. It never sends an image, a path or compose text.
   The password is one secret, sent only for an app whose catalog entry asks for it
   (`FirstLogin`), and only when the engine's review asks for it: its settings folder
-  is new, or holds no database yet (step 3.1), or holds one that no install the
-  journal records made its admin in (`firstAdminMade`, step 3.3: a first start
-  stopped between its migrations leaves a database without the admin, which a start
-  without the password would make with the app's default one; an install records
-  `AdminMade` once the app answers with its database there), or, for an app whose
+  is new, or holds no database yet (step 3.1), or holds one the journal doesn't vouch
+  for (`firstAdminMade`, step 3.3): the newest install that typed the password must
+  have finished, or answered with its database made (`AdminMade`), else it's asked
+  again. A first start stopped between its migrations leaves a database without the
+  admin, which a start without the password would make with the app's default one.
+  `AdminMade` assumes the image runs its migrations before it answers its health
+  check (LinuxServer's init); a journal deleted or not restored with a backup asks
+  again (the safe side: the app keeps an admin it has). Or, for an app whose
   login file the engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login
   file yet. The page never shows, logs or keeps the
   password or a tile key (a refused one is drawn again with its field empty), and a
@@ -62,8 +65,8 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     with no line break), mounted read-only into its container at
     `/run/store-secrets/app_key` (the long form with `create_host_path: false`, since
     step 3.3: a missing file stops the container instead of coming back as an empty
-    folder Docker makes; an install from before keeps the short form until it's
-    installed again), whose `FILE__APP_KEY` names it; LinuxServer's init
+    folder Docker makes; a compose file from before keeps the short form until the
+    Store next writes it), whose `FILE__APP_KEY` names it; LinuxServer's init
     reads it, as root, into the container's environment at every start (the app needs
     it). `docker inspect` shows the path only.
   - The first admin's password: `apps/<app>/secrets/admin_password` (0600), mounted
@@ -81,7 +84,8 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     a file it wrote: one that turns up between the review and the write (`O_EXCL`
     refuses it) takes the undo off the journal again (step 3.3). Dozzle's login has no
     rate limit of its own: any program on the server can try passwords at
-    127.0.0.1:9988, slowed only by bcrypt, so its password is a long generated one.
+    127.0.0.1:9988, slowed only by bcrypt, so its password should be a long generated
+    one (the Store enforces 12 characters).
   - A tile key (Bazarr's, read from its settings; Speedtest Tracker's, typed):
     `apps/<app>/.env` (0600), and the container's `homepage.widget.key` label, where
     Homepage reads it. Labels are in both proxies' container lists: Homepage's, and
@@ -255,8 +259,9 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   Its child runs as the folder's owner with that user's own group from `/etc/passwd`
   (`setpriv`, no other groups, `--no-new-privs`; an owner who isn't a user here is
   left alone), looked up once per update (`dash_ids_now`, step 3.3) and checked
-  against the folder's owner before each child, so a change of owner in between
-  stops the update rather than switching whom it writes as, with a clean environment (`env -i`, PATH alone), in a session of its
+  against the folder's owner before the write and before each child, so a change of
+  owner in between stops the update rather than switching whom it writes as, with a
+  clean environment (`env -i`, PATH alone), in a session of its
   own (`setsid -w`), with no terminal, fds 3 to 9 closed and its errors to
   `/dev/null`. Root's own `timeout -k` bounds it to 30 s and root's own `head -c` takes
   at most 1 MiB + 1 byte of what it reads, so neither limit rests on the owner's

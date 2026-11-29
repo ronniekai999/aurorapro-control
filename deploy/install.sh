@@ -634,9 +634,14 @@ dash_update() {
     dash_end skip "$file isn't owned by its folder's owner, as whom it's written"
     return 0
   fi
-  if ! dash_ids_now="$(dash_ids "$file")" || [[ "${dash_ids_now%%:*}" != "${own%%:*}" ]]; then
+  if ! dash_ids_now="$(dash_ids "$file")"; then
     dash_ids_now=""
     dash_end skip "${file%/*}'s owner (uid ${own%%:*}) isn't a user on this server, as whom it would be written"
+    return 0
+  fi
+  if [[ "${dash_ids_now%%:*}" != "${own%%:*}" ]]; then
+    dash_ids_now=""
+    dash_end skip "${file%/*} changed owner while it was being checked"
     return 0
   fi
   if [[ "$own" != 0:* && "$(setpriv --help 2>&1)" != *--reuid* ]]; then
@@ -672,6 +677,12 @@ dash_update() {
   # would come out bigger couldn't be, so it isn't written.
   if (( $(stat -c '%s' "$new") > DASH_MAX )); then
     dash_end fail "$file would be bigger than $((DASH_MAX / 1048576)) MiB with this change, more than is read back to check a write; nothing was changed"
+    return 0
+  fi
+  # Its owner is still the one looked up: else nothing is written (each
+  # child checks it too, so a change after this is refused as well).
+  if [[ "$(stat -c '%u' "${file%/*}" 2>/dev/null)" != "${dash_ids_now%%:*}" ]]; then
+    dash_end fail "${file%/*} changed owner during the update; nothing was changed"
     return 0
   fi
   # The backup: root's own copy, 0600, whole before it can ever be put back.

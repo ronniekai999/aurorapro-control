@@ -523,7 +523,7 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 		case fa.Ask:
 			note := "Typed at install, not shown. It goes into apps/" + a.ID + "/secrets/admin_password only (root's), and its container gets it for its first start only, when " + a.Name + " makes its database with it."
 			if fa.Again {
-				note += " Its kept settings folder already holds a database, but no install the Store records made its admin in it (a first start stopped in the middle, or a folder from elsewhere), so it's asked again. If that database already holds its admin account, " + a.Name + " keeps that account's password and doesn't use this one."
+				note += " Its kept settings folder already holds a database, but the Store's records don't show its admin was made in it (a first start stopped in the middle, or a folder from elsewhere), so it's asked again. If that database already holds its admin account, " + a.Name + " keeps that account's password and doesn't use this one."
 			}
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: fa.User + ", with the password you type below", Note: note})
 		case fa.File != "":

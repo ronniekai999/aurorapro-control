@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -384,11 +385,22 @@ func TestTheDashboardBackupsInOneSecondAreKeptApart(t *testing.T) {
 
 // The owner is looked up once per update: a folder that changes owner
 // between the read and the write stops the write (3.2a's review, N1), and
-// the file is left as it was, never written as another user.
+// the file is left as it was, never written as another user. The new owner
+// is a real user here (one the old per-call lookup would have written as).
 func TestTheDashboardBlockStopsWhenTheFoldersOwnerChanges(t *testing.T) {
 	dir := otherUsersFolder(t)
 	if out, err := exec.Command("setsid", "--help").CombinedOutput(); err != nil || !strings.Contains(string(out), "--wait") {
 		t.Skip("no setsid with --wait here")
+	}
+	var other *user.User
+	for _, id := range []string{"1", "2", "3"} {
+		if u, err := user.LookupId(id); err == nil {
+			other = u
+			break
+		}
+	}
+	if other == nil {
+		t.Skip("no system user with a low uid here")
 	}
 	file := filepath.Join(dir, "services.yaml")
 	if err := os.WriteFile(file, []byte("a: 1\n"), 0o644); err != nil {
@@ -398,12 +410,12 @@ func TestTheDashboardBlockStopsWhenTheFoldersOwnerChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	backups := filepath.Join(filepath.Dir(dir), "backups")
-	out, err := tileShell(t, `change() { chown 65533 "${dash_file%/*}"; printf 'a: 2\n' > "$2"; }
-dash_update "$1" "$2" change; printf '%s|%s\n' "$dash_state" "$dash_said"`, file, backups)
+	out, err := tileShell(t, `u="$3" g="$4"; change() { chown "$u:$g" "${dash_file%/*}" "$dash_file"; printf 'a: 2\n' > "$2"; }
+dash_update "$1" "$2" change; printf '%s|%s\n' "$dash_state" "$dash_said"`, file, backups, other.Uid, other.Gid)
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if !strings.HasPrefix(out, "fail|couldn't write "+file) {
+	if !strings.HasPrefix(out, "fail|"+dir+" changed owner during the update; nothing was changed") {
 		t.Errorf("an owner changed mid-update: %q", out)
 	}
 	if b, _ := os.ReadFile(file); string(b) != "a: 1\n" {
