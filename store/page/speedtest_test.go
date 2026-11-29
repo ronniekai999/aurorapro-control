@@ -193,7 +193,7 @@ func TestTheTileKeyForm(t *testing.T) {
 	mustHave(t, "the Tile key form", form, `name="install" value="`+stInstall+`"`, `name="key" type="password" required minlength="16" maxlength="256" autocomplete="off"`,
 		"Save the tile key")
 	mustHave(t, "the app's page", page, `id="tile-key"`, "None yet: the tile shows no numbers", "/admin/api-tokens", "Read Results",
-		"Its own login</dt><dd class=\"mono\">admin@example.com", "Once a day at 4:30 AM, Indianapolis time")
+		"Its first login</dt><dd class=\"mono\">admin@example.com", "Once a day at 4:30 AM, Indianapolis time")
 
 	hs = newHarness(t, speedtestInstalled(true))
 	page = hs.do("GET", "/apps/speedtest-tracker", "", as(allowed)).Body.String()
