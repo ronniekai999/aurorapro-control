@@ -14,10 +14,10 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
 - The Store (`store/`, `cmd/`, `deploy/`): a root engine on the server
   (`cmd/aurora-store`) that reviews, installs and removes apps from a built-in catalog
   (Bazarr, Speedtest Tracker and Dozzle), and the Store page (`cmd/aurora-store-page`,
-  `store/page`) at `store.<DOMAIN>`, behind Tinyauth, for the Tinyauth names in its settings only. The
-  page reviews, installs and undoes a catalog app with its live steps, as `stack` does
-  on the server; either way, each operation is recorded with who started it
-  (`aurora-store activity`).
+  `store/page`) at `store.<DOMAIN>`, behind Tinyauth, for the Tinyauth names in its
+  settings only. The page reviews, installs and undoes a catalog app with its live
+  steps, as `stack` does on the server; either way, each operation is recorded with who
+  started it (`aurora-store activity`).
 
 ## The Store on the server
 
