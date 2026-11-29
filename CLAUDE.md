@@ -41,9 +41,9 @@ ClickUp (AuroraPro › Lumi › Server).
   (created, never deleted), its own state in `/var/lib/aurora-store/` (journal,
   backups, review scratch) and its socket in `/run/aurora-store/`. Never the main
   Caddyfile, `docker-compose.yml` or `.env`.
-- Once steps 2.0 and 2.0b are deployed: Caddy's admin API is a socket inside its own
-  container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and no
-  Docker proxy hands a host process a container's environment, files or logs (the
+- Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
+  own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
+  no Docker proxy hands a host process a container's environment, files or logs (the
   container list, labels included, stays readable).
 - Every Store app is behind Tinyauth, publishes its port on 127.0.0.1 only (Caddy runs
   on the host network and reaches it there), and never gets the raw Docker socket. The
@@ -69,18 +69,13 @@ ClickUp (AuroraPro › Lumi › Server).
     agent) answers every program on the server, so its path list is the only control:
     the container list, stats, image inspect, `/info`, `/version`, `/_ping`, never
     container inspect.
-  - Until step 2.0b is deployed, both answer every GET under `/containers` and
-    `/events`: host processes can read every container's environment, files and logs
-    through `mon-socket-proxy`, and reach socket-proxy by IP.
 
 ## `server/`
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
-  Nov 28, 2026: step 2.0 is deployed; until step 2.0b's deploy steps run, the live
-  `docker-compose.yml`, `Caddyfile` and `monitoring/compose.yaml` are the ones before
-  it. The live Caddyfile is also edited in place by
-  `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
+  Nov 28, 2026: steps 2.0 and 2.0b are deployed. The live Caddyfile is also edited in
+  place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
   (from `stack install plex`'s template) and `seerr.caddy` (from Lumi's Phase 0
@@ -89,7 +84,7 @@ ClickUp (AuroraPro › Lumi › Server).
   (install-phase1.sh) stays server-only: Tinyauth's own site keeps its cookies.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
-  byte once step 2.0b is deployed: the Beszel agent reads the hub's key from
+  byte (since step 2.0b): the Beszel agent reads the hub's key from
   `/etc/aurorapro-monitoring/beszel/key` (`KEY_FILE`, a copy of `../beszel-key`), so the
   file holds no key. `install-phase3b.sh` (lab, 1.3.4) writes it, and running that again
   (`--reconfigure` included) puts the old, wide-open proxy back live and the key back
@@ -97,6 +92,20 @@ ClickUp (AuroraPro › Lumi › Server).
   `beszel/key` again (the installer never writes that copy, and a new hub key would
   leave it stale), then bring this file back as below. `setup.sh` never touches that
   folder.
+- No host user or group may take uid or gid 1000: Seerr's container runs as uid 1000
+  (and most likely gid 1000; the 2.0b cleanup's step 3 checks its files' owner), so a
+  login with either id would own or share them
+  (`lumi-ops` had both until Nov 28). Once the 2.0b cleanup's placeholder step has run,
+  a login-less `seerr` user and group (1000:1000, home `/nonexistent`, shell `nologin`)
+  hold both ids (`getent passwd 1000`, `getent group 1000`); until then, give any new
+  login other ids.
+- Run `setup.sh` from a root login, never through `sudo` (nor from a shell `sudo`
+  started, which keeps `SUDO_USER`): its `create_user` adds `$SUDO_USER` to the `media`
+  and `docker` groups. The `docker` group must stay empty, since a member can use the
+  raw socket past both proxies. Check both kinds of member: `getent group docker` (the
+  list after the last `:` must be empty) and
+  `awk -F: -v g="$(getent group docker | cut -d: -f3)" '$4==g{print $1}' /etc/passwd`
+  (must print nothing).
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
   a backup, never by running `setup.sh` from a checkout (it overwrites
   `/opt/mediastack/setup.sh` and `stack` without one).
