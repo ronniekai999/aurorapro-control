@@ -28,13 +28,14 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
-	"github.com/ronniekai999/aurorapro-control/store/engine"
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 //go:embed templates/*.html
@@ -49,7 +50,7 @@ type Page struct {
 	Engine   Engine
 	Now      func() time.Time     // nil: time.Now
 	Log      func(string, ...any) // request lines: method, path, status; never a name or a token
-	extra    func(*http.ServeMux) // tests add routes here (the page itself has no POST route yet)
+	extra    func(*http.ServeMux) // tests add routes here
 	pages    map[string]*template.Template
 	static   map[string]staticFile
 	version  string // of the static files, for their URLs
@@ -111,6 +112,12 @@ func (p *Page) Handler() (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", p.catalog)
 	mux.HandleFunc("GET /apps/{id}", p.app)
+	mux.HandleFunc("POST /apps/{id}/review", p.review)
+	mux.HandleFunc("POST /apps/{id}/install", p.install)
+	mux.HandleFunc("GET /apps/{id}/undo", p.undoConfirm)
+	mux.HandleFunc("POST /apps/{id}/remove", p.remove)
+	mux.HandleFunc("GET /apps/{id}/ops/{op}", p.opPage)
+	mux.HandleFunc("GET /apps/{id}/ops/{op}/status", p.opStatusJSON)
 	mux.HandleFunc("GET /static/{file...}", p.staticFile)
 	mux.HandleFunc("/", p.notFound)
 	if p.extra != nil {
@@ -221,9 +228,9 @@ func (p *Page) formCheck(w http.ResponseWriter, r *http.Request, name string) st
 	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" {
 		return "fetch-site"
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	tok := r.Header.Get("X-Store-Token")
 	if tok == "" {
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		tok = r.PostFormValue("token")
 	}
 	if !p.tokenOK(name, tok) {
@@ -243,10 +250,18 @@ type view struct {
 	Dashboard string // the dashboard's URL, or ""
 	Count     int    // the catalog's size, for the nav (-1: unknown)
 	Current   string // the nav entry this page is under
+	Domain    string // the stack's domain: an app's address is <subdomain>.<Domain>
 
 	Apps    []appView
 	App     *appView
 	Problem *problem
+
+	Form    *settingsForm // an app's settings, before an install
+	Review  *reviewView   // what an install would do
+	Notices []notice      // an op running, one that needs the server, a refusal
+	Locked  bool          // an op runs or needs the server: nothing new starts
+	Undo    *undoView     // what an undo takes out and keeps
+	Op      *opView       // an op's steps and log
 }
 
 // appView is one catalog app as the page shows it.
@@ -260,6 +275,9 @@ type appView struct {
 	Host                     string // the address without https://
 	Kuma                     bool
 	InstalledAt              time.Time
+	AppData                  string // its settings folder, once installed
+	InstallOp                string // the install's journal ID, once installed (an undo names it)
+	Defaults                 catalog.Settings
 	Notes, Risks             []string
 	Search                   string // what the catalog's search matches
 }
@@ -272,6 +290,9 @@ type problem struct {
 	Detail   string // the engine's own words, when it gave some
 	Hint     string // a command to run on the server
 	HintSays string // the words before it
+	Back     string // where its first button goes ("": none)
+	BackText string
+	Alone    bool // no "Back to the catalog": the catalog would say the same
 }
 
 // badges are the apps' initials and colours, as the mockups show them; an
@@ -310,7 +331,7 @@ func badge(a api.CatalogApp, i int) (string, string) {
 }
 
 func (p *Page) base(r *http.Request, title string) view {
-	v := view{Title: title, Name: signedIn(r), Static: p.version, Count: -1}
+	v := view{Title: title, Name: signedIn(r), Static: p.version, Count: -1, Domain: p.Settings.Domain}
 	v.Token = Token(p.Settings.TokenKey, v.Name, p.now())
 	if p.Settings.Dashboard != "" {
 		v.Dashboard = "https://" + p.Settings.Dashboard
@@ -328,19 +349,19 @@ func (p *Page) apps(ctx context.Context) ([]appView, error) {
 	if err != nil {
 		return nil, err
 	}
-	installed := map[string]engine.Record{}
+	installed := map[string]api.InstalledApp{}
 	for _, r := range recs {
 		installed[r.App] = r
 	}
 	out := make([]appView, 0, len(cat))
 	for i, a := range cat {
 		v := appView{ID: a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image, Login: a.Login,
-			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Notes: a.Notes, Risks: a.Risks}
+			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Defaults: a.Defaults, Notes: a.Notes, Risks: a.Risks}
 		v.Badge, v.Tone = badge(a, i)
 		sub := a.Defaults.Subdomain
 		if rec, ok := installed[a.ID]; ok && a.Installed {
 			v.Installed = true
-			v.Group, v.Kuma, v.InstalledAt = rec.Settings.Group, rec.Settings.Kuma, rec.Installed
+			v.Group, v.Kuma, v.InstalledAt, v.AppData, v.InstallOp = rec.Settings.Group, rec.Settings.Kuma, rec.Installed, rec.AppData, rec.Op
 			sub = rec.Settings.Subdomain
 		}
 		v.Host = sub + "." + p.Settings.Domain
@@ -363,53 +384,68 @@ func (p *Page) catalog(w http.ResponseWriter, r *http.Request) {
 	p.render(w, http.StatusOK, "catalog", v)
 }
 
-func (p *Page) app(w http.ResponseWriter, r *http.Request) {
-	apps, err := p.apps(r.Context())
-	if err != nil {
-		p.engineDown(w, r, err)
-		return
-	}
-	id := r.PathValue("id")
-	for i := range apps {
-		if apps[i].ID == id {
-			v := p.base(r, apps[i].Name)
-			v.Current, v.Count, v.App = "catalog", len(apps), &apps[i]
-			p.render(w, http.StatusOK, "app", v)
-			return
-		}
-	}
-	v := p.base(r, "Not in the catalog")
-	v.Current, v.Count = "catalog", len(apps)
-	v.Problem = &problem{Code: 404, Kind: "Not in the catalog", Title: "That app isn't in the catalog",
-		Message: "The Store installs the apps in its own catalog only. This one isn't there, or its name is spelled differently."}
+func (p *Page) notFound(w http.ResponseWriter, r *http.Request) {
+	v := p.base(r, "Not found")
+	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog, each app's page and its installs and undos; nothing else lives at this address."}
 	p.render(w, http.StatusNotFound, "problem", v)
 }
 
-func (p *Page) notFound(w http.ResponseWriter, r *http.Request) {
-	v := p.base(r, "Not found")
-	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog and an app's own page; nothing else lives at this address."}
-	p.render(w, http.StatusNotFound, "problem", v)
+// logEngine logs an engine error: its status and reason only, never its
+// words, which can quote the server's files.
+func (p *Page) logEngine(err error) {
+	var ae *api.Error
+	if errors.As(err, &ae) {
+		p.logf("engine: %d %s", ae.Status, ae.Reason)
+		return
+	}
+	p.logf("engine: %q", err.Error()) // the page's own: no answer from the socket
+}
+
+// notLocalPrefix starts the engine's message for an OAuth or LDAP setting
+// found (api.NotLocalError); any other page_off is "can't tell".
+var notLocalPrefix = strings.SplitN(api.NotLocalError{}.Error(), "(", 2)[0]
+
+// again is where a problem screen's "Try again" goes: the same page for a
+// GET, the app's (or the catalog) for a form, which isn't sent again.
+func again(r *http.Request) string {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return r.URL.EscapedPath()
+	}
+	if id := r.PathValue("id"); id != "" {
+		return "/apps/" + url.PathEscape(id)
+	}
+	return "/"
 }
 
 func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
-	p.logf("engine: %q", err.Error())
+	p.logEngine(err)
 	var ae *api.Error
 	if errors.As(err, &ae) && ae.Reason == api.ReasonPageOff {
-		// The engine checks Tinyauth's settings at its start and every hour,
-		// and answers the page nothing while one is an OAuth or LDAP setting
-		// (or it can't tell).
+		// The engine checks Tinyauth's settings at its start, every hour
+		// (every minute while it can't tell) and right before a page install
+		// or remove, and answers the page nothing while one is an OAuth or
+		// LDAP setting, or it can't tell.
 		v := p.base(r, "The Store page is off")
 		v.Problem = &problem{Code: 503, Kind: "Switched off", Title: "The Store page is switched off",
 			Message: "The engine checks Tinyauth's settings before it answers this page, and it takes local Tinyauth users only, since an OAuth or LDAP login could carry the same name. Until that's so, the page shows nothing. Nothing was changed.",
-			Detail:  ae.Message,
-			Hint:    "systemctl restart aurora-store", HintSays: "Once Tinyauth's settings are fixed, the engine sees it within the hour, or at once after"}
+			Detail:  ae.Message, Back: again(r), BackText: "Try again", Alone: true}
+		if strings.HasPrefix(ae.Message, notLocalPrefix) {
+			v.Problem.HintSays, v.Problem.Hint = "Once that setting is out of Tinyauth, the engine sees it at its next hourly check, or at once after", "systemctl restart aurora-store"
+		} else {
+			v.Problem.HintSays, v.Problem.Hint = "The engine couldn't tell, so it checks again every minute, and this page comes back once it can. To see why, on the server", "journalctl -u aurora-store -n 20"
+		}
 		p.render(w, http.StatusServiceUnavailable, "problem", v)
 		return
 	}
 	v := p.base(r, "The engine isn't answering")
+	detail := err.Error()
+	if ae != nil {
+		detail = "" // its words stay on the server (journalctl -u aurora-store)
+	}
 	v.Problem = &problem{Code: 503, Kind: "Engine down", Title: "The Store's engine isn't answering",
 		Message: "The page asks the engine for the catalog, and it didn't answer. Nothing was changed.",
-		Detail:  err.Error(), Hint: "systemctl status aurora-store", HintSays: "To see why, on the server"}
+		Detail:  detail, Hint: "systemctl status aurora-store", HintSays: "To see why, on the server",
+		Back: again(r), BackText: "Try again", Alone: true}
 	p.render(w, http.StatusServiceUnavailable, "problem", v)
 }
 
@@ -470,6 +506,15 @@ func (p *Page) refuse(w http.ResponseWriter, why, name string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusForbidden)
 	_, _ = w.Write([]byte(b.String()))
+}
+
+// sentence starts s with a capital letter: the engine's errors start with a
+// small one, to read well after a colon.
+func sentence(s string) string {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // ---- static files and templates --------------------------------------------
@@ -543,11 +588,14 @@ func (p *Page) load() error {
 			}
 			return many
 		},
-		"date": func(t time.Time) string { return t.Local().Format("2 Jan 2006, 15:04") },
+		"date":     func(t time.Time) string { return t.Local().Format("2 Jan 2006, 15:04") },
+		"clock":    func(t time.Time) string { return t.Local().Format("15:04") },
+		"sentence": sentence,
+		"args":     func(v ...any) []any { return v },
 	}
 	p.pages = map[string]*template.Template{}
-	for _, name := range []string{"catalog", "app", "problem"} {
-		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/"+name+".html")
+	for _, name := range []string{"catalog", "app", "undo", "op", "problem"} {
+		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/parts.html", "templates/"+name+".html")
 		if err != nil {
 			return err
 		}

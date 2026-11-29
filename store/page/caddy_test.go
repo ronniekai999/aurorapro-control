@@ -2,9 +2,11 @@ package page
 
 import (
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/api"
 )
 
 // TestTheRouteThroughARealCaddy runs deploy/store.caddy in a real Caddy, in
@@ -204,6 +208,56 @@ func TestTheRouteThroughARealCaddy(t *testing.T) {
 			t.Errorf("%s: %d, reached the page: %v", name, resp.StatusCode, seen != nil)
 		}
 		framed(name, resp)
+	}
+
+	// 2.2's forms and the script's poll go through as the browser sent them:
+	// the body, the Origin and Sec-Fetch-Site reach the page past Tinyauth.
+	post := func(name, path, body string, headers ...string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest("POST", base+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = fmt.Sprintf("store.example.org:%d", port)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		for _, h := range headers {
+			k, v, _ := strings.Cut(h, ": ")
+			req.Header.Add(k, v)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return resp
+	}
+	form := "subdomain=subs&group=Download&kuma=on&token=" + url.QueryEscape(Token(testKey, allowed, noon))
+	resp = post("a review", "/apps/bazarr/review", form, local, "Origin: "+origin, "Sec-Fetch-Site: same-origin")
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "Every check passed") || len(hs.eng.sentNow()) != 1 || hs.eng.sentNow()[0].User != allowed {
+		t.Errorf("a review through Caddy: %d, the engine got %+v", resp.StatusCode, hs.eng.sentNow())
+	}
+	framed("a review", resp)
+	resp = post("a review from elsewhere", "/apps/bazarr/review", form, local, "Origin: https://evil.example")
+	resp.Body.Close()
+	if resp.StatusCode != 403 || len(hs.eng.sentNow()) != 1 {
+		t.Errorf("a review from elsewhere through Caddy: %d", resp.StatusCode)
+	}
+	resp = post("a review not signed in", "/apps/bazarr/review", form, "Origin: "+origin, "Remote-User: "+allowed)
+	resp.Body.Close()
+	if resp.StatusCode != 401 || len(hs.eng.sentNow()) != 1 {
+		t.Errorf("a review not signed in, through Caddy: %d", resp.StatusCode)
+	}
+	hs.eng.mu.Lock()
+	hs.eng.ops = map[string]api.OpStatus{opInstall: fakeOp(opInstall, "install", "running")}
+	hs.eng.mu.Unlock()
+	resp, _ = send("the poll", "/apps/bazarr/ops/"+opInstall+"/status", local, "Accept: application/json")
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/json" {
+		t.Errorf("the poll through Caddy: %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	resp, _ = send("the poll not signed in", "/apps/bazarr/ops/"+opInstall+"/status")
+	if resp.StatusCode != 401 {
+		t.Errorf("the poll not signed in, through Caddy: %d", resp.StatusCode)
 	}
 
 	// Caddy's own error, with the page down, still forbids framing.

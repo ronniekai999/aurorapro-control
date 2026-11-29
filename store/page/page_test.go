@@ -25,30 +25,144 @@ import (
 
 // ---- harness ------------------------------------------------------------------
 
-// fakeEngine answers the page's reads from what a test gives it.
+// fakeEngine answers the page from what a test gives it, and records what
+// the page asked.
 type fakeEngine struct {
-	mu    sync.Mutex
-	apps  []api.CatalogApp
-	recs  []engine.Record
-	err   error
-	calls int
+	mu       sync.Mutex
+	apps     []api.CatalogApp
+	recs     []api.InstalledApp
+	groups   []string // nil: catalog.Groups
+	activity []engine.Op
+	ops      map[string]api.OpStatus
+	seq      map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
+	review   *engine.Review            // nil: a passing review of what was asked
+	err      error                     // every call's
+	stepErr  error                     // review, install and remove's
+	opID     string                    // what install and remove start
+	calls    int
+	asked    []string // every call, by name
+	sent     []sent   // review, install and remove's arguments
+}
+
+type sent struct {
+	Method, App string
+	Settings    catalog.Settings
+	Hash, User  string
+}
+
+func (f *fakeEngine) note(name string) {
+	f.calls++
+	f.asked = append(f.asked, name)
 }
 
 func (f *fakeEngine) Catalog(context.Context) ([]api.CatalogApp, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls++
+	f.note("Catalog")
 	return f.apps, f.err
 }
 
-func (f *fakeEngine) Installed(context.Context) ([]engine.Record, error) {
+func (f *fakeEngine) Installed(context.Context) ([]api.InstalledApp, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.calls++
+	f.note("Installed")
 	return f.recs, f.err
 }
 
+func (f *fakeEngine) Groups(context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("Groups")
+	if f.groups == nil {
+		return catalog.Groups, f.err
+	}
+	return f.groups, f.err
+}
+
+func (f *fakeEngine) Activity(context.Context) ([]engine.Op, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("Activity")
+	return f.activity, f.err
+}
+
+func (f *fakeEngine) Op(_ context.Context, id string) (api.OpStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("Op")
+	if f.err != nil {
+		return api.OpStatus{}, f.err
+	}
+	if q := f.seq[id]; len(q) > 0 {
+		st := q[0]
+		if len(q) > 1 {
+			f.seq[id] = q[1:]
+		}
+		return st, nil
+	}
+	st, ok := f.ops[id]
+	if !ok {
+		return api.OpStatus{}, &api.Error{Status: 404, Message: "no such operation"}
+	}
+	return st, nil
+}
+
+func (f *fakeEngine) Review(_ context.Context, app string, s catalog.Settings, user string) (engine.Review, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("Review")
+	f.sent = append(f.sent, sent{Method: "Review", App: app, Settings: s, User: user})
+	if f.err != nil || f.stepErr != nil {
+		return engine.Review{}, errors.Join(f.err, f.stepErr)
+	}
+	if f.review != nil {
+		return *f.review, nil
+	}
+	return passingReview(app, s), nil
+}
+
+func (f *fakeEngine) Install(_ context.Context, app string, s catalog.Settings, hash, user string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("Install")
+	f.sent = append(f.sent, sent{Method: "Install", App: app, Settings: s, Hash: hash, User: user})
+	if f.err != nil || f.stepErr != nil {
+		return "", errors.Join(f.err, f.stepErr)
+	}
+	return f.opID, nil
+}
+
+func (f *fakeEngine) Remove(_ context.Context, app, user string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("Remove")
+	f.sent = append(f.sent, sent{Method: "Remove", App: app, User: user})
+	if f.err != nil || f.stepErr != nil {
+		return "", errors.Join(f.err, f.stepErr)
+	}
+	return f.opID, nil
+}
+
 func (f *fakeEngine) count() int { f.mu.Lock(); defer f.mu.Unlock(); return f.calls }
+
+func (f *fakeEngine) sentNow() []sent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]sent(nil), f.sent...)
+}
+
+func (f *fakeEngine) askedFor(names ...string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, a := range f.asked {
+		for _, n := range names {
+			if a == n {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 var testKey = bytes.Repeat([]byte{0x42}, 32) // obviously fake
 
@@ -77,15 +191,24 @@ type harness struct {
 
 func newHarness(t *testing.T, eng *fakeEngine) *harness {
 	t.Helper()
-	hs := &harness{t: t, eng: eng}
+	hs := newPageHarness(t, eng)
+	hs.eng = eng
+	return hs
+}
+
+// newPageHarness serves the page with any engine (the real one, over its
+// socket, in e2e_test.go).
+func newPageHarness(t *testing.T, eng Engine) *harness {
+	t.Helper()
+	hs := &harness{t: t}
 	hs.p = &Page{
 		Settings: Settings{Domain: "example.org", Dashboard: "dash.example.org", Allow: []string{allowed, other}, TokenKey: testKey},
 		Engine:   eng,
 		Now:      func() time.Time { return noon },
 		Log:      func(f string, a ...any) { hs.logs = append(hs.logs, fmt.Sprintf(f, a...)) },
 	}
-	// The page has no POST route yet (the review and install are 2.2's), so
-	// the forms check is tested on one only tests have.
+	// The forms check is tested on a route only tests have, which the
+	// engine plays no part in.
 	hs.p.extra = func(mux *http.ServeMux) {
 		mux.HandleFunc("POST /test-form", func(w http.ResponseWriter, r *http.Request) {
 			hs.reached++
@@ -351,7 +474,7 @@ func TestTheCatalog(t *testing.T) {
 	odd := api.CatalogApp{ID: "speedtest-tracker", Name: "Speedtest <Tracker>", Summary: `Tests "speed" & keeps <b>history</b>.`, Image: "lscr.io/linuxserver/speedtest-tracker:latest",
 		Login: "own", Defaults: catalog.Settings{Subdomain: "speedtest-tracker", Group: "Run the server", Kuma: true}, Installed: true}
 	eng := &fakeEngine{apps: []api.CatalogApp{bazarr(), odd},
-		recs: []engine.Record{{App: "speedtest-tracker", Settings: catalog.Settings{Subdomain: "speed", Group: "Run the server", Kuma: true}}}}
+		recs: []api.InstalledApp{{Record: engine.Record{App: "speedtest-tracker", Settings: catalog.Settings{Subdomain: "speed", Group: "Run the server", Kuma: true}}}}}
 	hs := newHarness(t, eng)
 	w := hs.do("GET", "/", "", as(allowed))
 	body := w.Body.String()
@@ -368,11 +491,11 @@ func TestTheCatalog(t *testing.T) {
 			t.Errorf("the catalog doesn't show %q", want)
 		}
 	}
-	// Until 2.2 a card's button opens the app's page, which can't install yet.
-	if !strings.Contains(body, `href="/apps/bazarr">Details`) {
-		t.Error("the card's button isn't Details")
+	// A card's button opens the app's page, where its install starts.
+	if !strings.Contains(body, `href="/apps/bazarr">Install`) {
+		t.Error("the card's button isn't Install")
 	}
-	for _, never := range []string{"<b>history", "Speedtest <Tracker>", "Paste your own compose", "Updates", "Recommended", "recover", "abandon", ">Install<"} {
+	for _, never := range []string{"<b>history", "Speedtest <Tracker>", "Paste your own compose", "Updates", "Recommended", "recover", "abandon", "Details"} {
 		if strings.Contains(body, never) {
 			t.Errorf("the catalog shows %q", never)
 		}
@@ -398,8 +521,9 @@ func TestAnAppsPage(t *testing.T) {
 	hs := newHarness(t, catalogEngine())
 	body := hs.do("GET", "/apps/bazarr", "", as(allowed)).Body.String()
 	b := bazarr()
-	for _, want := range append([]string{"Bazarr", "Find and add", "lscr.io/linuxserver/bazarr:latest", "What it can reach", "Not installed",
-		"bazarr.example.org", "stack review bazarr", "stack install bazarr"}, strings.ReplaceAll(b.Risks[0], "'", "&#39;")) {
+	for _, want := range append([]string{"Bazarr", "Find and add", "lscr.io/linuxserver/bazarr:latest", "What it can reach", "Nothing has run yet",
+		`action="/apps/bazarr/review"`, `value="bazarr"`, ".example.org", "<option selected>Find and add</option>", `name="kuma" checked`,
+		"stack review bazarr", "stack install bazarr"}, strings.ReplaceAll(b.Risks[0], "'", "&#39;")) {
 		if !strings.Contains(body, want) {
 			t.Errorf("the app's page doesn't show %q", want)
 		}
@@ -408,15 +532,17 @@ func TestAnAppsPage(t *testing.T) {
 	at := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
 	eng := catalogEngine()
 	eng.apps[0].Installed = true
-	eng.recs = []engine.Record{{App: "bazarr", Settings: catalog.Settings{Subdomain: "subs", Group: "Download", Kuma: false}, Installed: at}}
+	eng.recs = []api.InstalledApp{{Record: engine.Record{App: "bazarr", Settings: catalog.Settings{Subdomain: "subs", Group: "Download", Kuma: false}, Installed: at},
+		Address: "https://subs.example.org", AppData: "/srv/appdata/bazarr"}}
 	hs = newHarness(t, eng)
 	body = hs.do("GET", "/apps/bazarr", "", as(allowed)).Body.String()
-	for _, want := range []string{"Installed", `href="https://subs.example.org"`, "Download", "stack undo bazarr", at.Local().Format("2 Jan 2006")} {
+	for _, want := range []string{"Installed", `href="https://subs.example.org"`, "Download", "stack undo bazarr", at.Local().Format("2 Jan 2006"),
+		`href="/apps/bazarr/undo"`, "Undo install", "/srv/appdata/bazarr", `href="https://dash.example.org" target="_blank"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the installed app's page doesn't show %q", want)
 		}
 	}
-	if strings.Contains(body, "stack install bazarr") {
+	if strings.Contains(body, "stack install bazarr") || strings.Contains(body, `action="/apps/bazarr/review"`) {
 		t.Error("an installed app's page says to install it")
 	}
 	// An app the catalog doesn't have.
@@ -501,20 +627,33 @@ func TestTheLogNamesNoOne(t *testing.T) {
 // When the engine says the page is off (Tinyauth has an OAuth or LDAP
 // setting, or it can't tell), the page says so, with the setting's name.
 func TestWhenTheEngineSaysThePageIsOff(t *testing.T) {
-	msg := "Tinyauth has an OAuth or LDAP setting (TINYAUTH_LDAP_ADDRESS); the page takes local Tinyauth users only"
+	msg := api.NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}.Error()
 	hs := newHarness(t, &fakeEngine{err: &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: msg}})
 	for _, path := range []string{"/", "/apps/bazarr"} {
 		w := hs.do("GET", path, "", as(allowed))
-		if w.Code != 503 || !strings.Contains(text(w), "The Store page is switched off") || !strings.Contains(text(w), "TINYAUTH_LDAP_ADDRESS") || !strings.Contains(text(w), "systemctl restart aurora-store") {
+		if w.Code != 503 || !strings.Contains(text(w), "The Store page is switched off") || !strings.Contains(text(w), "TINYAUTH_LDAP_ADDRESS") ||
+			!strings.Contains(text(w), "its next hourly check") || !strings.Contains(text(w), "systemctl restart aurora-store") {
 			t.Fatalf("%s: %d\n%s", path, w.Code, text(w))
 		}
+		// Its one button tries again; the catalog would say the same.
+		if !strings.Contains(w.Body.String(), `href="`+path+`">Try again`) || strings.Contains(w.Body.String(), "Back to the catalog") {
+			t.Fatalf("%s: its buttons:\n%s", path, w.Body.String())
+		}
+	}
+	// "Can't tell": the engine checks again every minute.
+	hs = newHarness(t, &fakeEngine{err: &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: "couldn't read Tinyauth's settings: exit status 1"}})
+	w := hs.do("GET", "/apps/bazarr", "", as(allowed))
+	if w.Code != 503 || !strings.Contains(text(w), "checks again every minute") || strings.Contains(text(w), "systemctl restart") {
+		t.Fatalf("can't tell: %d\n%s", w.Code, text(w))
 	}
 }
 
-// The page can ask the engine only what the Store invariant lists: in 2.1,
-// the catalog and what's installed; never recover or abandon.
+// The page can ask the engine only what the Store invariant lists: the
+// catalog, what's installed, the groups, an op and the activity, and a
+// review, install or remove; never recover or abandon.
 func TestThePageAsksTheEngineOnlyItsList(t *testing.T) {
-	allowedMethods := map[string]bool{"Catalog": true, "Installed": true}
+	allowedMethods := map[string]bool{"Catalog": true, "Installed": true, "Groups": true, "Activity": true, "Op": true,
+		"Review": true, "Install": true, "Remove": true}
 	e := reflect.TypeOf((*Engine)(nil)).Elem()
 	for i := 0; i < e.NumMethod(); i++ {
 		if m := e.Method(i).Name; !allowedMethods[m] {

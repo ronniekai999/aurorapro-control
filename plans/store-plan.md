@@ -288,8 +288,9 @@ How the page is built (decided Nov 28, see the decision log):
     (`aurora-store-page`, resolved at start) gets the marked ones, while the Tinyauth
     gate is open; any other uid gets 403. The gate: `api.Tinyauth` reads Tinyauth's
     settings by name (Docker templates that print names only) before the engine
-    listens and every hour; an OAuth or LDAP setting, a config file, or no answer
-    closes it, and the page's routes answer 503 with reason `page_off` (one log line
+    serves and every hour (2.2: within a minute again after any check that couldn't
+    tell, and right before a page install or remove, failing closed); an OAuth or
+    LDAP setting, a config file, or no answer closes it, and the page's routes answer 503 with reason `page_off` (one log line
     per change, naming the setting, never a value). `engine.Who` on every op (`by`:
     root, or the page with its uid and the Tinyauth name from the request's `user`
     field); a page install or remove without a valid name is a 400. The op's log says
@@ -320,6 +321,43 @@ How the page is built (decided Nov 28, see the decision log):
 - Verification: tests; install and undo Bazarr from the page on the server.
 - Test seams: page handlers with a fake engine; engine socket API.
 - Blocked by: 2.1.
+- As built (the decisions it needed are in the log, marked 2.2):
+  - Page routes: `POST /apps/<id>/review`, `POST /apps/<id>/install` (303 to the op's
+    page), `GET /apps/<id>/undo` (the confirm), `POST /apps/<id>/remove` (303 to the
+    op's page), `GET /apps/<id>/ops/<op>` and `GET /apps/<id>/ops/<op>/status` (JSON).
+    Each POST passes the 2.1 checks first (an allowed name, the page's Origin and
+    token); no GET asks the engine for a review, install or remove. The page's
+    `Engine` is the invariant's list: catalog, installed, groups, review, install,
+    remove, an op, the activity.
+  - Screens, in the HUD look (screenshots in the PR): the settings form with the
+    review's placeholder, a form whose fields are wrong, a passing review, a review
+    whose checks fail, the live steps, the installed screen, the installed app's page,
+    the undo's confirm, the undone screen, a failed install and a failed undo with
+    their put-backs, a put-back that failed (the server's commands), another op
+    running, the app's page while its own op runs, the engine refusing, no answer to
+    an install, an undo whose install changed since its confirm, and the page
+    switched off (a setting found, and can't tell). At a phone's width: the catalog,
+    the settings form, both reviews, the live steps, the installed and undone
+    screens, the undo's confirm, the failed install and undo, another op running,
+    the engine refusing and the page switched off.
+  - Engine (the 2.1 review's follow-ups): the Tinyauth gate checks again within a
+    minute after any check that couldn't tell (Watch's own, or the one before a page
+    op, which wakes it), and every hour otherwise. The check right before a page
+    install or remove runs on the engine's lifetime with its own minute, so a page
+    that leaves can't cut it short, and only a check that found local users only lets
+    the op run (503 `page_off` otherwise). Checks run one at a time. Any
+    `(TINYAUTH_)?LDAP_` setting counts, and a test runs install.sh's name patterns
+    over the same names as the engine's; Docker's stderr is no longer read as setting
+    names; `/v1/installed` gives each app's address, settings folder and install op.
+    install.sh's Tinyauth users template takes the whole value after the first `=`
+    (a value with another `=` in it lost the names after it), with a test.
+  - Tests: the page against a fake engine (each screen, each refusal, the forms'
+    checks, GETs that change nothing, log lines with no name or engine words), and
+    against the real engine over its socket (review, install with the live steps,
+    undo, an undo of another install refused, reinstall with the settings kept, a
+    failed install put back, Tinyauth's re-check stopping an install), with the
+    caller's uid stubbed there (`SO_PEERCRED` is tested in `store/api`); in Chrome,
+    the script following an op to its result.
 
 #### Step 2.3: installed list, activity, dashboard tile (Size: S)
 - Acceptance: Installed and Activity tabs read the engine's records; `/api/summary`
@@ -375,16 +413,28 @@ Dozzle shows logs and can't stop or start anything.
 | Proxies' callers | Homepage's: by address (10.42.43.2 to .7, never the gateway .1), not by name; the monitoring one's: anyone, by path only (2.0b; Nov 28, Ronnie) | A hostname is looked up on every request; the host reaches a bridge from its gateway, and every caller of a published port arrives from one |
 | Proxies' paths | No path segment may start with a dot, on both proxies, instead of the plan's `.+` for image references (2.0b; Nov 28, Ronnie) | The proxy matches the decoded path and forwards it uncleaned, so `..` could turn an allowed path into container inspect; no real container or image name starts with a dot |
 | The `lumi-ops` login | Removed (Nov 28, Ronnie): the user, its home and its sudoers file; `getent group docker` then listed no members. Its key pair on Ronnie's Mac (`~/lumi/keys/lumi-ops_ed25519` and `.pub`) is still to be deleted, on his side. uid and gid 1000 are free on the host but own Seerr's files, so no new user or group may take them (CLAUDE.md) | It was the SSH login made Nov 15 for Claude sessions, with passwordless sudo and the `docker` group: root for anyone holding its key, and unused since Claude stopped running commands on the server directly. Lumi never used it (its restarts go through `lumi-gate`, a root service) |
-| Page: who's on record | The page sends the Tinyauth name in the request body (`user`) of a review, install or remove; reads carry none (nothing is recorded for them). A bad name is refused (400), never cut down; root's ops record root only, whatever name they carry; the caller's uid is recorded too (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The engine is the record's last check; a cut-down name would be a name nobody typed |
-| Page: refusals | A 403 page carries its own styles (two fonts inlined), allowed by their hash, so even static files need an allowed name: no exception to the name check (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The plan says every request without an allowed name is refused |
-| Page: the token | HMAC-SHA256 of the name and the UTC day with the settings' key, in the form's `token` field or an `X-Store-Token` header; `Sec-Fetch-Site`, when sent, must be `same-origin` (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The header is for 2.2's polling and buttons; a UTC day is the same for every clock on the way |
-| Page: before 2.2 | An app's page shows what an install would use and the `stack review`/`stack install` (or `stack undo`) commands; a card's button reads "Details" (2.2 makes it "Install" again); the nav shows Catalog only; the search box is kept, filtering the cards in the browser (2.1; Nov 28, implementer's choice, for Ronnie's sign-off; "Details" from the 2.1 review) | No button that doesn't work; search isn't on the left-out list |
-| Page: settings file | `/etc/aurora-store-page/settings`: `domain`, `dashboard` (for its link), `allow` and `token_key` (32 random bytes); install.sh asks for the name before anything changes (typed twice, never shown), or reads a root-only file (`PAGE_NAMES_FILE`), and refuses a name that isn't one of Tinyauth's users when its user list is in its settings (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | A hidden name is easy to mistype, and a wrong one locks the page |
-| Page: sandbox extras | Beyond the plan's list: `PrivateNetwork`, no capabilities, `InaccessiblePaths` for the stack, app data, the engine's state and Docker's socket, a system-call filter; install.sh needs systemd 250 or later (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | The page needs nothing else; `systemd-analyze security` rates it 0.4 |
-| Engine: missing group | With no aurora-store group the engine still starts, its socket root's alone (2.1; Nov 28, implementer's choice, for Ronnie's sign-off) | `stack` keeps working; the page just can't reach it |
-| Page: its socket | systemd makes it (`aurora-store-page.socket`, root 0600) and hands it to the page; the folder stays root's 0755; the page writes nowhere, and Caddy must run as root, which install.sh checks (2.1 review; Nov 28, implementer's choice, for Ronnie's sign-off) | A page that owned its socket folder could swap in a link that Caddy, as root, would follow |
+| Page: who's on record | The page sends the Tinyauth name in the request body (`user`) of a review, install or remove; reads carry none (nothing is recorded for them). A bad name is refused (400), never cut down; root's ops record root only, whatever name they carry; the caller's uid is recorded too (2.1; Ronnie, Nov 28) | The engine is the record's last check; a cut-down name would be a name nobody typed |
+| Page: refusals | A 403 page carries its own styles (two fonts inlined), allowed by their hash, so even static files need an allowed name: no exception to the name check (2.1; Ronnie, Nov 28) | The plan says every request without an allowed name is refused |
+| Page: the token | HMAC-SHA256 of the name and the UTC day with the settings' key, in the form's `token` field or an `X-Store-Token` header; `Sec-Fetch-Site`, when sent, must be `same-origin` (2.1; Ronnie, Nov 28) | The header is for 2.2's polling and buttons; a UTC day is the same for every clock on the way |
+| Page: before 2.2 | An app's page shows what an install would use and the `stack review`/`stack install` (or `stack undo`) commands; a card's button reads "Details" (2.2 makes it "Install" again); the nav shows Catalog only; the search box is kept, filtering the cards in the browser (2.1; Ronnie, Nov 28; "Details" from the 2.1 review, "Install" again since 2.2) | No button that doesn't work; search isn't on the left-out list |
+| Page: settings file | `/etc/aurora-store-page/settings`: `domain`, `dashboard` (for its link), `allow` and `token_key` (32 random bytes); install.sh asks for the name before anything changes (typed twice, never shown), or reads a root-only file (`PAGE_NAMES_FILE`), and refuses a name that isn't one of Tinyauth's users when its user list is in its settings (2.1; Ronnie, Nov 28) | A hidden name is easy to mistype, and a wrong one locks the page |
+| Page: sandbox extras | Beyond the plan's list: `PrivateNetwork`, no capabilities, `InaccessiblePaths` for the stack, app data, the engine's state and Docker's socket, a system-call filter; install.sh needs systemd 250 or later (2.1; Ronnie, Nov 28) | The page needs nothing else; `systemd-analyze security` rates it 0.4 |
+| Engine: missing group | With no aurora-store group the engine still starts, its socket root's alone (2.1; Ronnie, Nov 28) | `stack` keeps working; the page just can't reach it |
+| Page: its socket | systemd makes it (`aurora-store-page.socket`, root 0600) and hands it to the page; the folder stays root's 0755; the page writes nowhere, and Caddy must run as root, which install.sh checks (2.1 review; Ronnie, Nov 28) | A page that owned its socket folder could swap in a link that Caddy, as root, would follow |
 | Engine: the page's uid | Only `aurora-store-page`'s uid gets the page's routes; any other uid that can open the socket gets nothing, and install.sh stops unless that user is the aurora-store group's only member (2.1 review; Nov 28) | Being in the group shouldn't make anyone the page |
-| Engine: Tinyauth's settings | The engine checks Tinyauth's settings by name at its start and every hour, and while one is an OAuth or LDAP setting, or it can't tell, answers the page 503 (`page_off`), which the page shows as its own screen. A Tinyauth config file counts as "can't tell", and install.sh stops on one too (its earlier `TINYAUTH_LOCAL_ONLY=1` way past is gone) (2.1 review; Nov 28, implementer's choice on the config file, for Ronnie's sign-off) | Caddy's Remote-Sub/Remote-Groups check can't see an LDAP user in no group, or an OAuth login with neither; the server's Tinyauth has no config file |
+| Engine: Tinyauth's settings | The engine checks Tinyauth's settings by name at its start and every hour, and while one is an OAuth or LDAP setting, or it can't tell, answers the page 503 (`page_off`), which the page shows as its own screen. A Tinyauth config file counts as "can't tell", and install.sh stops on one too (its earlier `TINYAUTH_LOCAL_ONLY=1` way past is gone) (2.1 review; Ronnie, Nov 28, the config-file rule included). Since 2.2 it checks again within a minute after any check that couldn't tell, and right before a page install or remove, on its own lifetime and bound, letting the op run only when that check found local users only (`page_off` otherwise, a check cut short included); checks run one at a time; any `(TINYAUTH_)?LDAP_` name counts, and Docker's stderr isn't read as names (2.1 review follow-ups, built in 2.2) | Caddy's Remote-Sub/Remote-Groups check can't see an LDAP user in no group, or an OAuth login with neither; the server's Tinyauth has no config file |
+| Page: the running op | The page finds what the engine is doing in its activity (newest first): an op it shows as running, and one that needs the server (interrupted or a failed put-back). An app's page with its own op running shows that op's live steps; another app's op gives a notice linking to its steps, and Review, Install and Undo wait; an op that needs the server gives a notice with `aurora-store status <op>` and `aurora-store recover`, and Install and Undo wait (a review, which changes nothing, doesn't). No new engine route (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | Ronnie asked that coming back shows the op's live steps; the activity already marks held ops as running, and the engine refuses new ops in either case anyway |
+| Page: an op's page | `/apps/<app>/ops/<op>`, its status as JSON at `…/status`, polled once a second by the page's script, which writes text only and, once the op has ended, loads the op's page, drawn by the server. Only IDs in the engine's own format, and only the app's own ops; lost touch says so and tries again, slowing to every 5 s (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | The result screens (done, put back, needs the server) come from one place; a page left open past a Tinyauth session's end says to reload |
+| Page: what Install sends | The review's settings and hash, in the review's own hidden fields, never the form beside it. Settings changed after a review: the script marks the review out of date and turns Install off until a new review; without the script, Install still sends what was reviewed (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | The engine refuses a hash that no longer matches, and the hash covers the settings, so what runs is always what was shown |
+| Page: the settings form | Address, dashboard group (the engine's groups) and the Uptime Kuma check, checked as the engine will (`catalog.Settings.Validate`) before it's asked; the address is lower-cased and trimmed. "Who can open it" is a line, not a choice (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | An error next to its field, without a round trip through the engine's checks; every Store app is behind Tinyauth |
+| Page: the undo | A confirm screen lists what goes (the container, its address and route, its dashboard tile, its Uptime Kuma check when it has one, its compose file and record, copied into the journal) and what stays (its settings folder and `.env`), then one Undo button and Cancel (Ronnie, Nov 28). The confirm's form names the install it describes (its journal op), and the page undoes nothing, saying so, when the app's record names another (installed again since). The done screens offer Open, the dashboard and Undo only while the app's record is that install's, and "Install it again" after an undo (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | Ronnie's decision; an old op's page shouldn't offer an undo of an app that's gone |
+| Page: the app's page | A card's button reads "Install" again (Ronnie, Nov 28); the `stack` commands stay as one small "Or on the server" line under the review's placeholder and the Installed panel (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | Ronnie allowed it where it fits; the command line still works the same |
+| Page: the review panel | Rows for each file (with its line count), the tile, the Kuma check and the settings folder; the checks (open when one failed, its detail shown); the risks the app's page doesn't already list; then each file's content, then Install and Cancel, as in the mockup; a failed review has no Install and points to the form's "Review again" (one button, which sends what the form holds); at a phone's width, the review comes first after Review (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | The mockup's order; the catalog's risks are listed beside it already |
+| Page: forms | Every POST's body is capped at 64 KB before it's read, whether its token comes in the form or the header (2.2) | The 2.1 cap held only when the token was in the form |
+| Page: the engine's words | The page logs an engine error's status and reason only, never its words; in the browser, a failed Caddy or compose check says the program refused and to run `stack review <app>` on the server, instead of its last line, and an install refused for failing checks says to review again instead of naming them (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | Those programs' lines can quote the stack's settings; install.sh holds Caddy's back the same way |
+| Page: no answer | An install or remove whose answer doesn't come (a timeout, a broken connection, a 5xx) gets a "didn't say whether it started" screen pointing to the app's page, which shows the op if it did; a refusal (4xx) still says nothing changed (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | The engine may start an op after the page has stopped waiting |
+| Page: switched off | The screen says when the page comes back: at the next hourly check (or a restart) for a setting found, within a minute for "can't tell"; its button tries again (a form isn't sent again), with no "Back to the catalog", which would say the same (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | The old hint and button were stale |
+| Page: a failed op's steps | After a put-back, the steps that were done are greyed ("then put back"), and the put-back's own actions are listed under them, last change first, each done or not (2.2; Nov 28, implementer's choice, for Ronnie's sign-off) | The steps alone read as if they still stood |
 
 ## Not yet specified
 - S3: Speedtest Tracker's settings for the first admin and the schedule: check at 3.1.
@@ -393,7 +443,9 @@ Dozzle shows logs and can't stop or start anything.
   settle at 3.2.
 - S2: anything visual the mockups don't show (empty states, errors, a narrow screen):
   settled at 2.1 and 2.2. 2.1 drew the empty catalog, the 403, 404 and 503 pages and a
-  phone width in the HUD look, for Ronnie to judge from the PR's screenshots.
+  phone width in the HUD look; 2.2 drew the undo's confirm, an op already running,
+  failed installs and undos with their put-backs, the engine refusing, a review whose
+  checks fail and phone widths, for Ronnie to judge from the PR's screenshots.
 - S3: Homepage reaches a tile's widget by container name on `mediastack_default`, so
   Speedtest Tracker joins it for its tile though it needs no arrs; through its address
   the API sits behind Tinyauth.
@@ -415,7 +467,7 @@ Dozzle shows logs and can't stop or start anything.
 | S1 engine + stack + Bazarr | Done (PR #2), deployed Nov 28: Bazarr installed, undone and reinstalled on the server |
 | S2.0 Caddy admin socket, Tinyauth cookie | Done (PR #6), deployed Nov 28: nothing on :2019, the cookie test app got `Cookie: keep=1`, Bazarr renewed |
 | S2.0b Docker proxies | Done (PR #7), deployed Nov 28: Homepage's proxy refuses the host (403) and logs even to Homepage; the monitoring one refuses container inspect, logs, archive, export, events and the dot-dot path (403) and POST (405); Homepage's dots, Beszel (key read from the file), AutoKuma (no check lost) and Diun run as before; Caddy reloads with no format warning; the leftovers check found no `media` process outside a container, no Docker TCP port, the socket at 660 root:docker, and no container but Tinyauth and the two proxies mounting Tinyauth's files or the socket; the live files are the repo's |
-| S2.1 to 2.3 page | 2.1 built (PR #9), not deployed; 2.2 and 2.3 not started |
+| S2.1 to 2.3 page | 2.1 done (PR #9), deployed Nov 28: install.sh's checks passed, the engine logged "Store page: on", the page user got catalog 200 and recover 403 while other callers got nothing, every outside request without Tinyauth got 401 and none reached the page, `systemd-analyze security` 0.4; 2.2 built (this PR, `s2-flow`), not deployed; 2.3 not started |
 | S3 Speedtest Tracker, Dozzle | Not started |
 
 Follow-up for 2.1, which rebuilds the engine anyway: the engine's `-yes` help reads

@@ -19,6 +19,8 @@ import (
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/engine"
+	"github.com/ronniekai999/aurorapro-control/store/render"
+	"github.com/ronniekai999/aurorapro-control/store/stack"
 )
 
 // CatalogApp is one app as the catalog lists it.
@@ -256,16 +258,35 @@ func (s *Server) catalog(w http.ResponseWriter, _ *http.Request) {
 	reply(w, 200, out)
 }
 
+// InstalledApp is an app the Store installed, with where it is: its address
+// and its settings folder (kept when it's removed).
+type InstalledApp struct {
+	engine.Record
+	Address string `json:"address"` // https://<subdomain>.<domain>
+	AppData string `json:"appdata"` // APPDATA/<id>
+}
+
 func (s *Server) installed(w http.ResponseWriter, _ *http.Request) {
 	recs, err := s.Engine.Installed()
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	if recs == nil {
-		recs = []engine.Record{}
+	st, err := stack.Load(s.Engine.StackDir)
+	if err != nil {
+		fail(w, 500, err)
+		return
 	}
-	reply(w, 200, recs)
+	out := []InstalledApp{}
+	for _, r := range recs {
+		ia := InstalledApp{Record: r}
+		if a, ok := catalog.Get(r.App); ok {
+			ia.Address = "https://" + render.Host(r.Settings, st)
+			ia.AppData = render.AppDataDir(a, st)
+		}
+		out = append(out, ia)
+	}
+	reply(w, 200, out)
 }
 
 func (s *Server) review(w http.ResponseWriter, r *http.Request) {
@@ -353,6 +374,9 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	if !s.pageMayChange(w, r, by) {
+		return
+	}
 	s.start(w, func(started func(string)) error {
 		_, err := s.Engine.Install(s.Ctx, req.App, set, req.Hash, by, started)
 		return err
@@ -374,13 +398,44 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	if !s.pageMayChange(w, r, by) {
+		return
+	}
 	s.start(w, func(started func(string)) error {
 		_, err := s.Engine.Remove(s.Ctx, req.App, by, started)
 		return err
 	})
 }
 
+// preOpCheck bounds the check right before a page's install or remove.
+const preOpCheck = time.Minute
+
+// pageMayChange checks Tinyauth's settings again, right before the page's
+// install or remove runs, rather than trusting a check up to an hour old. It
+// answers 503 page_off (and says no) when the check finds an OAuth or LDAP
+// setting, can't tell, or doesn't finish. The check runs on the engine's
+// lifetime, with its own bound, so a caller that leaves can't cut it short;
+// and only a check that found local users only lets the op run. Root's ops
+// don't wait on it.
+func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine.Who) bool {
+	if by.Via != "page" {
+		return true
+	}
+	base := s.Ctx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(base, preOpCheck)
+	defer cancel()
+	if err := s.Gate.Check(ctx); err != nil {
+		reply(w, 503, apiError{Error: err.Error(), Reason: ReasonPageOff})
+		return false
+	}
+	return true
+}
+
 func (s *Server) op(w http.ResponseWriter, r *http.Request) {
+	held := s.heldNow() // before the journal is read: see heldNow
 	op, ok, err := s.Engine.OpByID(r.PathValue("id"))
 	if err != nil {
 		fail(w, 500, err)
@@ -390,7 +445,7 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("no such operation"))
 		return
 	}
-	s.shown(&op)
+	shownState(&op, held)
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
 }
 
@@ -444,6 +499,7 @@ func (s *Server) abandon(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {
+	held := s.heldNow() // before the journal is read: see heldNow
 	ops, err := s.Engine.Activity(50)
 	if err != nil {
 		fail(w, 500, err)
@@ -453,22 +509,32 @@ func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {
 		ops = []engine.Op{}
 	}
 	for i := range ops {
-		s.shown(&ops[i])
+		shownState(&ops[i], held)
 	}
 	reply(w, 200, ops)
 }
 
-// shown sets the state an op is shown with. It reads as running until the
+// heldNow is the ops the engine is working on now. It's read before the
+// journal: an op the engine lets go of in between was journaled as ended
+// first, so it reads as ended, never as interrupted.
+func (s *Server) heldNow() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]bool, len(s.running))
+	for id := range s.running {
+		out[id] = true
+	}
+	return out
+}
+
+// shownState sets the state an op is shown with. It reads as running until the
 // engine has let go of it, so a caller that sees it end can start the next
 // one at once. One the journal still shows as running that nothing is
 // working on reads as interrupted: the engine stopped during it, its
 // put-back stopped, or recover is putting it back now.
-func (s *Server) shown(op *engine.Op) {
-	s.mu.Lock()
-	held := s.running[op.ID]
-	s.mu.Unlock()
+func shownState(op *engine.Op, held map[string]bool) {
 	switch {
-	case held:
+	case held[op.ID]:
 		op.State = "running"
 	case op.State == "running":
 		op.State = "interrupted"

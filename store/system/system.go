@@ -27,6 +27,15 @@ func (Exec) Run(ctx context.Context, name string, args ...string) (string, error
 	return string(out), err
 }
 
+// Output runs name with args and returns what it printed on stdout; its
+// stderr is never read as output.
+func (Exec) Output(ctx context.Context, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, name, args...).Output()
+	return string(out), err
+}
+
 // HTTP checks apps over HTTP: on their own port, and through Caddy.
 type HTTP struct {
 	CaddyAddr string         // where Caddy listens for HTTPS: 127.0.0.1:443

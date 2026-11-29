@@ -1,9 +1,11 @@
 {{define "content"}}
+{{$v := .}}
 {{with .App}}
 <nav class="crumbs" aria-label="Breadcrumb">
 <a href="/">Store</a><span aria-hidden="true">/</span><span>{{.Group}}</span><span aria-hidden="true">/</span><span aria-current="page">{{.Name}}</span>
 </nav>
-<div class="columns">
+{{template "notices" $v.Notices}}
+<div class="columns{{if $v.Review}} columns-review{{end}}">
 <div class="col-main">
 <section class="card app-head">
 <div class="badge badge-lg tone-{{.Tone}}" aria-hidden="true">{{.Badge}}</div>
@@ -13,6 +15,7 @@
 <div class="chips"><span class="chip">{{.Group}}</span><span class="chip chip-mono">{{.Image}}</span>{{template "login-chips" .}}</div>
 </div>
 </section>
+{{with $v.Form}}{{template "settings" (args $v .)}}{{end}}
 {{if or .Risks .Notes}}
 <section class="card stack" aria-labelledby="before">
 <h2 id="before">{{if .Installed}}What to know{{else}}Before you install{{end}}</h2>
@@ -31,33 +34,126 @@
 </section>
 {{end}}
 </div>
-<aside class="col-side" aria-labelledby="install-title">
-<section class="card card-glow stack">
+<aside class="col-side" aria-labelledby="panel-title">
 {{if .Installed}}
-<div class="panel-head"><h2 id="install-title">Installed</h2><span class="chip chip-green">{{template "icon-lock-small"}}Behind Tinyauth</span></div>
+<section class="card card-glow stack">
+<div class="panel-head"><h2 id="panel-title">Installed</h2><span class="chip chip-green">{{template "icon-lock-small"}}Behind Tinyauth</span></div>
 <dl class="kv">
 <div><dt>Address</dt><dd><a class="mono" href="{{.Address}}" target="_blank" rel="noopener noreferrer">{{.Host}}</a></dd></div>
 <div><dt>Dashboard group</dt><dd>{{.Group}}</dd></div>
 <div><dt>Uptime Kuma check</dt><dd>{{if .Kuma}}Yes{{else}}No{{end}}</dd></div>
+{{if .AppData}}<div><dt>Settings folder</dt><dd class="mono">{{.AppData}}</dd></div>{{end}}
 {{if not .InstalledAt.IsZero}}<div><dt>Installed</dt><dd>{{date .InstalledAt}}</dd></div>{{end}}
 </dl>
-<a class="btn btn-primary btn-wide" href="{{.Address}}" target="_blank" rel="noopener noreferrer">Open {{.Name}}{{template "icon-external"}}</a>
-<p class="note">Taking it out from this page comes with the Store's next update. Until then, on the server (its settings folder and keys are kept):</p>
-<pre class="term"><span class="prompt" aria-hidden="true">$ </span>stack undo {{.ID}}</pre>
-{{else}}
-<div class="panel-head"><h2 id="install-title">Install</h2><span class="chip chip-amber">Not installed</span></div>
-<dl class="kv">
-<div><dt>Address</dt><dd class="mono">{{.Host}}</dd></div>
-<div><dt>Dashboard group</dt><dd>{{.Group}}</dd></div>
-<div><dt>Uptime Kuma check</dt><dd>{{if .Kuma}}Yes{{else}}No{{end}}</dd></div>
-<div><dt>Who can open it</dt><dd>You, through Tinyauth</dd></div>
-</dl>
-<p class="note">Choosing these, the review and the install come to this page with the Store's next update. Until then, on the server:</p>
-<pre class="term"><span class="prompt" aria-hidden="true">$ </span>stack review {{.ID}}
-<span class="prompt" aria-hidden="true">$ </span>stack install {{.ID}}</pre>
-{{end}}
+<div class="actions">
+<a class="btn btn-primary" href="{{.Address}}" target="_blank" rel="noopener noreferrer">Open {{.Name}}{{template "icon-external"}}</a>
+{{if $v.Dashboard}}<a class="btn btn-secondary" href="{{$v.Dashboard}}" target="_blank" rel="noopener noreferrer">See it on the dashboard</a>{{end}}
+</div>
+<a class="btn btn-danger btn-wide" href="/apps/{{.ID}}/undo">{{template "icon-undo"}}Undo install</a>
+<p class="note">Undo asks first. It takes out the container, its address, tile and check, and keeps its settings folder and keys. Or on the server: <code>stack undo {{.ID}}</code></p>
 </section>
+{{else if $v.Review}}
+{{template "review" (args $v $v.Review)}}
+{{else}}
+<section class="card card-glow stack review-wait">
+<div class="panel-head"><h2 id="panel-title">Review</h2><span class="chip chip-amber">Nothing has run yet</span></div>
+<p class="lede">Choose its settings, then press <strong>Review</strong>. The engine works out every file the install writes and runs its checks: you see all of it here, and nothing changes on the server until you press Install.</p>
+<ul class="facts">
+<li class="fact">{{template "icon-file"}}<span>Its compose file and Caddy route, line by line</span></li>
+<li class="fact">{{template "icon-check"}}<span>The checks: the address and port are free, Caddy takes the route, the compose file is valid</span></li>
+<li class="fact">{{template "icon-shield"}}<span>What it can reach, and what goes on the dashboard and in Uptime Kuma</span></li>
+</ul>
+<p class="note">Or on the server: <code>stack review {{.ID}}</code>, then <code>stack install {{.ID}}</code></p>
+</section>
+{{end}}
 </aside>
 </div>
 {{end}}
+{{end}}
+
+{{define "settings"}}
+{{$v := index . 0}}{{$f := index . 1}}{{$a := $v.App}}
+<section class="card stack" id="settings" aria-labelledby="settings-title">
+<h2 id="settings-title">Settings</h2>
+<form class="settings" method="post" action="/apps/{{$a.ID}}/review" data-settings data-once>
+<input type="hidden" name="token" value="{{$v.Token}}">
+<div class="fields">
+<div class="field">
+<label for="subdomain">Address</label>
+<div class="suffix-input{{if index $f.Errors "subdomain"}} invalid{{end}}">
+<input id="subdomain" name="subdomain" type="text" value="{{$f.Subdomain}}" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" inputmode="url" aria-describedby="subdomain-hint{{if index $f.Errors "subdomain"}} subdomain-error{{end}}"{{if index $f.Errors "subdomain"}} aria-invalid="true"{{end}}>
+<span class="suffix">.{{$v.Domain}}</span>
+</div>
+{{with index $f.Errors "subdomain"}}<span class="field-error" id="subdomain-error">{{template "icon-warn"}}{{.}}</span>{{end}}
+<span class="hint" id="subdomain-hint">Behind your Tinyauth login. Caddy gets its certificate on the first visit.</span>
+</div>
+<div class="field">
+<label for="group">Dashboard group</label>
+<select id="group" name="group"{{if index $f.Errors "group"}} aria-invalid="true" aria-describedby="group-error"{{end}}>
+{{range $f.Groups}}<option{{if eq . $f.Group}} selected{{end}}>{{.}}</option>{{end}}
+</select>
+{{with index $f.Errors "group"}}<span class="field-error" id="group-error">{{template "icon-warn"}}{{.}}</span>{{end}}
+<span class="hint">Its tile goes here on the dashboard.</span>
+</div>
+</div>
+<label class="check-row" for="kuma">
+<input type="checkbox" id="kuma" name="kuma"{{if $f.Kuma}} checked{{end}}>
+<span><span class="check-title">Add an Uptime Kuma check</span><span class="hint">AutoKuma makes it from the container's labels, and removes it with the container.</span></span>
+</label>
+<div class="who-opens">{{template "icon-lock-small"}}<span><strong>Who can open it:</strong> you, through Tinyauth. Every Store app is behind it.</span></div>
+<div class="actions">
+<button class="btn btn-primary" type="submit"{{if $f.Locked}} disabled aria-describedby="locked-note"{{end}} data-busy="Reviewing…">{{template "icon-search-small"}}{{if $v.Review}}Review again{{else}}Review{{end}}</button>
+{{if $f.Locked}}<span class="note" id="locked-note">Review waits until the operation above has ended.</span>{{else}}<span class="note">Reviewing changes nothing.</span>{{end}}
+</div>
+</form>
+</section>
+{{end}}
+
+{{define "review"}}
+{{$v := index . 0}}{{$r := index . 1}}{{$a := $v.App}}
+<section class="card card-glow stack" aria-labelledby="panel-title" data-review>
+<div class="panel-head"><h2 id="panel-title">Review</h2><span class="chip chip-amber">Nothing has run yet</span></div>
+{{if $r.OK}}
+<div class="banner-line ok">{{template "icon-check"}}<span><strong>Every check passed.</strong> <span class="muted">Nothing runs until you press Install, and if any step fails, everything is put back.</span></span></div>
+{{else}}
+<div class="banner-line bad" role="alert">{{template "icon-x"}}<span><strong>{{len $r.Failing}} {{plural (len $r.Failing) "check" "checks"}} didn't pass.</strong> <span class="muted">Install waits until every check passes. Nothing was changed.</span></span></div>
+<p class="note">Change the settings, or fix what's named on the server, then press <a href="#settings">Review again in Settings</a>.</p>
+<ul class="check-list">{{range $r.Failing}}<li class="bad">{{template "icon-x"}}<span><strong>{{.Name}}</strong>{{if .Detail}}<span class="detail">{{sentence .Detail}}</span>{{end}}</span></li>{{end}}</ul>
+{{end}}
+<p class="stale" hidden data-stale role="status">{{template "icon-warn"}}You changed the settings: review them again to install with them.</p>
+<ul class="rows">
+{{range $r.Rows}}<li><span class="row-icon">{{template "row-icon" .Icon}}</span><span class="row-text"><span class="row-title">{{.Title}}</span><span class="row-detail">{{.Detail}}</span>{{if .Note}}<span class="row-note">{{.Note}}</span>{{end}}</span>{{if .Count}}<span class="plus">+{{.Count}}</span>{{end}}</li>
+{{end}}</ul>
+<details class="checks"{{if not $r.OK}} open{{end}}>
+<summary>Checks · {{len $r.Shown}} run, {{len $r.Failing}} failed</summary>
+<ul class="check-list">{{range $r.Shown}}<li class="{{if .OK}}ok{{else}}bad{{end}}">{{if .OK}}{{template "icon-check"}}{{else}}{{template "icon-x"}}{{end}}<span>{{.Name}}{{if and (not .OK) .Detail}}<span class="detail">{{sentence .Detail}}</span>{{end}}</span></li>{{end}}</ul>
+</details>
+{{if $r.More}}
+<div class="facts-group">
+<h3>What else it can reach</h3>
+<ul class="facts">{{range $r.More}}<li class="fact fact-warn">{{template "icon-warn"}}<span>{{.}}</span></li>{{end}}</ul>
+</div>
+{{end}}
+{{range $r.Files}}
+<details class="file"{{if .Open}} open{{end}}>
+<summary><span class="file-path">{{.Path}}</span><span class="file-action">{{if eq .Action "keep"}}kept{{else}}new file{{end}}</span></summary>
+{{if .Note}}<p class="file-note">{{template "icon-info"}}{{.Note}}</p>{{end}}
+<pre class="code">{{range .Lines}}<span class="gutter" aria-hidden="true">+</span>{{.}}
+{{end}}</pre>
+</details>
+{{end}}
+{{if $r.OK}}
+<form class="actions" method="post" action="/apps/{{$a.ID}}/install" data-once>
+<input type="hidden" name="token" value="{{$v.Token}}">
+<input type="hidden" name="subdomain" value="{{$r.Settings.Subdomain}}">
+<input type="hidden" name="group" value="{{$r.Settings.Group}}">
+{{if $r.Settings.Kuma}}<input type="hidden" name="kuma" value="on">{{end}}
+<input type="hidden" name="hash" value="{{$r.Hash}}">
+<button class="btn btn-primary btn-grow" type="submit"{{if $v.Locked}} disabled{{end}} data-install data-busy="Starting…">{{template "icon-play"}}Install {{$a.Name}}</button>
+<a class="btn btn-secondary" href="/apps/{{$a.ID}}">Cancel</a>
+</form>
+{{else}}
+<div class="actions"><a class="btn btn-secondary" href="/apps/{{$a.ID}}">Cancel</a></div>
+{{end}}
+</section>
 {{end}}

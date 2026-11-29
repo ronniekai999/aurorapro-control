@@ -1,0 +1,46 @@
+{{define "content"}}
+{{$v := .}}
+{{with .App}}{{$u := $v.Undo}}
+<nav class="crumbs" aria-label="Breadcrumb">
+<a href="/">Store</a><span aria-hidden="true">/</span><span>{{.Group}}</span><span aria-hidden="true">/</span><a href="/apps/{{.ID}}">{{.Name}}</a><span aria-hidden="true">/</span><span aria-current="page">Undo</span>
+</nav>
+{{template "notices" $v.Notices}}
+<section class="card stack confirm" aria-labelledby="undo-title">
+<div class="confirm-head">
+<div class="badge badge-lg tone-{{.Tone}}" aria-hidden="true">{{.Badge}}</div>
+<div class="app-head-text">
+<span class="eyebrow eyebrow-red">Undo install</span>
+<h1 id="undo-title">Take {{.Name}} out?</h1>
+<p class="lede">This undoes the Store's install of {{.Name}} at <span class="mono">{{$u.Host}}</span>. If a step fails, everything is put back as it was.</p>
+</div>
+</div>
+<div class="goes-stays">
+<div class="facts-group">
+<h2 class="list-head list-head-red">{{template "icon-x"}}What goes</h2>
+<ul class="facts">
+<li class="fact fact-goes">{{template "icon-box-small"}}<span><strong>Its container</strong>, <span class="mono">{{$u.Container}}</span>: stopped and removed</span></li>
+<li class="fact fact-goes">{{template "icon-globe"}}<span><strong>Its address</strong>, <span class="mono">{{$u.Host}}</span>: its Caddy route (<span class="mono">{{$u.Route}}</span>) goes first, so it stops answering</span></li>
+<li class="fact fact-goes">{{template "icon-grid"}}<span><strong>Its dashboard tile</strong> in {{$u.Group}}: it comes from the container's labels, so it goes with it</span></li>
+{{if $u.Kuma}}<li class="fact fact-goes">{{template "icon-pulse"}}<span><strong>Its Uptime Kuma check</strong>: AutoKuma removes it with the container</span></li>{{end}}
+<li class="fact fact-goes">{{template "icon-file"}}<span><strong>Its compose file and the Store's record</strong> (<span class="mono">{{$u.Compose}}</span>), with copies kept in the Store's journal</span></li>
+</ul>
+</div>
+<div class="facts-group">
+<h2 class="list-head list-head-green">{{template "icon-check"}}What stays</h2>
+<ul class="facts">
+<li class="fact fact-stays">{{template "icon-folder"}}<span><strong>Its settings folder</strong>{{if $u.AppData}}, <span class="mono">{{$u.AppData}}</span>{{end}}: the Store never deletes an app's data</span></li>
+<li class="fact fact-stays">{{template "icon-key"}}<span><strong>Its <span class="mono">.env</span></strong> (<span class="mono">{{$u.Env}}</span>): its keys</span></li>
+</ul>
+<p class="note">So installing {{.Name}} again picks up where it was, with its settings and keys.</p>
+</div>
+</div>
+<form class="actions" method="post" action="/apps/{{.ID}}/remove" data-once>
+<input type="hidden" name="token" value="{{$v.Token}}">
+<input type="hidden" name="install" value="{{.InstallOp}}">
+<button class="btn btn-danger-solid" type="submit"{{if $v.Locked}} disabled aria-describedby="undo-locked"{{end}} data-busy="Starting…">{{template "icon-undo"}}Undo install</button>
+<a class="btn btn-secondary" href="/apps/{{.ID}}">Cancel</a>
+{{if $v.Locked}}<span class="note" id="undo-locked">Undo waits until the operation above has ended.</span>{{end}}
+</form>
+</section>
+{{end}}
+{{end}}

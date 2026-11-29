@@ -1,0 +1,71 @@
+{{define "content"}}
+{{$v := .}}
+{{with .App}}{{$o := $v.Op}}{{$a := .}}
+<nav class="crumbs" aria-label="Breadcrumb">
+<a href="/">Store</a><span aria-hidden="true">/</span><span>{{.Group}}</span><span aria-hidden="true">/</span><a href="/apps/{{.ID}}">{{.Name}}</a><span aria-hidden="true">/</span><span aria-current="page">{{if eq $o.Kind "remove"}}Undo{{else}}Install{{end}}</span>
+</nav>
+<div class="op" data-op data-status-url="{{$o.StatusURL}}" data-page-url="/apps/{{.ID}}/ops/{{$o.ID}}"{{if $o.Running}} data-running{{end}}>
+<section class="card card-glow banner tone-{{$o.Tone}}" aria-labelledby="op-title">
+<div class="status-circle" aria-hidden="true">{{if eq $o.Tone "run"}}<span class="spinner"></span>{{else if eq $o.Tone "ok"}}{{template "icon-check-large"}}{{else if eq $o.Tone "bad"}}{{template "icon-x-large"}}{{else}}{{template "icon-warn-large"}}{{end}}</div>
+<div class="banner-text">
+<span class="eyebrow">{{$o.Eyebrow}}</span>
+<h1 id="op-title">{{$o.Headline}}</h1>
+{{if and (eq $o.Kind "install") (eq $o.State "done")}}<p class="banner-host"><a class="mono" href="{{$o.Address}}" target="_blank" rel="noopener noreferrer">{{$o.Host}}</a> · behind Tinyauth · tile added to {{$o.Group}}</p>{{end}}
+{{if $o.Lede}}<p class="lede">{{$o.Lede}}</p>{{end}}
+{{if $o.Commands}}<pre class="term">{{range $o.Commands}}<span class="prompt" aria-hidden="true">$ </span>{{.}}
+{{end}}</pre>{{end}}
+{{if $o.Error}}<div class="op-error"><h2>What failed</h2><pre class="term term-bad">{{sentence $o.Error}}</pre></div>{{end}}
+{{if $o.Left}}<div class="op-error"><h2>Not put back yet</h2><ul class="check-list">{{range $o.Left}}<li class="bad">{{template "icon-x"}}<span class="mono">{{.}}</span></li>{{end}}</ul></div>{{end}}
+{{if $o.Warnings}}<ul class="facts">{{range $o.Warnings}}<li class="fact fact-warn">{{template "icon-warn"}}<span>{{sentence .}}</span></li>{{end}}</ul>{{end}}
+<div class="actions">
+{{if eq $o.State "done"}}
+{{if eq $o.Kind "install"}}
+{{if $o.Current}}
+<a class="btn btn-primary" href="{{$a.Address}}" target="_blank" rel="noopener noreferrer">Open {{$a.Name}}{{template "icon-external"}}</a>
+{{if $v.Dashboard}}<a class="btn btn-secondary" href="{{$v.Dashboard}}" target="_blank" rel="noopener noreferrer">See it on the dashboard</a>{{end}}
+<a class="btn btn-danger" href="/apps/{{$a.ID}}/undo">{{template "icon-undo"}}Undo install</a>
+{{else}}
+<a class="btn btn-secondary" href="/apps/{{$a.ID}}">{{$a.Name}}'s page</a>
+{{end}}
+{{else}}
+{{if not $a.Installed}}<a class="btn btn-primary" href="/apps/{{$a.ID}}">Install it again</a>{{end}}
+<a class="btn btn-secondary" href="/">Back to the catalog</a>
+{{end}}
+{{else if eq $o.State "rolled_back"}}
+<a class="btn btn-primary" href="/apps/{{$a.ID}}">Back to {{$a.Name}}</a>
+<a class="btn btn-secondary" href="/">Back to the catalog</a>
+{{else}}
+<a class="btn btn-secondary" href="/">Back to the catalog</a>
+{{end}}
+</div>
+</div>
+</section>
+<div class="op-grid">
+<section class="card stack{{if $o.PutBack}} steps-undone{{end}}" aria-labelledby="steps-title">
+<div class="panel-head"><h2 id="steps-title">Steps</h2><span class="steps-count" data-steps-count>{{len $o.Steps}} done{{if $o.PutBack}}, then put back{{end}}</span></div>
+<template data-check>{{template "icon-check"}}</template>
+<ol class="steps" data-steps>
+{{range $o.Steps}}<li class="step step-done"><span class="step-dot" aria-hidden="true">{{template "icon-check"}}</span><span class="step-text"><span class="step-title">{{.Title}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
+{{end}}{{if $o.Working}}<li class="step step-now" data-working><span class="step-dot" aria-hidden="true"><span class="spinner spinner-small"></span></span><span class="step-text"><span class="step-title">{{$o.Working}}…</span></span></li>{{end}}
+{{if and (not $o.Steps) (not $o.Working)}}<li class="step step-none"><span class="step-text"><span class="step-detail">No step had finished.</span></span></li>{{end}}
+</ol>
+{{if $o.PutBack}}
+<h3 class="putback-head">Put back, last change first</h3>
+<ol class="steps steps-putback">
+{{range $o.PutBack}}<li class="step {{if .Done}}step-back{{else}}step-left{{end}}"><span class="step-dot" aria-hidden="true">{{if .Done}}{{template "icon-undo"}}{{else}}{{template "icon-x"}}{{end}}</span><span class="step-text"><span class="step-title">{{.Title}}{{if not .Done}} (not done){{end}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
+{{end}}</ol>
+{{end}}
+</section>
+<section class="card stack" aria-labelledby="log-title">
+<div class="panel-head"><h2 id="log-title">{{if $o.Running}}Live log{{else}}Log{{end}}</h2><button class="btn btn-secondary btn-small" type="button" hidden data-copy>{{template "icon-copy"}}<span data-copy-label>Copy log</span></button></div>
+<pre class="log" tabindex="0" aria-label="The operation's log" data-log>{{range $o.Log}}<span class="line{{if .Tone}} line-{{.Tone}}{{end}}">{{.Text}}</span>
+{{else}}<span class="line">(nothing logged yet)</span>
+{{end}}</pre>
+<p class="note poll-note" hidden data-poll-note role="status"></p>
+{{if $o.Running}}<noscript><p class="note">This page updates by itself with scripts on. Without them, <a href="/apps/{{.ID}}/ops/{{$o.ID}}">reload it</a> to see the latest steps.</p></noscript>{{end}}
+<p class="note">Op <span class="mono">{{$o.ID}}</span>, started {{date $o.Started}}. On the server: <code>aurora-store status {{$o.ID}}</code></p>
+</section>
+</div>
+</div>
+{{end}}
+{{end}}
