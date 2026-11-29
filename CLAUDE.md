@@ -92,8 +92,9 @@ ClickUp (AuroraPro › Lumi › Server).
   `beszel/key` again (the installer never writes that copy, and a new hub key would
   leave it stale), then bring this file back as below. `setup.sh` never touches that
   folder.
-- No host user or group may take uid or gid 1000: Seerr's container runs as 1000:1000
-  and its files are 1000:1000, so a login with either id would own or share them
+- No host user or group may take uid or gid 1000: Seerr's container runs as uid 1000
+  (and most likely gid 1000; the 2.0b cleanup's step 3 checks its files' owner), so a
+  login with either id would own or share them
   (`lumi-ops` had both until Nov 28). Once the 2.0b cleanup's placeholder step has run,
   a login-less `seerr` user and group (1000:1000, home `/nonexistent`, shell `nologin`)
   hold both ids (`getent passwd 1000`, `getent group 1000`); until then, give any new
