@@ -367,10 +367,14 @@ type appView struct {
 	Search                   string // what the catalog's search matches
 	// TileKey, for an app whose tile's key is typed here, says where to
 	// make it; Tile says its tile shows numbers (its key is saved).
-	TileKey  string
-	Tile     bool
-	Admin    string // its first admin's login, for an app that makes one from its settings
-	Schedule string // its schedule in words, for an app that has one
+	TileKey string
+	Tile    bool
+	Admin   string // its first admin's login, for an app that makes one from its settings
+	// AdminFile is its login file, in its settings folder, for a users-file
+	// login (Dozzle's users.yml): the engine writes it, with the password's
+	// bcrypt hash.
+	AdminFile string
+	Schedule  string // its schedule in words, for an app that has one
 }
 
 type problem struct {
@@ -450,7 +454,7 @@ func (p *Page) apps(ctx context.Context) ([]appView, []api.InstalledApp, navCoun
 	for i, a := range cat {
 		v := appView{ID: a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image, Login: a.Login,
 			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Defaults: a.Defaults, Notes: a.Notes, Risks: a.Risks,
-			TileKey: a.TileKey, Admin: a.Admin, Schedule: a.Schedule}
+			TileKey: a.TileKey, Admin: a.Admin, AdminFile: a.AdminFile, Schedule: a.Schedule}
 		v.Badge, v.Tone = badge(a, i)
 		sub := a.Defaults.Subdomain
 		if rec, ok := installed[a.ID]; ok && a.Installed {

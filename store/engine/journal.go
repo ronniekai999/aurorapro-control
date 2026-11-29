@@ -130,7 +130,7 @@ type Step struct {
 
 // Undo is how to take one change back.
 type Undo struct {
-	Kind   string `json:"kind"`             // remove_file, remove_key, restore_file, remove_dir, compose_down, compose_up, caddy_reload
+	Kind   string `json:"kind"`             // remove_file, remove_key, remove_login, restore_file, remove_dir, compose_down, compose_up, caddy_reload
 	Path   string `json:"path,omitempty"`   // the file or folder
 	Backup string `json:"backup,omitempty"` // restore_file: the copy in the op's folder
 	App    string `json:"app,omitempty"`    // compose_down, compose_up, remove_key (whose database decides)
@@ -303,6 +303,8 @@ func (e *Engine) undo(ctx context.Context, u Undo) error {
 			return err
 		}
 		return nil
+	case "remove_login":
+		return removeLogin(u.Path)
 	case "restore_file":
 		b, err := os.ReadFile(u.Backup)
 		if err != nil {

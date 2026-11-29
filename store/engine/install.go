@@ -33,9 +33,10 @@ func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, has
 // InstallWithPassword is Install for an app whose first admin account is
 // made from its settings (catalog FirstLogin): when the review asks for its
 // password (FirstAdmin.Ask), password is it, typed at install, and must pass
-// catalog.CheckAdminPassword; otherwise it must be "". The engine writes it
-// into the app's own .env (0600) only: never into a log line, the journal's
-// record or an error.
+// its login's catalog CheckPassword; otherwise it must be "". The engine
+// writes it into the app's secrets folder (0600), or, for a users-file login,
+// its bcrypt hash into the app's login file (0600), only: never into a log
+// line, the journal's record or an error.
 func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.Settings, hash, password string, by Who, started func(opID string)) (Op, error) {
 	if err := by.Check(); err != nil {
 		return Op{}, err
@@ -64,18 +65,18 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 	if hash != r.Hash {
 		return Op{}, errors.New("the server changed since this review was made; review it again")
 	}
+	a, _ := e.app(id)
 	ask := r.FirstAdmin != nil && r.FirstAdmin.Ask
 	switch {
 	case ask && password == "":
 		return Op{}, errors.New("this install needs the first admin's password, typed at install (the Store page asks for it)")
 	case ask:
-		if err := catalog.CheckAdminPassword(password); err != nil {
+		if err := a.FirstLogin.CheckPassword(password); err != nil {
 			return Op{}, err // its words never quote it
 		}
 	case password != "":
 		return Op{}, errors.New("this install takes no password: its admin account is there already")
 	}
-	a, _ := e.app(id)
 	st, err := e.stack()
 	if err != nil {
 		return Op{}, err
@@ -112,15 +113,37 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 
 	// 1. Its settings folder: made if missing, never removed (an earlier
 	// install's settings are used as they are).
+	// An app with a users-file login runs as root, and its folder holds its
+	// login: the folder stays root's alone (0700).
 	data := render.AppDataDir(a, st)
+	users := a.FirstLogin != nil && a.FirstLogin.Users
 	if _, err := os.Stat(data); os.IsNotExist(err) {
-		if err := os.MkdirAll(data, 0o755); err != nil {
-			return fmt.Errorf("making %s: %v", data, err)
-		}
-		if err := e.Chown(data, uid, gid); err != nil {
-			return fmt.Errorf("handing %s to the media user: %v", data, err)
+		if users {
+			if err := os.MkdirAll(filepath.Dir(data), 0o755); err != nil {
+				return fmt.Errorf("making %s: %v", data, err)
+			}
+			if err := os.Mkdir(data, 0o700); err != nil {
+				return fmt.Errorf("making %s: %v", data, err)
+			}
+			if err := os.Chmod(data, 0o700); err != nil {
+				return fmt.Errorf("making %s: %v", data, err)
+			}
+		} else {
+			if err := os.MkdirAll(data, 0o755); err != nil {
+				return fmt.Errorf("making %s: %v", data, err)
+			}
+			if err := e.Chown(data, uid, gid); err != nil {
+				return fmt.Errorf("handing %s to the media user: %v", data, err)
+			}
 		}
 		if err := e.step(op, "Made "+data); err != nil {
+			return err
+		}
+	}
+	// Its login file, with the password typed at install: before its first
+	// start, which reads it.
+	if users && ask {
+		if err := e.writeLogin(op, a, st, password); err != nil {
 			return err
 		}
 	}
@@ -234,6 +257,7 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	// password's file is mounted no longer (below, or with the tile's
 	// restart).
 	if ask && !e.hasDatabase(a, st) {
+		// (A users-file login's file is the engine's own, written above.)
 		return fmt.Errorf("%s answers, but its database (%s) isn't there, so its first admin may not have been made", a.Name, filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
 	}
 	if w := a.Widget; w != nil {
@@ -251,13 +275,13 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		}
 		switch {
 		case err == nil:
-			return e.tileOn(ctx, op, a, s, st, rec, key, ask) // its restart leaves the password's file out too
+			return e.tileOn(ctx, op, a, s, st, rec, key, ask && !users) // its restart leaves the password's file out too
 		case !errors.Is(err, errNoTileKey):
 			op.Warnings = append(op.Warnings, "Tile numbers: "+err.Error())
 			e.logf(op.ID, "! tile numbers: %v", err)
 		}
 	}
-	if ask {
+	if ask && !users {
 		return e.firstOver(ctx, op, a, s, st)
 	}
 	return nil
@@ -288,7 +312,8 @@ func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog
 // value goes anywhere else: the step names the files only. A new key's undo
 // keeps it once the app has made its database with it (remove_key).
 func (e *Engine) writeSecrets(op *Op, a catalog.App, st stack.Stack, ask bool, password string) error {
-	if a.KeyVar == "" && (a.FirstLogin == nil || !ask) {
+	ask = ask && a.FirstLogin != nil && !a.FirstLogin.Users // a users-file login has no password file
+	if a.KeyVar == "" && !ask {
 		return nil
 	}
 	dir := render.SecretsFolder(a, st)

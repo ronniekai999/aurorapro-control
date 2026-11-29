@@ -47,7 +47,7 @@ func TestAProxyNetworksAppJoinsItAtItsAddress(t *testing.T) {
 		`DOZZLE_REMOTE_HOST: "tcp://10.42.44.2:2375"`,
 		`DOZZLE_ENABLE_ACTIONS: "false"`,
 		`DOZZLE_ENABLE_SHELL: "false"`,
-		`DOZZLE_AUTH_PROVIDER: "none"`,
+		`DOZZLE_AUTH_PROVIDER: "simple"`, `DOZZLE_AUTH_TTL: "12h"`,
 	} {
 		if !strings.Contains(c, want) {
 			t.Errorf("compose lacks %q:\n%s", want, c)

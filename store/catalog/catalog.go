@@ -114,6 +114,44 @@ type FirstLogin struct {
 	// no password; a settings folder without it (a new one, or one a first
 	// install left before the app had made it) gets its password typed.
 	Database string
+	// Users says the engine writes Database itself, before the app's first
+	// start, instead of the app making the account from PasswordVar (which
+	// is then empty): Dozzle's users file, one user (User) with the
+	// password's bcrypt hash (render.UsersFile). The app's container runs
+	// as root, so the file is root's alone (0600) and so is the settings
+	// folder the engine makes for it (0700). bcrypt reads at most BcryptMax
+	// bytes of a password, so that's its longest (CheckPassword).
+	Users bool
+}
+
+// BcryptMax is the longest password a bcrypt hash takes, in bytes.
+const BcryptMax = 72
+
+// CheckPassword says what's wrong with the password typed at install for
+// this login, in words for the Store page (never quoting it): as
+// CheckAdminPassword for an app that reads it from its settings; 12 to 128
+// characters, none of them control characters, and at most BcryptMax bytes,
+// for a users file.
+func (fl FirstLogin) CheckPassword(p string) error {
+	if !fl.Users {
+		return CheckAdminPassword(p)
+	}
+	if err := checkPasswordText(p); err != nil {
+		return err
+	}
+	if len(p) > BcryptMax {
+		return fmt.Errorf("the password must be at most %d bytes, as its login file keeps it (a bcrypt hash): %d plain letters and digits, fewer with accents or symbols", BcryptMax, BcryptMax)
+	}
+	return nil
+}
+
+// MaxChars is the most characters a password for this login may have: the
+// Store page's hint and field length (CheckPassword has the last word).
+func (fl FirstLogin) MaxChars() int {
+	if fl.Users {
+		return BcryptMax
+	}
+	return MaxPassword
 }
 
 // Health is how the engine knows the app is up after it starts, and what
@@ -181,6 +219,8 @@ var (
 	cronRE      = regexp.MustCompile(`^[0-9*/,-]+( [0-9*/,-]+){4}$`)
 	versionRE   = regexp.MustCompile(`^[0-9]{1,3}$`)
 	userRE      = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
+	usersUserRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	usersFileRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}\.ya?ml$`)
 	tileKeyRE   = regexp.MustCompile(`^[A-Za-z0-9|._~+/=-]{16,256}$`)
 )
 
@@ -298,20 +338,38 @@ func (a App) Check() error {
 		name(a.KeyVar, "key variable")
 		name("FILE__"+a.KeyVar, "key file variable")
 	}
-	if (a.KeyVar != "" || a.FirstLogin != nil) && !a.LinuxServer {
+	if (a.KeyVar != "" || (a.FirstLogin != nil && !a.FirstLogin.Users)) && !a.LinuxServer {
 		bad = append(bad, "a generated key or a typed password reaches the container through LinuxServer's FILE__ variables: a LinuxServer image only")
 	}
 	if fl := a.FirstLogin; fl != nil {
-		name(fl.PasswordVar, "first login's password variable")
-		name("FILE__"+fl.PasswordVar, "first login's password file variable")
-		if !userRE.MatchString(fl.User) {
-			bad = append(bad, "first login's user must be a plain login name")
-		}
-		if fl.Database == "" || path.IsAbs(fl.Database) || path.Clean(fl.Database) != fl.Database || strings.HasPrefix(fl.Database, "..") {
-			bad = append(bad, "first login's database must be a clean relative path")
-		}
 		if !hasVolume(a, "appdata") {
 			bad = append(bad, "a first login needs the app's settings folder (its database is there)")
+		}
+		if fl.Users {
+			// The engine writes the users file itself: no variable, a plain
+			// file name in the settings folder (root's, 0700), and a user
+			// name that's a plain YAML key.
+			if fl.PasswordVar != "" {
+				bad = append(bad, "a users-file login takes no password variable")
+			}
+			if !usersFileRE.MatchString(fl.Database) {
+				bad = append(bad, "a users-file login's file must be a plain file name in the settings folder")
+			}
+			if !usersUserRE.MatchString(fl.User) {
+				bad = append(bad, "a users-file login's user must be a plain lowercase name")
+			}
+			if a.LinuxServer {
+				bad = append(bad, "a users-file login is for an app whose container runs as root (its file and folder are root's): not a LinuxServer image")
+			}
+		} else {
+			name(fl.PasswordVar, "first login's password variable")
+			name("FILE__"+fl.PasswordVar, "first login's password file variable")
+			if !userRE.MatchString(fl.User) {
+				bad = append(bad, "first login's user must be a plain login name")
+			}
+			if fl.Database == "" || path.IsAbs(fl.Database) || path.Clean(fl.Database) != fl.Database || strings.HasPrefix(fl.Database, "..") {
+				bad = append(bad, "first login's database must be a clean relative path")
+			}
 		}
 	}
 	if !strings.HasPrefix(a.Health.Path, "/") || strings.ContainsAny(a.Health.Path, " \n\"{}*") || path.Clean(a.Health.Path) != a.Health.Path {
@@ -415,6 +473,18 @@ const (
 // the same quote mark, which the apps' settings reader (Laravel's env())
 // takes off.
 func CheckAdminPassword(p string) error {
+	if err := checkPasswordText(p); err != nil {
+		return err
+	}
+	if (p[0] == '"' || p[0] == '\'') && p[len(p)-1] == p[0] {
+		return fmt.Errorf("the password can't start and end with the same quote mark: the app would take both off")
+	}
+	return nil
+}
+
+// checkPasswordText: text (UTF-8), MinPassword to MaxPassword characters,
+// none of them control characters.
+func checkPasswordText(p string) error {
 	if !utf8.ValidString(p) {
 		return fmt.Errorf("the password must be text (UTF-8)")
 	}
@@ -429,9 +499,6 @@ func CheckAdminPassword(p string) error {
 		if unicode.IsControl(r) {
 			return fmt.Errorf("the password can't hold control characters (a tab, a line break and the like)")
 		}
-	}
-	if (p[0] == '"' || p[0] == '\'') && p[len(p)-1] == p[0] {
-		return fmt.Errorf("the password can't start and end with the same quote mark: the app would take both off")
 	}
 	return nil
 }

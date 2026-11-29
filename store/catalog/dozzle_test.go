@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// Dozzle's entry, as Ronnie decided it (Nov 29): the official image, behind
-// Tinyauth with no login of its own, actions and the shell off by setting,
+// Dozzle's entry, as Ronnie decided it (Nov 29): behind Tinyauth and its own
+// login (one user, admin, its file written at install), actions and the shell off by setting,
 // no analytics, its own proxy network at its fixed address and never the
 // stack's network or the socket, its tile a link, and the review's first
 // word on what it reads.
@@ -15,7 +15,7 @@ func TestDozzlesEntry(t *testing.T) {
 	if !ok {
 		t.Fatal("no dozzle")
 	}
-	if a.Image != "amir20/dozzle:latest" || a.Login != "none" || a.Widget != nil || a.StackNetwork || a.LinuxServer {
+	if a.Image != "amir20/dozzle:latest" || a.Login != "own" || a.Widget != nil || a.StackNetwork || a.LinuxServer {
 		t.Errorf("image %q, login %q, widget %v, stack network %v, linuxserver %v", a.Image, a.Login, a.Widget, a.StackNetwork, a.LinuxServer)
 	}
 	if a.Group != "Run the server" || a.Health != (Health{Path: "/healthcheck", Public: true}) {
@@ -28,7 +28,8 @@ func TestDozzlesEntry(t *testing.T) {
 		"DOZZLE_REMOTE_HOST":          "tcp://" + a.ProxyNet.ProxyAddress + ":2375",
 		"DOZZLE_ENABLE_ACTIONS":       "false",
 		"DOZZLE_ENABLE_SHELL":         "false",
-		"DOZZLE_AUTH_PROVIDER":        "none",
+		"DOZZLE_AUTH_PROVIDER":        "simple",
+		"DOZZLE_AUTH_TTL":             "12h",
 		"DOZZLE_NO_ANALYTICS":         "true",
 		"DOZZLE_ENABLE_MCP":           "false",
 		"DOZZLE_IMAGE_CHECK_MODE":     "off",
@@ -55,8 +56,12 @@ func TestDozzlesEntry(t *testing.T) {
 	if len(a.Risks) == 0 || a.Risks[0] != "Dozzle can read every container's logs and settings, their environment variables (API keys) included, and can change nothing: its proxy answers it reads only." {
 		t.Errorf("its first risk must say what it reads, plainly: %q", a.Risks)
 	}
-	if !strings.Contains(strings.Join(a.Risks, " "), "Tinyauth is the only thing in front of it") {
-		t.Error("its risks must say it has no login of its own")
+	if fl := a.FirstLogin; fl == nil || *fl != (FirstLogin{Users: true, User: "admin", Database: "users.yml"}) {
+		t.Errorf("its login: %+v", a.FirstLogin)
+	}
+	risks := strings.Join(a.Risks, " ")
+	if !strings.Contains(risks, "It has its own login, on top of Tinyauth") || !strings.Contains(risks, "127.0.0.1:9988 without Tinyauth, but needs that password too") || strings.Contains(risks, "no login of its own") {
+		t.Errorf("its risks must say it has its own login, which programs on the server need too: %q", a.Risks)
 	}
 	for _, w := range []string{"Dozzle Cloud", "webhook", "agent"} {
 		if !strings.Contains(strings.Join(a.Risks, " "), w) {
@@ -138,6 +143,72 @@ func TestCheckRefusesBadProxyNetworks(t *testing.T) {
 		breakIt(&p, &a)
 		if err := a.Check(); err == nil {
 			t.Errorf("%s: passed", name)
+		}
+	}
+}
+
+// A users-file login's password: as any first admin's (12 to 128
+// characters, no control characters), at most BcryptMax bytes (bcrypt reads
+// no more), and quotes are fine (no settings reader takes them off).
+func TestUsersFileLoginsPassword(t *testing.T) {
+	fl := FirstLogin{Users: true, User: "admin", Database: "users.yml"}
+	for _, p := range []string{
+		"correct-horse-battery", `"quoted-at-both-ends"`, strings.Repeat("a", 72), strings.Repeat("é", 36),
+	} {
+		if err := fl.CheckPassword(p); err != nil {
+			t.Errorf("%d bytes: %v", len(p), err)
+		}
+	}
+	for p, says := range map[string]string{
+		"short-one":              "at least 12 characters",
+		strings.Repeat("a", 73):  "at most 72 bytes",
+		strings.Repeat("é", 37):  "at most 72 bytes",
+		strings.Repeat("a", 129): "at most 128 characters",
+		"tab\there-is-a-tab":     "control characters",
+		"bad-utf8-\xff-text":     "text (UTF-8)",
+	} {
+		err := fl.CheckPassword(p)
+		if err == nil || !strings.Contains(err.Error(), says) || strings.Contains(err.Error(), p) {
+			t.Errorf("%q: %v, want %q, never quoting it", p, err, says)
+		}
+	}
+	if fl.MaxChars() != 72 || (FirstLogin{PasswordVar: "X"}).MaxChars() != MaxPassword {
+		t.Errorf("max chars: %d and %d", fl.MaxChars(), (FirstLogin{PasswordVar: "X"}).MaxChars())
+	}
+	// A login an app makes from its settings keeps CheckAdminPassword's rule.
+	if err := (FirstLogin{PasswordVar: "X"}).CheckPassword(`"quoted-at-both-ends"`); err == nil {
+		t.Error("an app's own settings reader takes the quotes off: refused there")
+	}
+}
+
+// A users-file login: no password variable, a plain file name, a plain
+// user name, the settings folder, and never a LinuxServer image.
+func TestCheckRefusesBadUsersFileLogins(t *testing.T) {
+	base, _ := Get("dozzle")
+	if err := base.Check(); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		change func(a *App)
+		says   string
+	}{
+		"a password variable":   {func(a *App) { a.FirstLogin.PasswordVar = "ADMIN_PASSWORD" }, "takes no password variable"},
+		"a path for its file":   {func(a *App) { a.FirstLogin.Database = "../users.yml" }, "plain file name"},
+		"a folder for its file": {func(a *App) { a.FirstLogin.Database = "conf/users.yml" }, "plain file name"},
+		"a hidden file":         {func(a *App) { a.FirstLogin.Database = ".users.yml" }, "plain file name"},
+		"not YAML":              {func(a *App) { a.FirstLogin.Database = "users.txt" }, "plain file name"},
+		"a user with a colon":   {func(a *App) { a.FirstLogin.User = "ad:min" }, "plain lowercase name"},
+		"a user in capitals":    {func(a *App) { a.FirstLogin.User = "Admin" }, "plain lowercase name"},
+		"no user":               {func(a *App) { a.FirstLogin.User = "" }, "plain lowercase name"},
+		"a LinuxServer image":   {func(a *App) { a.LinuxServer = true }, "not a LinuxServer image"},
+		"no settings folder":    {func(a *App) { a.Volumes = nil }, "needs the app's settings folder"},
+	} {
+		a := base
+		fl := *base.FirstLogin
+		a.FirstLogin = &fl
+		c.change(&a)
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v, want %q", name, err, c.says)
 		}
 	}
 }

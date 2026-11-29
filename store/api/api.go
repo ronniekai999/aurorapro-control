@@ -40,6 +40,9 @@ type CatalogApp struct {
 	// Admin is the login its first admin account has, for an app that makes
 	// one from its settings ("" for any other).
 	Admin string `json:"admin,omitempty"`
+	// AdminFile is the login file the engine writes in its settings folder,
+	// for a users-file login (catalog FirstLogin.Users: Dozzle's users.yml).
+	AdminFile string `json:"admin_file,omitempty"`
 	// Schedule is its schedule in words ("" for none).
 	Schedule string `json:"schedule,omitempty"`
 }
@@ -288,6 +291,9 @@ func (s *Server) catalog(w http.ResponseWriter, _ *http.Request) {
 		}
 		if a.FirstLogin != nil {
 			ca.Admin = a.FirstLogin.User
+			if a.FirstLogin.Users {
+				ca.AdminFile = a.FirstLogin.Database
+			}
 		}
 		if a.Schedule != nil {
 			ca.Schedule = a.Schedule.Says

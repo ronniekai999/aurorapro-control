@@ -8,6 +8,7 @@ package render
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -262,10 +263,43 @@ func environment(a catalog.App, s catalog.Settings, st stack.Stack, p Parts) []c
 	if a.KeyVar != "" {
 		env = append(env, catalog.EnvVar{Name: "FILE__" + a.KeyVar, Value: path.Join(SecretsDir, KeyFile)})
 	}
-	if a.FirstLogin != nil && p.First {
+	if mountsPassword(a, p) {
 		env = append(env, catalog.EnvVar{Name: "FILE__" + a.FirstLogin.PasswordVar, Value: path.Join(SecretsDir, PasswordFile)})
 	}
 	return env
+}
+
+// mountsPassword says whether the compose file, with parts p, hands the app
+// its first admin's password file: for its first start, when it makes the
+// account from a variable. A users-file login (catalog Users) never does:
+// the engine writes the account's file itself.
+func mountsPassword(a catalog.App, p Parts) bool {
+	return a.FirstLogin != nil && !a.FirstLogin.Users && p.First
+}
+
+// bcryptHashRE is a bcrypt hash as Go's bcrypt writes it: version, cost,
+// 22 characters of salt and 31 of hash, 60 in all.
+var bcryptHashRE = regexp.MustCompile(`^\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}$`)
+
+// UsersFile is the login file the engine writes, before the app's first
+// start, for a users-file login (catalog FirstLogin.Users: Dozzle's
+// /data/users.yml): one user, its display name, and hash, the password's
+// bcrypt hash, in the form Dozzle reads (and its own "dozzle generate"
+// writes). The hash is the only secret in it; the file is root's 0600.
+func UsersFile(a catalog.App, hash string) (string, error) {
+	fl := a.FirstLogin
+	if fl == nil || !fl.Users || fl.User == "" {
+		return "", fmt.Errorf("%s has no users-file login", a.ID)
+	}
+	if !bcryptHashRE.MatchString(hash) {
+		return "", fmt.Errorf("that isn't a bcrypt hash")
+	}
+	name := strings.ToUpper(fl.User[:1]) + fl.User[1:]
+	return "# " + a.Name + "'s login, written by the Store (aurora-store) at install; kept when it's removed.\n" +
+		"users:\n" +
+		"  " + fl.User + ":\n" +
+		"    name: " + name + "\n" +
+		"    password: " + hash + "\n", nil
 }
 
 // secretFiles are the secret files the compose file mounts, with parts p.
@@ -274,7 +308,7 @@ func secretFiles(a catalog.App, p Parts) []string {
 	if a.KeyVar != "" {
 		out = append(out, KeyFile)
 	}
-	if a.FirstLogin != nil && p.First {
+	if mountsPassword(a, p) {
 		out = append(out, PasswordFile)
 	}
 	return out

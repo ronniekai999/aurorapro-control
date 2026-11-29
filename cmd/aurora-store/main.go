@@ -353,7 +353,7 @@ func printReview(rv engine.Review) {
 		if fa.Ask {
 			fmt.Printf("  First admin: %s, its password typed at install (on the Store page)\n", fa.User)
 		} else {
-			fmt.Printf("  First admin: %s, there already (its settings folder and database are kept)\n", fa.User)
+			fmt.Printf("  First admin: %s, there already (kept in its settings folder)\n", fa.User)
 		}
 	}
 	for _, r := range rv.Risks {

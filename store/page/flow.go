@@ -517,9 +517,14 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 		}
 	}
 	if fa := rv.FirstAdmin; fa != nil {
-		if fa.Ask {
+		switch {
+		case fa.Ask && fa.File != "":
+			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its login", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. Only its bcrypt hash is kept, in " + fa.File + " (root's alone), which " + a.Name + " reads; the password itself goes nowhere."})
+		case fa.Ask:
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. It goes into apps/" + a.ID + "/secrets/admin_password only (root's), and its container gets it for its first start only, when " + a.Name + " makes its database with it."})
-		} else {
+		case fa.File != "":
+			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its login, there already", Detail: fa.User + ", in " + fa.File + ", kept from before", Note: "No password is asked: it keeps the login and the password it has."})
+		default:
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its admin account, there already", Detail: fa.User + " (or what you changed it to), in its kept settings folder", Note: "No password is asked: it keeps the account and the password it has."})
 		}
 	}
@@ -572,7 +577,11 @@ func (p *Page) install(w http.ResponseWriter, r *http.Request) {
 	if r.PostFormValue("admin") == "ask" {
 		password = r.PostFormValue("password")
 		why := ""
-		switch err := catalog.CheckAdminPassword(password); {
+		check := catalog.CheckAdminPassword
+		if app, ok := catalog.Get(a.ID); ok && app.FirstLogin != nil {
+			check = app.FirstLogin.CheckPassword
+		}
+		switch err := check(password); {
 		case password == "":
 			why = "Type a password for its first admin."
 		case err != nil:
@@ -977,7 +986,14 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 // it made (or found), and save the tile's key when it's typed here and not
 // saved yet. tileKey says the last line is the Tile key's (a link to it).
 func installNext(st api.OpStatus, a *appView, address string) (next []string, tileKey bool) {
-	if a.Admin != "" {
+	if a.Admin != "" && a.AdminFile != "" {
+		switch st.Admin {
+		case "typed":
+			next = append(next, "Sign in at "+address+" as "+a.Admin+", after Tinyauth, with the password you just typed. Only its bcrypt hash is kept, in its settings folder's "+a.AdminFile+" (root's alone).")
+		case "kept":
+			next = append(next, "It kept the login its settings folder already had ("+a.AdminFile+"): sign in at "+address+" as "+a.Admin+", after Tinyauth, with that login's password.")
+		}
+	} else if a.Admin != "" {
 		switch st.Admin {
 		case "typed":
 			next = append(next, "Sign in at "+address+" as "+a.Admin+" with the password you just typed. You can change both in "+a.Name+", on its profile page.",

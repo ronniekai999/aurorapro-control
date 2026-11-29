@@ -34,7 +34,8 @@ ClickUp (AuroraPro › Lumi › Server).
   Tinyauth name, for the record only. It never sends an image, a path or compose text.
   The password is one secret, sent only for an app whose catalog entry asks for it
   (`FirstLogin`), and only when the engine's review asks for it: its settings folder
-  is new, or holds no database yet (step 3.1). The page never shows, logs or keeps the
+  is new, or holds no database yet (step 3.1), or, for an app whose login file the
+  engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login file yet. The page never shows, logs or keeps the
   password or a tile key (a refused one is drawn again with its field empty), and a
   review names them, never their values. Where each secret is, and nowhere else (never
   in a log line, an op's record or log, an error, or a compose file, which names them
@@ -49,6 +50,14 @@ ClickUp (AuroraPro › Lumi › Server).
     and named by `FILE__ADMIN_PASSWORD` for the app's first start only: once the app
     has made its database, the engine starts it again without them, so no running
     container has it. The file is kept, like the folder.
+  - Dozzle's login (step 3.2; Ronnie, Nov 29): no copy of the password at all, only its
+    bcrypt hash (`golang.org/x/crypto/bcrypt`, cost 11; the module's one outside
+    dependency, pinned in `go.mod` and `go.sum`), in `APPDATA/dozzle/users.yml`, root's
+    0600, in a settings folder the engine makes root's 0700 (Dozzle runs as root). The
+    engine writes it through the folder opened without following a link, before
+    Dozzle's first start, only when it isn't there; a kept one is used as it is, and the
+    review fails while the folder or the file isn't root's alone. bcrypt reads 72 bytes,
+    so that's the password's longest there. A failed first install removes it.
   - A tile key (Bazarr's, read from its settings; Speedtest Tracker's, typed):
     `apps/<app>/.env` (0600), and the container's `homepage.widget.key` label, where
     Homepage reads it. Labels are in both proxies' container lists: Homepage's, and

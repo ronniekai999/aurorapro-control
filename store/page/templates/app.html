@@ -179,21 +179,23 @@
 {{if and $r.FirstAdmin $r.FirstAdmin.Ask}}
 <input type="hidden" name="admin" value="ask">
 <fieldset class="first-admin" id="first-admin">
-<legend>{{$a.Name}}'s first admin</legend>
-<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into <span class="mono">apps/{{$a.ID}}/secrets/admin_password</span> only (root's), is never shown again, and its container gets it for its first start only, when {{$a.Name}} makes its database with it. You can change both in {{$a.Name}} later.</p>
+{{if $r.FirstAdmin.File}}<legend>{{$a.Name}}'s login</legend>
+<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. Only its bcrypt hash is kept, in <span class="mono">{{$r.FirstAdmin.File}}</span> (root's alone), which {{$a.Name}} reads; the password is never shown again, nor kept anywhere else.</p>
+{{else}}<legend>{{$a.Name}}'s first admin</legend>
+<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into <span class="mono">apps/{{$a.ID}}/secrets/admin_password</span> only (root's), is never shown again, and its container gets it for its first start only, when {{$a.Name}} makes its database with it. You can change both in {{$a.Name}} later.</p>{{end}}
 <div class="fields">
 <div class="field">
 <label for="admin-password">Password</label>
 <div class="suffix-input{{if $v.PasswordError}} invalid{{end}}">
-<input id="admin-password" name="password" type="password" required minlength="12" maxlength="128" autocomplete="new-password" aria-describedby="admin-password-hint{{if $v.PasswordError}} admin-password-error{{end}}"{{if $v.PasswordError}} aria-invalid="true" autofocus{{end}}>
+<input id="admin-password" name="password" type="password" required minlength="12" maxlength="{{or $r.FirstAdmin.Max 128}}" autocomplete="new-password" aria-describedby="admin-password-hint{{if $v.PasswordError}} admin-password-error{{end}}"{{if $v.PasswordError}} aria-invalid="true" autofocus{{end}}>
 </div>
 {{with $v.PasswordError}}<span class="field-error" id="admin-password-error" role="alert">{{template "icon-warn"}}{{.}}</span>{{end}}
-<span class="hint" id="admin-password-hint">12 to 128 characters.</span>
+<span class="hint" id="admin-password-hint">{{if $r.FirstAdmin.File}}12 to {{$r.FirstAdmin.Max}} characters (fewer with accents or symbols: its hash reads {{$r.FirstAdmin.Max}} bytes).{{else}}12 to 128 characters.{{end}}</span>
 </div>
 <div class="field">
 <label for="admin-password-again">Type it again</label>
 <div class="suffix-input{{if $v.PasswordError}} invalid{{end}}">
-<input id="admin-password-again" name="password_again" type="password" required minlength="12" maxlength="128" autocomplete="new-password">
+<input id="admin-password-again" name="password_again" type="password" required minlength="12" maxlength="{{or $r.FirstAdmin.Max 128}}" autocomplete="new-password">
 </div>
 </div>
 </div>
