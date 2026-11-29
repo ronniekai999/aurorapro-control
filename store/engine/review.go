@@ -364,16 +364,23 @@ func (e *Engine) checkCaddyConfig(ctx context.Context, a catalog.App, route stri
 	if strings.Count(string(main), importLine) != 1 {
 		return fmt.Errorf("the Caddyfile doesn't have exactly one %q line, so the Store can't add routes to it", importLine)
 	}
+	// The copy is root's alone (0700, its files 0600): Caddy reads it as
+	// root inside its container, and nothing else on the server needs to.
+	// Mkdir, not MkdirAll: a folder that's still there after the RemoveAll
+	// (or that something put back in between) fails the check.
 	dir := filepath.Join(e.caddyDir(), checkDirName)
 	if err := os.RemoveAll(dir); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
 	copyMain := strings.Replace(string(main), importLine, "import /etc/caddy/apps/"+checkDirName+"/*.caddy", 1)
-	if err := os.WriteFile(filepath.Join(dir, "Caddyfile"), []byte(copyMain), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "Caddyfile"), []byte(copyMain), 0o600); err != nil {
 		return err
 	}
 	existing, _ := filepath.Glob(filepath.Join(e.caddyDir(), "*.caddy"))
@@ -386,11 +393,11 @@ func (e *Engine) checkCaddyConfig(ctx context.Context, a catalog.App, route stri
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dir, filepath.Base(f)), b, 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, filepath.Base(f)), b, 0o600); err != nil {
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, a.ID+".caddy"), []byte(route), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, a.ID+".caddy"), []byte(route), 0o600); err != nil {
 		return err
 	}
 	out, err := e.Run.Run(ctx, "docker", "exec", "caddy", "caddy", "validate",

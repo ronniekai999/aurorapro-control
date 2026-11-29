@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,7 +50,15 @@ func setup(t *testing.T, probe engine.Prober) (*Client, *engine.Engine) {
 	return c, e
 }
 
+// setupServer serves the API to root: the caller check reads a uid the test
+// sets (setupAs) instead of the socket's peer.
 func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Server) {
+	c, e, srv, _ := setupAs(t, probe)
+	return c, e, srv
+}
+
+// setupAs is setupServer with the caller's uid as a knob (0 to start).
+func setupAs(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Server, *atomic.Int64) {
 	t.Helper()
 	root := t.TempDir()
 	stack := filepath.Join(root, "stack")
@@ -76,7 +86,9 @@ func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *S
 	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond
 	logs := &LogBook{Dir: filepath.Join(root, "state/journal")}
 	e.Log = logs.Append
-	srv := &Server{Engine: e, Ctx: context.Background(), Logs: logs}
+	uid := &atomic.Int64{}
+	srv := &Server{Engine: e, Ctx: context.Background(), Logs: logs,
+		Peer: func(*http.Request) (int, error) { return int(uid.Load()), nil }}
 
 	sock := filepath.Join(root, "s.sock")
 	ln, err := net.Listen("unix", sock)
@@ -86,7 +98,7 @@ func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *S
 	hs := &http.Server{Handler: srv.Handler()}
 	go hs.Serve(ln)
 	t.Cleanup(func() { hs.Close(); srv.Wait() })
-	return &Client{Socket: sock}, e, srv
+	return &Client{Socket: sock}, e, srv, uid
 }
 
 func TestReviewInstallFollowRemove(t *testing.T) {
@@ -312,5 +324,177 @@ func TestAbandon(t *testing.T) {
 	var s OpStatus
 	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &s); err != nil || s.State != "abandoned" {
 		t.Fatalf("op: %v %+v", err, s)
+	}
+}
+
+// The page's routes are exactly the Store invariant's list; root may call
+// every route, any other caller only those.
+func TestTheCallerCheck(t *testing.T) {
+	c, _, srv, uid := setupAs(t, slowProbe{})
+	want := "GET /v1/catalog GET /v1/groups GET /v1/installed POST /v1/review POST /v1/install POST /v1/remove GET /v1/ops/{id} GET /v1/activity"
+	var page []string
+	for _, rt := range srv.routes() {
+		if rt.page {
+			page = append(page, rt.pattern)
+		}
+	}
+	if got := strings.Join(page, " "); got != want {
+		t.Fatalf("the page's routes:\n got %s\nwant %s", got, want)
+	}
+	for _, rt := range srv.routes() {
+		method, path, _ := strings.Cut(rt.pattern, " ")
+		path = strings.ReplaceAll(path, "{id}", "20261128T090000000000000-install-bazarr")
+		body := `{"app":"nope"}`
+		uid.Store(990)
+		got := status(t, c, method, path, body)
+		if rt.page && got == 403 {
+			t.Errorf("the page was refused %s", rt.pattern)
+		}
+		if !rt.page && got != 403 {
+			t.Errorf("the page got %d from %s, a root-only route", got, rt.pattern)
+		}
+		uid.Store(0)
+		if got := status(t, c, method, path, body); got == 403 {
+			t.Errorf("root was refused %s", rt.pattern)
+		}
+	}
+	// recover and abandon, as the page would send them.
+	uid.Store(990)
+	if got := status(t, c, "POST", "/v1/recover", ""); got != 403 {
+		t.Errorf("recover from the page: %d", got)
+	}
+	if got := status(t, c, "POST", "/v1/abandon", `{"op":"x","note":"y"}`); got != 403 {
+		t.Errorf("abandon from the page: %d", got)
+	}
+}
+
+// A caller the engine can't identify gets nothing, not even the catalog.
+func TestACallerTheEngineCantIdentifyGetsNothing(t *testing.T) {
+	c, _, srv := setupServer(t, slowProbe{})
+	for name, peer := range map[string]func(*http.Request) (int, error){
+		"an error":   func(*http.Request) (int, error) { return 0, errors.New("no peer") },
+		"no uid":     func(*http.Request) (int, error) { return -1, nil },
+		"no context": nil, // no Peer and no ConnContext: nothing to read
+	} {
+		srv.Peer = peer
+		for _, rt := range srv.routes() {
+			method, path, _ := strings.Cut(rt.pattern, " ")
+			if got := status(t, c, method, strings.ReplaceAll(path, "{id}", "x"), `{"app":"bazarr"}`); got != 403 {
+				t.Errorf("%s: %s answered %d", name, rt.pattern, got)
+			}
+		}
+	}
+}
+
+// An install or remove records who asked: root, or the page with the name
+// it passed, checked.
+func TestTheAPIRecordsWhoStartedAnOp(t *testing.T) {
+	c, e, _, uid := setupAs(t, slowProbe{})
+	ctx := context.Background()
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	uid.Store(990)
+	long := strings.Repeat("n", 65)
+	for name, user := range map[string]string{"none": "", "over 64": long, "a space": "a b", "a slash": "a/b", "markup": "<b>x</b>", "a quote": `a"b`} {
+		err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash, User: user}, nil)
+		if err == nil {
+			t.Fatalf("install with %s: accepted", name)
+		}
+		if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "bazarr", User: user}, nil); err == nil {
+			t.Fatalf("remove with %s: accepted", name)
+		}
+		if user != "" {
+			if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr", User: user}, nil); err == nil {
+				t.Fatalf("review with %s: accepted", name)
+			}
+		}
+	}
+	if ops, _ := e.Activity(10); len(ops) != 0 {
+		t.Fatalf("journaled: %+v", ops)
+	}
+	// A review from the page needs no name: it records nothing.
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	var st Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash, User: "tester@example.org"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	s := waitOp(t, c, st.Op)
+	if s.State != "done" || s.By != (engine.Who{Via: "page", UID: 990, Name: "tester@example.org"}) {
+		t.Fatalf("install by the page: %s %+v", s.State, s.By)
+	}
+	// Root's ops are root's, whatever name its request carries.
+	uid.Store(0)
+	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "bazarr", User: "tester"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if s := waitOp(t, c, st.Op); s.State != "done" || s.By != engine.Root {
+		t.Fatalf("remove by root: %s %+v", s.State, s.By)
+	}
+}
+
+// With no Peer, the caller is the socket's peer, read when the connection
+// is accepted.
+func TestTheCallerIsTheSocketsPeer(t *testing.T) {
+	_, _, srv := setupServer(t, slowProbe{})
+	srv.Peer = nil
+	sock := filepath.Join(t.TempDir(), "peer.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: srv.Handler(), ConnContext: ConnContext}
+	go hs.Serve(ln)
+	t.Cleanup(func() { hs.Close() })
+	c := &Client{Socket: sock}
+	if got := status(t, c, "GET", "/v1/groups", ""); got != 200 {
+		t.Fatalf("groups: %d", got)
+	}
+	want := 403 // recover is root's
+	if os.Getuid() == 0 {
+		want = 200
+	}
+	if got := status(t, c, "POST", "/v1/recover", ""); got != want {
+		t.Fatalf("recover as uid %d: %d", os.Getuid(), got)
+	}
+}
+
+func TestPeerUID(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "p.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := make(chan int, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			got <- -2
+			return
+		}
+		defer conn.Close()
+		uid, err := PeerUID(conn)
+		if err != nil {
+			uid = -3
+		}
+		got <- uid
+	}()
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if uid := <-got; uid != os.Getuid() {
+		t.Fatalf("peer uid %d, want %d", uid, os.Getuid())
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	if _, err := PeerUID(a); err == nil {
+		t.Fatal("a connection that isn't a Unix socket gave a uid")
 	}
 }

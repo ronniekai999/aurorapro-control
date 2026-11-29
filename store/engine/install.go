@@ -19,11 +19,15 @@ import (
 )
 
 // Install installs app id with settings s, as reviewed: hash must be the
-// review's, so nothing changed on the server since it was shown. It returns
+// review's, so nothing changed on the server since it was shown. by is who
+// asked, recorded with the op (an op is refused with a Who that's wrong). It returns
 // the op's ID once the op is journaled; the op itself runs to the end (or is
 // put back) whatever happens to ctx's caller, as long as ctx itself lives,
 // so pass the engine's own lifetime, not a request's.
-func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, hash string, started func(opID string)) (Op, error) {
+func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, hash string, by Who, started func(opID string)) (Op, error) {
+	if err := by.Check(); err != nil {
+		return Op{}, err
+	}
 	if !e.mu.TryLock() {
 		return Op{}, ErrBusy
 	}
@@ -53,14 +57,14 @@ func (e *Engine) Install(ctx context.Context, id string, s catalog.Settings, has
 	if err != nil {
 		return Op{}, err
 	}
-	op, err := e.newOp("install", id, s)
+	op, err := e.newOp("install", id, s, by)
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
 	}
 	if started != nil {
 		started(op.ID)
 	}
-	e.logf(op.ID, "→ install %s at %s", a.Name, r.Address)
+	e.logf(op.ID, "→ install %s at %s (%s)", a.Name, r.Address, by.from())
 	if err := e.install(ctx, op, a, s, st); err != nil {
 		if errors.Is(err, errCrash) {
 			return *op, err // the test seam's dead process: nothing more runs
