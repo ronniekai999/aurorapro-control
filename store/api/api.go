@@ -435,6 +435,7 @@ func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine
 }
 
 func (s *Server) op(w http.ResponseWriter, r *http.Request) {
+	held := s.heldNow() // before the journal is read: see heldNow
 	op, ok, err := s.Engine.OpByID(r.PathValue("id"))
 	if err != nil {
 		fail(w, 500, err)
@@ -444,7 +445,7 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("no such operation"))
 		return
 	}
-	s.shown(&op)
+	shownState(&op, held)
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
 }
 
@@ -498,6 +499,7 @@ func (s *Server) abandon(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {
+	held := s.heldNow() // before the journal is read: see heldNow
 	ops, err := s.Engine.Activity(50)
 	if err != nil {
 		fail(w, 500, err)
@@ -507,22 +509,32 @@ func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {
 		ops = []engine.Op{}
 	}
 	for i := range ops {
-		s.shown(&ops[i])
+		shownState(&ops[i], held)
 	}
 	reply(w, 200, ops)
 }
 
-// shown sets the state an op is shown with. It reads as running until the
+// heldNow is the ops the engine is working on now. It's read before the
+// journal: an op the engine lets go of in between was journaled as ended
+// first, so it reads as ended, never as interrupted.
+func (s *Server) heldNow() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]bool, len(s.running))
+	for id := range s.running {
+		out[id] = true
+	}
+	return out
+}
+
+// shownState sets the state an op is shown with. It reads as running until the
 // engine has let go of it, so a caller that sees it end can start the next
 // one at once. One the journal still shows as running that nothing is
 // working on reads as interrupted: the engine stopped during it, its
 // put-back stopped, or recover is putting it back now.
-func (s *Server) shown(op *engine.Op) {
-	s.mu.Lock()
-	held := s.running[op.ID]
-	s.mu.Unlock()
+func shownState(op *engine.Op, held map[string]bool) {
 	switch {
-	case held:
+	case held[op.ID]:
 		op.State = "running"
 	case op.State == "running":
 		op.State = "interrupted"
