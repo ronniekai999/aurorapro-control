@@ -713,6 +713,11 @@ func TestAnOpWithAWhoThatsWrongIsRefused(t *testing.T) {
 			}
 		})
 	}
+	// newOp holds every op to it too, whoever calls it.
+	w := newWorld(t)
+	if _, err := w.e.newOp("install", "bazarr", defaults(), Who{Via: "page", UID: 990}); err == nil {
+		t.Fatal("newOp journaled an op with a Who that's wrong")
+	}
 	if !ValidName(strings.Repeat("a", 64)) || !ValidName("A.b_c-d@e9") {
 		t.Fatal("a name the rule allows was refused")
 	}

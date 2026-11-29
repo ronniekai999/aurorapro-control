@@ -414,6 +414,10 @@ func TestTheAPIRecordsWhoStartedAnOp(t *testing.T) {
 	if ops, _ := e.Activity(10); len(ops) != 0 {
 		t.Fatalf("journaled: %+v", ops)
 	}
+	// The API itself refuses a page's remove with no name, not only the engine behind it.
+	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "bazarr"}, nil); err == nil || !strings.Contains(err.Error(), "names who is signed in") {
+		t.Fatalf("a remove from the page with no name: %v", err)
+	}
 	// A review from the page needs no name: it records nothing.
 	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
 		t.Fatal(err)
