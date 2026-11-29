@@ -850,3 +850,23 @@ func TestAnOldStyleFinishedInstallVouchesAndAnUnreadableJournalDoesnt(t *testing
 		t.Fatalf("an unreadable journal: %+v", r.FirstAdmin)
 	}
 }
+
+// A reinstall that kept the admin (no password typed) and then failed
+// doesn't undo the vouching of the install that typed it: the next review
+// still asks nothing. Only an install that typed the password decides.
+func TestAFailedKeptReinstallStillHasItsAdmin(t *testing.T) {
+	w := newWorld(t)
+	if op, err := w.installSpeedtest(fakePassword); err != nil || op.State != "done" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if op, err := w.e.Remove(context.Background(), "speedtest-tracker", Root, nil); err != nil || op.State != "done" {
+		t.Fatalf("undo: %v %+v", err, op)
+	}
+	w.probe.addrErr = errors.New("no certificate yet")
+	if op, err := w.installSpeedtest(""); err == nil || op.State != "rolled_back" || op.Admin != "kept" {
+		t.Fatalf("the kept reinstall: %v %+v", err, op)
+	}
+	if r := w.speedtestReview(); r.FirstAdmin == nil || r.FirstAdmin.Ask || r.FirstAdmin.Again {
+		t.Fatalf("after a failed kept reinstall: %+v", r.FirstAdmin)
+	}
+}
