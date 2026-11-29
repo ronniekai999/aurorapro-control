@@ -92,9 +92,19 @@ ClickUp (AuroraPro › Lumi › Server).
   `beszel/key` again (the installer never writes that copy, and a new hub key would
   leave it stale), then bring this file back as below. `setup.sh` never touches that
   folder.
-- No host user may take uid 1000: Seerr's container runs as 1000 and owns its files by
-  it, so a login with that uid would own them (`lumi-ops` had it until Nov 28). Give any
-  new login another uid.
+- No host user or group may take uid or gid 1000: Seerr's container runs as 1000:1000
+  and its files are 1000:1000, so a login with either id would own or share them
+  (`lumi-ops` had both until Nov 28). Once the 2.0b cleanup's placeholder step has run,
+  a login-less `seerr` user and group (1000:1000, home `/nonexistent`, shell `nologin`)
+  hold both ids (`getent passwd 1000`, `getent group 1000`); until then, give any new
+  login other ids.
+- Run `setup.sh` from a root login, never through `sudo` (nor from a shell `sudo`
+  started, which keeps `SUDO_USER`): its `create_user` adds `$SUDO_USER` to the `media`
+  and `docker` groups. The `docker` group must stay empty, since a member can use the
+  raw socket past both proxies. Check both kinds of member: `getent group docker` (the
+  list after the last `:` must be empty) and
+  `awk -F: -v g="$(getent group docker | cut -d: -f3)" '$4==g{print $1}' /etc/passwd`
+  (must print nothing).
 - A change here changes the live server's scripts. Deploy only from merged `main`, after
   a backup, never by running `setup.sh` from a checkout (it overwrites
   `/opt/mediastack/setup.sh` and `stack` without one).
