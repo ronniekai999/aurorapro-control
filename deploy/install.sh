@@ -533,6 +533,17 @@ tile_put_back() {
     tile_copy_in "$tile_bak" "$tile_file" && cmp -s "$tile_bak" <(tile_read "$tile_file")
   fi
 }
+# tile_put_back_command: the command that puts the file back by hand, run as
+# its folder's owner (in a folder of root's, as root), as tile_put_back does.
+tile_put_back_command() {
+  local own
+  own="$(tile_owner "$tile_file")"
+  if [[ "$own" == 0:* ]]; then
+    printf "sh -c 'cat > \"\$1\"' sh %q < %q" "$tile_file" "$tile_bak"
+  else
+    printf "setpriv --reuid=%s --regid=%s --clear-groups -- sh -c 'cat > \"\$1\"' sh %q < %q" "${own%%:*}" "${own#*:}" "$tile_file" "$tile_bak"
+  fi
+}
 tile_done() { # tile_done <ok 0|1> <what>
   tile_ok="$1" tile_said="$2"
   [[ -z "$tile_work" ]] || rm -rf "$tile_work"
@@ -644,7 +655,7 @@ store_tile() {
     if tile_put_back; then
       tile_done 0 "couldn't write $file; it was put back as it was"
     else
-      tile_done 0 "couldn't write $file, nor put it back: copy $tile_bak over it"
+      tile_done 0 "couldn't write $file, nor put it back. Put it back as its folder's owner, as install.sh writes it (not with cp as root, which a link swapped in could turn elsewhere): $(tile_put_back_command)"
     fi
     return 0
   fi
