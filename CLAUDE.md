@@ -42,9 +42,10 @@ ClickUp (AuroraPro › Lumi › Server).
   installed, review, install, remove, ops, activity), so a new route is root's until
   it's marked; any other caller nothing. It answers the page only while Tinyauth has
   local users only, which it checks by setting names (never values) at its start,
-  every hour (every minute while it can't tell), and again right before a page install
-  or remove: an OAuth or LDAP setting, a config file, or no answer from Docker means
-  503 `page_off` for the page. Each op records who started it (`engine.Who`): root, or
+  every hour, within a minute after any check that couldn't tell, and again right
+  before a page install or remove (on its own lifetime and bound; only a check that
+  found local users only lets that op run): an OAuth or LDAP setting, a config file,
+  or no answer from Docker means 503 `page_off` for the page. Each op records who started it (`engine.Who`): root, or
   the page with the Tinyauth name it passed (1 to 64 letters, digits and `._@-`,
   refused otherwise), for the record only. No log line carries that name.
 - The page (`aurora-store-page.service`) runs as its own system user, in its own group
