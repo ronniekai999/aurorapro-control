@@ -43,6 +43,10 @@ type App struct {
 	// Every Store app is behind Tinyauth either way (v1).
 	Login string
 
+	// ProxyNet joins the network of a Docker proxy the stack runs for this
+	// app alone, at the one address that proxy answers; nil for none.
+	ProxyNet *ProxyNet
+
 	Notes []string // shown in the review, plain sentences
 	Risks []string // shown in the review as things this app can reach
 }
@@ -109,7 +113,7 @@ var (
 )
 
 // Apps is the catalog, in the order the Store lists it.
-var Apps = []App{bazarr}
+var Apps = []App{bazarr, dozzle}
 
 // Get finds an app by ID.
 func Get(id string) (App, bool) {
@@ -162,6 +166,7 @@ func (a App) Check() error {
 	if !subdomainRE.MatchString(a.ID) || contains(Reserved, a.ID) {
 		bad = append(bad, "id must work as the default subdomain")
 	}
+	bad = append(bad, a.proxyNetProblems()...)
 	targets := map[string]bool{}
 	for _, v := range a.Volumes {
 		switch v.Kind {

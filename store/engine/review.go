@@ -127,6 +127,10 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	if a.StackNetwork {
 		add("Stack network there ("+render.StackNetwork+"), without the Docker proxy", e.checkNetwork(ctx))
 	}
+	if p := a.ProxyNet; p != nil {
+		add(proxyNetworkCheckName(p), e.checkProxyNetwork(ctx, p))
+		add(proxyCheckName(p), e.checkProxy(ctx, p))
+	}
 	composeErr := e.checkCompose(ctx, a, compose)
 	if composeErr == nil && a.Widget != nil {
 		composeErr = e.checkCompose(ctx, a, shown) // and as it ends up, with the widget

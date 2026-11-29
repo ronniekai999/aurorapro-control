@@ -99,7 +99,14 @@ ClickUp (AuroraPro › Lumi › Server).
   on the host network and reaches it there), and never gets the raw Docker socket. The
   one exception to Tinyauth: an app's own health path, when the catalog marks it public
   (an exact path the app answers without a login, like Bazarr's `/api/system/ping`), so
-  Uptime Kuma checks the app and not Tinyauth's login page.
+  Uptime Kuma checks the app and not Tinyauth's login page. Since step 3.2 its route
+  lets that path through only as sent (`{http.request.orig_uri}`, as the summary route
+  does): Caddy's `path` alone also takes other cases, escapes, doubled slashes, dot
+  segments and a query, and sends them on as they came, which an app like Dozzle
+  answers with its page, its settings in it (pinned by
+  `TestEveryPublicHealthPathIsExactThroughARealCaddy`, which runs when `STORE_CADDY`
+  names a binary). Bazarr's installed route keeps `path` alone until it is installed
+  again.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
 - The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
@@ -127,8 +134,13 @@ ClickUp (AuroraPro › Lumi › Server).
     and logs. It sits at 10.42.44.2:2375 on `mediastack_dozzleproxy` (10.42.44.0/29,
     internal), a network no other service of the stack joins, and answers only
     Dozzle's fixed address there (10.42.44.3), never the gateway (the host). Dozzle
-    joins it from its own Store compose (step 3.2); no other Store app may, and nothing
-    else may take that address.
+    joins it from its own Store compose (step 3.2), through its catalog entry's
+    `ProxyNet` (that network at that address, and never the stack's network as well);
+    no other Store app may, and nothing else may take that address
+    (`TestProxyNetworksBelongToOneApp`, `TestDozzlesCatalogEntryMatchesItsProxy`). Its
+    review checks that the network is there as the stack makes it (internal, its
+    subnet, nothing on it but the proxy) and the proxy is running on it alone at
+    10.42.44.2, and says to deploy 3.2a first when either is missing.
 
 ## `server/`
 

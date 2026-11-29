@@ -74,6 +74,15 @@ func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) strin
 	if a.StackNetwork {
 		w("    networks: [stack]\n")
 	}
+	if p := a.ProxyNet; p != nil {
+		// Its own project's network (default), which publishes its port, and
+		// its proxy's, at the one address the proxy answers (an internal
+		// network can't publish a port).
+		w("    networks:\n")
+		w("      default: {}\n")
+		w("      proxy:\n")
+		w("        ipv4_address: %s\n", q(p.Address))
+	}
 	w("    labels:\n")
 	for _, l := range Labels(a, s, st, tile) {
 		w("      %s: %s\n", l[0], q(l[1]))
@@ -83,6 +92,12 @@ func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) strin
 		w("  stack:\n")
 		w("    external: true\n")
 		w("    name: %s\n", q(StackNetwork))
+	}
+	if p := a.ProxyNet; p != nil {
+		w("networks:\n")
+		w("  proxy:\n")
+		w("    external: true\n")
+		w("    name: %s\n", q(p.Network))
 	}
 	return b.String()
 }
@@ -149,8 +164,15 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 		}
 	}
 	if a.Health.Public {
-		w("\t# Its health check answers without a login, for Uptime Kuma.\n")
-		w("\t@health path %s\n", a.Health.Path)
+		// "path" alone also takes other cases, escapes, doubled slashes and
+		// dot segments, sent on as they came, and an app may answer those
+		// with its pages: the request-target must be the path exactly.
+		w("\t# Its health check answers without a login, for Uptime Kuma: that path\n")
+		w("\t# exactly, as sent (any other spelling, or a query, needs the login).\n")
+		w("\t@health {\n")
+		w("\t\tpath %s\n", a.Health.Path)
+		w("\t\texpression `{http.request.orig_uri} == '%s'`\n", a.Health.Path)
+		w("\t}\n")
 		w("\thandle @health {\n")
 		strip()
 		w("\t\treverse_proxy %s\n", upstream)

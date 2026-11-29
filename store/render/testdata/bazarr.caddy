@@ -1,7 +1,11 @@
 # Bazarr. Written by the Store (aurora-store); "stack remove bazarr" takes it out.
 bazarr.{$DOMAIN} {
-	# Its health check answers without a login, for Uptime Kuma.
-	@health path /api/system/ping
+	# Its health check answers without a login, for Uptime Kuma: that path
+	# exactly, as sent (any other spelling, or a query, needs the login).
+	@health {
+		path /api/system/ping
+		expression `{http.request.orig_uri} == '/api/system/ping'`
+	}
 	handle @health {
 		request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
 		request_header Cookie `^;\s*` ""

@@ -430,7 +430,46 @@ Dozzle shows logs and can't stop or start anything.
   its own.
 - Verification: tests; install from the page; stop/start not offered.
 - Test seams: catalog render.
-- Blocked by: 2.3.
+- Blocked by: 2.3, and 3.2a (its proxy; decided Nov 29).
+- As built (branch `s3-2`, on `s3-2a`; the decisions it needed are in the log, marked
+  3.2):
+  - Catalog (`store/catalog/dozzle.go`): `amir20/dozzle:latest`, 127.0.0.1:9988 to its
+    8080, "Run the server", its settings folder at `/data`, no login of its own
+    (`DOZZLE_AUTH_PROVIDER=none`: Tinyauth is its door), `DOZZLE_REMOTE_HOST=tcp://10.42.44.2:2375`
+    (its proxy; no socket is mounted, so it has no local Docker), and set in its
+    environment, which Dozzle reads over its own settings file: actions, shell and its
+    MCP endpoint off, analytics off, registry checks for newer images off (they'd need
+    image inspect, which its proxy refuses), no setup wizard. No widget: its tile is a
+    link. Its health path, `/healthcheck` (200 and no body while it has a Docker host
+    to ask), is public, for Uptime Kuma. Its risks say first, plainly, that it reads
+    every container's logs and settings, environment variables (API keys) included,
+    and can change nothing; then that Tinyauth is its only door, and that it reaches
+    the internet (its release check; Dozzle Cloud, which its page offers to link, would
+    get every container's logs).
+  - A new catalog field, `ProxyNet` (`store/catalog/proxynet.go`): a network the stack
+    makes for one app's own Docker proxy, the app's address on it, the proxy's name
+    and address, and what to deploy when they're missing. Checked: one of the stack's
+    networks (`mediastack_<name>`), never its default or Homepage's proxy network; a
+    private IPv4 subnet of /24 to /29, written as itself; both addresses in it, apart,
+    neither its first, its gateway (the host) nor its last; and never with the stack's
+    network as well (every app there could reach the app past Tinyauth). One app per
+    proxy network (`TestProxyNetworksBelongToOneApp`); Dozzle's matches the compose
+    file's proxy (`server/dozzle_test.go`).
+  - Render: an app with a `ProxyNet` joins its own project's network (which publishes
+    its port; an internal network can't) and the proxy's, external, at its address.
+    Every public health path is now matched as sent, as the summary route does
+    (`path` plus `{http.request.orig_uri}`): Caddy's `path` alone took any case,
+    escapes, doubled slashes, dot segments and a query, and sent them on as they came,
+    and Dozzle answers any other path with its page, which holds its settings and its
+    Docker host's details. Pinned in a real Caddy for every catalog app
+    (`TestEveryPublicHealthPathIsExactThroughARealCaddy`, with `STORE_CADDY`).
+    Bazarr's route golden changes with it; its live route only at its next install.
+  - Engine: the review checks the proxy network (there, internal, its subnet alone,
+    nothing on it but the proxy) and the proxy (there, running, on that network alone
+    at its address); either missing fails with "deploy the stack's step 3.2a (Dozzle's
+    Docker proxy) first".
+  - Page: nothing new; Dozzle's card, page and review are the generic ones
+    (screenshots in the PR, from the real engine: `TestScreenshotsDozzle`).
 
 #### Step 3.2a: Dozzle's Docker proxy and `stack`'s card writes (stack, Size: S)
 Deployed before Dozzle (3.2), as 2.0b was before S2: a stack change, not the Store's,
@@ -492,6 +531,11 @@ so "no Store app gets the raw Docker socket" holds (Ronnie, Nov 29).
 | App data | Never deleted by the Store (assumed Nov 28) | Matches `stack remove` |
 | Socket proxy | Its own network shared with Homepage only, in its own PR, deployed before Bazarr is installed (Nov 28); a stack change, not the Store's (the Never line holds for the Store) | It answers every read under /containers (Homepage's API keys, tile keys in labels) to every app on the stack's network; an allowlist would still show labels |
 | Bazarr's health and key | `/api/system/ping` (public), key at `config/config.yaml` `auth.apikey` (checked at 1.1, Nov 28) | The catalog entry holds both |
+| Dozzle's entry | `amir20/dozzle:latest` behind Tinyauth with no auth provider; actions and shell off, set explicitly; analytics off; `DOZZLE_REMOTE_HOST` to its proxy, no socket; its tile a link in "Run the server" (Ronnie, Nov 29) | Dozzle has no login; Homepage has no Dozzle widget |
+| Dozzle's other settings | MCP endpoint, registry image checks and the setup wizard off by environment; its settings folder at `/data`; host port 9988; `/healthcheck` public (3.2; Nov 29, implementer's choice, for Ronnie's sign-off) | Environment wins over the file its settings page writes; image checks need image inspect, which its proxy refuses; `/healthcheck` answers without a login and says only up or down |
+| Dozzle's review | Checks its proxy network (internal, its subnet, nothing else on it) and its proxy (running, on it alone, at its address); either missing: "deploy the stack's step 3.2a first" (Ronnie, Nov 29: the proxy and network checked, that message; the rest 3.2, implementer's choice, for Ronnie's sign-off) | Dozzle answers by address: anything else there, or the proxy elsewhere, isn't 3.2a's stack |
+| Catalog: `ProxyNet` | One optional field for an app on a stack-made proxy network (name, subnet, its address, the proxy and its address, what to deploy), checked narrowly, and never with the stack's network (3.2; Nov 29, implementer's choice, for Ronnie's sign-off) | Generic for a future proxy of the same kind, narrow enough that it can't join Homepage's proxy network or the stack's |
+| Public health paths: exact | Every Store route lets its public health path through only as sent (`orig_uri`), like the summary route; Bazarr's live route changes at its next install (3.2; Nov 29, implementer's choice, for Ronnie's sign-off) | Caddy's `path` lets `/HEALTHCHECK`, `//healthcheck`, `/%68ealthcheck`, `/x/../healthcheck` and a query past (checked in Caddy), and Dozzle answers those with its page, its settings and Docker host's details in it |
 | Store page: catalog | The Store's own apps only; mockup features v1 lacks are left out (Nov 28, Ronnie) | No buttons that don't work; the stack's apps are on the dashboard |
 | Store page: who | Only Ronnie's Tinyauth name, checked by the page (Nov 28, Ronnie) | The page installs containers |
 | Store page: how it runs | A sandboxed systemd service, not a container (Nov 28) | Same socket access either way; systemd's sandbox is tighter, matches the engine and needs no image build |
@@ -578,6 +622,7 @@ so "no Store app gets the raw Docker socket" holds (Ronnie, Nov 29).
 | S2.1 to 2.3 page | 2.1 done (PR #9), deployed Nov 28: install.sh's checks passed, the engine logged "Store page: on", the page user got catalog 200 and recover 403 while other callers got nothing, every outside request without Tinyauth got 401 and none reached the page, `systemd-analyze security` 0.4; 2.2 done (PR #10, forms fix PR #11), deployed Nov 28: Bazarr undone and installed again from the page, both ops recorded as from the Store page, its settings folder (created Nov 28 21:32 UTC) and tile key kept, nothing left running; the page sends Referrer-Policy: same-origin; 2.3 built (branch `s2-3`): the Installed and Activity tabs, the dashboard's Store tile (`/api/summary`, its route and its card), and the 2.2 follow-ups |
 | S3 Speedtest Tracker, Dozzle | Not started |
 | S3.2a Dozzle's Docker proxy, `stack`'s card writes | Built (branch `s3-2a`): `dozzle-socket-proxy` and its network in the stack's compose, pinned by `server/proxies_test.go`; `stack`'s cards written as install.sh's tile is (`dash_file`), tested by `tests/stack-cards.sh` |
+| S3.2 Dozzle | Built (branch `s3-2`, on `s3-2a`): its catalog entry and `ProxyNet`, its review's proxy checks, every public health path matched as sent |
 
 Known issue, older than 2.0b: Diun reports `failed=9` on every run, before and after the
 deploy (the 18:00 and 18:57 runs on Nov 28). Diagnosis, confirmed on the server: they're
