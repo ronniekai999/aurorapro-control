@@ -35,9 +35,28 @@ ClickUp (AuroraPro › Lumi › Server).
   The password is one secret, sent only for an app whose catalog entry asks for it
   (`FirstLogin`), and only when the engine's review asks for it: its settings folder
   is new, or holds no database yet (step 3.1). The page never shows, logs or keeps the
-  password or a tile key (a refused one is drawn again with its field empty); the
-  engine writes each into the app's own `.env` (0600) only, never into a log line, an
-  op's record or log, or an error, and a review names them, never their values. (The
+  password or a tile key (a refused one is drawn again with its field empty), and a
+  review names them, never their values. Where each secret is, and nowhere else (never
+  in a log line, an op's record or log, an error, or a compose file, which names them
+  only as `${STORE_TILE_KEY}` or a `FILE__` path):
+  - An app's generated key (`KeyVar`, Speedtest Tracker's `APP_KEY`):
+    `apps/<app>/secrets/app_key` (the folder root's 0700, the file 0600, one value
+    with no line break), mounted read-only into its container at
+    `/run/store-secrets/app_key`, whose `FILE__APP_KEY` names it; LinuxServer's init
+    reads it, as root, into the container's environment at every start (the app needs
+    it). `docker inspect` shows the path only.
+  - The first admin's password: `apps/<app>/secrets/admin_password` (0600), mounted
+    and named by `FILE__ADMIN_PASSWORD` for the app's first start only: once the app
+    has made its database, the engine starts it again without them, so no running
+    container has it. The file is kept, like the folder.
+  - A tile key (Bazarr's, read from its settings; Speedtest Tracker's, typed):
+    `apps/<app>/.env` (0600), and the container's `homepage.widget.key` label, where
+    Homepage reads it. Labels are in both proxies' container lists: Homepage's, and
+    the monitoring one's, which answers every program on the server.
+  - The journal's backup copies (`/var/lib/aurora-store/journal/<op>/backup/`, root's
+    0600 in 0700 folders) of any of these files an op changed.
+  Each of these stays when the app is removed (undone); a failed first install puts
+  back the new key too, unless the app had made its database with it, when it's kept. (The
   socket also answers `recover` and `abandon`, to root only, for the command line; the
   page never offers them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must
   have local users only: an OAuth or LDAP login can carry the same name), but for the
