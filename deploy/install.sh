@@ -479,15 +479,37 @@ tile_card() {
 }
 # tile_owner <file>: the uid:gid that owns the file's folder.
 tile_owner() { stat -c '%u:%g' "${1%/*}"; }
+# tile_unsafe_above <folder>: the first folder above <folder> that isn't
+# root's, is a link, or that group or others may write in (printed), up to
+# /; nothing when every one is root's alone to change.
+tile_unsafe_above() {
+  local d="${1%/*}" o m t
+  [[ "$1" == /* ]] || { printf '%s\n' "$1"; return 0; } # a relative path: nothing above it is known
+  while :; do
+    [[ -n "$d" ]] || d=/
+    IFS='|' read -r o m t < <(stat -c '%u|%a|%F' "$d" 2>/dev/null || echo '-|777|unknown')
+    if [[ "$o" != 0 || "$t" != directory ]] || (( 8#$m & 8#022 )); then
+      printf '%s\n' "$d"
+      return 0
+    fi
+    [[ "$d" != / ]] || return 0
+    d="${d%/*}"
+  done
+}
+# The children that read and write the file get nothing of this shell's: a
+# clean environment (a minimal PATH, no TERM and the like), a new session
+# with no terminal (setsid, which waits for them), stdin from the file they
+# are given only, and no stderr.
+TILE_PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # tile_as_owner <file> <command...>: the command as the owner of the file's
 # folder; in a folder of root's, as root.
 tile_as_owner() {
   local own
   own="$(tile_owner "$1")"
   if [[ "$own" == 0:* ]]; then
-    "${@:2}"
+    env -i PATH="$TILE_PATH" setsid -w "${@:2}" 2>/dev/null
   else
-    setpriv --reuid="${own%%:*}" --regid="${own#*:}" --clear-groups -- "${@:2}"
+    setpriv --reuid="${own%%:*}" --regid="${own#*:}" --clear-groups -- env -i PATH="$TILE_PATH" setsid -w "${@:2}" 2>/dev/null
   fi
 }
 # tile_read <file>: the file, read as its folder's owner (to stdout): a
@@ -495,13 +517,13 @@ tile_as_owner() {
 # pipe swapped in can neither fill root's disk nor hold install.sh up.
 TILE_MAX=1048576
 tile_read() {
-  tile_as_owner "$1" timeout 30 sh -c '[ -f "$1" ] && [ ! -L "$1" ] && exec head -c "$2" "$1"' sh "$1" "$((TILE_MAX + 1))"
+  tile_as_owner "$1" timeout 30 sh -c '[ -f "$1" ] && [ ! -L "$1" ] && exec head -c "$2" "$1"' sh "$1" "$((TILE_MAX + 1))" < /dev/null
 }
 # tile_copy_in <from> <file>: <from> (root's, read by this shell) written
 # through <file> as its folder's owner, within 30 s. tile_write is the
 # card's write (a test swaps it for a failing one), tile_put_back the
 # put-back's.
-tile_copy_in() { tile_as_owner "$2" timeout 30 sh -c 'cat > "$1"' sh "$2" < "$1"; }
+tile_copy_in() { tile_as_owner "$2" timeout 30 sh -c 'cat > "$1"' sh "$2" < "$1" > /dev/null; }
 tile_write() { tile_copy_in "$1" "$2"; }
 tile_file="" tile_bak="" tile_work=""
 # tile_put_back: the file as it was before store_tile wrote it. tile_bak is
@@ -535,12 +557,24 @@ store_tile() {
     tile_done 1 "skipped: ${file%/*} is root's but others may write in it, so no card was added"
     return 0
   fi
+  # Root writes in a folder of root's: so must every folder above it be,
+  # or one of them could be swapped for another under it.
+  local above=""
+  if [[ "$own" == 0:* ]]; then above="$(tile_unsafe_above "${file%/*}")"; fi
+  if [[ -n "$above" ]]; then
+    tile_done 1 "skipped: ${file%/*} is root's, but $above above it isn't root's alone to change (another owner, a link, or group or others may write in it), so no card was added"
+    return 0
+  fi
   if [[ "$own" != 0:* && "$(stat -c '%u' "$file")" != "${own%%:*}" ]]; then
     tile_done 1 "skipped: $file isn't owned by its folder's owner, as whom install.sh writes it, so no card was added"
     return 0
   fi
   if [[ "$own" != 0:* ]] && ! setpriv --help 2>/dev/null | grep -q -- '--reuid'; then
     tile_done 1 "skipped: writing $file as its folder's owner needs setpriv (util-linux), so no card was added"
+    return 0
+  fi
+  if ! setsid --help 2>&1 | grep -q -- '--wait'; then
+    tile_done 1 "skipped: reading and writing $file in a session of its own needs setsid with --wait (util-linux), so no card was added"
     return 0
   fi
   install -d -m 0700 "$backups"
@@ -590,6 +624,12 @@ store_tile() {
   fi
   if cmp -s "$new" "$orig"; then
     tile_done 1 "$file: the Store tile unchanged"
+    return 0
+  fi
+  # The read takes at most 1 MiB, so a file written bigger couldn't be
+  # checked: refused before anything is written.
+  if (( $(stat -c '%s' "$new") > TILE_MAX )); then
+    tile_done 0 "$file with the Store's card would be bigger than $((TILE_MAX / 1048576)) MiB, more than install.sh reads back to check a write; nothing was changed"
     return 0
   fi
   # The backup: root's own copy, 0600, whole before it can ever be put back.
