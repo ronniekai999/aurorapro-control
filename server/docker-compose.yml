@@ -188,6 +188,36 @@ services:
     networks:
       - dockerproxy
 
+  # Dozzle's own Docker proxy (Store step 3.2a): Dozzle, a Store app with its
+  # own compose project, shows every container's logs, and reads them here
+  # instead of from the Docker socket. An allowlisting proxy, like the one
+  # above: it answers only GETs for what Dozzle calls (the container list,
+  # each container's settings, logs and stats, Docker's events, version and
+  # info), never files (/archive, /export), exec, attach or anything that
+  # changes a container, and only to Dozzle: it sits on a network no other
+  # service joins, at a fixed address, and answers Dozzle's fixed address
+  # there (.3) alone, never the gateway (.1), which is the host itself. What
+  # it answers includes every container's settings (their environments, API
+  # keys among them) and logs, so Dozzle is trusted with them.
+  dozzle-socket-proxy:
+    image: ghcr.io/wollomatic/socket-proxy:1.13.1@sha256:e78e68ba3ea4a6bf8ee47865ac1d1f98d525c3660df948554e766283c40d3f4b
+    container_name: dozzle-socket-proxy
+    restart: unless-stopped
+    user: "0:0"             # owns the socket; no capabilities beyond that
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command:
+      - "-listenip=0.0.0.0"
+      - "-allowfrom=10.42.44.3/32"
+      - "-allowGET=(/v1\\.[0-9]+)?/(_ping|version|info|events|containers/json|containers/[^/.][^/]*/(json|logs|stats))"
+      - "-allowHEAD=(/v1\\.[0-9]+)?/_ping"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      dozzleproxy:
+        ipv4_address: 10.42.44.2
+
   # ---- VPN ------------------------------------------------------------------
   # Optional. Turn on with "vpn" in COMPOSE_PROFILES (or ENABLE_VPN=1 when
   # running setup.sh). WireGuard listens publicly on UDP 51820; the management
@@ -266,6 +296,19 @@ networks:
     ipam:
       config:
         - subnet: 10.42.43.0/29
+  # Dozzle's proxy only, at .2 (see dozzle-socket-proxy above). Dozzle joins
+  # it from its own compose project (the Store's apps/dozzle) at .3, the one
+  # address the proxy answers; no service in this file does. Internal and
+  # its subnet fixed, as dockerproxy's. Docker hands out addresses from
+  # .4/30 only, never .2 or .3, to anything that joins without one of its
+  # own; the gateway (the host) stays .1.
+  dozzleproxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.42.44.0/29
+          ip_range: 10.42.44.4/30
+          gateway: 10.42.44.1
   # The VPN's own network, with IPv6 turned on (see the VPN section above).
   wg:
     driver: bridge

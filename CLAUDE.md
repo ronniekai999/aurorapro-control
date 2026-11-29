@@ -34,7 +34,8 @@ ClickUp (AuroraPro › Lumi › Server).
   Tinyauth name, for the record only. It never sends an image, a path or compose text.
   The password is one secret, sent only for an app whose catalog entry asks for it
   (`FirstLogin`), and only when the engine's review asks for it: its settings folder
-  is new, or holds no database yet (step 3.1). The page never shows, logs or keeps the
+  is new, or holds no database yet (step 3.1), or, for an app whose login file the
+  engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login file yet. The page never shows, logs or keeps the
   password or a tile key (a refused one is drawn again with its field empty), and a
   review names them, never their values. Where each secret is, and nowhere else (never
   in a log line, an op's record or log, an error, or a compose file, which names them
@@ -49,6 +50,14 @@ ClickUp (AuroraPro › Lumi › Server).
     and named by `FILE__ADMIN_PASSWORD` for the app's first start only: once the app
     has made its database, the engine starts it again without them, so no running
     container has it. The file is kept, like the folder.
+  - Dozzle's login (step 3.2; Ronnie, Nov 29): no copy of the password at all, only its
+    bcrypt hash (`golang.org/x/crypto/bcrypt`, cost 11; the module's one outside
+    dependency, pinned in `go.mod` and `go.sum`), in `APPDATA/dozzle/users.yml`, root's
+    0600, in a settings folder the engine makes root's 0700 (Dozzle runs as root). The
+    engine writes it through the folder opened without following a link, before
+    Dozzle's first start, only when it isn't there; a kept one is used as it is, and the
+    review fails while the folder or the file isn't root's alone. bcrypt reads 72 bytes,
+    so that's the password's longest there. A failed first install removes it.
   - A tile key (Bazarr's, read from its settings; Speedtest Tracker's, typed):
     `apps/<app>/.env` (0600), and the container's `homepage.widget.key` label, where
     Homepage reads it. Labels are in both proxies' container lists: Homepage's, and
@@ -119,20 +128,36 @@ ClickUp (AuroraPro › Lumi › Server).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the
-  container list, labels included, stays readable).
+  container list, labels included, stays readable). Dozzle's proxy (step 3.2a, below)
+  answers environments and logs, but to Dozzle's address alone.
 - Every Store app is behind Tinyauth, publishes its port on 127.0.0.1 only (Caddy runs
   on the host network and reaches it there), and never gets the raw Docker socket. The
   one exception to Tinyauth: an app's own health path, when the catalog marks it public
   (an exact path the app answers without a login, like Bazarr's `/api/system/ping`), so
-  Uptime Kuma checks the app and not Tinyauth's login page.
+  Uptime Kuma checks the app and not Tinyauth's login page. Since step 3.2 its route
+  lets that path through only as sent (`{http.request.orig_uri}`, as the summary route
+  does): Caddy's `path` alone also takes other cases, escapes, doubled slashes, dot
+  segments and a query, and sends them on as they came, which an app like Dozzle
+  answers with its page, its settings in it (pinned by
+  `TestEveryPublicHealthPathIsExactThroughARealCaddy`, which runs when `STORE_CADDY`
+  names a binary). Bazarr's live route, installed before 3.2, has `path` alone: other
+  cases (`/API/SYSTEM/PING`) get past Tinyauth to Bazarr's catch-all, whose page holds
+  its API key. It was fixed by hand on the server until 3.2's deploy, which undoes and
+  reinstalls Bazarr from the page right after Dozzle (checked by status codes), so its
+  route is written with the exact matcher; don't undo or reinstall Bazarr before then.
+  Speedtest Tracker's route, if it was installed before 3.2, has `path` alone too (only
+  spellings of `/api/healthcheck` get through, to an app behind its own login); the same
+  deploy reinstalls it from the page.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
-- The stack's two Docker proxies are allowlisting proxies (wollomatic/socket-proxy, step
-  2.0b): GET and HEAD only, for the paths their callers use, pinned by
+- The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
+  steps 2.0b and 3.2a): GET and HEAD only, for the paths their callers use, pinned by
   `server/proxies_test.go`, which also allows no service but Homepage and socket-proxy
-  on `dockerproxy`. Change a path list only with that test, and never let either
-  answer a container's `/archive`, `/export`, `/logs`, `/attach` or `/exec`, `/events`,
-  or any other method (an app that needs those, like Dozzle, gets a proxy of its own).
+  on `dockerproxy`, and none but dozzle-socket-proxy on `dozzleproxy`. Change a path
+  list only with that test. None of them may answer a container's `/archive`,
+  `/export`, `/attach` or `/exec`, or any other method; the first two never answer
+  `/logs` or `/events` either (an app that needs those gets a proxy of its own, as
+  Dozzle did).
   - The stack's (`socket-proxy:2375`) still answers container inspect, which carries each
     container's environment (Homepage's status dots need it), so it sits on a network
     only Homepage shares (`mediastack_dockerproxy`) and answers only that network's
@@ -144,6 +169,21 @@ ClickUp (AuroraPro › Lumi › Server).
     agent) answers every program on the server, so its path list is the only control:
     the container list, stats, image inspect, `/info`, `/version`, `/_ping`, never
     container inspect.
+  - Dozzle's (`dozzle-socket-proxy`, step 3.2a) answers the container list, container
+    inspect (each container's environment), logs and stats, `/events`, `/info`,
+    `/version` and `/_ping`, so whatever it answers reads every container's settings
+    and logs. It sits at 10.42.44.2:2375 on `mediastack_dozzleproxy` (10.42.44.0/29,
+    internal, gateway .1), a network no other service of the stack joins, and answers
+    only Dozzle's fixed address there (10.42.44.3), never the gateway (the host).
+    Docker hands out automatic addresses there from its `ip_range` (10.42.44.4/30)
+    only, so nothing that joins without an address of its own can take .2 or .3.
+    Dozzle joins it from its own Store compose (step 3.2), through its catalog entry's
+    `ProxyNet` (that network at that address, and never the stack's network as well);
+    no other Store app may, and nothing else may take that address
+    (`TestProxyNetworksBelongToOneApp`, `TestDozzlesCatalogEntryMatchesItsProxy`). Its
+    review checks that the network is there as the stack makes it (internal, its
+    subnet, nothing on it but the proxy) and the proxy is running on it alone at
+    10.42.44.2, and says to deploy 3.2a first when either is missing.
 
 ## `server/`
 
@@ -178,6 +218,28 @@ ClickUp (AuroraPro › Lumi › Server).
   or with a folder above it that isn't root's alone to change (another owner, a link,
   writable by group or others), alone. `install-dashboard.sh` rewrites that file from its template and
   drops the card: run the Store's install.sh again after it.
+- `stack`'s dashboard cards (`card_add`, `card_remove`, since step 3.2a) and install.sh's
+  tile read and write that file through one block of functions, `dash_file`, the same
+  byte for byte in `server/stack` and `deploy/install.sh`
+  (`TestTheDashboardBlockIsTheSameInBoth`; change both, and add stack's new sha256).
+  Its child runs as the folder's owner with that user's own group from `/etc/passwd`
+  (`setpriv`, no other groups, `--no-new-privs`; an owner who isn't a user here is
+  left alone), with a clean environment (`env -i`, PATH alone), in a session of its
+  own (`setsid -w`), with no terminal, fds 3 to 9 closed and its errors to
+  `/dev/null`. Root's own `timeout -k` bounds it to 30 s and root's own `head -c` takes
+  at most 1 MiB + 1 byte of what it reads, so neither limit rests on the owner's
+  processes. In a folder of root's, it writes only when every folder above is root's
+  alone too (not a link, nobody else may write in it), and it writes nothing bigger
+  than it reads back (1 MiB). The file is backed up first to a root-only folder
+  (install.sh: `/var/backups/aurora-store/`; stack: `/var/backups/mediastack/`, or
+  `STACK_BACKUPS`), the copy checked whole, and put back if the write doesn't read back
+  as meant. Both need util-linux's `setsid` (busybox's has no `--wait`) and
+  `setpriv`; without them the file is left alone, with a warning. A card stack can't
+  write leaves the app installed, with a warning; one it can't even put back stops
+  stack. A failed put-back's message (both scripts) gives the command that puts the
+  file back as the folder's owner (`setpriv ... sh -c 'cat > "$1"'`), never a root
+  copy into a path the owner controls, where a link could be waiting.
+  `tests/stack-cards.sh` runs stack's.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
   byte (since step 2.0b): the Beszel agent reads the hub's key from
@@ -223,10 +285,14 @@ ClickUp (AuroraPro › Lumi › Server).
     paths resolve the same). Then `cp` over it and `docker compose up -d <the services
     that differ>`, which reads it. The hashes cover services only: a change to a network
     or volume alone, or a removed service, needs its own step (a full `up -d`,
-    `--remove-orphans`), which the deploy steps name. Never change the `default`
-    network's settings: other projects (Seerr, Lumi, Store apps) are attached to it, so
-    compose can't recreate it: trying either stops and disconnects the stack's
-    containers first or is skipped without a word, depending on the compose version.
+    `--remove-orphans`), which the deploy steps name (a new network that only a new
+    service joins, like 3.2a's `dozzleproxy`, is made by that service's `up -d`, which
+    its deploy steps check). Never change the `default` network's settings: other
+    projects (Seerr, Lumi, Store apps) are attached to it, so compose can't recreate it:
+    trying either stops and disconnects the stack's containers first or is skipped
+    without a word, depending on the compose version. The same holds for `dozzleproxy`
+    once Dozzle is installed (its Store project is attached to it): change its settings
+    only with Dozzle removed (undone) first.
     Re-running `setup.sh` from an older source copy puts the old file back, so refresh
     that copy.
   - `monitoring/compose.yaml`: the same, in `/opt/mediastack/monitoring` (no `.env`, no

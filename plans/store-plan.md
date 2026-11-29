@@ -537,6 +537,115 @@ Dozzle shows logs and can't stop or start anything.
   its own.
 - Verification: tests; install from the page; stop/start not offered.
 - Test seams: catalog render.
+- Blocked by: 2.3, and 3.2a (its proxy; decided Nov 29).
+- As built (branch `s3-2`, on `s3-2a`; the decisions it needed are in the log, marked
+  3.2):
+  - Catalog (`store/catalog/dozzle.go`): `amir20/dozzle:latest`, 127.0.0.1:9988 to its
+    8080, "Run the server", its settings folder at `/data`, its own login on top of
+    Tinyauth (`DOZZLE_AUTH_PROVIDER=simple`, `DOZZLE_AUTH_TTL=12h`; below), `DOZZLE_REMOTE_HOST=tcp://10.42.44.2:2375`
+    (its proxy; no socket is mounted, so it has no local Docker), and set in its
+    environment, which Dozzle reads over its own settings file: actions, shell and its
+    MCP endpoint off, analytics off, registry checks for newer images off (they'd need
+    image inspect, which its proxy refuses), no setup wizard, scheduled updates and
+    cleanups off (3.2's review). No widget: its tile is a link. Its health path,
+    `/healthcheck` (200 and no body whenever it has a Docker host set, reached or not),
+    is public, for Uptime Kuma. Its risks say first, plainly, that it reads every
+    container's logs and settings, environment variables (API keys) included, and can
+    change nothing; then that it has its own login, which programs on the server need
+    too (127.0.0.1:9988 skips Tinyauth, not it), and that it reaches the internet (its
+    release check) and that anyone signed in to it can make it send logs out: Dozzle Cloud (every container's logs), a webhook destination (matching lines,
+    to any address) or an agent (it connects out to that address).
+  - A new catalog field, `ProxyNet` (`store/catalog/proxynet.go`): a network the stack
+    makes for one app's own Docker proxy, the app's address on it, the proxy's name
+    and address, and what to deploy when they're missing. Checked: one of the stack's
+    networks (`mediastack_<name>`), never its default or Homepage's proxy network; a
+    private IPv4 subnet of /24 to /29, written as itself; both addresses in it, apart,
+    neither its first, its gateway (the host) nor its last; and never with the stack's
+    network as well (every app there could reach the app past Tinyauth). One app per
+    proxy network: no two share a network, proxy or address, nor overlapping subnets
+    (`ProxyNetClashes`, `TestProxyNetworksBelongToOneApp`); every entry matches the
+    stack's compose file, its `ip_range` leaving out both addresses and the gateway
+    (`server/proxynets_test.go`).
+  - Render: an app with a `ProxyNet` joins its own project's network (which publishes
+    its port; an internal network can't) and the proxy's, external, at its address.
+    Every public health path is now matched as sent, as the summary route does
+    (`path` plus `{http.request.orig_uri}`): Caddy's `path` alone took any case,
+    escapes, doubled slashes, dot segments and a query, and sent them on as they came,
+    and Dozzle answers any other path with its page, which holds its settings and its
+    Docker host's details. Pinned in a real Caddy for every catalog app
+    (`TestEveryPublicHealthPathIsExactThroughARealCaddy`, with `STORE_CADDY`).
+    Bazarr's route golden changes with it; its live route (fixed by hand meanwhile) is
+    written anew when 3.2's deploy undoes and reinstalls Bazarr from the page.
+  - Engine: the review checks the proxy network (there, internal, its subnet alone, an
+    `ip_range` that leaves out both fixed addresses, nothing on it but the proxy) and
+    the proxy (there, the stack's by its compose labels, running, on that network alone
+    at its address); either missing fails with "deploy the stack's step 3.2a (Dozzle's
+    Docker proxy) first". Docker's "not there" answers are matched by the name asked
+    about, whole. The install's health wait sees Dozzle up, not that it reaches its
+    proxy (`/healthcheck` doesn't ask it, and its pages need a login); the deploy steps
+    check that.
+  - Its login (Ronnie, Nov 29, after 3.2's review): `FirstLogin{Users: true, User:
+    "admin", Database: "users.yml"}`, a users-file login. The review asks for its
+    password (`FirstAdmin.File` names the file, `Max` is 72) only while
+    `APPDATA/dozzle/users.yml` isn't there; the page's form is s3-1's, with Dozzle's
+    words and limit; the engine writes the file (`render.UsersFile`, `engine/login.go`)
+    before Dozzle's first start, journaled (`remove_login`), and nothing else of the
+    password anywhere. Pinned: the file parses as Dozzle reads it and bcrypt takes the
+    password (`store/render/users_test.go`), the password and hash in no log, record,
+    review or compose file, a reinstall over the kept folder asks none, a refusal is
+    drawn again empty (`store/engine/dozzle_test.go`, `store/page/dozzle_login_test.go`).
+  - Not answered by its proxy, and refused (403) if asked: a container's network and
+    volume details in its inspect panel (asked only when opened), disk usage and image
+    inspect. None is needed to read logs (3.2's review read Dozzle's source).
+  - Page: nothing new; Dozzle's card, page and review are the generic ones
+    (screenshots in the PR, from the real engine: `TestScreenshotsDozzle`).
+
+#### Step 3.2a: Dozzle's Docker proxy and `stack`'s card writes (stack, Size: S)
+Deployed before Dozzle (3.2), as 2.0b was before S2: a stack change, not the Store's,
+so "no Store app gets the raw Docker socket" holds (Ronnie, Nov 29).
+- Acceptance:
+  - A third proxy in `server/docker-compose.yml`, `dozzle-socket-proxy`: the same
+    wollomatic/socket-proxy image and digest as the other two and the same hardening
+    (root with no capabilities, read-only, `no-new-privileges`, the socket read-only),
+    on a network of its own, `dozzleproxy` (Docker's `mediastack_dozzleproxy`,
+    internal, 10.42.44.0/29, gateway .1, automatic addresses from 10.42.44.4/30 only),
+    at 10.42.44.2. Only the proxy joins it from the stack;
+    Dozzle joins it from its own Store compose (3.2) at 10.42.44.3, the one address the
+    proxy answers (`-allowfrom=10.42.44.3/32`: never the gateway, which is the host).
+    It answers GET of `/_ping`, `/version`, `/info`, `/events`, `/containers/json` and a
+    container's `json`, `logs` and `stats`, and HEAD `/_ping`, each with an optional
+    `/v1.NN` prefix, no segment of `<id>` starting with a dot: what Dozzle's client
+    calls with actions, shell and image checks off (its `internal/container/docker/client.go`:
+    `Ping`, `Info`, `ServerVersion`, `ContainerList`, `ContainerInspect`, `Events`,
+    `ContainerLogs`, `ContainerStats`). Never `/archive`, `/export`, `/attach`, `/exec`,
+    images, or any other method. So the containers that hold the raw socket are three.
+  - Pinned by `server/proxies_test.go` as the other two are (image, settings, command,
+    the only network and address, `-allowfrom`), plus: nothing but the proxy on
+    `dozzleproxy`, the network's own settings exactly, the stack's fixed subnets
+    overlapping neither each other nor Docker's own pools, and the monitoring project on
+    neither proxy network. The other two proxies still refuse `/logs` and `/events`.
+  - `stack`'s `card_add` and `card_remove` (the only code in `stack` that edits
+    Homepage's `services.yaml`) read and write it as install.sh's tile does (the 2.3
+    review's follow-up): one block of functions (`dash_file`), byte for byte the same in
+    both scripts. The child runs as the file's folder's owner with that user's own
+    group (`setpriv`, no other groups, `--no-new-privs`), with `env -i` and a fixed
+    PATH, under `setsid -w`, with no terminal (it refuses one) and fds 3 to 9 closed,
+    inside root's own `timeout -k`, and root's own `head -c` takes what it reads; a
+    plain file only, at most 1 MiB, within 30 s, and nothing written bigger than that (it couldn't
+    be read back); a link, a file its folder's owner doesn't own, a folder of root's
+    others may write in, or one with a folder above it that isn't root's alone, left
+    alone (the 2.3 review's N3, L7 and N5, which 3.1 also takes up). Backed up first to
+    `/var/backups/mediastack/` (0700; copies 0600, checked whole; a second backup in the
+    same second gets `.2`), put back if the write doesn't read back as meant; if even
+    that fails, the message gives the owner-run command that puts it back. The cards
+    come out byte for byte as before. `deploy/stack.known.sha256` lists the new `stack`.
+- Verification: `go test ./server/ ./store/page/`, `bash tests/stack-cards.sh` (new, in
+  CI, with util-linux's `setsid`), shellcheck; on the server, the deploy steps' checks:
+  the proxy answers Dozzle's address only (the host and every other address 403, POST
+  405), nothing else is on its network, the other proxies, Homepage and AutoKuma are
+  as before, and `stack` adds and removes a card as its folder's owner.
+- Test seams: the compose file; `tests/stack-cards.sh` (stack with Docker faked);
+  install.sh's `dash_file` block run by the tile tests.
 - Blocked by: 2.3.
 
 ## Decision log
@@ -549,11 +658,18 @@ Dozzle shows logs and can't stop or start anything.
 | Store v1 scope | Catalog installs with review and undo; paste-your-own, updates, moving existing apps later (Nov 27) | Decided with Lumi Phase 4 ordering |
 | Who installs | The page picks catalog apps; a root engine on the server does the work (Nov 27) | A bug in the page can't run arbitrary containers |
 | First apps | Bazarr (S1), Speedtest Tracker and Dozzle (S3) (Nov 27; Bazarr moved to S1 so S1 is proven end to end) | |
-| Access | Every Store app behind Tinyauth in v1 (assumed Nov 28, not corrected) | Dozzle has no login; one door for all admin apps |
+| Access | Every Store app behind Tinyauth in v1 (assumed Nov 28, not corrected) | One door for all admin apps (Dozzle has its own login on top since Nov 29) |
 | Addresses | Subdomains (assumed Nov 28) | Wildcard DNS already exists; not every app supports a sub-path |
 | App data | Never deleted by the Store (assumed Nov 28) | Matches `stack remove` |
 | Socket proxy | Its own network shared with Homepage only, in its own PR, deployed before Bazarr is installed (Nov 28); a stack change, not the Store's (the Never line holds for the Store) | It answers every read under /containers (Homepage's API keys, tile keys in labels) to every app on the stack's network; an allowlist would still show labels |
 | Bazarr's health and key | `/api/system/ping` (public), key at `config/config.yaml` `auth.apikey` (checked at 1.1, Nov 28) | The catalog entry holds both |
+| Dozzle's entry | Behind Tinyauth (its own login since, below); actions and shell off, set explicitly; analytics off; `DOZZLE_REMOTE_HOST` to its proxy, no socket; its tile a link (Ronnie, Nov 29) | Homepage has no Dozzle widget |
+| Dozzle's own login | Dozzle gets its own login on top of Tinyauth, its password typed in the Store at install, and `golang.org/x/crypto` accepted as the module's first outside dependency for the bcrypt hash (Ronnie, Nov 29, from 3.2's review). How it's built: typed twice on the review's Install form, only while the login file isn't in the settings folder; 12 characters, at most 72 bytes (bcrypt's limit), no control characters; never echoed, drawn again, logged, or in an op's record or the journal; the review shows the file as typed at install, not shown (3.2; Nov 29, implementer's choice, for Ronnie's sign-off) | Anyone past Tinyauth, and any program on the server (127.0.0.1:9988), could read every container's settings and logs |
+| Dozzle's login: as built | `DOZZLE_AUTH_PROVIDER=simple`; one user, `admin` (display name "Admin", no email: nothing for Gravatar), roles left empty (all: notifications and Dozzle Cloud included, so the review's line on sending logs out stays); its hash at bcrypt cost 11 (as `dozzle generate`); `APPDATA/dozzle/users.yml` root's 0600 in a folder the engine makes root's 0700 (Dozzle runs as root), written through the folder opened without a link before its first start, removed by a failed first install, kept otherwise; the review fails while either isn't root's alone; the password at most 72 bytes (bcrypt reads no more), so 12 characters, at most 72 bytes there, not 128 characters; `DOZZLE_AUTH_TTL=12h` (Dozzle renews a sign-in past half its life, so 6 to 12 idle hours end it); `golang.org/x/crypto` v0.57.0 from the local module cache, which needs `go 1.26.0` in `go.mod` (CI and the server's build are on 1.26 already; local tests ran on the cached go1.26.6); `s3-1` merged into `s3-2` so both logins share one password path (3.2; Nov 29, implementer's choice, for Ronnie's sign-off) | Dozzle's own format and checks (read in its source); a session long enough for a working day; one copy of the code where both apps take a password |
+| Dozzle's other settings | The image `amir20/dozzle:latest`; its tile in "Run the server"; MCP endpoint, registry image checks and the setup wizard off by environment, and scheduled updates and cleanups (`DOZZLE_AUTO_UPDATE`, `DOZZLE_AUTO_CLEANUP`) set `off` rather than left to its defaults (3.2's review); its settings folder at `/data`; host port 9988; `/healthcheck` public (3.2; Nov 29, implementer's choice, for Ronnie's sign-off) | The official image, as Bazarr's is LinuxServer's; environment wins over the file its settings page writes; image checks need image inspect, which its proxy refuses; `/healthcheck` answers without a login and says only that Dozzle is up (200 whenever it has a Docker host set, reached or not), so the review checks the proxy and the deploy checks Dozzle reaches it |
+| Dozzle's review | Checks its proxy network (internal, its subnet, an `ip_range` that leaves out both fixed addresses, nothing else on it) and its proxy (the stack's: compose project `mediastack`, its own service; running, on it alone, at its address); either missing: "deploy the stack's step 3.2a first" (Ronnie, Nov 29: the proxy and network checked, that message; the rest 3.2, implementer's choice, for Ronnie's sign-off) | Dozzle answers by address: anything else there, or the proxy elsewhere, isn't 3.2a's stack |
+| Catalog: `ProxyNet` | One optional field for an app on a stack-made proxy network (name, subnet, its address, the proxy and its address, what to deploy), checked narrowly, and never with the stack's network; no two apps share a network, proxy or address, or overlapping subnets (`ProxyNetClashes`), and every entry is checked against the stack's compose file (`TestEveryProxyNetMatchesTheStack`) (3.2; Nov 29, implementer's choice, for Ronnie's sign-off) | Generic for a future proxy of the same kind, narrow enough that it can't join Homepage's proxy network or the stack's |
+| Public health paths: exact | Every Store route lets its public health path through only as sent (`orig_uri`), like the summary route; Bazarr's live route, fixed by hand on the server meanwhile, is written anew by undoing and reinstalling Bazarr from the page in 3.2's deploy, right after Dozzle (3.2; Nov 29, implementer's choice, for Ronnie's sign-off; the reinstall from 3.2's review) | Caddy's `path` lets `/HEALTHCHECK`, `//healthcheck`, `/%68ealthcheck`, `/x/../healthcheck` and a query past (checked in Caddy), and Dozzle answers those with its page, its settings and Docker host's details in it |
 | Store page: catalog | The Store's own apps only; mockup features v1 lacks are left out (Nov 28, Ronnie) | No buttons that don't work; the stack's apps are on the dashboard |
 | Store page: who | Only Ronnie's Tinyauth name, checked by the page (Nov 28, Ronnie) | The page installs containers |
 | Store page: how it runs | A sandboxed systemd service, not a container (Nov 28) | Same socket access either way; systemd's sandbox is tighter, matches the engine and needs no image build |
@@ -564,6 +680,10 @@ Dozzle shows logs and can't stop or start anything.
 | Proxies' user | Root with no capabilities, read-only, `no-new-privileges`, not `65534:<docker gid>` (built at 2.0b; Nov 28, Ronnie) | Opening the Docker socket is root's power whichever uid holds it; the image is from scratch (nothing else to run); a gid pinned in the repo breaks both proxies if Docker is reinstalled with another |
 | Proxies' callers | Homepage's: by address (10.42.43.2 to .7, never the gateway .1), not by name; the monitoring one's: anyone, by path only (2.0b; Nov 28, Ronnie) | A hostname is looked up on every request; the host reaches a bridge from its gateway, and every caller of a published port arrives from one |
 | Proxies' paths | No path segment may start with a dot, on both proxies, instead of the plan's `.+` for image references (2.0b; Nov 28, Ronnie) | The proxy matches the decoded path and forwards it uncleaned, so `..` could turn an allowed path into container inspect; no real container or image name starts with a dot |
+| Dozzle's Docker access | A third proxy in the stack (`dozzle-socket-proxy`, on a network of its own), deployed before Dozzle as its own step, 3.2a; Dozzle never gets the raw socket (Ronnie, Nov 29) | Neither proxy may answer logs; a proxy in the Store's install would make the Store run a container with the raw socket |
+| Dozzle's reach | Every container's logs and settings, their environments (API keys) included, read-only: accepted (Ronnie, Nov 29). Its review says so first, in plain words (the wording: 3.2a; Nov 29, implementer's choice, for Ronnie's sign-off) | Docker can't scope a proxy to some containers |
+| Dozzle's proxy: addresses | Subnet 10.42.44.0/29, gateway .1, the proxy fixed at .2, Dozzle at .3 (`-allowfrom=10.42.44.3/32`), Docker's automatic addresses from `ip_range` 10.42.44.4/30 only; Dozzle reaches the proxy by address (3.2a; Nov 29, implementer's choice, for Ronnie's sign-off; `ip_range` from 3.2a's review) | Without `ip_range`, anything joining without an address could be given .2 or .3; no name is looked up; next to dockerproxy's 10.42.43.0/29, outside Docker's pools |
+| Dozzle's proxy: paths | GET `_ping`, `version`, `info`, `events`, `containers/json`, `containers/<id>/{json,logs,stats}`; HEAD `_ping` (3.2a; Nov 29, implementer's choice, for Ronnie's sign-off) | What Dozzle's client calls (read in its source) with actions, shell and image checks off; its image inspect and disk usage belong to update checks and cleanup, which Dozzle runs with off. Not allowed, and refused (403) if asked: the network and volume details in a container's inspect panel (`/networks/<name>`, `/volumes/<name>`, asked only when they're opened; a network's would list its other containers), disk usage (`/system/df`) and image inspect; none is needed to read logs (3.2's review) |
 | The `lumi-ops` login | Removed (Nov 28, Ronnie): the user, its home and its sudoers file; `getent group docker` then listed no members. Its key pair on Ronnie's Mac (`~/lumi/keys/lumi-ops_ed25519` and `.pub`) is still to be deleted, on his side. uid and gid 1000 are free on the host but own Seerr's files, so no new user or group may take them (CLAUDE.md) | It was the SSH login made Nov 15 for Claude sessions, with passwordless sudo and the `docker` group: root for anyone holding its key, and unused since Claude stopped running commands on the server directly. Lumi never used it (its restarts go through `lumi-gate`, a root service) |
 | Page: who's on record | The page sends the Tinyauth name in the request body (`user`) of a review, install or remove; reads carry none (nothing is recorded for them). A bad name is refused (400), never cut down; root's ops record root only, whatever name they carry; the caller's uid is recorded too (2.1; Ronnie, Nov 28) | The engine is the record's last check; a cut-down name would be a name nobody typed |
 | Page: refusals | A 403 page carries its own styles (two fonts inlined), allowed by their hash, so even static files need an allowed name: no exception to the name check (2.1; Ronnie, Nov 28) | The plan says every request without an allowed name is refused |
@@ -592,6 +712,9 @@ Dozzle shows logs and can't stop or start anything.
 | Store tile: the page's side | Exactly GET of exactly `/api/summary` as sent (no other case, escape or slash; a query ignored), HEAD the same without the body; served before the name check by no route of the mux; counts kept 30 s, a failure too (a fixed 503 body), one engine read at a time on its own 15 s bound (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | Go's mux serves a GET route's HEAD, so the page does too; a spelling Caddy also lets past is refused, the safe side; the engine works at most about twice a minute however often anyone asks |
 | Store tile: the route | An `@summary` matcher (`method GET`, `path /api/summary`, and `{http.request.orig_uri}` exactly `/api/summary`, so no other spelling or query) right after the `Remote-*` and `Connection` drop, which drops every cookie and goes straight to the page; HEAD and every other method go to Tinyauth (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The counts need no cookie; GET-only at Caddy is the narrowest that feeds Homepage |
 | Store tile: the card | install.sh writes it first in "Run the server" (found at any indent: install-dashboard.sh nests it under "Apps"), else a new top-level group as `stack` does; `# aurora-store:tile begin`/`end`; icon `mdi-storefront`, labels "Installed" and "Catalog", refreshed every 30 s; the file found as `stack` finds it (the first `APPDATA=` line) and the domain install.sh already checked; backups in `/var/backups/aurora-store/` (0700, files root's 0600), not beside the file; the file read and written as its folder's owner (the 2.3 review); a card out of date is replaced, one for the address that install.sh didn't add is left alone (WARN), broken markers stop it (FAIL, nothing changed); it runs after the `stack` command's step (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | `stack`'s card_add only finds top-level groups; services.yaml holds the dashboard's keys, so its copies stay root's; a tile failure then leaves everything else installed |
+| `stack`'s card writes | As install.sh's tile writes its card: its folder's owner, a plain file of at most 1 MiB within 30 s, backed up and put back (Ronnie, Nov 29: the 2.3 review's follow-up, in 3.2a); the child with `env -i`, `setsid` and no terminal (Ronnie, Nov 29) | The same reasons as the tile's: the folder is the apps' user's |
+| Dashboard writes: one block | `dash_file`, the same byte for byte in `stack` and install.sh (a test compares them), with each caller's own change; the child also refuses a terminal, closes fds 3 to 9, and sets `--no-new-privs`; both need util-linux's `setsid --wait` (CI adds util-linux-misc). After 3.2a's review: root's own `timeout -k 5 30` and `head -c` bound the child (not the owner's), it runs with its owner's own group from `/etc/passwd` (an owner who isn't a user here is left alone), and a failed put-back prints the owner-run command that puts the file back, never "copy the backup over it" (3.2a; Nov 29, implementer's choice, for Ronnie's sign-off) | `stack` is copied to the server on its own, so it can't load a file of install.sh's; a test keeps the copies from drifting. Root copying into a path the owner controls would follow a link the owner put there |
+| `stack`'s card backups and failures | `/var/backups/mediastack/` (`STACK_BACKUPS` overrides it), 0700, copies 0600, a second in the same second numbered `.2`; a card that can't be written warns (the app is installed and running by then); only one that can't be put back stops `stack`, giving the owner-run command that puts it back (3.2a; Nov 29, implementer's choice, for Ronnie's sign-off) | Stopping wouldn't undo the install, and would skip its setup notes |
 | Page: the nav | Catalog, Installed and Activity with counts (the Activity count is the ops the tab lists, up to the engine's 50) on every screen that read the catalog; a path that isn't there shows none (it asks the engine nothing); the 504 shows the catalog's and the installed counts it read before sending and asks nothing more; an op's page sits under Activity (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The mockup's nav, and its installed screen under Activity; asking an engine that just didn't answer could keep the 504 waiting as long |
 | Page: the Installed tab | A card per installed record: address, group, Kuma check, settings folder, install date linking to its op, Open and Undo (to the confirm); an app the catalog no longer has is listed, saying the Store can't undo it (the engine and `stack` undo catalog apps only); no Manage (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The mockup's installed cards, with what the engine can do |
 | Page: the Activity tab | A table of the engine's 50 newest ops (a block per op on a phone): kind and app, op ID, state in words, "Started from" Store page / Command line / Not recorded (ops before 2.1), when and how long, and a link to its op page for catalog apps and the engine's op IDs; never the Tinyauth name (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | Unmocked; the op ID is what `aurora-store status` takes; an op the page can't open isn't linked |
@@ -617,7 +740,7 @@ Dozzle shows logs and can't stop or start anything.
   (decision log, Nov 29).
 - S3: Dozzle reads containers' logs, which neither proxy may answer (CLAUDE.md), so it
   needs a proxy of its own that only Dozzle can reach (logs, info, events, the list):
-  settle at 3.2.
+  settled Nov 29 (Ronnie): a third proxy in the stack, step 3.2a, deployed before 3.2.
 - S2: anything visual the mockups don't show (empty states, errors, a narrow screen):
   settled at 2.1 and 2.2. 2.1 drew the empty catalog, the 403, 404 and 503 pages and a
   phone width in the HUD look; 2.2 drew the undo's confirm, an op already running,
@@ -648,6 +771,8 @@ Dozzle shows logs and can't stop or start anything.
 | S2.0b Docker proxies | Done (PR #7), deployed Nov 28: Homepage's proxy refuses the host (403) and logs even to Homepage; the monitoring one refuses container inspect, logs, archive, export, events and the dot-dot path (403) and POST (405); Homepage's dots, Beszel (key read from the file), AutoKuma (no check lost) and Diun run as before; Caddy reloads with no format warning; the leftovers check found no `media` process outside a container, no Docker TCP port, the socket at 660 root:docker, and no container but Tinyauth and the two proxies mounting Tinyauth's files or the socket; the live files are the repo's |
 | S2.1 to 2.3 page | 2.1 done (PR #9), deployed Nov 28: install.sh's checks passed, the engine logged "Store page: on", the page user got catalog 200 and recover 403 while other callers got nothing, every outside request without Tinyauth got 401 and none reached the page, `systemd-analyze security` 0.4; 2.2 done (PR #10, forms fix PR #11), deployed Nov 28: Bazarr undone and installed again from the page, both ops recorded as from the Store page, its settings folder (created Nov 28 21:32 UTC) and tile key kept, nothing left running; the page sends Referrer-Policy: same-origin; 2.3 done (PR #12), deployed Nov 29: on the server, the route `9ec660f8…`, the Store card in `services.yaml` written as its folder's owner, `/api/summary` answering the counts from outside without a login while POST, HEAD, a query, capitals and forged names stopped at Tinyauth, and Homepage's tile showing Installed 1 / Catalog 1; in the browser, the Installed and Activity tabs looked right |
 | S3 Speedtest Tracker, Dozzle | 3.1 built (branch `s3-1`): Speedtest Tracker in the catalog (its key generated, its first admin's password typed at install, a test at 4:30 AM Indianapolis time, its Tile key form and op), the page's times in the stack's zone, and the 2.3 review's follow-ups (L1, L7, N3, N5) |
+| S3.2a Dozzle's Docker proxy, `stack`'s card writes | Built (branch `s3-2a`): `dozzle-socket-proxy` and its network in the stack's compose, pinned by `server/proxies_test.go`; `stack`'s cards written as install.sh's tile is (`dash_file`), tested by `tests/stack-cards.sh` |
+| S3.2 Dozzle | Built (branch `s3-2`, on `s3-2a` and `s3-1`): its catalog entry and `ProxyNet`, its review's proxy checks, every public health path matched as sent, its own login (its password typed at install) |
 
 Known issue, older than 2.0b: Diun reports `failed=9` on every run, before and after the
 deploy (the 18:00 and 18:57 runs on Nov 28). Diagnosis, confirmed on the server: they're

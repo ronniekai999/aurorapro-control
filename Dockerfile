@@ -3,7 +3,10 @@
 # /usr/local/sbin/aurora-store-page (systemd runs it as its own user).
 FROM golang:1.26.11-alpine AS build
 WORKDIR /src
-COPY go.mod ./
+# Its one outside module, golang.org/x/crypto (bcrypt, for Dozzle's login
+# file), is fetched here and checked against go.sum.
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
 COPY cmd ./cmd
 COPY store ./store
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/aurora-store ./cmd/aurora-store \

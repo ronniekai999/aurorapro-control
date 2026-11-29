@@ -14,9 +14,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - name: shell syntax
         run: |
-          # setpriv: install.sh writes the dashboard's file as its folder's
-          # owner, and the tile tests check that as another user; setsid
-          # (util-linux's, with --wait): it does so in a session of its own.
+          # setpriv and util-linux's setsid (util-linux-misc; busybox's has
+          # no --wait): install.sh and stack write the dashboard's file as
+          # its folder's owner, in a session of its own, and the tile and
+          # card tests check that as another user.
           apk add --no-cache bash setpriv util-linux-misc >/dev/null
           # Shell scripts: every *.sh, and server/stack (the one without .sh).
           # The list goes through a file, so a find error fails the step (sh -e).
@@ -24,6 +25,8 @@ jobs:
           while IFS= read -r f; do echo "bash -n $f"; bash -n "$f"; done < /tmp/scripts
       - name: stack hand-off
         run: bash tests/stack-store.sh
+      - name: stack's dashboard cards
+        run: bash tests/stack-cards.sh
       - name: the stack command's version is listed for install.sh
         run: |
           sum="$(sha256sum server/stack | cut -d' ' -f1)"

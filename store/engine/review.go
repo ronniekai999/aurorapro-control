@@ -50,6 +50,12 @@ type FirstAdmin struct {
 	// an install carries no password.
 	Ask  bool   `json:"ask"`
 	User string `json:"user"` // the login it makes (or made)
+	// File, for a users-file login (catalog FirstLogin.Users: Dozzle's), is
+	// the login file the engine writes with the password's bcrypt hash; ""
+	// for an app that makes its account itself. Max is the most characters
+	// the password may have (catalog FirstLogin.MaxChars).
+	File string `json:"file,omitempty"`
+	Max  int    `json:"max,omitempty"`
 }
 
 // FileChange is one file the install writes.
@@ -104,7 +110,10 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	ask := false
 	if fl := a.FirstLogin; fl != nil {
 		ask = !e.hasDatabase(a, st)
-		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User}
+		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars()}
+		if fl.Users {
+			r.FirstAdmin.File = usersFile(a, st)
+		}
 	}
 	rel := func(p string) string { x, _ := filepath.Rel(e.StackDir, p); return x }
 	// The file as the install writes it, and as it ends up: the widget's
@@ -121,7 +130,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 			notes = append(notes, "Starts without the homepage.widget labels; they go in, with the restart, once "+a.Name+" has written its API key.")
 		}
 	}
-	if ask {
+	if ask && !a.FirstLogin.Users {
 		notes = append(notes, "Its first start also has FILE__"+a.FirstLogin.PasswordVar+" and the mount of its password's file, for its first admin; once "+a.Name+" has made its database, it's started again without them.")
 	}
 	composeNote := strings.Join(notes, " ")
@@ -154,6 +163,13 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	add("Caddy running", caddyErr)
 	if a.StackNetwork {
 		add("Stack network there ("+render.StackNetwork+"), without the Docker proxy", e.checkNetwork(ctx))
+	}
+	if p := a.ProxyNet; p != nil {
+		add(proxyNetworkCheckName(p), e.checkProxyNetwork(ctx, p))
+		add(proxyCheckName(p), e.checkProxy(ctx, p))
+	}
+	if fl := a.FirstLogin; fl != nil && fl.Users && r.AppDataKept {
+		add("Settings folder root's alone (its login file is there)", checkLoginFolder(a, st))
 	}
 	composeErr := e.checkCompose(ctx, a, compose)
 	if composeErr == nil && shown != compose {
@@ -555,7 +571,16 @@ func (e *Engine) secretFileChanges(a catalog.App, st stack.Stack, ask bool, rel 
 		fc.Note += " Root's alone (0600, in a 0700 folder), mounted read-only into its container, whose FILE__" + a.KeyVar + " names it."
 		out = append(out, fc)
 	}
-	if fl := a.FirstLogin; fl != nil {
+	if fl := a.FirstLogin; fl != nil && fl.Users {
+		// Its login file, in its settings folder: shown by its full path
+		// (it isn't in the stack's folder).
+		fc := FileChange{Path: usersFile(a, st), Action: "new",
+			Note: a.Name + "'s login (" + fl.User + "): the password you type at install, kept as its bcrypt hash; typed at install, not shown. Root's alone (0600, in its settings folder, root's 0700), which " + a.Name + " reads as root."}
+		if !ask {
+			fc.Action, fc.Note = "keep", "Kept from before, as it is: its login is there already, so no password is asked; not shown."
+		}
+		out = append(out, fc)
+	} else if fl != nil {
 		switch {
 		case ask:
 			fc := FileChange{Path: rel(filepath.Join(dir, render.PasswordFile)), Action: "new",

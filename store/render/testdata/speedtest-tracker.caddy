@@ -1,7 +1,11 @@
 # Speedtest Tracker. Written by the Store (aurora-store); "stack remove speedtest-tracker" takes it out.
 speedtest-tracker.{$DOMAIN} {
-	# Its health check answers without a login, for Uptime Kuma.
-	@health path /api/healthcheck
+	# Its health check answers without a login, for Uptime Kuma: that path
+	# exactly, as sent (any other spelling, or a query, needs the login).
+	@health {
+		path /api/healthcheck
+		expression `{http.request.orig_uri} == '/api/healthcheck'`
+	}
 	handle @health {
 		request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
 		request_header Cookie `^;\s*` ""

@@ -1,0 +1,41 @@
+# Dozzle. Written by the Store (aurora-store); "stack remove dozzle" takes it out.
+# Its settings and data are in /srv/appdata/dozzle, kept when it's removed.
+name: "dozzle"
+services:
+  dozzle:
+    image: "amir20/dozzle:latest"
+    container_name: "dozzle"
+    restart: unless-stopped
+    environment:
+      DOZZLE_REMOTE_HOST: "tcp://10.42.44.2:2375"
+      DOZZLE_ENABLE_ACTIONS: "false"
+      DOZZLE_ENABLE_SHELL: "false"
+      DOZZLE_AUTH_PROVIDER: "simple"
+      DOZZLE_AUTH_TTL: "12h"
+      DOZZLE_NO_ANALYTICS: "true"
+      DOZZLE_ENABLE_MCP: "false"
+      DOZZLE_IMAGE_CHECK_MODE: "off"
+      DOZZLE_DISABLE_SETUP_WIZARD: "true"
+      DOZZLE_AUTO_UPDATE: "off"
+      DOZZLE_AUTO_CLEANUP: "off"
+    volumes:
+      - "/srv/appdata/dozzle:/data"
+    ports:
+      - "127.0.0.1:9988:8080"
+    networks:
+      default: {}
+      proxy:
+        ipv4_address: "10.42.44.3"
+    labels:
+      aurora-store.app: "dozzle"
+      homepage.group: "Run the server"
+      homepage.name: "Dozzle"
+      homepage.icon: "dozzle.png"
+      homepage.href: "https://dozzle.aurorapro.app"
+      homepage.description: "Every container's logs, live in your browser: follow, search and filter them. It reads them and changes nothing."
+      kuma.dozzle.http.name: "Dozzle"
+      kuma.dozzle.http.url: "https://dozzle.aurorapro.app/healthcheck"
+networks:
+  proxy:
+    external: true
+    name: "mediastack_dozzleproxy"

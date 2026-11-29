@@ -1,0 +1,24 @@
+# Dozzle. Written by the Store (aurora-store); "stack remove dozzle" takes it out.
+dozzle.{$DOMAIN} {
+	# Its health check answers without a login, for Uptime Kuma: that path
+	# exactly, as sent (any other spelling, or a query, needs the login).
+	@health {
+		path /healthcheck
+		expression `{http.request.orig_uri} == '/healthcheck'`
+	}
+	handle @health {
+		request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
+		request_header Cookie `^;\s*` ""
+		reverse_proxy 127.0.0.1:9988
+	}
+	# Everything else needs the Tinyauth login first. Tinyauth sees its
+	# cookies; the app gets the request without them.
+	handle {
+		forward_auth 127.0.0.1:3010 {
+			uri /api/auth/caddy
+		}
+		request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
+		request_header Cookie `^;\s*` ""
+		reverse_proxy 127.0.0.1:9988
+	}
+}

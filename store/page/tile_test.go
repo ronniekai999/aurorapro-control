@@ -204,8 +204,8 @@ func TestInstallsTileLeavesAloneOrPutsBack(t *testing.T) {
 		"two cards":                    {added + card("    ", "example.org"), "", "0", "markers more than once"},
 		"an end before its begin":      {"    # aurora-store:tile end\n" + strings.Replace(added, "        # aurora-store:tile end\n", "", 1), "", "0", "out of order"},
 		"a begin with no end":          {strings.Replace(added, "        # aurora-store:tile end\n", "", 1), "", "0", "unpaired"},
-		"a write that fails halfway":   {dashboard, `tile_write() { head -c 20 "$1" > "$2"; return 1; }`, "0", "it was put back as it was"},
-		"a write that comes out wrong": {dashboard, `tile_write() { cat "$1" > "$2"; echo extra >> "$2"; }`, "0", "it was put back as it was"},
+		"a write that fails halfway":   {dashboard, `dash_write() { head -c 20 "$1" > "$2"; return 1; }`, "0", "it was put back as it was"},
+		"a write that comes out wrong": {dashboard, `dash_write() { cat "$1" > "$2"; echo extra >> "$2"; }`, "0", "it was put back as it was"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := tileDir(t)
@@ -229,7 +229,7 @@ func TestInstallsTileLeavesAloneOrPutsBack(t *testing.T) {
 			}
 			// Nothing of its work is left beside the backup.
 			for _, n := range backupsIn(t, filepath.Join(dir, "b")) {
-				if strings.HasPrefix(n, ".tile.") {
+				if strings.HasPrefix(n, ".dash.") || strings.HasSuffix(n, ".check") {
 					t.Errorf("left %s", n)
 				}
 			}
@@ -478,13 +478,13 @@ func TestInstallsTileThroughASwappedLink(t *testing.T) {
 	if err := os.Symlink(secret, link); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := tileShell(t, `tile_read "$1"`, link); err == nil || strings.Contains(out, "root's alone") {
+	if out, err := tileShell(t, `dash_read "$1"`, link); err == nil || strings.Contains(out, "root's alone") {
 		t.Errorf("read through the link: %v %q", err, out)
 	}
-	if out, err := tileShell(t, `tile_write "$1" "$2"`, src, link); err == nil {
+	if out, err := tileShell(t, `dash_write "$1" "$2"`, src, link); err == nil {
 		t.Errorf("wrote through the link: %q", out)
 	}
-	if out, err := tileShell(t, `tile_bak="$1" tile_file="$2"; tile_put_back`, src, link); err == nil {
+	if out, err := tileShell(t, `dash_bak="$1" dash_file="$2"; dash_put_back`, src, link); err == nil {
 		t.Errorf("put back through the link: %q", out)
 	}
 	if got, _ := os.ReadFile(secret); string(got) != "root's alone\n" {
@@ -525,7 +525,7 @@ func TestInstallsTileLeavesUnsafePlacesAlone(t *testing.T) {
 // swapped in for the file can't fill root's disk or hold install.sh up, and
 // a file bigger than any dashboard's is left alone.
 func TestInstallsTileReadsOnlyAPlainFileOfASaneSize(t *testing.T) {
-	if out, err := tileShell(t, `tile_read /dev/zero | wc -c`); strings.TrimSpace(out) != "0" {
+	if out, err := tileShell(t, `dash_read /dev/zero | wc -c`); strings.TrimSpace(out) != "0" {
 		t.Errorf("read a device: %v %q", err, out)
 	}
 	dir := tileDir(t)
@@ -533,7 +533,7 @@ func TestInstallsTileReadsOnlyAPlainFileOfASaneSize(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := tileShell(t, `tile_read "$1" | wc -c`, fifo); strings.TrimSpace(out) != "0" {
+	if out, err := tileShell(t, `dash_read "$1" | wc -c`, fifo); strings.TrimSpace(out) != "0" {
 		t.Errorf("read a pipe: %v %q", err, out)
 	}
 	file := filepath.Join(dir, "services.yaml")
@@ -562,157 +562,31 @@ func TestInstallsTileLeavesAFileOfAnotherOwnerAlone(t *testing.T) {
 	}
 }
 
-// N3 (2.3's review): in a folder of root's, store_tile writes only when
-// every folder above it is root's too, not a link, and not writable by group
-// or others; otherwise it leaves the file alone, saying which folder.
-func TestInstallsTileWantsEveryFolderAboveRootsAlone(t *testing.T) {
-	if os.Geteuid() != 0 {
-		t.Skip("needs root, for folders of root's and others'")
-	}
-	base := tileDir(t)
-	for name, c := range map[string]struct {
-		make func(t *testing.T) (file, says string)
-	}{
-		"under /tmp": {func(t *testing.T) (string, string) {
-			dir := filepath.Join(t.TempDir(), "homepage")
-			os.Mkdir(dir, 0o755)
-			return filepath.Join(dir, "services.yaml"), "/tmp above it isn't root's alone to change"
-		}},
-		"a folder above of another owner": {func(t *testing.T) (string, string) {
-			mid := filepath.Join(base, "theirs")
-			os.Mkdir(mid, 0o755)
-			os.Chown(mid, 65534, 65534)
-			dir := filepath.Join(mid, "homepage")
-			os.Mkdir(dir, 0o755)
-			return filepath.Join(dir, "services.yaml"), mid + " above it isn't root's alone to change"
-		}},
-		"a folder above its group may write in": {func(t *testing.T) (string, string) {
-			mid := filepath.Join(base, "grouped")
-			os.Mkdir(mid, 0o775)
-			os.Chmod(mid, 0o775)
-			dir := filepath.Join(mid, "homepage")
-			os.Mkdir(dir, 0o755)
-			return filepath.Join(dir, "services.yaml"), mid + " above it"
-		}},
-		"a link above": {func(t *testing.T) (string, string) {
-			real := filepath.Join(base, "real")
-			os.MkdirAll(filepath.Join(real, "homepage"), 0o755)
-			link := filepath.Join(base, "linked")
-			os.Symlink(real, link)
-			return filepath.Join(link, "homepage", "services.yaml"), link + " above it"
-		}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			file, says := c.make(t)
-			if err := os.WriteFile(file, []byte(dashboard), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			ok, said := runTile(t, file, "example.org", filepath.Join(base, "b-"+strings.ReplaceAll(name, " ", "-")), "")
-			if ok != "1" || !strings.HasPrefix(said, "skipped: ") || !strings.Contains(said, says) {
-				t.Fatalf("ok=%s said=%q", ok, said)
-			}
-			if got, _ := os.ReadFile(file); string(got) != dashboard {
-				t.Fatal("the file changed")
-			}
-		})
-	}
-	// Every folder above root's alone: written (the other tests' case).
-	dir := filepath.Join(base, "safe", "homepage")
-	os.MkdirAll(dir, 0o755)
+// The file is read and written only with util-linux's setsid (a busybox one
+// has no --wait): without it, it is left alone, with a word why, rather than
+// written some other way.
+func TestInstallsTileNeedsUtilLinux(t *testing.T) {
+	dir := tileDir(t)
+	bin := filepath.Join(dir, "bin")
+	os.Mkdir(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "setsid"), []byte("#!/bin/sh\necho 'Usage: setsid [-c] PROG ARGS' >&2\nexit 1\n"), 0o755)
 	file := filepath.Join(dir, "services.yaml")
 	os.WriteFile(file, []byte(dashboard), 0o644)
-	if ok, said := runTile(t, file, "example.org", filepath.Join(base, "b"), ""); ok != "1" || !strings.Contains(said, "added") {
-		t.Fatalf("a safe chain: ok=%s said=%q", ok, said)
-	}
-}
-
-// L7 (2.3's review): a file the card would take past the 1 MiB that
-// store_tile reads back is refused before anything is written, saying so,
-// rather than written and "put back".
-func TestInstallsTileRefusesAFileTheCardWouldTakePastTheLimit(t *testing.T) {
-	dir := tileDir(t)
-	file := filepath.Join(dir, "services.yaml")
-	pad := strings.Repeat("#", 99) + "\n"
-	big := dashboard + strings.Repeat(pad, (1048576-100-len(dashboard))/len(pad)) // under the limit, by less than the card
-	if err := os.WriteFile(file, []byte(big), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	backups := filepath.Join(dir, "b")
-	ok, said := runTile(t, file, "example.org", backups, "")
-	if ok != "0" || !strings.Contains(said, "with the Store's card would be bigger than 1 MiB") || !strings.Contains(said, "nothing was changed") || strings.Contains(said, "put back") {
+	ok, said := runTile(t, file, "example.org", filepath.Join(dir, "b"), `PATH="`+bin+`:$PATH"`)
+	if ok != "1" || !strings.Contains(said, "skipped: reading and writing "+file+" in a session of its own needs setsid with --wait (util-linux), so no card was added") {
 		t.Fatalf("ok=%s said=%q", ok, said)
 	}
-	if got, _ := os.ReadFile(file); string(got) != big {
+	if got, _ := os.ReadFile(file); string(got) != dashboard {
 		t.Fatal("the file changed")
-	}
-	for _, n := range backupsIn(t, backups) {
-		t.Errorf("left %s", n)
-	}
-}
-
-// N5 (2.3's review): the children that read and write the file run with a
-// clean environment (a minimal PATH, nothing else of install.sh's), in a
-// session of their own (so no terminal), as root in a folder of root's and
-// as the folder's owner in another's.
-func TestInstallsTileChildrenGetACleanEnvironmentAndTheirOwnSession(t *testing.T) {
-	if _, err := os.Stat("/proc/self/stat"); err != nil {
-		t.Skip("no /proc here")
-	}
-	if out, err := exec.Command("setsid", "--help").CombinedOutput(); err != nil || !strings.Contains(string(out), "--wait") {
-		t.Skip("no setsid with --wait here")
-	}
-	folders := map[string]string{"root's": tileDir(t)}
-	if os.Geteuid() == 0 {
-		if out, err := exec.Command("setpriv", "--help").CombinedOutput(); err == nil && strings.Contains(string(out), "--reuid") {
-			folders["another user's"] = otherUsersFolder(t)
-		}
-	}
-	for name, dir := range folders {
-		t.Run(name, func(t *testing.T) {
-			file := filepath.Join(dir, "services.yaml")
-			script := `export TERM=xterm-fake FAKE_SECRET=fake HOME=/fake
-read -r mine < /proc/self/stat
-echo "mine=$mine"
-tile_as_owner "$1" sh -c 'env; read -r l < /proc/self/stat; echo "child=$l"; id -u'`
-			out, err := tileShell(t, script, file)
-			if err != nil {
-				t.Fatalf("%v\n%s", err, out)
-			}
-			sid := func(prefix string) string {
-				for _, l := range strings.Split(out, "\n") {
-					if rest, ok := strings.CutPrefix(l, prefix); ok {
-						f := strings.Fields(rest[strings.LastIndex(rest, ")")+1:])
-						if len(f) > 3 {
-							return f[3] // state, ppid, pgrp, session
-						}
-					}
-				}
-				return ""
-			}
-			if m, c := sid("mine="), sid("child="); m == "" || c == "" || m == c {
-				t.Errorf("the child's session %q, install.sh's %q:\n%s", c, m, out)
-			}
-			for _, never := range []string{"TERM=", "FAKE_SECRET", "HOME="} {
-				if strings.Contains(out, never) {
-					t.Errorf("the child got %s:\n%s", never, out)
-				}
-			}
-			if !strings.Contains(out, "PATH=/usr/sbin:/usr/bin:/sbin:/bin\n") {
-				t.Errorf("the child's PATH:\n%s", out)
-			}
-			if name == "another user's" && !strings.HasSuffix(strings.TrimSpace(out), "\n65534") {
-				t.Errorf("not run as the folder's owner:\n%s", out)
-			}
-		})
 	}
 }
 
 // When the write and its put-back both fail, store_tile says how to put the
-// file back by hand as its folder's owner (the 3.2a review's point): never
+// file back by hand as its folder's owner (3.2a's review, and 3.1's): never
 // "copy it over", which as root would write through a link swapped in. The
-// command it gives works.
+// command it gives works. (Ported from s3-1 to the shared dash_file block.)
 func TestInstallsTileSaysHowToPutBackAsTheFoldersOwner(t *testing.T) {
-	failing := `tile_copy_in() { return 1; }`
+	failing := `dash_copy_in() { return 1; }`
 	check := func(t *testing.T, dir, want string) {
 		file := filepath.Join(dir, "services.yaml")
 		os.WriteFile(file, []byte(dashboard), 0o644)
@@ -727,7 +601,7 @@ func TestInstallsTileSaysHowToPutBackAsTheFoldersOwner(t *testing.T) {
 		}
 		// The command, as given, puts the file back.
 		os.WriteFile(file, []byte("broken\n"), 0o644)
-		cmd := said[strings.Index(said, "): ")+3:]
+		cmd := said[strings.Index(said, "with: ")+len("with: "):]
 		if out, err := exec.Command("bash", "-c", cmd).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v %s", cmd, err, out)
 		}
