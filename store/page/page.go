@@ -28,6 +28,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"sort"
 	"strings"
@@ -275,6 +276,7 @@ type appView struct {
 	Kuma                     bool
 	InstalledAt              time.Time
 	AppData                  string // its settings folder, once installed
+	InstallOp                string // the install's journal ID, once installed (an undo names it)
 	Defaults                 catalog.Settings
 	Notes, Risks             []string
 	Search                   string // what the catalog's search matches
@@ -288,6 +290,9 @@ type problem struct {
 	Detail   string // the engine's own words, when it gave some
 	Hint     string // a command to run on the server
 	HintSays string // the words before it
+	Back     string // where its first button goes ("": none)
+	BackText string
+	Alone    bool // no "Back to the catalog": the catalog would say the same
 }
 
 // badges are the apps' initials and colours, as the mockups show them; an
@@ -356,7 +361,7 @@ func (p *Page) apps(ctx context.Context) ([]appView, error) {
 		sub := a.Defaults.Subdomain
 		if rec, ok := installed[a.ID]; ok && a.Installed {
 			v.Installed = true
-			v.Group, v.Kuma, v.InstalledAt, v.AppData = rec.Settings.Group, rec.Settings.Kuma, rec.Installed, rec.AppData
+			v.Group, v.Kuma, v.InstalledAt, v.AppData, v.InstallOp = rec.Settings.Group, rec.Settings.Kuma, rec.Installed, rec.AppData, rec.Op
 			sub = rec.Settings.Subdomain
 		}
 		v.Host = sub + "." + p.Settings.Domain
@@ -385,25 +390,62 @@ func (p *Page) notFound(w http.ResponseWriter, r *http.Request) {
 	p.render(w, http.StatusNotFound, "problem", v)
 }
 
+// logEngine logs an engine error: its status and reason only, never its
+// words, which can quote the server's files.
+func (p *Page) logEngine(err error) {
+	var ae *api.Error
+	if errors.As(err, &ae) {
+		p.logf("engine: %d %s", ae.Status, ae.Reason)
+		return
+	}
+	p.logf("engine: %q", err.Error()) // the page's own: no answer from the socket
+}
+
+// notLocalPrefix starts the engine's message for an OAuth or LDAP setting
+// found (api.NotLocalError); any other page_off is "can't tell".
+var notLocalPrefix = strings.SplitN(api.NotLocalError{}.Error(), "(", 2)[0]
+
+// again is where a problem screen's "Try again" goes: the same page for a
+// GET, the app's (or the catalog) for a form, which isn't sent again.
+func again(r *http.Request) string {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return r.URL.EscapedPath()
+	}
+	if id := r.PathValue("id"); id != "" {
+		return "/apps/" + url.PathEscape(id)
+	}
+	return "/"
+}
+
 func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
-	p.logf("engine: %q", err.Error())
+	p.logEngine(err)
 	var ae *api.Error
 	if errors.As(err, &ae) && ae.Reason == api.ReasonPageOff {
-		// The engine checks Tinyauth's settings at its start and every hour,
-		// and answers the page nothing while one is an OAuth or LDAP setting
-		// (or it can't tell).
+		// The engine checks Tinyauth's settings at its start, every hour
+		// (every minute while it can't tell) and right before a page install
+		// or remove, and answers the page nothing while one is an OAuth or
+		// LDAP setting, or it can't tell.
 		v := p.base(r, "The Store page is off")
 		v.Problem = &problem{Code: 503, Kind: "Switched off", Title: "The Store page is switched off",
 			Message: "The engine checks Tinyauth's settings before it answers this page, and it takes local Tinyauth users only, since an OAuth or LDAP login could carry the same name. Until that's so, the page shows nothing. Nothing was changed.",
-			Detail:  ae.Message,
-			Hint:    "systemctl restart aurora-store", HintSays: "Once Tinyauth's settings are fixed, the engine sees it within the hour, or at once after"}
+			Detail:  ae.Message, Back: again(r), BackText: "Try again", Alone: true}
+		if strings.HasPrefix(ae.Message, notLocalPrefix) {
+			v.Problem.HintSays, v.Problem.Hint = "Once that setting is out of Tinyauth, the engine sees it at its next hourly check, or at once after", "systemctl restart aurora-store"
+		} else {
+			v.Problem.HintSays, v.Problem.Hint = "The engine couldn't tell, so it checks again every minute, and this page comes back once it can. To see why, on the server", "journalctl -u aurora-store -n 20"
+		}
 		p.render(w, http.StatusServiceUnavailable, "problem", v)
 		return
 	}
 	v := p.base(r, "The engine isn't answering")
+	detail := err.Error()
+	if ae != nil {
+		detail = "" // its words stay on the server (journalctl -u aurora-store)
+	}
 	v.Problem = &problem{Code: 503, Kind: "Engine down", Title: "The Store's engine isn't answering",
 		Message: "The page asks the engine for the catalog, and it didn't answer. Nothing was changed.",
-		Detail:  err.Error(), Hint: "systemctl status aurora-store", HintSays: "To see why, on the server"}
+		Detail:  detail, Hint: "systemctl status aurora-store", HintSays: "To see why, on the server",
+		Back: again(r), BackText: "Try again", Alone: true}
 	p.render(w, http.StatusServiceUnavailable, "problem", v)
 }
 

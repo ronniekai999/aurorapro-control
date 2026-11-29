@@ -43,8 +43,9 @@ type settingsForm struct {
 // reviewView is a review as the page shows it.
 type reviewView struct {
 	engine.Review
-	Host    string   // the address without https://
-	More    []string // its risks the app's page doesn't list already
+	Host    string         // the address without https://
+	More    []string       // its risks the app's page doesn't list already
+	Shown   []engine.Check // its checks as the page shows them (heldBack)
 	Failing []engine.Check
 	Rows    []reviewRow // what the install adds, at a glance
 	Files   []fileView
@@ -95,11 +96,28 @@ type opView struct {
 	Error             string
 	Warnings          []string
 	Left              []string
-	Commands          []string // to run on the server
+	PutBack           []putBackView // what a failed op took back, in the order it did
+	Commands          []string      // to run on the server
+	Current           bool          // its app is installed by this op (Open and Undo are offered)
 	Host, Address     string
 	Group             string
 	StatusURL         string
 	Started           time.Time
+}
+
+// putBackView is one change a failed op took back.
+type putBackView struct {
+	Title, Detail string
+	Done          bool
+}
+
+var putBackTitles = map[string]string{
+	"remove_file":  "Removed the new file",
+	"restore_file": "Put the file back",
+	"remove_dir":   "Removed the new folder",
+	"compose_down": "Stopped and removed the container",
+	"compose_up":   "Started the container again",
+	"caddy_reload": "Caddy reloaded",
 }
 
 type stepView struct {
@@ -345,6 +363,27 @@ func (p *Page) review(w http.ResponseWriter, r *http.Request) {
 	p.render(w, http.StatusOK, "app", v)
 }
 
+// maybeStarted answers an install or remove whose answer didn't come (the
+// engine didn't answer in time, the connection broke, or it failed on its
+// side): the op may have started all the same, so the page can't say
+// nothing changed. It points to the app's page, which shows the op if it
+// did. A refusal (4xx) or the page switched off are engineRefused's.
+func (p *Page) maybeStarted(w http.ResponseWriter, r *http.Request, a *appView, err error, what string) bool {
+	var ae *api.Error
+	if errors.As(err, &ae) && (ae.Status < 500 || ae.Reason == api.ReasonPageOff) {
+		return false
+	}
+	p.logEngine(err)
+	v := p.appBase(r, a, -1)
+	v.Title = "No answer from the engine"
+	v.Problem = &problem{Code: 504, Kind: "No answer", Title: "The engine didn't say whether the " + what + " started",
+		Message: "Its answer didn't come back, so the " + what + " may have started anyway, or not at all. " + a.Name + "'s page shows its live steps if it did. Nothing more was sent from here.",
+		Hint:    "aurora-store activity", HintSays: "On the server, the latest operations",
+		Back: "/apps/" + a.ID, BackText: "Go to " + a.Name + "'s page"}
+	p.render(w, http.StatusGatewayTimeout, "problem", v)
+	return true
+}
+
 // engineRefused handles an engine error on the app's or the undo's page: the page
 // switched off, or the engine down, answer themselves (false); a refusal
 // (busy, settings, the server changed) becomes a notice (true).
@@ -354,13 +393,39 @@ func (p *Page) engineRefused(w http.ResponseWriter, r *http.Request, v *view, er
 		p.engineDown(w, r, err)
 		return false
 	}
-	p.logf("engine refused: %q", ae.Message)
-	n := notice{Tone: "bad", Title: title, Message: "Nothing was changed. The engine said:", Detail: ae.Message}
+	p.logf("engine refused: %d %s", ae.Status, ae.Reason) // never its words: they can quote the server's files
+	n := notice{Tone: "bad", Title: title, Message: "Nothing was changed. The engine said:", Detail: shownRefusal(ae.Message)}
 	if ae.Status == http.StatusConflict {
-		n = notice{Tone: "warn", Title: "Another Store operation is running", Message: "The engine runs one operation at a time, so this waits until that one ends. Nothing was changed.", Detail: ae.Message}
+		n = notice{Tone: "warn", Title: "Another Store operation is running", Message: "The engine runs one operation at a time, so this waits until that one ends. Nothing was changed."}
 	}
 	v.Notices = append(v.Notices, n)
 	return true
+}
+
+// heldBack is a check's detail as the page shows it. The Caddy and compose
+// checks' details are those programs' own last line, which can quote the
+// stack's settings, so the page says where to see them instead, as
+// install.sh does.
+func heldBack(c engine.Check, app string) string {
+	if c.OK || c.Detail == "" {
+		return c.Detail
+	}
+	switch {
+	case strings.HasPrefix(c.Name, "Caddy config valid"):
+		return "Caddy refused the route. Its reason isn't shown here (it can quote the stack's settings); on the server: stack review " + app
+	case strings.HasPrefix(c.Name, "Compose file valid"):
+		return "Docker compose refused the file. Its reason isn't shown here (it can quote the stack's settings); on the server: stack review " + app
+	}
+	return c.Detail
+}
+
+// shownRefusal is an engine refusal as the page shows it: an install whose
+// checks no longer pass names them with their details, which are held back.
+func shownRefusal(msg string) string {
+	if strings.HasPrefix(msg, "the review's checks don't pass") {
+		return "the review's checks don't pass now; review it again to see which"
+	}
+	return msg
 }
 
 func newReview(rv engine.Review, a *appView) *reviewView {
@@ -375,6 +440,8 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 		}
 	}
 	for _, c := range rv.Checks {
+		c.Detail = heldBack(c, a.ID)
+		out.Shown = append(out.Shown, c)
 		if !c.OK {
 			out.Failing = append(out.Failing, c)
 		}
@@ -435,6 +502,9 @@ func (p *Page) install(w http.ResponseWriter, r *http.Request) {
 	}
 	op, err := p.Engine.Install(r.Context(), a.ID, s, hash, signedIn(r))
 	if err != nil {
+		if p.maybeStarted(w, r, a, err, "install") {
+			return
+		}
 		v := p.appBase(r, a, count)
 		v.Form = form
 		if p.engineRefused(w, r, &v, err, "The install didn't start") {
@@ -486,8 +556,26 @@ func (p *Page) remove(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/apps/"+a.ID, http.StatusSeeOther)
 		return
 	}
+	// The undo is of the install its confirm described: if the app was
+	// installed again since (by stack, say), it asks again.
+	if r.PostFormValue("install") != a.InstallOp {
+		running, attention, err := p.state(r.Context())
+		if err != nil {
+			p.engineDown(w, r, err)
+			return
+		}
+		v := p.undoBase(r, a, count)
+		v.Notices = append(v.Notices, notice{Tone: "warn", Title: a.Name + "'s install changed since that screen",
+			Message: "It was installed again since the undo screen was drawn, so nothing was undone. Look at what's there now, then undo it here if you still want to."})
+		p.withState(r.Context(), &v, running, attention)
+		p.render(w, http.StatusConflict, "undo", v)
+		return
+	}
 	op, err := p.Engine.Remove(r.Context(), a.ID, signedIn(r))
 	if err != nil {
+		if p.maybeStarted(w, r, a, err, "undo") {
+			return
+		}
 		v := p.undoBase(r, a, count)
 		if p.engineRefused(w, r, &v, err, "The undo didn't start") {
 			p.render(w, http.StatusOK, "undo", v)
@@ -561,7 +649,7 @@ func (p *Page) opStatusJSON(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusNotFound)
 		return
 	case err != nil:
-		p.logf("engine: %q", err.Error())
+		p.logEngine(err)
 		fail(http.StatusServiceUnavailable)
 		return
 	case st.App != r.PathValue("id"):
@@ -626,6 +714,17 @@ func newOpView(st api.OpStatus, a *appView, domain string) *opView {
 		v.Address = "https://" + v.Host
 	}
 	v.Steps, v.Working, v.Log = stepsAndLog(st)
+	v.Current = a.Installed && a.InstallOp == st.ID
+	if st.State != "running" && st.State != "done" {
+		for i := len(st.Undo) - 1; i >= 0; i-- { // taken back last first
+			u := st.Undo[i]
+			title := putBackTitles[u.Kind]
+			if title == "" {
+				title = strings.ReplaceAll(u.Kind, "_", " ")
+			}
+			v.PutBack = append(v.PutBack, putBackView{Title: title, Detail: u.Path + u.App, Done: u.Done})
+		}
+	}
 	server := []string{"aurora-store status " + st.ID, "aurora-store recover"}
 	install := st.Kind == "install"
 	switch st.State {

@@ -16,8 +16,8 @@ import (
 // but Tinyauth leaves both out when they're empty (an LDAP user in no group,
 // an OAuth login with neither), so that check can't see every such login.
 // The engine checks Tinyauth's settings instead, by their names: before it
-// serves, every hour after (every minute while it can't tell), and again just
-// before it runs a page's install or remove. While one is an OAuth or LDAP
+// serves, every hour after (within a minute after any check that couldn't
+// tell), and again just before it runs a page's install or remove. While one is an OAuth or LDAP
 // setting, or it can't tell, it answers the page nothing (Gate).
 
 // ReasonPageOff is the reason the engine gives the page when Gate is closed.

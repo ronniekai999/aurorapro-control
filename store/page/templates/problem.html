@@ -7,7 +7,7 @@
 <p class="lede">{{.Message}}</p>
 {{if .Detail}}<pre class="term">{{.Detail}}</pre>{{end}}
 {{if .Hint}}<p class="note">{{.HintSays}}: <code>{{.Hint}}</code></p>{{end}}
-<p><a class="btn btn-secondary" href="/">Back to the catalog</a></p>
+<p class="actions">{{if .Back}}<a class="btn btn-primary" href="{{.Back}}">{{.BackText}}</a>{{end}}{{if not .Alone}}<a class="btn btn-secondary" href="/">Back to the catalog</a>{{end}}</p>
 </section>
 {{end}}
 {{end}}

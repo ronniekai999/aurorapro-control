@@ -355,6 +355,14 @@ details.file[open] > summary { border-radius: 12px 12px 0 0; border-bottom: 1px 
 .step-now .step-title { color: var(--teal); }
 .step-detail { font-family: var(--mono); font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .step-none .step-detail { font-family: var(--body); font-size: 14px; }
+.steps-undone .steps:not(.steps-putback) .step-done .step-dot { background: rgba(138, 160, 191, 0.35); color: var(--bg); }
+.steps-undone .steps:not(.steps-putback) .step-title { color: var(--muted); }
+.steps-undone .step + .step::before { border-left-color: rgba(138, 160, 191, 0.3); }
+.steps-undone .steps-count { color: var(--muted); }
+.putback-head { font-size: 14px; font-weight: 500; color: var(--muted); }
+.step-back .step-dot { color: var(--amber); border: 1px solid rgba(255, 181, 71, 0.5); background: rgba(255, 181, 71, 0.1); }
+.step-left .step-dot { color: var(--red); border: 1px solid rgba(255, 138, 152, 0.5); background: rgba(255, 138, 152, 0.1); }
+.step-left .step-title { color: var(--red); }
 .log {
   margin: 0; padding: 14px 16px; border-radius: 12px; border: 1px solid rgba(120, 160, 220, 0.14); background: #02050C;
   font-family: var(--mono); font-size: 12.5px; line-height: 1.75; color: var(--muted); max-height: 460px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
@@ -396,5 +404,6 @@ details.file[open] > summary { border-radius: 12px 12px 0 0; border-bottom: 1px 
   .op-grid { grid-template-columns: 1fr; }
   .notice { padding: 14px; gap: 12px; }
   .fields, .goes-stays { grid-template-columns: 1fr; }
+  .columns-review .col-side { order: -1; } /* after Review, its result comes first */
   .actions .btn { flex: 1 1 auto; }
 }

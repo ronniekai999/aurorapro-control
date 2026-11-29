@@ -110,21 +110,21 @@ func TestScreenshots(t *testing.T) {
 	failing.Checks[2] = engine.Check{Name: failing.Checks[2].Name, Detail: "something is listening on 127.0.0.1:6767 already"}
 	failing.OK = false
 
-	installedApp := func() *fakeEngine {
-		e := catalogEngine()
-		e.apps[0].Installed = true
-		e.recs = []api.InstalledApp{{Record: engine.Record{App: "bazarr", Settings: settings, Installed: at("21:04:45")},
-			Address: "https://bazarr.aurorapro.app", AppData: "/srv/appdata/bazarr"}}
-		return e
-	}
-	withReview := func(e *fakeEngine, r engine.Review) *fakeEngine { e.review = &r; return e }
-
 	// The ops, as the engine logs them.
 	const (
 		installID = "20261128T210410482113907-install-bazarr"
 		removeID  = "20261128T211502113907482-remove-bazarr"
 		otherID   = "20261128T212001907482113-install-speedtest-tracker"
 	)
+	installedApp := func() *fakeEngine {
+		e := catalogEngine()
+		e.apps[0].Installed = true
+		e.recs = []api.InstalledApp{{Record: engine.Record{App: "bazarr", Settings: settings, Installed: at("21:04:45"), Op: installID},
+			Address: "https://bazarr.aurorapro.app", AppData: "/srv/appdata/bazarr"}}
+		return e
+	}
+	withReview := func(e *fakeEngine, r engine.Review) *fakeEngine { e.review = &r; return e }
+
 	installLog := []string{
 		"21:04:10 → install Bazarr at https://bazarr.aurorapro.app (from the Store page)",
 		"21:04:10 ✓ Made /srv/appdata/bazarr",
@@ -160,6 +160,8 @@ func TestScreenshots(t *testing.T) {
 		return api.OpStatus{Op: o, Log: log}
 	}
 	running := op(installID, "install", "running", installLog, "")
+	failedInstall := op(installID, "install", "rolled_back", installFailed, "Bazarr didn't answer its health check in 3m0s: connection refused")
+	failedInstall.Undo = installUndo(true)
 	opsEngine := func(e *fakeEngine, sts ...api.OpStatus) *fakeEngine {
 		e.ops = map[string]api.OpStatus{}
 		for _, st := range sts {
@@ -186,11 +188,22 @@ func TestScreenshots(t *testing.T) {
 		"21:15:33 ✓ restore file /opt/mediastack/caddy-apps/bazarr.caddy",
 		"21:15:33 ✓ caddy reload",
 	}, "stopping bazarr: Error response from daemon: cannot stop container: bazarr: tried to kill container, but did not receive an exit event")
-	rollbackFailed := op(installID, "install", "rollback_failed", installFailed[:len(installFailed)-1], "Bazarr didn't answer its health check in 3m0s: connection refused")
+	removeFailed.Undo = []engine.Undo{
+		{Kind: "caddy_reload", Done: true},
+		{Kind: "restore_file", Path: "/opt/mediastack/caddy-apps/bazarr.caddy", Done: true},
+		{Kind: "compose_up", App: "bazarr", Done: true},
+	}
+	// (A copy: appending to installFailed's own array would overwrite its
+	// last line.)
+	stuckLog := append(append([]string(nil), installFailed[:len(installFailed)-1]...),
+		"21:07:33 ✗ couldn't remove dir /opt/mediastack/apps/bazarr: directory not empty")
+	rollbackFailed := op(installID, "install", "rollback_failed", stuckLog, "Bazarr didn't answer its health check in 3m0s: connection refused")
 	rollbackFailed.Left = []string{"remove_dir /opt/mediastack/apps/bazarr: directory not empty"}
-	rollbackFailed.Log = append(rollbackFailed.Log, "21:07:33 ✗ couldn't remove dir /opt/mediastack/apps/bazarr: directory not empty")
+	rollbackFailed.Undo = installUndo(false)
 
-	speedtest := api.CatalogApp{ID: "speedtest-tracker", Name: "Speedtest Tracker", Summary: "Runs speed tests on a schedule and keeps their history.",
+	// Another app, so the screenshot has one running: not in the catalog yet,
+	// so it's named as an example.
+	speedtest := api.CatalogApp{ID: "speedtest-tracker", Name: "Speedtest Tracker (example)", Summary: "Runs speed tests on a schedule and keeps their history.",
 		Image: "lscr.io/linuxserver/speedtest-tracker:latest", Login: "own", Defaults: catalog.Settings{Subdomain: "speedtest", Group: "Run the server", Kuma: true}}
 	busy := opsEngine(catalogEngine(), api.OpStatus{Op: engine.Op{ID: otherID, Kind: "install", App: "speedtest-tracker", State: "running", Started: at("21:20:01")}})
 	busy.apps = append(busy.apps, speedtest)
@@ -202,7 +215,18 @@ func TestScreenshots(t *testing.T) {
 	live := serve(opsEngine(catalogEngine(), running), name)
 	finished := serve(opsEngine(installedApp(), op(installID, "install", "done", installDone, "")), name)
 	undone := serve(opsEngine(catalogEngine(), removeDone), name)
-	failed := serve(opsEngine(catalogEngine(), op(installID, "install", "rolled_back", installFailed, "Bazarr didn't answer its health check in 3m0s: connection refused")), name)
+	failed := serve(opsEngine(catalogEngine(), failedInstall), name)
+	noAnswer := func() string {
+		e := withReview(catalogEngine(), review)
+		e.stepErr = context.DeadlineExceeded
+		return serve(e, name)
+	}()
+	installedAgain := func() string {
+		e := installedApp()
+		e.recs[0].Op = "20261128T221500113907482-install-bazarr" // installed again since the confirm was drawn
+		return serve(e, name)
+	}()
+	cantTell := serve(&fakeEngine{err: &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: "couldn't read Tinyauth's settings (docker inspect tinyauth): exit status 1"}}, name)
 	undoFailed := serve(opsEngine(installedApp(), removeFailed), name)
 	stuck := serve(opsEngine(catalogEngine(), rollbackFailed), name)
 	other := serve(busy, name)
@@ -239,6 +263,9 @@ func TestScreenshots(t *testing.T) {
 		{"16-engine-refused.png", refusing + "/post/apps/bazarr/install?" + installQ, 1440, 1240},
 		{"17-page-off-503.png", off + "/apps/bazarr", 1440, 820},
 		{"18-refused-403.png", stranger + "/", 1440, 760},
+		{"19-no-answer-504.png", noAnswer + "/post/apps/bazarr/install?" + installQ, 1440, 760},
+		{"20-undo-install-changed.png", installedAgain + "/post/apps/bazarr/remove?install=" + installID, 1440, 1100},
+		{"21-page-off-cant-tell-503.png", cantTell + "/apps/bazarr", 1440, 820},
 		{"phone-01-catalog.png", fresh + "/", 390, 1100},
 		{"phone-02-settings.png", fresh + "/apps/bazarr", 390, 2000},
 		{"phone-03-review-passing.png", reviewed + "/post/apps/bazarr/review?" + q, 390, 4400},
@@ -248,6 +275,10 @@ func TestScreenshots(t *testing.T) {
 		{"phone-07-undo-confirm.png", done + "/apps/bazarr/undo", 390, 1700},
 		{"phone-08-install-failed-put-back.png", failed + "/apps/bazarr/ops/" + installID, 390, 2200},
 		{"phone-09-another-op-running.png", other + "/apps/bazarr", 390, 2300},
+		{"phone-10-undone.png", undone + "/apps/bazarr/ops/" + removeID, 390, 1700},
+		{"phone-11-undo-failed-put-back.png", undoFailed + "/apps/bazarr/ops/" + removeID, 390, 2300},
+		{"phone-12-engine-refused.png", refusing + "/post/apps/bazarr/install?" + installQ, 390, 2300},
+		{"phone-13-page-off-503.png", off + "/apps/bazarr", 390, 1100},
 	} {
 		out := filepath.Join(dir, s.file)
 		cmd := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
@@ -272,6 +303,17 @@ func TestScreenshots(t *testing.T) {
 		t.Fatalf("the script didn't follow the op to its end:\n%s", dom)
 	}
 	t.Log("the script followed a running op to its result")
+}
+
+// installUndo is a failed Bazarr install's undo list, as the engine journals
+// it, each done (or not).
+func installUndo(done bool) []engine.Undo {
+	return []engine.Undo{
+		{Kind: "remove_dir", Path: "/opt/mediastack/apps/bazarr", Done: done},
+		{Kind: "remove_file", Path: "/opt/mediastack/apps/bazarr/.env", Done: true},
+		{Kind: "remove_file", Path: "/opt/mediastack/apps/bazarr/compose.yaml", Done: true},
+		{Kind: "compose_down", App: "bazarr", Done: true},
+	}
 }
 
 // afterFailure says whether line l comes after the log's first ✗ (a

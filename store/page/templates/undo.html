@@ -36,6 +36,7 @@
 </div>
 <form class="actions" method="post" action="/apps/{{.ID}}/remove" data-once>
 <input type="hidden" name="token" value="{{$v.Token}}">
+<input type="hidden" name="install" value="{{.InstallOp}}">
 <button class="btn btn-danger-solid" type="submit"{{if $v.Locked}} disabled aria-describedby="undo-locked"{{end}} data-busy="Starting…">{{template "icon-undo"}}Undo install</button>
 <a class="btn btn-secondary" href="/apps/{{.ID}}">Cancel</a>
 {{if $v.Locked}}<span class="note" id="undo-locked">Undo waits until the operation above has ended.</span>{{end}}

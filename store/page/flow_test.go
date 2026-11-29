@@ -1,6 +1,7 @@
 package page
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -43,10 +44,13 @@ func passingReview(app string, s catalog.Settings) engine.Review {
 func installed(sub, group string, kuma bool) *fakeEngine {
 	eng := catalogEngine()
 	eng.apps[0].Installed = true
-	eng.recs = []api.InstalledApp{{Record: engine.Record{App: "bazarr", Settings: catalog.Settings{Subdomain: sub, Group: group, Kuma: kuma}},
+	eng.recs = []api.InstalledApp{{Record: engine.Record{App: "bazarr", Settings: catalog.Settings{Subdomain: sub, Group: group, Kuma: kuma}, Op: opInstall},
 		Address: "https://" + sub + ".example.org", AppData: "/srv/appdata/bazarr"}}
 	return eng
 }
+
+// undoForm is the undo's confirm as sent: the install it describes.
+func undoForm() url.Values { return url.Values{"install": {opInstall}} }
 
 func fakeOp(id, kind, state string, steps ...string) api.OpStatus {
 	op := engine.Op{ID: id, Kind: kind, App: strings.SplitN(id, "-", 3)[2], State: state,
@@ -162,14 +166,22 @@ func TestAReviewWhoseChecksFail(t *testing.T) {
 	rv.OK = false
 	rv.Checks[0] = engine.Check{Name: "Not installed yet", Detail: "a container named bazarr exists already"}
 	rv.Checks[1] = engine.Check{Name: "Address free: bazarr.example.org", Detail: "plex.caddy serves <bazarr>.example.org"}
+	rv.Checks = append(rv.Checks,
+		engine.Check{Name: "Caddy config valid with the new route", Detail: "caddy validate: Error: adapting config: {$SECRET=fake} in /etc/caddy/Caddyfile:12"},
+		engine.Check{Name: "Compose file valid", Detail: "invalid interpolation: TOKEN=fake-compose-value"})
 	eng := catalogEngine()
 	eng.review = &rv
 	hs := newHarness(t, eng)
 	page := body(hs.post("/apps/bazarr/review", formOf("bazarr", "Find and add", true)))
-	mustHave(t, "a failing review", page, "2 checks didn't pass", "Install waits until every check passes",
-		"A container named bazarr exists already", "Plex.caddy serves &lt;bazarr&gt;.example.org", "Checks · 3 run, 2 failed", `<details class="checks" open>`,
-		`action="/apps/bazarr/review"`, "Review again")
-	mustNotHave(t, "a failing review", page, `action="/apps/bazarr/install"`, `name="hash"`, "Every check passed")
+	mustHave(t, "a failing review", page, "4 checks didn't pass", "Install waits until every check passes",
+		"A container named bazarr exists already", "Plex.caddy serves &lt;bazarr&gt;.example.org", "Checks · 5 run, 4 failed", `<details class="checks" open>`,
+		"Caddy refused the route. Its reason isn't shown here", "Docker compose refused the file", "on the server: stack review bazarr",
+		`href="#settings">Review again in Settings`, `id="settings"`, "columns-review")
+	mustNotHave(t, "a failing review", page, `action="/apps/bazarr/install"`, `name="hash"`, "Every check passed", "SECRET=fake", "fake-compose-value")
+	// One Review again only: the form's, which sends what the form holds.
+	if n := strings.Count(page, `action="/apps/bazarr/review"`); n != 1 {
+		t.Errorf("%d forms send a review", n)
+	}
 }
 
 func TestTheSettingsFormChecksItsFields(t *testing.T) {
@@ -292,7 +304,7 @@ func TestUndoAsksFirst(t *testing.T) {
 func TestRemoveStartsTheUndo(t *testing.T) {
 	eng := installed("subs", "Download", true)
 	eng.opID = opRemove
-	r := newHarness(t, eng).post("/apps/bazarr/remove", url.Values{})
+	r := newHarness(t, eng).post("/apps/bazarr/remove", undoForm())
 	if r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != "/apps/bazarr/ops/"+opRemove {
 		t.Fatalf("%d %q", r.StatusCode, r.Header.Get("Location"))
 	}
@@ -301,8 +313,23 @@ func TestRemoveStartsTheUndo(t *testing.T) {
 	}
 	// Nothing to undo: back to its page, nothing asked.
 	eng = catalogEngine()
-	if r := newHarness(t, eng).post("/apps/bazarr/remove", url.Values{}); r.StatusCode != http.StatusSeeOther || eng.askedFor("Remove") {
+	if r := newHarness(t, eng).post("/apps/bazarr/remove", undoForm()); r.StatusCode != http.StatusSeeOther || eng.askedFor("Remove") {
 		t.Fatalf("removing an app not installed: %d", r.StatusCode)
+	}
+	// The undo is of the install its confirm described: installed again
+	// since (or a form that names none), it asks again and undoes nothing.
+	for name, form := range map[string]url.Values{
+		"another install":  {"install": {"20261128T130000123456789-install-bazarr"}},
+		"no install named": {},
+	} {
+		eng := installed("subs", "Download", true)
+		eng.opID = opRemove
+		r := newHarness(t, eng).post("/apps/bazarr/remove", form)
+		page := body(r)
+		if r.StatusCode != http.StatusConflict || eng.askedFor("Remove") {
+			t.Errorf("%s: %d, asked %v", name, r.StatusCode, eng.asked)
+		}
+		mustHave(t, name, page, "Bazarr's install changed since that screen", "nothing was undone", `name="install" value="`+opInstall+`"`)
 	}
 }
 
@@ -327,16 +354,24 @@ func TestTheEnginesRefusals(t *testing.T) {
 		{"an install the gate stops", catalogEngine, "/apps/bazarr/install", installForm,
 			&api.Error{Status: 503, Reason: api.ReasonPageOff, Message: "Tinyauth has an OAuth or LDAP setting (OAUTH_PROVIDERS_GITHUB_CLIENT_ID)"}, 503, []string{"The Store page is switched off", "OAUTH_PROVIDERS_GITHUB_CLIENT_ID"}, false},
 		{"an install when the engine is gone", catalogEngine, "/apps/bazarr/install", installForm,
-			errors.New("the Store's engine isn't answering (systemctl status aurora-store): dial unix: no such file"), 503, []string{"The Store's engine isn't answering"}, false},
+			errors.New("the Store's engine isn't answering (systemctl status aurora-store): dial unix: no such file"), 504, []string{"The engine didn't say whether the install started", "may have started anyway", `href="/apps/bazarr">Go to Bazarr's page`}, false},
+		{"an install whose answer took too long", catalogEngine, "/apps/bazarr/install", installForm,
+			context.DeadlineExceeded, 504, []string{"The engine didn't say whether the install started"}, false},
+		{"an install the engine failed on", catalogEngine, "/apps/bazarr/install", installForm,
+			&api.Error{Status: 500, Message: "something in /opt/mediastack/.env: SECRET=fake"}, 504, []string{"The engine didn't say whether the install started"}, false},
+		{"an undo whose answer took too long", func() *fakeEngine { return installed("subs", "Download", true) }, "/apps/bazarr/remove", undoForm(),
+			context.DeadlineExceeded, 504, []string{"The engine didn't say whether the undo started", "Nothing more was sent"}, false},
+		{"an install whose checks don't pass now", catalogEngine, "/apps/bazarr/install", installForm,
+			&api.Error{Status: 400, Message: "the review's checks don't pass: Caddy config valid with the new route: caddy validate: Error: SECRET=fake"}, 200, []string{"The install didn't start", "The review's checks don't pass now; review it again to see which"}, false},
 		{"a review while another runs", catalogEngine, "/apps/bazarr/review", formOf("subs", "Download", true),
 			&api.Error{Status: 409, Message: "another Store operation is running"}, 200, []string{"Another Store operation is running"}, false},
 		{"a review the engine refuses", catalogEngine, "/apps/bazarr/review", formOf("subs", "Download", true),
 			&api.Error{Status: 400, Message: "couldn't read the stack's .env"}, 200, []string{"The engine didn't review it", "Couldn't read the stack's .env"}, false},
-		{"an undo while another runs", func() *fakeEngine { return installed("subs", "Download", true) }, "/apps/bazarr/remove", url.Values{},
+		{"an undo while another runs", func() *fakeEngine { return installed("subs", "Download", true) }, "/apps/bazarr/remove", undoForm(),
 			&api.Error{Status: 409, Message: "another Store operation is running"}, 200, []string{"Another Store operation is running", "Take Bazarr out?"}, false},
-		{"an undo the engine refuses", func() *fakeEngine { return installed("subs", "Download", true) }, "/apps/bazarr/remove", url.Values{},
+		{"an undo the engine refuses", func() *fakeEngine { return installed("subs", "Download", true) }, "/apps/bazarr/remove", undoForm(),
 			&api.Error{Status: 400, Message: "operation x wasn't finished or put back fully; see aurora-store status x"}, 200, []string{"The undo didn't start", "Operation x wasn't finished"}, false},
-		{"an undo the gate stops", func() *fakeEngine { return installed("subs", "Download", true) }, "/apps/bazarr/remove", url.Values{},
+		{"an undo the gate stops", func() *fakeEngine { return installed("subs", "Download", true) }, "/apps/bazarr/remove", undoForm(),
 			&api.Error{Status: 503, Reason: api.ReasonPageOff, Message: "no answer from Docker"}, 503, []string{"The Store page is switched off"}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -349,9 +384,10 @@ func TestTheEnginesRefusals(t *testing.T) {
 				t.Fatalf("%d, want %d\n%s", r.StatusCode, c.code, page)
 			}
 			mustHave(t, c.name, page, c.says...)
+			mustNotHave(t, c.name, page, "SECRET=fake")
 			for _, l := range hs.logs {
-				if strings.Contains(l, allowed) {
-					t.Errorf("the log line %q names who's signed in", l)
+				if strings.Contains(l, allowed) || strings.Contains(l, "SECRET") || strings.Contains(l, "/opt/mediastack") {
+					t.Errorf("the log line %q names who's signed in, or the engine's words", l)
 				}
 			}
 		})
@@ -379,17 +415,24 @@ func TestAnOpsPage(t *testing.T) {
 		{"an install done, since undone", fakeOp(opInstall, "install", "done", steps...), false,
 			[]string{"Bazarr is running", "Bazarr's page"},
 			[]string{"Open Bazarr", "Undo install"}},
+		{"an install done, since installed again", fakeOp("20261128T090000123456789-install-bazarr", "install", "done", steps...), true,
+			[]string{"Bazarr is running", "Bazarr's page"},
+			[]string{"Open Bazarr", "Undo install"}},
 		{"an undo done", fakeOp(opRemove, "remove", "done", "Caddy route removed: caddy-apps/bazarr.caddy", "Stopped and removed container bazarr"), false,
 			[]string{"Bazarr is removed", "settings folder and .env (its keys) are kept", "Install it again", "Back to the catalog"},
 			[]string{"Open Bazarr", "data-running"}},
-		{"an install put back", withError(fakeOp(opInstall, "install", "rolled_back", steps[:3]...), "health check: bazarr didn't answer on 127.0.0.1:6767 within 2m0s"), false,
-			[]string{"The install didn't finish", "everything the install had changed was put back", "What failed", "Health check: bazarr didn't answer", "Back to Bazarr"},
-			[]string{"Open Bazarr", "aurora-store recover"}},
+		{"an install put back", withUndo(withError(fakeOp(opInstall, "install", "rolled_back", steps[:3]...), "health check: bazarr didn't answer on 127.0.0.1:6767 within 2m0s"), true,
+			engine.Undo{Kind: "remove_dir", Path: "/opt/mediastack/apps/bazarr"}, engine.Undo{Kind: "remove_file", Path: "/opt/mediastack/apps/bazarr/compose.yaml"}, engine.Undo{Kind: "compose_down", App: "bazarr"}), false,
+			[]string{"The install didn't finish", "everything the install had changed was put back", "What failed", "Health check: bazarr didn't answer", "Back to Bazarr",
+				"3 done, then put back", "steps-undone", "Put back, last change first", "Stopped and removed the container", "Removed the new file", "/opt/mediastack/apps/bazarr/compose.yaml", "Removed the new folder"},
+			[]string{"Open Bazarr", "aurora-store recover", "(not done)"}},
 		{"an undo put back", withError(fakeOp(opRemove, "remove", "rolled_back", "Caddy route removed: caddy-apps/bazarr.caddy"), "stopping bazarr: exit status 1"), true,
 			[]string{"The undo didn't finish", "installed and running as before", "Stopping bazarr: exit status 1"},
 			[]string{"aurora-store recover"}},
-		{"a put-back that failed", withLeft(withError(fakeOp(opInstall, "install", "rollback_failed", steps[:2]...), "pulling: no space left"), "remove_dir /opt/mediastack/apps/bazarr"), false,
-			[]string{"Putting things back didn't finish", "aurora-store status " + opInstall, "aurora-store recover", "Not put back yet", "remove_dir /opt/mediastack/apps/bazarr"},
+		{"a put-back that failed", withLeft(withUndo(withError(fakeOp(opInstall, "install", "rollback_failed", steps[:2]...), "pulling: no space left"), false,
+			engine.Undo{Kind: "remove_dir", Path: "/opt/mediastack/apps/bazarr"}), "remove_dir /opt/mediastack/apps/bazarr"), false,
+			[]string{"Putting things back didn't finish", "aurora-store status " + opInstall, "aurora-store recover", "Not put back yet", "remove_dir /opt/mediastack/apps/bazarr",
+				"Removed the new folder (not done)"},
 			nil},
 		{"an op the engine stopped during", fakeOp(opInstall, "install", "interrupted", steps[:1]...), false,
 			[]string{"It stopped before it ended", "aurora-store recover"}, []string{"data-running"}},
@@ -437,6 +480,15 @@ func withError(st api.OpStatus, e string) api.OpStatus {
 }
 
 func withLeft(st api.OpStatus, left ...string) api.OpStatus { st.Left = left; return st }
+
+// withUndo gives an op its undo list, each one done (or not).
+func withUndo(st api.OpStatus, done bool, undo ...engine.Undo) api.OpStatus {
+	for _, u := range undo {
+		u.Done = done
+		st.Undo = append(st.Undo, u)
+	}
+	return st
+}
 
 func TestTheOpsStatus(t *testing.T) {
 	st := fakeOp(opInstall, "install", "running", "Made /srv/appdata/bazarr", "Image ready: lscr.io/linuxserver/bazarr:latest")

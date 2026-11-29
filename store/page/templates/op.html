@@ -20,7 +20,7 @@
 <div class="actions">
 {{if eq $o.State "done"}}
 {{if eq $o.Kind "install"}}
-{{if $a.Installed}}
+{{if $o.Current}}
 <a class="btn btn-primary" href="{{$a.Address}}" target="_blank" rel="noopener noreferrer">Open {{$a.Name}}{{template "icon-external"}}</a>
 {{if $v.Dashboard}}<a class="btn btn-secondary" href="{{$v.Dashboard}}" target="_blank" rel="noopener noreferrer">See it on the dashboard</a>{{end}}
 <a class="btn btn-danger" href="/apps/{{$a.ID}}/undo">{{template "icon-undo"}}Undo install</a>
@@ -41,14 +41,20 @@
 </div>
 </section>
 <div class="op-grid">
-<section class="card stack" aria-labelledby="steps-title">
-<div class="panel-head"><h2 id="steps-title">Steps</h2><span class="steps-count" data-steps-count>{{len $o.Steps}} done</span></div>
+<section class="card stack{{if $o.PutBack}} steps-undone{{end}}" aria-labelledby="steps-title">
+<div class="panel-head"><h2 id="steps-title">Steps</h2><span class="steps-count" data-steps-count>{{len $o.Steps}} done{{if $o.PutBack}}, then put back{{end}}</span></div>
 <template data-check>{{template "icon-check"}}</template>
 <ol class="steps" data-steps>
 {{range $o.Steps}}<li class="step step-done"><span class="step-dot" aria-hidden="true">{{template "icon-check"}}</span><span class="step-text"><span class="step-title">{{.Title}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
 {{end}}{{if $o.Working}}<li class="step step-now" data-working><span class="step-dot" aria-hidden="true"><span class="spinner spinner-small"></span></span><span class="step-text"><span class="step-title">{{$o.Working}}…</span></span></li>{{end}}
 {{if and (not $o.Steps) (not $o.Working)}}<li class="step step-none"><span class="step-text"><span class="step-detail">No step had finished.</span></span></li>{{end}}
 </ol>
+{{if $o.PutBack}}
+<h3 class="putback-head">Put back, last change first</h3>
+<ol class="steps steps-putback">
+{{range $o.PutBack}}<li class="step {{if .Done}}step-back{{else}}step-left{{end}}"><span class="step-dot" aria-hidden="true">{{if .Done}}{{template "icon-undo"}}{{else}}{{template "icon-x"}}{{end}}</span><span class="step-text"><span class="step-title">{{.Title}}{{if not .Done}} (not done){{end}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
+{{end}}</ol>
+{{end}}
 </section>
 <section class="card stack" aria-labelledby="log-title">
 <div class="panel-head"><h2 id="log-title">{{if $o.Running}}Live log{{else}}Log{{end}}</h2><button class="btn btn-secondary btn-small" type="button" hidden data-copy>{{template "icon-copy"}}<span data-copy-label>Copy log</span></button></div>

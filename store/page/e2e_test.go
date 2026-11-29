@@ -19,9 +19,12 @@ import (
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
-// These tests run the page against the real engine, over its socket, as the
-// page's user: page → Client → the engine's API (its caller check, its
-// Tinyauth gate) → the engine, with Docker and the probes faked.
+// These tests run the page against the real engine, over its socket: page →
+// Client → the engine's API (its caller check, its Tinyauth gate) → the
+// engine, with Docker and the probes faked. The caller's uid is stubbed
+// (Server.Peer says every caller is the page's user), so SO_PEERCRED itself
+// isn't read here: store/api's TestTheCallerIsTheSocketsPeer and TestPeerUID
+// read it.
 
 type e2eRun struct{}
 
@@ -244,7 +247,14 @@ func TestTheFlowThroughTheRealEngine(t *testing.T) {
 	// Undo, from its confirm.
 	page = x.do("GET", "/apps/bazarr/undo", "", as(allowed)).Body.String()
 	mustHave(t, "the undo's confirm", page, "Take Bazarr out?", filepath.Join(x.appdata, "bazarr"), "Its Uptime Kuma check")
-	rid := x.start("/apps/bazarr/remove", url.Values{})
+	// An undo whose confirm named another install undoes nothing.
+	if r := x.post("/apps/bazarr/remove", url.Values{"install": {"20261128T000000000000000-install-bazarr"}}); r.StatusCode != http.StatusConflict {
+		t.Fatalf("an undo of another install: %d", r.StatusCode)
+	}
+	if ops, _ := x.eng.Activity(10); len(ops) != 1 {
+		t.Fatalf("it started an op: %d ops", len(ops))
+	}
+	rid := x.start("/apps/bazarr/remove", url.Values{"install": {id}})
 	if st := x.wait(rid); st.State != "done" {
 		t.Fatalf("remove: %+v", st)
 	}

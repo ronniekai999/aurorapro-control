@@ -165,8 +165,9 @@ func serve(args []string) error {
 	pageUID, note := lookupPageUser(*pageUser)
 	fmt.Println(note)
 	// The page is answered only while Tinyauth has local users only: checked
-	// now, before the engine serves anyone, then every hour (every minute
-	// while it can't tell), and again right before a page install or remove.
+	// now, before the engine serves anyone, then every hour (within a minute
+	// after any check that couldn't tell), and again right before a page
+	// install or remove.
 	gate := &api.Gate{
 		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
 		Log:   func(l string) { fmt.Println(l) },

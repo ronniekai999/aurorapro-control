@@ -627,13 +627,24 @@ func TestTheLogNamesNoOne(t *testing.T) {
 // When the engine says the page is off (Tinyauth has an OAuth or LDAP
 // setting, or it can't tell), the page says so, with the setting's name.
 func TestWhenTheEngineSaysThePageIsOff(t *testing.T) {
-	msg := "Tinyauth has an OAuth or LDAP setting (TINYAUTH_LDAP_ADDRESS); the page takes local Tinyauth users only"
+	msg := api.NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}.Error()
 	hs := newHarness(t, &fakeEngine{err: &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: msg}})
 	for _, path := range []string{"/", "/apps/bazarr"} {
 		w := hs.do("GET", path, "", as(allowed))
-		if w.Code != 503 || !strings.Contains(text(w), "The Store page is switched off") || !strings.Contains(text(w), "TINYAUTH_LDAP_ADDRESS") || !strings.Contains(text(w), "systemctl restart aurora-store") {
+		if w.Code != 503 || !strings.Contains(text(w), "The Store page is switched off") || !strings.Contains(text(w), "TINYAUTH_LDAP_ADDRESS") ||
+			!strings.Contains(text(w), "its next hourly check") || !strings.Contains(text(w), "systemctl restart aurora-store") {
 			t.Fatalf("%s: %d\n%s", path, w.Code, text(w))
 		}
+		// Its one button tries again; the catalog would say the same.
+		if !strings.Contains(w.Body.String(), `href="`+path+`">Try again`) || strings.Contains(w.Body.String(), "Back to the catalog") {
+			t.Fatalf("%s: its buttons:\n%s", path, w.Body.String())
+		}
+	}
+	// "Can't tell": the engine checks again every minute.
+	hs = newHarness(t, &fakeEngine{err: &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: "couldn't read Tinyauth's settings: exit status 1"}})
+	w := hs.do("GET", "/apps/bazarr", "", as(allowed))
+	if w.Code != 503 || !strings.Contains(text(w), "checks again every minute") || strings.Contains(text(w), "systemctl restart") {
+		t.Fatalf("can't tell: %d\n%s", w.Code, text(w))
 	}
 }
 
