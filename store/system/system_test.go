@@ -119,3 +119,11 @@ func TestAddress(t *testing.T) {
 		t.Fatal("a wrong certificate passed")
 	}
 }
+
+// Output reads stdout only: what a command says on stderr isn't output.
+func TestOutputIsStdoutOnly(t *testing.T) {
+	out, err := Exec{}.Output(context.Background(), "sh", "-c", "echo NAME_ONE; echo 'Error: something' >&2; echo NAME_TWO")
+	if err != nil || out != "NAME_ONE\nNAME_TWO\n" {
+		t.Fatalf("%q %v", out, err)
+	}
+}

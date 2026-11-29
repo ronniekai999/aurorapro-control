@@ -90,7 +90,7 @@ ok "systemd $sd"
 [[ -n "$(docker ps -aq --filter "name=^${TINYAUTH}\$")" ]] || die "no container named $TINYAUTH: the page needs Tinyauth, under that name"
 ta_names="$(docker inspect --type container --format '{{range .Config.Env}}{{index (split . "=") 0}}{{println}}{{end}}' "$TINYAUTH")"
 ta_names+=$'\n'"$(docker inspect --type container --format '{{range .Config.Entrypoint}}{{if eq (printf "%.1s" .) "-"}}{{index (split . "=") 0}}{{println}}{{end}}{{end}}{{range .Config.Cmd}}{{if eq (printf "%.1s" .) "-"}}{{index (split . "=") 0}}{{println}}{{end}}{{end}}' "$TINYAUTH")"
-if grep -qiE '^(TINYAUTH_)?(OAUTH_PROVIDERS_|PROVIDERS_|LDAP_ADDRESS$|GITHUB_CLIENT_ID$|GOOGLE_CLIENT_ID$|GENERIC_CLIENT_ID$)|^--?(oauth|ldap|providers)[.-]' <<<"$ta_names"; then
+if grep -qiE '^(TINYAUTH_)?(OAUTH_PROVIDERS_|PROVIDERS_|LDAP_|GITHUB_CLIENT_ID$|GOOGLE_CLIENT_ID$|GENERIC_CLIENT_ID$)|^--?(oauth|ldap|providers)[.-]' <<<"$ta_names"; then
   die "Tinyauth has an OAuth or LDAP setting. The page accepts local Tinyauth users only (another login could carry the same name); take that setting out first."
 fi
 if grep -qiE '^(TINYAUTH_)?CONFIG_?FILE$|^--?config' <<<"$ta_names"; then
@@ -208,7 +208,9 @@ unset unique
 # Each name should be one of Tinyauth's users. Its users come from its
 # settings (TINYAUTH_AUTH_USERS or USERS: user:hash, comma-separated); Docker
 # prints the user part of each and nothing else, and nothing is printed here.
-mapfile -t ta_users < <(docker inspect --type container --format '{{range .Config.Env}}{{$kv := split . "="}}{{if or (eq (index $kv 0) "TINYAUTH_AUTH_USERS") (eq (index $kv 0) "USERS")}}{{range split (index $kv 1) ","}}{{index (split . ":") 0}}{{println}}{{end}}{{end}}{{end}}' "$TINYAUTH" || true)
+# The value is put back together on "=" (an "="-padded secret mustn't cut the
+# list short). A test runs this template.
+mapfile -t ta_users < <(docker inspect --type container --format '{{range .Config.Env}}{{$kv := split . "="}}{{if or (eq (index $kv 0) "TINYAUTH_AUTH_USERS") (eq (index $kv 0) "USERS")}}{{range split (join (slice $kv 1) "=") ","}}{{index (split . ":") 0}}{{println}}{{end}}{{end}}{{end}}' "$TINYAUTH" || true)
 if (( ${#ta_users[@]} > 0 )) && [[ -n "${ta_users[0]}" ]]; then
   for n in "${names[@]}"; do
     found=0

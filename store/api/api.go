@@ -19,6 +19,8 @@ import (
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/engine"
+	"github.com/ronniekai999/aurorapro-control/store/render"
+	"github.com/ronniekai999/aurorapro-control/store/stack"
 )
 
 // CatalogApp is one app as the catalog lists it.
@@ -256,16 +258,35 @@ func (s *Server) catalog(w http.ResponseWriter, _ *http.Request) {
 	reply(w, 200, out)
 }
 
+// InstalledApp is an app the Store installed, with where it is: its address
+// and its settings folder (kept when it's removed).
+type InstalledApp struct {
+	engine.Record
+	Address string `json:"address"` // https://<subdomain>.<domain>
+	AppData string `json:"appdata"` // APPDATA/<id>
+}
+
 func (s *Server) installed(w http.ResponseWriter, _ *http.Request) {
 	recs, err := s.Engine.Installed()
 	if err != nil {
 		fail(w, 500, err)
 		return
 	}
-	if recs == nil {
-		recs = []engine.Record{}
+	st, err := stack.Load(s.Engine.StackDir)
+	if err != nil {
+		fail(w, 500, err)
+		return
 	}
-	reply(w, 200, recs)
+	out := []InstalledApp{}
+	for _, r := range recs {
+		ia := InstalledApp{Record: r}
+		if a, ok := catalog.Get(r.App); ok {
+			ia.Address = "https://" + render.Host(r.Settings, st)
+			ia.AppData = render.AppDataDir(a, st)
+		}
+		out = append(out, ia)
+	}
+	reply(w, 200, out)
 }
 
 func (s *Server) review(w http.ResponseWriter, r *http.Request) {
@@ -353,6 +374,9 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	if !s.pageMayChange(w, r, by) {
+		return
+	}
 	s.start(w, func(started func(string)) error {
 		_, err := s.Engine.Install(s.Ctx, req.App, set, req.Hash, by, started)
 		return err
@@ -374,10 +398,28 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	if !s.pageMayChange(w, r, by) {
+		return
+	}
 	s.start(w, func(started func(string)) error {
 		_, err := s.Engine.Remove(s.Ctx, req.App, by, started)
 		return err
 	})
+}
+
+// pageMayChange checks Tinyauth's settings again, right before the page's
+// install or remove runs, rather than trusting a check up to an hour old. It
+// answers 503 page_off (and says no) when the check finds an OAuth or LDAP
+// setting or can't tell. Root's ops don't wait on it.
+func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine.Who) bool {
+	if by.Via != "page" {
+		return true
+	}
+	if err := s.Gate.Check(r.Context()); err != nil {
+		reply(w, 503, apiError{Error: err.Error(), Reason: ReasonPageOff})
+		return false
+	}
+	return true
 }
 
 func (s *Server) op(w http.ResponseWriter, r *http.Request) {

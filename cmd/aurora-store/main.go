@@ -165,25 +165,14 @@ func serve(args []string) error {
 	pageUID, note := lookupPageUser(*pageUser)
 	fmt.Println(note)
 	// The page is answered only while Tinyauth has local users only: checked
-	// now, before the socket answers anyone, and then every hour.
-	gate := &api.Gate{}
-	check := api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check
-	first, cancelFirst := context.WithTimeout(ctx, time.Minute)
-	gate.Set(check(first))
-	cancelFirst()
-	if err := gate.Err(); err != nil {
-		fmt.Println("Store page: off:", err)
-	} else {
-		fmt.Println("Store page: on (Tinyauth has local users only)")
+	// now, before the engine serves anyone, then every hour (every minute
+	// while it can't tell), and again right before a page install or remove.
+	gate := &api.Gate{
+		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
+		Log:   func(l string) { fmt.Println(l) },
 	}
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Hour):
-		}
-		gate.Watch(ctx, time.Hour, check, func(l string) { fmt.Println(l) })
-	}()
+	gate.Check(ctx)
+	go gate.Watch(ctx, time.Hour, time.Minute)
 	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs, PageUID: pageUID, Gate: gate}
 	// Each connection's caller is read from the socket (SO_PEERCRED): root
 	// may call every route, the page's group only the page's.

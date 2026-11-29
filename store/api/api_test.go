@@ -130,9 +130,12 @@ func TestReviewInstallFollowRemove(t *testing.T) {
 	if s.State != "done" || len(s.Log) == 0 {
 		t.Fatalf("op: %+v", s)
 	}
-	var recs []engine.Record
+	var recs []InstalledApp
 	if err := c.Do(ctx, "GET", "/v1/installed", nil, &recs); err != nil || len(recs) != 1 {
 		t.Fatalf("installed: %v %+v", err, recs)
+	}
+	if recs[0].App != "bazarr" || recs[0].Address != "https://bazarr.example.org" || !strings.HasSuffix(recs[0].AppData, "/appdata/bazarr") {
+		t.Fatalf("installed: %+v", recs[0])
 	}
 	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "bazarr"}, &st); err != nil {
 		t.Fatal(err)
@@ -580,7 +583,7 @@ type fakeDocker struct {
 	calls      []string
 }
 
-func (f *fakeDocker) Run(_ context.Context, name string, args ...string) (string, error) {
+func (f *fakeDocker) Output(_ context.Context, name string, args ...string) (string, error) {
 	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
 	if f.err != nil {
 		return "Error: No such container: tinyauth", f.err
@@ -676,41 +679,105 @@ func TestTheTinyauthTemplatesPrintNamesOnly(t *testing.T) {
 	}
 }
 
-// Watch checks at once and then on its interval, and logs one line per
-// change, naming the setting only.
-func TestTheGateWatch(t *testing.T) {
-	results := []error{nil, nil, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, nil}
+// Check logs one line per change of result, naming the setting only, and
+// Watch checks again every interval, or within the retry while the last
+// result was "can't tell".
+func TestTheGateChecks(t *testing.T) {
 	var mu sync.Mutex
+	results := []error{nil, nil, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, nil}
 	n := 0
 	var logs []string
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	g := &Gate{}
+	g := &Gate{
+		Probe: func(context.Context) error { mu.Lock(); defer mu.Unlock(); r := results[n%len(results)]; n++; return r },
+		Log:   func(l string) { mu.Lock(); logs = append(logs, l); mu.Unlock() },
+	}
 	if g.Err() == nil {
 		t.Fatal("a gate nobody checked is open")
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		g.Watch(ctx, 5*time.Millisecond, func(context.Context) error {
-			mu.Lock()
-			defer mu.Unlock()
-			i := n
-			n++
-			if i >= len(results) {
-				cancel()
-				return results[len(results)-1]
-			}
-			return results[i]
-		}, func(l string) { mu.Lock(); logs = append(logs, l); mu.Unlock() })
-	}()
-	<-done
-	mu.Lock()
-	defer mu.Unlock()
+	for range results {
+		g.Check(context.Background())
+	}
 	if len(logs) != 3 || !strings.HasPrefix(logs[0], "Store page: on") || !strings.Contains(logs[1], "off") || !strings.Contains(logs[1], "TINYAUTH_LDAP_ADDRESS") || !strings.HasPrefix(logs[2], "Store page: on") {
 		t.Fatalf("logs: %q", logs)
 	}
 	if g.Err() != nil {
 		t.Fatalf("the gate ended closed: %v", g.Err())
+	}
+
+	// Watch: "can't tell" is tried again after retry, a known answer after every.
+	calls := make(chan time.Time, 10)
+	answer := errors.New("Docker didn't answer")
+	w := &Gate{Probe: func(context.Context) error {
+		calls <- time.Now()
+		mu.Lock()
+		defer mu.Unlock()
+		return answer
+	}}
+	w.Set(answer) // the first check, before the engine serves: can't tell
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Watch(ctx, time.Hour, 20*time.Millisecond)
+	select {
+	case <-calls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a can't-tell result wasn't checked again within the retry")
+	}
+	mu.Lock()
+	answer = nil // Tinyauth answers: local users only
+	mu.Unlock()
+	select {
+	case <-calls:
+	case <-time.After(2 * time.Second):
+		t.Fatal("still can't tell, but it wasn't checked again")
+	}
+	select {
+	case <-calls:
+		t.Fatal("a known answer was checked again before the hour")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if w.Err() != nil {
+		t.Fatalf("the gate: %v", w.Err())
+	}
+}
+
+// Right before the page's install or remove runs, the engine checks
+// Tinyauth's settings again; root's ops don't wait on it.
+func TestThePagesOpsRecheckTinyauth(t *testing.T) {
+	c, e, srv, uid := setupAs(t, slowProbe{})
+	ctx := context.Background()
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	probes := 0
+	srv.Gate = &Gate{Probe: func(context.Context) error {
+		probes++
+		return NotLocalError{Setting: "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID"}
+	}}
+	srv.Gate.Set(nil) // the last check, an hour ago, found local users only
+	uid.Store(pageUID)
+	err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash, User: "tester"}, nil)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Reason != ReasonPageOff || probes != 1 {
+		t.Fatalf("install from the page: %v (probes %d)", err, probes)
+	}
+	// (The check closed the gate; open it again, so the remove's own check
+	// is what refuses it.)
+	srv.Gate.Set(nil)
+	err = c.Do(ctx, "POST", "/v1/remove", Request{App: "bazarr", User: "tester"}, nil)
+	if !errors.As(err, &ae) || ae.Reason != ReasonPageOff || probes != 2 {
+		t.Fatalf("remove from the page: %v (probes %d)", err, probes)
+	}
+	if ops, _ := e.Activity(10); len(ops) != 0 {
+		t.Fatalf("journaled: %+v", ops)
+	}
+	// Root installs whatever the check says.
+	uid.Store(0)
+	var st Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if s := waitOp(t, c, st.Op); s.State != "done" || probes != 2 {
+		t.Fatalf("root's install: %s (probes %d)", s.State, probes)
 	}
 }

@@ -8,8 +8,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 // The Store page trusts Tinyauth's Remote-User, which is the same for a
@@ -17,9 +15,10 @@ import (
 // users only. Caddy refuses a login that carries Remote-Sub or Remote-Groups,
 // but Tinyauth leaves both out when they're empty (an LDAP user in no group,
 // an OAuth login with neither), so that check can't see every such login.
-// The engine checks Tinyauth's settings instead, by their names: at its start
-// and every hour. While one is an OAuth or LDAP setting, or it can't tell,
-// it answers the page nothing (Gate).
+// The engine checks Tinyauth's settings instead, by their names: before it
+// serves, every hour after (every minute while it can't tell), and again just
+// before it runs a page's install or remove. While one is an OAuth or LDAP
+// setting, or it can't tell, it answers the page nothing (Gate).
 
 // ReasonPageOff is the reason the engine gives the page when Gate is closed.
 const ReasonPageOff = "page_off"
@@ -27,6 +26,12 @@ const ReasonPageOff = "page_off"
 // Gate holds the last Tinyauth check: nil while Tinyauth has local users
 // only. Until the first check it's closed.
 type Gate struct {
+	// Probe is the check (Tinyauth.Check); Log gets one line per change of
+	// result, naming a setting, never its value. A Gate with no Probe keeps
+	// whatever Set gave it.
+	Probe func(context.Context) error
+	Log   func(string)
+
 	mu  sync.Mutex
 	err error
 	set bool
@@ -57,40 +62,66 @@ func (g *Gate) Set(err error) bool {
 	return changed
 }
 
-// Watch checks now and then every interval until ctx ends, logging one line
-// each time the result changes. The line names a setting, never its value.
-func (g *Gate) Watch(ctx context.Context, every time.Duration, check func(context.Context) error, log func(string)) {
-	run := func() {
-		c, cancel := context.WithTimeout(ctx, time.Minute)
-		err := check(c)
-		cancel()
-		if ctx.Err() != nil {
-			return
-		}
-		if g.Set(err) {
-			if err == nil {
-				log("Store page: on (Tinyauth has local users only)")
-			} else {
-				log("Store page: off: " + err.Error())
-			}
+// Check runs the probe now (bounded to a minute), records its result and
+// logs a change. It returns what the gate says afterwards. With no Probe, it
+// returns what the gate already says.
+func (g *Gate) Check(ctx context.Context) error {
+	if g == nil || g.Probe == nil {
+		return g.Err()
+	}
+	c, cancel := context.WithTimeout(ctx, time.Minute)
+	err := g.Probe(c)
+	cancel()
+	if ctx.Err() != nil {
+		return g.Err()
+	}
+	if g.Set(err) && g.Log != nil {
+		if err == nil {
+			g.Log("Store page: on (Tinyauth has local users only)")
+		} else {
+			g.Log("Store page: off: " + err.Error())
 		}
 	}
-	run()
-	t := time.NewTicker(every)
-	defer t.Stop()
+	return err
+}
+
+// cantTell says whether the last result was "can't tell" (not a setting
+// found): those are checked again sooner.
+func (g *Gate) cantTell() bool {
+	err := g.Err()
+	var nl NotLocalError
+	return err != nil && !errors.As(err, &nl)
+}
+
+// Watch checks again until ctx ends: every interval, or after retry while
+// the last result was "can't tell" (Docker didn't answer, say). The first
+// check is the caller's (Check, before the engine serves).
+func (g *Gate) Watch(ctx context.Context, every, retry time.Duration) {
 	for {
+		wait := every
+		if g.cantTell() {
+			wait = retry
+		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
-			run()
+			g.Check(ctx)
 		}
 	}
 }
 
+// Outputter runs a command and returns what it printed on stdout only, so
+// nothing a command says on stderr is read as one of its names.
+type Outputter interface {
+	Output(ctx context.Context, name string, args ...string) (string, error)
+}
+
 // Tinyauth checks the Tinyauth container's settings by name.
 type Tinyauth struct {
-	Run       engine.Runner // docker
+	Run       Outputter // docker
 	Container string
 }
 
@@ -111,9 +142,9 @@ const (
 )
 
 // The same names install.sh refuses. Tinyauth v5's (TINYAUTH_OAUTH_PROVIDERS_*,
-// TINYAUTH_LDAP_ADDRESS, their --oauth. and --ldap. flags) and v4's.
+// any TINYAUTH_LDAP_*, their --oauth. and --ldap. flags) and v4's.
 var (
-	notLocalEnvRE  = regexp.MustCompile(`(?i)^(TINYAUTH_)?(OAUTH_PROVIDERS_|PROVIDERS_|LDAP_ADDRESS$|GITHUB_CLIENT_ID$|GOOGLE_CLIENT_ID$|GENERIC_CLIENT_ID$)`)
+	notLocalEnvRE  = regexp.MustCompile(`(?i)^(TINYAUTH_)?(OAUTH_PROVIDERS_|PROVIDERS_|LDAP_|GITHUB_CLIENT_ID$|GOOGLE_CLIENT_ID$|GENERIC_CLIENT_ID$)`)
 	notLocalFlagRE = regexp.MustCompile(`(?i)^--?(oauth|ldap|providers)[.-]`)
 	configEnvRE    = regexp.MustCompile(`(?i)^(TINYAUTH_)?CONFIG_?FILE$`)
 	configFlagRE   = regexp.MustCompile(`(?i)^--?config`)
@@ -157,7 +188,7 @@ func (t Tinyauth) Check(ctx context.Context) error {
 // names runs one template over the container and returns its lines, each
 // cut at "=" (the template does that already; this is a second line).
 func (t Tinyauth) names(ctx context.Context, tmpl string) ([]string, error) {
-	out, err := t.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format", tmpl, t.Container)
+	out, err := t.Run.Output(ctx, "docker", "inspect", "--type", "container", "--format", tmpl, t.Container)
 	if err != nil {
 		// Docker's own error names the container, never a setting's value.
 		return nil, fmt.Errorf("couldn't read %s's settings (docker inspect: %v), so the engine can't tell what kind of logins it has", t.Container, err)

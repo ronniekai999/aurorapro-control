@@ -5,8 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"text/template"
 )
 
 // install.sh reads an existing settings file to keep its names and key
@@ -80,5 +82,42 @@ func TestInstallReadsTheSettingsAsThePageDoes(t *testing.T) {
 				t.Errorf("the key differs")
 			}
 		})
+	}
+}
+
+// install.sh asks Docker for Tinyauth's user names with a template that
+// prints the user part of each entry and nothing else. This runs that
+// template, cut out of install.sh, as Docker would (Go's text/template with
+// Docker's split and join) over settings shaped like docker inspect's.
+func TestInstallsTinyauthUsersTemplate(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`mapfile -t ta_users < <\(docker inspect --type container --format '([^']+)'`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("install.sh has no users template")
+	}
+	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"split": strings.Split, "join": strings.Join}).Parse(string(m[1])))
+	for name, c := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"v5 users":                   {[]string{"PATH=/bin", "TINYAUTH_AUTH_USERS=tester:$2a$10$fakehash,other:$2a$10$fakehash2"}, "tester\nother\n"},
+		"a secret padded with =":     {[]string{"TINYAUTH_AUTH_USERS=tester:$2a$10$fake:FAKETOTP==,other:$2a$10$fake2"}, "tester\nother\n"},
+		"v4 users":                   {[]string{"USERS=tester:$2a$10$fakehash"}, "tester\n"},
+		"no users in the settings":   {[]string{"PATH=/bin", "TINYAUTH_AUTH_USERSFILE=/data/users"}, ""},
+		"a name that only starts so": {[]string{"TINYAUTH_AUTH_USERS_EXTRA=x:y"}, ""},
+	} {
+		var out strings.Builder
+		if err := tmpl.Execute(&out, map[string]any{"Config": map[string]any{"Env": c.env}}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if out.String() != c.want {
+			t.Errorf("%s: %q, want %q", name, out.String(), c.want)
+		}
+		if strings.Contains(out.String(), "fake") {
+			t.Errorf("%s: a secret reached the output", name)
+		}
 	}
 }
