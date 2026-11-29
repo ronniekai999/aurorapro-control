@@ -3,12 +3,16 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/engine"
@@ -48,7 +52,18 @@ func setup(t *testing.T, probe engine.Prober) (*Client, *engine.Engine) {
 	return c, e
 }
 
+// pageUID is the Store page's uid in these tests.
+const pageUID = 990
+
+// setupServer serves the API to root: the caller check reads a uid the test
+// sets (setupAs) instead of the socket's peer.
 func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Server) {
+	c, e, srv, _ := setupAs(t, probe)
+	return c, e, srv
+}
+
+// setupAs is setupServer with the caller's uid as a knob (0 to start).
+func setupAs(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Server, *atomic.Int64) {
 	t.Helper()
 	root := t.TempDir()
 	stack := filepath.Join(root, "stack")
@@ -76,7 +91,11 @@ func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *S
 	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond
 	logs := &LogBook{Dir: filepath.Join(root, "state/journal")}
 	e.Log = logs.Append
-	srv := &Server{Engine: e, Ctx: context.Background(), Logs: logs}
+	uid := &atomic.Int64{}
+	gate := &Gate{}
+	gate.Set(nil) // Tinyauth has local users only
+	srv := &Server{Engine: e, Ctx: context.Background(), Logs: logs, PageUID: pageUID, Gate: gate,
+		Peer: func(*http.Request) (int, error) { return int(uid.Load()), nil }}
 
 	sock := filepath.Join(root, "s.sock")
 	ln, err := net.Listen("unix", sock)
@@ -86,7 +105,7 @@ func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *S
 	hs := &http.Server{Handler: srv.Handler()}
 	go hs.Serve(ln)
 	t.Cleanup(func() { hs.Close(); srv.Wait() })
-	return &Client{Socket: sock}, e, srv
+	return &Client{Socket: sock}, e, srv, uid
 }
 
 func TestReviewInstallFollowRemove(t *testing.T) {
@@ -312,5 +331,386 @@ func TestAbandon(t *testing.T) {
 	var s OpStatus
 	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &s); err != nil || s.State != "abandoned" {
 		t.Fatalf("op: %v %+v", err, s)
+	}
+}
+
+// The page's routes are exactly the Store invariant's list; root may call
+// every route, any other caller only those.
+func TestTheCallerCheck(t *testing.T) {
+	c, _, srv, uid := setupAs(t, slowProbe{})
+	want := "GET /v1/catalog GET /v1/groups GET /v1/installed POST /v1/review POST /v1/install POST /v1/remove GET /v1/ops/{id} GET /v1/activity"
+	var page []string
+	for _, rt := range srv.routes() {
+		if rt.page {
+			page = append(page, rt.pattern)
+		}
+	}
+	if got := strings.Join(page, " "); got != want {
+		t.Fatalf("the page's routes:\n got %s\nwant %s", got, want)
+	}
+	for _, rt := range srv.routes() {
+		method, path, _ := strings.Cut(rt.pattern, " ")
+		path = strings.ReplaceAll(path, "{id}", "20261128T090000000000000-install-bazarr")
+		body := `{"app":"nope"}`
+		uid.Store(990)
+		got := status(t, c, method, path, body)
+		if rt.page && got == 403 {
+			t.Errorf("the page was refused %s", rt.pattern)
+		}
+		if !rt.page && got != 403 {
+			t.Errorf("the page got %d from %s, a root-only route", got, rt.pattern)
+		}
+		uid.Store(0)
+		if got := status(t, c, method, path, body); got == 403 {
+			t.Errorf("root was refused %s", rt.pattern)
+		}
+	}
+	// recover and abandon, as the page would send them.
+	uid.Store(990)
+	if got := status(t, c, "POST", "/v1/recover", ""); got != 403 {
+		t.Errorf("recover from the page: %d", got)
+	}
+	if got := status(t, c, "POST", "/v1/abandon", `{"op":"x","note":"y"}`); got != 403 {
+		t.Errorf("abandon from the page: %d", got)
+	}
+}
+
+// A caller the engine can't identify gets nothing, not even the catalog.
+func TestACallerTheEngineCantIdentifyGetsNothing(t *testing.T) {
+	c, _, srv := setupServer(t, slowProbe{})
+	for name, peer := range map[string]func(*http.Request) (int, error){
+		"an error":   func(*http.Request) (int, error) { return 0, errors.New("no peer") },
+		"no uid":     func(*http.Request) (int, error) { return -1, nil },
+		"no context": nil, // no Peer and no ConnContext: nothing to read
+	} {
+		srv.Peer = peer
+		for _, rt := range srv.routes() {
+			method, path, _ := strings.Cut(rt.pattern, " ")
+			if got := status(t, c, method, strings.ReplaceAll(path, "{id}", "x"), `{"app":"bazarr"}`); got != 403 {
+				t.Errorf("%s: %s answered %d", name, rt.pattern, got)
+			}
+		}
+	}
+}
+
+// An install or remove records who asked: root, or the page with the name
+// it passed, checked.
+func TestTheAPIRecordsWhoStartedAnOp(t *testing.T) {
+	c, e, _, uid := setupAs(t, slowProbe{})
+	ctx := context.Background()
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	uid.Store(990)
+	long := strings.Repeat("n", 65)
+	for name, user := range map[string]string{"none": "", "over 64": long, "a space": "a b", "a slash": "a/b", "markup": "<b>x</b>", "a quote": `a"b`} {
+		err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash, User: user}, nil)
+		if err == nil {
+			t.Fatalf("install with %s: accepted", name)
+		}
+		if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "bazarr", User: user}, nil); err == nil {
+			t.Fatalf("remove with %s: accepted", name)
+		}
+		if user != "" {
+			if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr", User: user}, nil); err == nil {
+				t.Fatalf("review with %s: accepted", name)
+			}
+		}
+	}
+	if ops, _ := e.Activity(10); len(ops) != 0 {
+		t.Fatalf("journaled: %+v", ops)
+	}
+	// The API itself refuses a page's remove with no name, not only the engine behind it.
+	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "bazarr"}, nil); err == nil || !strings.Contains(err.Error(), "names who is signed in") {
+		t.Fatalf("a remove from the page with no name: %v", err)
+	}
+	// A review from the page needs no name: it records nothing.
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	var st Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash, User: "tester@example.org"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	s := waitOp(t, c, st.Op)
+	if s.State != "done" || s.By != (engine.Who{Via: "page", UID: 990, Name: "tester@example.org"}) {
+		t.Fatalf("install by the page: %s %+v", s.State, s.By)
+	}
+	// Root's ops are root's, whatever name its request carries.
+	uid.Store(0)
+	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "bazarr", User: "tester"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if s := waitOp(t, c, st.Op); s.State != "done" || s.By != engine.Root {
+		t.Fatalf("remove by root: %s %+v", s.State, s.By)
+	}
+}
+
+// With no Peer, the caller is the socket's peer, read when the connection
+// is accepted.
+func TestTheCallerIsTheSocketsPeer(t *testing.T) {
+	_, _, srv := setupServer(t, slowProbe{})
+	srv.Peer = nil
+	sock := filepath.Join(t.TempDir(), "peer.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: srv.Handler(), ConnContext: ConnContext}
+	go hs.Serve(ln)
+	t.Cleanup(func() { hs.Close() })
+	c := &Client{Socket: sock}
+	if got := status(t, c, "GET", "/v1/groups", ""); got != 200 {
+		t.Fatalf("groups: %d", got)
+	}
+	want := 403 // recover is root's
+	if os.Getuid() == 0 {
+		want = 200
+	}
+	if got := status(t, c, "POST", "/v1/recover", ""); got != want {
+		t.Fatalf("recover as uid %d: %d", os.Getuid(), got)
+	}
+}
+
+func TestPeerUID(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "p.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := make(chan int, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			got <- -2
+			return
+		}
+		defer conn.Close()
+		uid, err := PeerUID(conn)
+		if err != nil {
+			uid = -3
+		}
+		got <- uid
+	}()
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if uid := <-got; uid != os.Getuid() {
+		t.Fatalf("peer uid %d, want %d", uid, os.Getuid())
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	if _, err := PeerUID(a); err == nil {
+		t.Fatal("a connection that isn't a Unix socket gave a uid")
+	}
+}
+
+// Only the page's own uid gets the page's routes; any other uid that could
+// open the socket gets nothing, and with no page user nobody but root does.
+func TestOnlyThePagesUIDGetsThePagesRoutes(t *testing.T) {
+	c, _, srv, uid := setupAs(t, slowProbe{})
+	for _, other := range []int64{991, 1000, 65534} {
+		uid.Store(other)
+		for _, rt := range srv.routes() {
+			method, path, _ := strings.Cut(rt.pattern, " ")
+			if got := status(t, c, method, strings.ReplaceAll(path, "{id}", "x"), `{"app":"bazarr","user":"tester"}`); got != 403 {
+				t.Errorf("uid %d got %d from %s", other, got, rt.pattern)
+			}
+		}
+	}
+	srv.PageUID = 0 // no aurora-store-page user on the server
+	uid.Store(pageUID)
+	if got := status(t, c, "GET", "/v1/catalog", ""); got != 403 {
+		t.Errorf("with no page user, uid %d got %d", pageUID, got)
+	}
+	uid.Store(0)
+	if got := status(t, c, "GET", "/v1/catalog", ""); got != 200 {
+		t.Errorf("root got %d", got)
+	}
+}
+
+// While the gate is closed (Tinyauth has an OAuth or LDAP setting, or the
+// engine can't tell, or hasn't checked yet) the page's routes answer the page
+// 503 with ReasonPageOff; root is answered as before.
+func TestTheGateClosesThePagesRoutes(t *testing.T) {
+	c, _, srv, uid := setupAs(t, slowProbe{})
+	ctx := context.Background()
+	for name, gate := range map[string]*Gate{"not local": {}, "can't tell": {}, "not checked yet": {}, "no gate": nil} {
+		switch name {
+		case "not local":
+			gate.Set(NotLocalError{Setting: "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID"})
+		case "can't tell":
+			gate.Set(errors.New("couldn't read tinyauth's settings"))
+		}
+		srv.Gate = gate
+		uid.Store(pageUID)
+		for _, rt := range srv.routes() {
+			if !rt.page {
+				continue
+			}
+			method, path, _ := strings.Cut(rt.pattern, " ")
+			if got := status(t, c, method, strings.ReplaceAll(path, "{id}", "x"), `{"app":"bazarr","user":"tester"}`); got != 503 {
+				t.Errorf("%s: the page got %d from %s", name, got, rt.pattern)
+			}
+		}
+		err := c.Do(ctx, "GET", "/v1/catalog", nil, nil)
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Status != 503 || ae.Reason != ReasonPageOff {
+			t.Errorf("%s: the client got %#v", name, err)
+		}
+		if name == "not local" && !strings.Contains(err.Error(), "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID") {
+			t.Errorf("the refusal doesn't name the setting: %v", err)
+		}
+		uid.Store(0)
+		if got := status(t, c, "GET", "/v1/catalog", ""); got != 200 {
+			t.Errorf("%s: root got %d", name, got)
+		}
+	}
+}
+
+// fakeDocker answers the Tinyauth check's two docker inspect calls.
+type fakeDocker struct {
+	env, flags string
+	err        error
+	calls      []string
+}
+
+func (f *fakeDocker) Run(_ context.Context, name string, args ...string) (string, error) {
+	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
+	if f.err != nil {
+		return "Error: No such container: tinyauth", f.err
+	}
+	if strings.Contains(strings.Join(args, " "), ".Config.Env") {
+		return f.env, nil
+	}
+	return f.flags, nil
+}
+
+func TestTheTinyauthCheck(t *testing.T) {
+	const base = "PATH\nTINYAUTH_APPURL\nTINYAUTH_AUTH_USERS\nTINYAUTH_SECRET_FILE\n"
+	for name, c := range map[string]struct {
+		env, flags string
+		err        error
+		local      bool   // nil: local users only
+		notLocal   string // the setting a NotLocalError names
+	}{
+		"local users only":      {env: base, flags: "--log-level\n", local: true},
+		"OAuth (v5)":            {env: base + "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID\n", notLocal: "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID"},
+		"OAuth, lower case":     {env: base + "tinyauth_oauth_providers_google_clientsecretfile\n", notLocal: "tinyauth_oauth_providers_google_clientsecretfile"},
+		"LDAP (v5)":             {env: base + "TINYAUTH_LDAP_ADDRESS\n", notLocal: "TINYAUTH_LDAP_ADDRESS"},
+		"OAuth (v4)":            {env: base + "GITHUB_CLIENT_ID\n", notLocal: "GITHUB_CLIENT_ID"},
+		"LDAP by a flag":        {env: base, flags: "--ldap.address\n", notLocal: "--ldap.address"},
+		"OAuth by a flag":       {env: base, flags: "--oauth.providers.github.clientid\n", notLocal: "--oauth.providers.github.clientid"},
+		"a config file":         {env: base + "TINYAUTH_CONFIGFILE\n"},
+		"a config file flag":    {env: base, flags: "--config-file\n"},
+		"Docker doesn't answer": {err: errors.New("exit status 1")},
+		"no settings listed":    {env: "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := &fakeDocker{env: c.env, flags: c.flags, err: c.err}
+			err := Tinyauth{Run: d, Container: "tinyauth"}.Check(context.Background())
+			var nl NotLocalError
+			switch {
+			case c.local:
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+			case c.notLocal != "":
+				if !errors.As(err, &nl) || nl.Setting != c.notLocal || !strings.Contains(err.Error(), c.notLocal) {
+					t.Fatalf("got %v", err)
+				}
+			default:
+				if err == nil || errors.As(err, &nl) {
+					t.Fatalf("can't tell, but got %v", err)
+				}
+			}
+			for _, call := range d.calls {
+				if !strings.HasPrefix(call, "docker inspect --type container --format ") || !strings.HasSuffix(call, " tinyauth") {
+					t.Fatalf("ran %q", call)
+				}
+			}
+		})
+	}
+	// A value that reached the output anyway (as if the template hadn't cut
+	// it) is cut, and never named.
+	d := &fakeDocker{env: "TINYAUTH_AUTH_USERS=tester:$2a$10$fakefakehash\nTINYAUTH_LDAP_ADDRESS=ldap://fake.example\n"}
+	err := Tinyauth{Run: d, Container: "tinyauth"}.Check(context.Background())
+	if err == nil || strings.Contains(err.Error(), "fakefakehash") || strings.Contains(err.Error(), "ldap://") || !strings.Contains(err.Error(), "TINYAUTH_LDAP_ADDRESS") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// The Docker templates print names only. Docker parses them with Go's
+// text/template plus its own functions (split and join among them); the
+// container here is shaped like docker inspect's.
+func TestTheTinyauthTemplatesPrintNamesOnly(t *testing.T) {
+	funcs := template.FuncMap{"split": strings.Split, "join": strings.Join}
+	container := map[string]any{"Config": map[string]any{
+		"Env":        []string{"PATH=/usr/bin", "TINYAUTH_AUTH_USERS=tester:$2a$10$fakefakehash", "TINYAUTH_LDAP_ADDRESS=ldap://fake.example", "EMPTY="},
+		"Entrypoint": []string{"/tinyauth"},
+		"Cmd":        []string{"--log-level=debug", "--oauth.providers.github.clientsecret", "fake-secret-value", "-x=fakevalue"},
+	}}
+	run := func(tmpl string) string {
+		var b strings.Builder
+		if err := template.Must(template.New("").Funcs(funcs).Parse(tmpl)).Execute(&b, container); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	if got := run(envNamesTemplate); got != "PATH\nTINYAUTH_AUTH_USERS\nTINYAUTH_LDAP_ADDRESS\nEMPTY\n" {
+		t.Errorf("env names: %q", got)
+	}
+	if got := run(flagsTemplate); got != "--log-level\n--oauth.providers.github.clientsecret\n-x\n" {
+		t.Errorf("flags: %q", got)
+	}
+	// With no entrypoint or command (null in docker inspect), it prints nothing.
+	container["Config"].(map[string]any)["Entrypoint"] = nil
+	container["Config"].(map[string]any)["Cmd"] = nil
+	if got := run(flagsTemplate); got != "" {
+		t.Errorf("no flags: %q", got)
+	}
+}
+
+// Watch checks at once and then on its interval, and logs one line per
+// change, naming the setting only.
+func TestTheGateWatch(t *testing.T) {
+	results := []error{nil, nil, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, nil}
+	var mu sync.Mutex
+	n := 0
+	var logs []string
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	g := &Gate{}
+	if g.Err() == nil {
+		t.Fatal("a gate nobody checked is open")
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.Watch(ctx, 5*time.Millisecond, func(context.Context) error {
+			mu.Lock()
+			defer mu.Unlock()
+			i := n
+			n++
+			if i >= len(results) {
+				cancel()
+				return results[len(results)-1]
+			}
+			return results[i]
+		}, func(l string) { mu.Lock(); logs = append(logs, l); mu.Unlock() })
+	}()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if len(logs) != 3 || !strings.HasPrefix(logs[0], "Store page: on") || !strings.Contains(logs[1], "off") || !strings.Contains(logs[1], "TINYAUTH_LDAP_ADDRESS") || !strings.HasPrefix(logs[2], "Store page: on") {
+		t.Fatalf("logs: %q", logs)
+	}
+	if g.Err() != nil {
+		t.Fatalf("the gate ended closed: %v", g.Err())
 	}
 }

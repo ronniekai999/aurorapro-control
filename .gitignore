@@ -20,3 +20,4 @@ sabnzbd.ini
 *.log
 # Build output
 /aurora-store
+/aurora-store-page

@@ -1,0 +1,21 @@
+[Unit]
+Description=AuroraPro Store page's socket, for Caddy
+Documentation=https://github.com/ronniekai999/aurorapro-control
+
+[Socket]
+# Made by systemd, root's and 0600: only root can connect, which is Caddy,
+# running as root in its container, through its read-only mount of this
+# folder. The folder stays root's, 0755, as Docker made it. The page gets the
+# socket from systemd and writes nowhere, so it can't swap the socket for
+# something else.
+ListenStream=/var/lib/aurora-store-page/sock/page.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+Accept=no
+Service=aurora-store-page.service
+
+[Install]
+WantedBy=sockets.target

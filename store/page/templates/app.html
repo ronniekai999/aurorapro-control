@@ -1,0 +1,63 @@
+{{define "content"}}
+{{with .App}}
+<nav class="crumbs" aria-label="Breadcrumb">
+<a href="/">Store</a><span aria-hidden="true">/</span><span>{{.Group}}</span><span aria-hidden="true">/</span><span aria-current="page">{{.Name}}</span>
+</nav>
+<div class="columns">
+<div class="col-main">
+<section class="card app-head">
+<div class="badge badge-lg tone-{{.Tone}}" aria-hidden="true">{{.Badge}}</div>
+<div class="app-head-text">
+<h1>{{.Name}}</h1>
+<p class="lede">{{.Summary}}</p>
+<div class="chips"><span class="chip">{{.Group}}</span><span class="chip chip-mono">{{.Image}}</span>{{template "login-chips" .}}</div>
+</div>
+</section>
+{{if or .Risks .Notes}}
+<section class="card stack" aria-labelledby="before">
+<h2 id="before">{{if .Installed}}What to know{{else}}Before you install{{end}}</h2>
+{{if .Risks}}
+<div class="facts-group">
+<h3>What it can reach</h3>
+<ul class="facts">{{range .Risks}}<li class="fact fact-warn">{{template "icon-warn"}}<span>{{.}}</span></li>{{end}}</ul>
+</div>
+{{end}}
+{{if .Notes}}
+<div class="facts-group">
+<h3>Good to know</h3>
+<ul class="facts">{{range .Notes}}<li class="fact">{{template "icon-info"}}<span>{{.}}</span></li>{{end}}</ul>
+</div>
+{{end}}
+</section>
+{{end}}
+</div>
+<aside class="col-side" aria-labelledby="install-title">
+<section class="card card-glow stack">
+{{if .Installed}}
+<div class="panel-head"><h2 id="install-title">Installed</h2><span class="chip chip-green">{{template "icon-lock-small"}}Behind Tinyauth</span></div>
+<dl class="kv">
+<div><dt>Address</dt><dd><a class="mono" href="{{.Address}}" target="_blank" rel="noopener noreferrer">{{.Host}}</a></dd></div>
+<div><dt>Dashboard group</dt><dd>{{.Group}}</dd></div>
+<div><dt>Uptime Kuma check</dt><dd>{{if .Kuma}}Yes{{else}}No{{end}}</dd></div>
+{{if not .InstalledAt.IsZero}}<div><dt>Installed</dt><dd>{{date .InstalledAt}}</dd></div>{{end}}
+</dl>
+<a class="btn btn-primary btn-wide" href="{{.Address}}" target="_blank" rel="noopener noreferrer">Open {{.Name}}{{template "icon-external"}}</a>
+<p class="note">Taking it out from this page comes with the Store's next update. Until then, on the server (its settings folder and keys are kept):</p>
+<pre class="term"><span class="prompt" aria-hidden="true">$ </span>stack undo {{.ID}}</pre>
+{{else}}
+<div class="panel-head"><h2 id="install-title">Install</h2><span class="chip chip-amber">Not installed</span></div>
+<dl class="kv">
+<div><dt>Address</dt><dd class="mono">{{.Host}}</dd></div>
+<div><dt>Dashboard group</dt><dd>{{.Group}}</dd></div>
+<div><dt>Uptime Kuma check</dt><dd>{{if .Kuma}}Yes{{else}}No{{end}}</dd></div>
+<div><dt>Who can open it</dt><dd>You, through Tinyauth</dd></div>
+</dl>
+<p class="note">Choosing these, the review and the install come to this page with the Store's next update. Until then, on the server:</p>
+<pre class="term"><span class="prompt" aria-hidden="true">$ </span>stack review {{.ID}}
+<span class="prompt" aria-hidden="true">$ </span>stack install {{.ID}}</pre>
+{{end}}
+</section>
+</aside>
+</div>
+{{end}}
+{{end}}

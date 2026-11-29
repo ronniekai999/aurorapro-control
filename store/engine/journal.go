@@ -3,9 +3,11 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -48,6 +50,51 @@ func (e *Engine) records() ([]Record, error) {
 // Installed lists the Store's installed apps.
 func (e *Engine) Installed() ([]Record, error) { return e.records() }
 
+// Who says who started an op: root (the command line, through the stack
+// command), or the Store page, which passes the Tinyauth name of the person
+// signed in. The name is kept for the record only: nothing is decided on it
+// (the page decides who may use it), and it never goes into a log line.
+type Who struct {
+	Via  string `json:"via"`            // "root" or "page"
+	UID  int    `json:"uid"`            // the caller's uid, from its socket
+	Name string `json:"name,omitempty"` // the page's Tinyauth name; root's ops have none
+}
+
+// nameRE is what a Tinyauth name may be, for the record: at most 64
+// letters, digits and ._@- (no spaces, quotes, slashes or line breaks).
+var nameRE = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
+
+// ValidName says whether name may be recorded as who started an op. The
+// page holds the names in its settings to the same rule.
+func ValidName(name string) bool { return nameRE.MatchString(name) }
+
+// Check says what is wrong with a Who; an op is never journaled with one
+// that's wrong.
+func (w Who) Check() error {
+	switch {
+	case w.Via == "root" && w.UID == 0 && w.Name == "":
+		return nil
+	case w.Via == "page" && w.UID > 0 && ValidName(w.Name):
+		return nil
+	case w.Via == "page" && w.UID > 0:
+		return errors.New("the page's Tinyauth name must be 1 to 64 letters, digits and ._@-")
+	}
+	return fmt.Errorf("who started it isn't one the Store knows (%s, uid %d)", w.Via, w.UID)
+}
+
+// from says where an op came from, for its log; never the name, which is
+// in the op's record only.
+func (w Who) from() string {
+	if w.Via == "page" {
+		return "from the Store page"
+	}
+	return "from the command line"
+}
+
+// Root is who the command line is: the stack command and aurora-store run
+// as root.
+var Root = Who{Via: "root", UID: 0}
+
 // Op is one journaled operation: what it set out to do, the steps it did,
 // and how to take each one back. It is saved after every step, so a crash
 // leaves enough to put things back at the next start.
@@ -66,6 +113,8 @@ type Op struct {
 	// Left is what a failed put-back couldn't take back yet. A retry
 	// replaces it, and clears it once everything is back.
 	Left []string `json:"left,omitempty"`
+	// By is who started it (ops journaled before the Store page have none).
+	By Who `json:"by,omitzero"`
 }
 
 // Step is one finished step.
@@ -87,10 +136,13 @@ type Undo struct {
 
 func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), id) }
 
-func (e *Engine) newOp(kind, app string, s catalog.Settings) (*Op, error) {
+func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who) (*Op, error) {
+	if err := by.Check(); err != nil {
+		return nil, err
+	}
 	now := e.Now().UTC()
 	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + kind + "-" + app
-	op := &Op{ID: base, Kind: kind, App: app, Settings: s, State: "running", Started: now}
+	op := &Op{ID: base, Kind: kind, App: app, Settings: s, By: by, State: "running", Started: now}
 	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
 		return nil, err
 	}

@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,6 +30,14 @@ const (
 	defaultSocket = "/run/aurora-store/store.sock"
 	defaultStack  = "/opt/mediastack"
 	defaultState  = "/var/lib/aurora-store"
+	// defaultGroup may open the socket: the Store page's user is in it.
+	defaultGroup = "aurora-store"
+	// defaultPageUser is the Store page's user: the only caller but root
+	// the engine answers, on the page's routes only.
+	defaultPageUser = "aurora-store-page"
+	// defaultTinyauth is Tinyauth's container, whose settings the engine
+	// checks before it answers the page.
+	defaultTinyauth = "tinyauth"
 )
 
 func main() {
@@ -71,16 +81,17 @@ func usage(code int) {
 
   aurora-store list                     the catalog, and what's installed
   aurora-store review <app> [settings]  what an install would do (changes nothing)
-  aurora-store install <app> [settings] [--yes]
-  aurora-store remove <app> [--yes]     takes it out; its settings are kept
+  aurora-store install <app> [settings] [-y]
+  aurora-store remove <app> [-y]        takes it out; its settings are kept
   aurora-store activity                 recent installs and removes
   aurora-store status <op>              one operation's steps and log
   aurora-store recover                  put back an operation that didn't end cleanly
-  aurora-store abandon <op> [note] [--yes]
+  aurora-store abandon <op> [note] [-y]
                                         set one aside after you've looked at it
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
+-y (or --yes): don't ask first.
 `)
 	os.Exit(code)
 }
@@ -98,6 +109,9 @@ func client() *api.Client {
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	sock := fs.String("socket", defaultSocket, "socket path")
+	group := fs.String("group", defaultGroup, "the group that may open the socket (the Store page's)")
+	pageUser := fs.String("page-user", defaultPageUser, "the Store page's user: the only caller but root it answers")
+	tinyauth := fs.String("tinyauth", defaultTinyauth, "Tinyauth's container, checked for OAuth and LDAP settings before the page is answered")
 	stackDir := fs.String("stack", defaultStack, "the stack folder")
 	stateDir := fs.String("state", defaultState, "the engine's state folder")
 	_ = fs.Parse(args)
@@ -143,18 +157,37 @@ func serve(args []string) error {
 	if err := os.MkdirAll(dirOf(*sock), 0o755); err != nil {
 		return err
 	}
-	_ = os.Remove(*sock)
-	old := syscall.Umask(0o177)
-	ln, err := net.Listen("unix", *sock)
-	syscall.Umask(old)
+	ln, note, err := listen(*sock, *group, lookupGroup)
 	if err != nil {
 		return err
 	}
-	if err := os.Chmod(*sock, 0o600); err != nil {
-		return err
+	fmt.Println(note)
+	pageUID, note := lookupPageUser(*pageUser)
+	fmt.Println(note)
+	// The page is answered only while Tinyauth has local users only: checked
+	// now, before the socket answers anyone, and then every hour.
+	gate := &api.Gate{}
+	check := api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check
+	first, cancelFirst := context.WithTimeout(ctx, time.Minute)
+	gate.Set(check(first))
+	cancelFirst()
+	if err := gate.Err(); err != nil {
+		fmt.Println("Store page: off:", err)
+	} else {
+		fmt.Println("Store page: on (Tinyauth has local users only)")
 	}
-	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs}
-	hs := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Hour):
+		}
+		gate.Watch(ctx, time.Hour, check, func(l string) { fmt.Println(l) })
+	}()
+	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs, PageUID: pageUID, Gate: gate}
+	// Each connection's caller is read from the socket (SO_PEERCRED): root
+	// may call every route, the page's group only the page's.
+	hs := &http.Server{Handler: srv.Handler(), ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second}
 	shutDone := make(chan struct{})
 	go func() {
 		defer close(shutDone)
@@ -173,6 +206,59 @@ func serve(args []string) error {
 	<-shutDone
 	srv.Wait()
 	return nil
+}
+
+// listen makes the engine's socket: root:<group> 0660, so the Store page
+// (in that group) can open it, or root's alone (0600) when the group isn't
+// there, so nothing but root ever can by mistake. It's made 0600 and
+// changes hands before it's opened up.
+func listen(sock, group string, lookup func(string) (int, error)) (net.Listener, string, error) {
+	_ = os.Remove(sock)
+	old := syscall.Umask(0o177)
+	ln, err := net.Listen("unix", sock)
+	syscall.Umask(old)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := os.Chmod(sock, 0o600); err != nil {
+		ln.Close()
+		return nil, "", err
+	}
+	gid, err := lookup(group)
+	if err != nil {
+		return ln, fmt.Sprintf("no %s group (%v): the socket stays root's alone, so the Store page can't reach it", group, err), nil
+	}
+	if err := os.Chown(sock, 0, gid); err != nil {
+		ln.Close()
+		return nil, "", err
+	}
+	if err := os.Chmod(sock, 0o660); err != nil {
+		ln.Close()
+		return nil, "", err
+	}
+	return ln, fmt.Sprintf("socket %s: root and the %s group (the Store page's routes only)", sock, group), nil
+}
+
+// lookupPageUser is the page user's uid, or -1 (nobody but root is
+// answered) when there's no such user, or it's root.
+func lookupPageUser(name string) (int, string) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return -1, fmt.Sprintf("no %s user (%v): nobody but root is answered", name, err)
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil || uid <= 0 {
+		return -1, fmt.Sprintf("%s isn't a user the engine can answer (uid %s): nobody but root is answered", name, u.Uid)
+	}
+	return uid, fmt.Sprintf("the Store page is %s (uid %d)", name, uid)
+}
+
+func lookupGroup(name string) (int, error) {
+	g, err := user.LookupGroup(name)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(g.Gid)
 }
 
 func dirOf(p string) string {
@@ -195,7 +281,9 @@ func parseSettings(name string, args []string) (string, *settingsFlags, error) {
 	f.subdomain = f.fs.String("subdomain", "", "the app's address: <subdomain>.<domain>")
 	f.group = f.fs.String("group", "", "the dashboard group")
 	f.noKuma = f.fs.Bool("no-kuma", false, "no Uptime Kuma check")
-	f.yes = f.fs.Bool("yes", false, "don't ask before installing")
+	f.yes = new(bool)
+	f.fs.BoolVar(f.yes, "yes", false, "don't ask first")
+	f.fs.BoolVar(f.yes, "y", false, "don't ask first (the same as -yes)")
 	f.plain = f.fs.Bool("plain", false, "plain output")
 	// The app name may come first or after the flags.
 	var app string
@@ -415,9 +503,21 @@ func activity([]string) error {
 		return err
 	}
 	for _, o := range ops {
-		fmt.Printf("%s  %-7s %-10s %s\n", o.Started.Local().Format("2006-01-02 15:04"), o.Kind, o.App, o.State)
+		fmt.Printf("%s  %-7s %-10s %-15s %s\n", o.Started.Local().Format("2006-01-02 15:04"), o.Kind, o.App, o.State, via(o.By))
 	}
 	return nil
+}
+
+// via is where an op came from, for the activity list: the page's name is
+// shown by status only.
+func via(w engine.Who) string {
+	switch w.Via {
+	case "root":
+		return "command line"
+	case "page":
+		return "Store page"
+	}
+	return ""
 }
 
 func recoverCmd() error {
@@ -439,7 +539,7 @@ func abandonCmd(args []string) error {
 	yes := false
 	var rest []string
 	for _, a := range args {
-		if a == "--yes" {
+		if isYes(a) {
 			yes = true
 			continue
 		}
@@ -464,6 +564,16 @@ func abandonCmd(args []string) error {
 	return nil
 }
 
+// isYes says whether a word on abandon's command line is its "don't ask
+// first" flag, as install and remove take it.
+func isYes(a string) bool {
+	switch a {
+	case "-y", "--y", "-yes", "--yes":
+		return true
+	}
+	return false
+}
+
 func status(args []string) error {
 	if len(args) != 1 {
 		usage(2)
@@ -473,6 +583,12 @@ func status(args []string) error {
 		return err
 	}
 	fmt.Printf("%s %s: %s\n", s.Kind, s.App, s.State)
+	switch s.By.Via {
+	case "root":
+		fmt.Println("started from the command line")
+	case "page":
+		fmt.Printf("started from the Store page by %s (uid %d)\n", s.By.Name, s.By.UID)
+	}
 	for _, l := range s.Log {
 		fmt.Println(l)
 	}

@@ -1,0 +1,68 @@
+[Unit]
+Description=AuroraPro Store page: store.<domain>, behind Caddy and Tinyauth
+Documentation=https://github.com/ronniekai999/aurorapro-control
+# Its socket comes from aurora-store-page.socket: root's, 0600, for Caddy.
+Requires=aurora-store-page.socket
+After=aurora-store-page.socket aurora-store.service
+Wants=aurora-store.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/aurora-store-page
+Restart=on-failure
+RestartSec=5
+
+# Its own system user (install.sh makes it), in the aurora-store group, which
+# may open the engine's socket (root:aurora-store 0660). The engine answers
+# that group only the page's routes.
+User=aurora-store-page
+Group=aurora-store-page
+SupplementaryGroups=aurora-store
+
+# Its settings (the allowed Tinyauth names and the forms' key) are a root-only
+# file; systemd hands the page a copy only it can read, in
+# $CREDENTIALS_DIRECTORY. The page never sees the file itself.
+LoadCredential=settings:/etc/aurora-store-page/settings
+UMask=0077
+
+# The sandbox. The page writes nowhere (systemd hands it its socket, already
+# listening), opens no network socket at all (Unix sockets only: the one it
+# is handed and the engine's), holds no capability, and can't see the stack,
+# the app data, the engine's state, its own socket's folder or Docker's
+# socket.
+ProtectSystem=strict
+InaccessiblePaths=-/opt/mediastack -/srv -/etc/aurora-store-page -/var/lib/aurora-store -/var/lib/aurora-store-page -/run/docker.sock -/var/run/docker.sock -/run/containerd -/root
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+PrivateNetwork=yes
+IPAddressDeny=any
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+PrivateIPC=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

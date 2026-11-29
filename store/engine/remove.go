@@ -12,8 +12,11 @@ import (
 
 // Remove takes out an app the Store installed: its route, its container, its
 // compose file and record. Its settings folder and .env are kept, so
-// installing it again picks up where it was.
-func (e *Engine) Remove(ctx context.Context, id string, started func(opID string)) (Op, error) {
+// installing it again picks up where it was. by is who asked, as for Install.
+func (e *Engine) Remove(ctx context.Context, id string, by Who, started func(opID string)) (Op, error) {
+	if err := by.Check(); err != nil {
+		return Op{}, err
+	}
 	if !e.mu.TryLock() {
 		return Op{}, ErrBusy
 	}
@@ -36,14 +39,14 @@ func (e *Engine) Remove(ctx context.Context, id string, started func(opID string
 	if _, ok := catalog.Get(id); !ok {
 		return Op{}, fmt.Errorf("%q isn't in the Store's catalog", id)
 	}
-	op, err := e.newOp("remove", id, rec.Settings)
+	op, err := e.newOp("remove", id, rec.Settings, by)
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
 	}
 	if started != nil {
 		started(op.ID)
 	}
-	e.logf(op.ID, "→ remove %s", id)
+	e.logf(op.ID, "→ remove %s (%s)", id, by.from())
 	if err := e.remove(ctx, op, id); err != nil {
 		if errors.Is(err, errCrash) {
 			return *op, err

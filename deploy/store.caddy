@@ -1,0 +1,40 @@
+# The Store page (aurora-store-page). Written by the Store's install.sh, not by
+# the engine; "stack" leaves it alone. Every request goes through these steps
+# in this order. What reaches the page is Tinyauth's word on who is signed in;
+# the page then refuses anything but one allowed name.
+store.{$DOMAIN} {
+	route {
+		# Nothing here may be framed, whoever answers (the page says so itself;
+		# these cover Tinyauth's answers and Caddy's own).
+		header ?X-Frame-Options DENY
+		header ?Content-Security-Policy "frame-ancestors 'none'"
+		# 1. Remote-* headers come from Tinyauth only: drop any the browser sent.
+		# Drop its Connection header too: the headers it names would be dropped
+		# on the way to the page, Tinyauth's among them.
+		request_header -Remote-*
+		request_header -Connection
+		# 2. Tinyauth's login first. It answers a visitor who isn't signed in
+		# (login page or 401), and copies who is signed in for the page.
+		forward_auth 127.0.0.1:3010 {
+			uri /api/auth/caddy
+			copy_headers Remote-User Remote-Email Remote-Sub Remote-Groups
+		}
+		# 3. An OAuth or LDAP login could carry the same name as a local one:
+		# refused here, before the request goes on.
+		@oauth header Remote-Sub *
+		respond @oauth "The Store takes local Tinyauth users only." 403
+		@ldap header Remote-Groups *
+		respond @ldap "The Store takes local Tinyauth users only." 403
+		# 4. Tinyauth's login cookies aren't the page's business (see the Caddyfile).
+		request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
+		request_header Cookie `^;\s*` ""
+		# 5. The page, on a socket only Caddy (as root) can open.
+		reverse_proxy unix//var/lib/aurora-store-page/sock/page.sock
+	}
+	# Caddy's own errors (the page or Tinyauth not answering) forbid framing too.
+	handle_errors {
+		header X-Frame-Options DENY
+		header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"
+		respond "{err.status_code} {err.status_text}" {err.status_code}
+	}
+}

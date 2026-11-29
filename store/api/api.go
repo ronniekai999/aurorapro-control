@@ -39,6 +39,11 @@ type Request struct {
 	App      string            `json:"app"`
 	Settings *catalog.Settings `json:"settings,omitempty"` // nil: the app's defaults
 	Hash     string            `json:"hash,omitempty"`     // install: the review's
+	// User is the Tinyauth name of the person signed in to the Store page,
+	// passed by the page for the record only (engine.Who). An install or
+	// remove from the page must carry one. Root's requests (the command
+	// line) are root's: a name in one is checked but not recorded.
+	User string `json:"user,omitempty"`
 }
 
 // Started is the answer to an install or remove: the op runs on.
@@ -63,6 +68,18 @@ type Server struct {
 	Ctx    context.Context // the engine's lifetime: ops run on it, not on requests
 	Logs   *LogBook
 
+	// Peer says who is on the other end of a request's connection: its uid.
+	// nil reads what ConnContext stored for the connection (SO_PEERCRED),
+	// which is how the engine runs; tests set their own.
+	Peer func(r *http.Request) (uid int, err error)
+	// PageUID is the Store page's uid (aurora-store-page's): besides root,
+	// the only caller the engine answers, and only on the page's routes.
+	// 0 or less: there's no page, and every caller but root is refused.
+	PageUID int
+	// Gate is the last check of Tinyauth's settings: while it's closed (or
+	// nil), the page's routes answer the page 503 with ReasonPageOff.
+	Gate *Gate
+
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	running map[string]bool // ops whose goroutine hasn't returned (the engine still holds its lock)
@@ -71,25 +88,127 @@ type Server struct {
 // Wait waits for running ops to end.
 func (s *Server) Wait() { s.wg.Wait() }
 
-// Handler is the API's routes.
+// route is one API route. page says whether the Store page may call it.
+type route struct {
+	pattern string
+	page    bool
+	h       http.HandlerFunc
+}
+
+// routes are the API's routes. The socket is root:aurora-store 0660, so
+// root and the Store page (in the aurora-store group) can open it; root (uid
+// 0: the command line and the stack command) may call every route, the page
+// (PageUID) only the ones marked for it, the Store invariant's list, and any
+// other caller none. A route added here is root's until it's marked.
+func (s *Server) routes() []route {
+	return []route{
+		{"GET /v1/catalog", true, s.catalog},
+		{"GET /v1/groups", true, func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, Groups{catalog.Groups}) }},
+		{"GET /v1/installed", true, s.installed},
+		{"POST /v1/review", true, s.review},
+		{"POST /v1/install", true, s.install},
+		{"POST /v1/remove", true, s.remove},
+		{"GET /v1/ops/{id}", true, s.op},
+		{"GET /v1/activity", true, s.activity},
+		{"POST /v1/recover", false, s.recover}, // the command line's; the page never offers it
+		{"POST /v1/abandon", false, s.abandon}, // likewise
+	}
+}
+
+// Handler is the API's routes, each behind the caller check.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/catalog", s.catalog)
-	mux.HandleFunc("GET /v1/groups", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, Groups{catalog.Groups}) })
-	mux.HandleFunc("GET /v1/installed", s.installed)
-	mux.HandleFunc("POST /v1/review", s.review)
-	mux.HandleFunc("POST /v1/install", s.install)
-	mux.HandleFunc("POST /v1/remove", s.remove)
-	mux.HandleFunc("GET /v1/ops/{id}", s.op)
-	mux.HandleFunc("GET /v1/activity", s.activity)
-	mux.HandleFunc("POST /v1/recover", s.recover) // the command line's; the page never offers it
-	mux.HandleFunc("POST /v1/abandon", s.abandon) // likewise
+	for _, rt := range s.routes() {
+		mux.HandleFunc(rt.pattern, s.guard(rt))
+	}
 	return mux
 }
 
-type apiError struct {
-	Error string `json:"error"`
+type callerKey struct{}
+
+// guard answers a route only to a caller allowed it: root, or the page on
+// its routes while the Tinyauth gate is open. A caller the engine can't
+// identify, or any other, gets nothing.
+func (s *Server) guard(rt route) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		uid, err := s.peer(r)
+		switch {
+		case err != nil || uid < 0:
+			fail(w, 403, errors.New("the engine couldn't tell who is asking, so it doesn't answer"))
+			return
+		case uid == 0:
+		case s.PageUID <= 0 || uid != s.PageUID:
+			fail(w, 403, errors.New("the engine answers root and the Store page only"))
+			return
+		case !rt.page:
+			fail(w, 403, errors.New("only root can do that (aurora-store, on the server)"))
+			return
+		default:
+			if err := s.Gate.Err(); err != nil {
+				reply(w, 503, apiError{Error: err.Error(), Reason: ReasonPageOff})
+				return
+			}
+		}
+		rt.h(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, uid)))
+	}
 }
+
+func (s *Server) peer(r *http.Request) (int, error) {
+	if s.Peer != nil {
+		return s.Peer(r)
+	}
+	p, ok := r.Context().Value(peerKey{}).(peerInfo)
+	if !ok {
+		return -1, errors.New("no peer for this connection (the server needs api.ConnContext)")
+	}
+	return p.uid, p.err
+}
+
+type peerKey struct{}
+
+type peerInfo struct {
+	uid int
+	err error
+}
+
+// ConnContext reads each connection's peer when it is accepted, for the
+// caller check: set it as the http.Server's ConnContext.
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	uid, err := PeerUID(c)
+	return context.WithValue(ctx, peerKey{}, peerInfo{uid, err})
+}
+
+// who is who a request comes from, for the record: root, or the page with
+// the name it passed. Only a page's install or remove (need) must name one.
+func who(r *http.Request, user string, need bool) (engine.Who, error) {
+	if user != "" && !engine.ValidName(user) {
+		return engine.Who{}, errors.New("the user name must be 1 to 64 letters, digits and ._@-")
+	}
+	uid, ok := r.Context().Value(callerKey{}).(int)
+	switch {
+	case !ok || uid < 0:
+		return engine.Who{}, errors.New("the engine couldn't tell who is asking")
+	case uid == 0:
+		return engine.Root, nil
+	case user == "" && need:
+		return engine.Who{}, errors.New("a request from the Store page names who is signed in")
+	}
+	return engine.Who{Via: "page", UID: uid, Name: user}, nil
+}
+
+type apiError struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason,omitempty"` // for an answer a caller acts on (ReasonPageOff)
+}
+
+// Error is an error the engine answered with.
+type Error struct {
+	Status  int
+	Reason  string // ReasonPageOff, or ""
+	Message string
+}
+
+func (e *Error) Error() string { return e.Message }
 
 func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -97,7 +216,7 @@ func reply(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func fail(w http.ResponseWriter, code int, err error) { reply(w, code, apiError{err.Error()}) }
+func fail(w http.ResponseWriter, code int, err error) { reply(w, code, apiError{Error: err.Error()}) }
 
 func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
@@ -152,6 +271,10 @@ func (s *Server) installed(w http.ResponseWriter, _ *http.Request) {
 func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 	var req Request
 	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if _, err := who(r, req.User, false); err != nil {
 		fail(w, 400, err)
 		return
 	}
@@ -225,8 +348,13 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("an install needs its review's hash: review it first"))
 		return
 	}
+	by, err := who(r, req.User, true)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
 	s.start(w, func(started func(string)) error {
-		_, err := s.Engine.Install(s.Ctx, req.App, set, req.Hash, started)
+		_, err := s.Engine.Install(s.Ctx, req.App, set, req.Hash, by, started)
 		return err
 	})
 }
@@ -241,8 +369,13 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, fmt.Errorf("%q isn't in the Store's catalog", req.App))
 		return
 	}
+	by, err := who(r, req.User, true)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
 	s.start(w, func(started func(string)) error {
-		_, err := s.Engine.Remove(s.Ctx, req.App, started)
+		_, err := s.Engine.Remove(s.Ctx, req.App, by, started)
 		return err
 	})
 }
@@ -441,9 +574,9 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) error
 	if resp.StatusCode >= 300 {
 		var e apiError
 		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return errors.New(e.Error)
+			return &Error{Status: resp.StatusCode, Reason: e.Reason, Message: e.Error}
 		}
-		return fmt.Errorf("the engine answered %d", resp.StatusCode)
+		return &Error{Status: resp.StatusCode, Message: fmt.Sprintf("the engine answered %d", resp.StatusCode)}
 	}
 	if out != nil {
 		return json.Unmarshal(b, out)

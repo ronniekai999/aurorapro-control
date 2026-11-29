@@ -221,7 +221,7 @@ func (w *world) install() (Op, error) {
 	if !r.OK {
 		w.t.Fatalf("review checks: %+v", r.Checks)
 	}
-	return w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	return w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 }
 
 // ---- review -------------------------------------------------------------------
@@ -271,9 +271,16 @@ func TestReviewValidatesTheWholeCaddyConfigWithTheNewRoute(t *testing.T) {
 	orig := w.run
 	check := &checkingRunner{fakeRunner: orig, inspect: func() {
 		dir := w.path("caddy-apps/.aurora-store-check")
+		// Root's alone while it's there: the folder 0700, every copy 0600.
+		if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Errorf("the check folder's mode: %v %v", fi.Mode(), err)
+		}
 		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			copied = append(copied, e.Name())
+			if fi, err := e.Info(); err != nil || fi.Mode().Perm() != 0o600 {
+				t.Errorf("%s's mode: %v %v", e.Name(), fi.Mode(), err)
+			}
 		}
 		b, _ := os.ReadFile(filepath.Join(dir, "Caddyfile"))
 		if !strings.Contains(string(b), "import /etc/caddy/apps/.aurora-store-check/*.caddy") || strings.Contains(string(b), "import /etc/caddy/apps/*.caddy") {
@@ -349,7 +356,7 @@ func TestReviewChecksFail(t *testing.T) {
 			if r.OK || len(failing(r)) != 1 || !strings.HasPrefix(failing(r)[0], c.want) {
 				t.Fatalf("failing checks %v, want just %q", failing(r), c.want)
 			}
-			if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil || !strings.Contains(err.Error(), "checks don't pass") {
+			if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); err == nil || !strings.Contains(err.Error(), "checks don't pass") {
 				t.Fatalf("install of a failing review: %v", err)
 			}
 		})
@@ -440,7 +447,7 @@ func TestInstallRefusesAStaleReview(t *testing.T) {
 	// Its settings folder appeared since the review: the install would now
 	// start with other settings than the review said.
 	must(t, os.MkdirAll(filepath.Join(w.appdata, "bazarr"), 0o755))
-	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil || !strings.Contains(err.Error(), "changed since") {
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); err == nil || !strings.Contains(err.Error(), "changed since") {
 		t.Fatalf("stale review: %v", err)
 	}
 	if w.exists(w.path("apps")) {
@@ -452,7 +459,7 @@ func TestInstallIsOneAtATime(t *testing.T) {
 	w := newWorld(t)
 	r := w.review()
 	w.e.mu.Lock()
-	_, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	_, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	w.e.mu.Unlock()
 	if !errors.Is(err, ErrBusy) {
 		t.Fatalf("got %v, want ErrBusy", err)
@@ -483,7 +490,7 @@ func TestInstallFailureAtEveryStepPutsEverythingBack(t *testing.T) {
 			before := w.tree()
 			r := w.review()
 			c.breakIt(w)
-			op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+			op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 			if err == nil || !strings.Contains(err.Error(), c.wantErr) || !strings.Contains(err.Error(), "everything was put back") {
 				t.Fatalf("error: %v", err)
 			}
@@ -542,7 +549,7 @@ func TestInstallKeepsAnEarlierInstallsSettingsAndEnv(t *testing.T) {
 		t.Fatalf("review: kept %v, env %q", r.AppDataKept, r.Files[2].Action)
 	}
 	w.probe.healthErr = errors.New("down")
-	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil {
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); err == nil {
 		t.Fatal("install passed")
 	}
 	env, _ := os.ReadFile(w.path("apps/bazarr/.env"))
@@ -574,7 +581,7 @@ func TestTileKeyProblems(t *testing.T) {
 		w.run.fail = map[string]error{}
 		wrapped := &upFailer{fakeRunner: w.run, failAt: 2}
 		w.e.Run = wrapped
-		op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+		op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 		if err == nil || op.State != "rolled_back" || !strings.Contains(err.Error(), "tile's widget") {
 			t.Fatalf("op %q err %v", op.State, err)
 		}
@@ -610,7 +617,7 @@ func TestRemoveTakesItOutAndKeepsItsSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloads, downs := w.run.reloads, w.run.downCount
-	op, err := w.e.Remove(context.Background(), "bazarr", nil)
+	op, err := w.e.Remove(context.Background(), "bazarr", Root, nil)
 	if err != nil || op.State != "done" {
 		t.Fatalf("remove: %v %+v", err, op)
 	}
@@ -628,8 +635,91 @@ func TestRemoveTakesItOutAndKeepsItsSettings(t *testing.T) {
 	if !r.OK || !r.AppDataKept || r.Files[2].Action != "keep" {
 		t.Fatalf("reinstall review: %+v", r)
 	}
-	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err != nil {
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Each op records who started it: root, or the page with the Tinyauth name
+// it passed. The name is in the record only, never in the op's log.
+func TestAnOpRecordsWhoStartedIt(t *testing.T) {
+	w := newWorld(t)
+	op, err := w.install()
+	if err != nil || op.By != Root {
+		t.Fatalf("install by root: %v %+v", err, op.By)
+	}
+	page := Who{Via: "page", UID: 990, Name: "tester.one@example-org"}
+	logsBefore := len(w.logs)
+	op, err = w.e.Remove(context.Background(), "bazarr", page, nil)
+	if err != nil || op.By != page {
+		t.Fatalf("remove by the page: %v %+v", err, op.By)
+	}
+	saved, ok, err := w.e.OpByID(op.ID)
+	if err != nil || !ok || saved.By != page {
+		t.Fatalf("the journal's record: %v %v %+v", err, ok, saved.By)
+	}
+	for _, l := range w.logs[logsBefore:] {
+		if strings.Contains(l, page.Name) {
+			t.Fatalf("the name reached the op's log: %q", l)
+		}
+	}
+	if !strings.Contains(strings.Join(w.logs[logsBefore:], "\n"), "from the Store page") {
+		t.Fatalf("the log doesn't say where it came from: %v", w.logs[logsBefore:])
+	}
+}
+
+// A Who that's wrong is refused before anything is journaled or changed.
+func TestAnOpWithAWhoThatsWrongIsRefused(t *testing.T) {
+	long := strings.Repeat("a", 65)
+	for name, by := range map[string]Who{
+		"no one":                {},
+		"a name over 64":        {Via: "page", UID: 990, Name: long},
+		"a space":               {Via: "page", UID: 990, Name: "two words"},
+		"a slash":               {Via: "page", UID: 990, Name: "a/b"},
+		"a line break":          {Via: "page", UID: 990, Name: "a\nb"},
+		"markup":                {Via: "page", UID: 990, Name: "<b>"},
+		"no name from the page": {Via: "page", UID: 990},
+		"the page as root":      {Via: "page", UID: 0, Name: "tester"},
+		"root with a name":      {Via: "root", UID: 0, Name: "tester"},
+		"root with another uid": {Via: "root", UID: 990},
+		"something else":        {Via: "cron", UID: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			before := w.tree()
+			r := w.review()
+			if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, by, nil); err == nil {
+				t.Fatal("install accepted it")
+			}
+			if ops, _ := w.e.Activity(10); len(ops) != 0 {
+				t.Fatalf("journaled: %+v", ops)
+			}
+			if got := w.tree(); strings.Join(got, "\n") != strings.Join(before, "\n") {
+				t.Fatalf("files changed: %v", got)
+			}
+			// Installed (by root), a remove with it is refused too.
+			if _, err := w.install(); err != nil {
+				t.Fatal(err)
+			}
+			installed := w.tree()
+			if _, err := w.e.Remove(context.Background(), "bazarr", by, nil); err == nil {
+				t.Fatal("remove accepted it")
+			}
+			if ops, _ := w.e.Activity(10); len(ops) != 1 {
+				t.Fatalf("journaled: %+v", ops)
+			}
+			if got := w.tree(); strings.Join(got, "\n") != strings.Join(installed, "\n") {
+				t.Fatalf("files changed: %v", got)
+			}
+		})
+	}
+	// newOp holds every op to it too, whoever calls it.
+	w := newWorld(t)
+	if _, err := w.e.newOp("install", "bazarr", defaults(), Who{Via: "page", UID: 990}); err == nil {
+		t.Fatal("newOp journaled an op with a Who that's wrong")
+	}
+	if !ValidName(strings.Repeat("a", 64)) || !ValidName("A.b_c-d@e9") {
+		t.Fatal("a name the rule allows was refused")
 	}
 }
 
@@ -649,7 +739,7 @@ func TestRemoveFailurePutsItBack(t *testing.T) {
 			before := w.tree()
 			reloads, ups := w.run.reloads, w.run.upCount
 			breakIt(w)
-			op, err := w.e.Remove(context.Background(), "bazarr", nil)
+			op, err := w.e.Remove(context.Background(), "bazarr", Root, nil)
 			if err == nil || op.State != "rolled_back" {
 				t.Fatalf("remove: %v %+v", err, op)
 			}
@@ -670,10 +760,10 @@ func TestRemoveFailurePutsItBack(t *testing.T) {
 
 func TestRemoveRefusesWhatTheStoreDidntInstall(t *testing.T) {
 	w := newWorld(t)
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := w.e.Remove(context.Background(), "seerr", nil); err == nil {
+	if _, err := w.e.Remove(context.Background(), "seerr", Root, nil); err == nil {
 		t.Fatal("removed something outside the catalog")
 	}
 }
@@ -685,7 +775,7 @@ func TestRecoverRollsBackAnInterruptedInstall(t *testing.T) {
 	r := w.review()
 	// The engine "dies" right after starting the container: the address check never returns.
 	w.probe.healthErr = errStop
-	_, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, func(string) {})
+	_, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, func(string) {})
 	if err == nil {
 		t.Fatal("expected the install to fail")
 	}
@@ -808,7 +898,7 @@ func TestAPutBackThatFailsIsReportedAsSuch(t *testing.T) {
 	r := w.review()
 	// Caddy refuses every reload: the install's, and the put-back's.
 	w.run.fail["caddy reload"] = errors.New("exit 1")
-	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	if err == nil || op.State != "rollback_failed" || !strings.Contains(err.Error(), "putting things back failed") {
 		t.Fatalf("op %q err %v", op.State, err)
 	}
@@ -885,11 +975,11 @@ func TestAnEndingTheJournalCouldntSaveStopsNewOps(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil || !strings.Contains(err.Error(), "couldn't record") {
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); err == nil || !strings.Contains(err.Error(), "couldn't record") {
 		t.Fatalf("install: %v", err)
 	}
 	// Nothing new starts on a record that's wrong.
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "couldn't record how the last operation ended") {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err == nil || !strings.Contains(err.Error(), "couldn't record how the last operation ended") {
 		t.Fatalf("remove while broken: %v", err)
 	}
 	// Once the disk is fine, recover records the real ending (done) instead
@@ -906,7 +996,7 @@ func TestAnEndingTheJournalCouldntSaveStopsNewOps(t *testing.T) {
 	if ops[len(ops)-1].State != "done" {
 		t.Fatalf("recorded %q", ops[len(ops)-1].State)
 	}
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err != nil {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err != nil {
 		t.Fatalf("remove after recover: %v", err)
 	}
 }
@@ -922,14 +1012,14 @@ func TestAStaleRunningOpBlocksNewOpsAndIsntReplayedOverNewerOnes(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil {
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); err == nil {
 		t.Fatal("install passed")
 	}
 	// A new engine (a restart) reads the journal: the op still says running.
 	e2 := New(w.stack, w.e.StateDir, w.run, w.probe)
 	e2.ProcNet, e2.Chown, e2.Now = w.e.ProcNet, w.e.Chown, w.e.Now
 	e2.HealthTimeout, e2.AddressTimeout, e2.KeyTimeout, e2.Poll = w.e.HealthTimeout, w.e.AddressTimeout, w.e.KeyTimeout, w.e.Poll
-	if _, err := e2.Install(context.Background(), "bazarr", defaults(), "x", nil); err == nil || !strings.Contains(err.Error(), "aurora-store recover") {
+	if _, err := e2.Install(context.Background(), "bazarr", defaults(), "x", Root, nil); err == nil || !strings.Contains(err.Error(), "aurora-store recover") {
 		t.Fatalf("install over a running op: %v", err)
 	}
 	// Recover puts it back (each undo is safe a second time) and new ops start again.
@@ -942,7 +1032,7 @@ func TestAStaleRunningOpBlocksNewOpsAndIsntReplayedOverNewerOnes(t *testing.T) {
 		t.Fatalf("install after recover: %v", err)
 	}
 	// A hand-made older "running" op for the same app isn't replayed over the newer one.
-	old, err := e2.newOp("install", "bazarr", defaults())
+	old, err := e2.newOp("install", "bazarr", defaults(), Root)
 	must(t, err)
 	old.ID = "00000000T000000000000-install-bazarr"
 	must(t, os.MkdirAll(e2.opDir(old.ID), 0o700))
@@ -961,13 +1051,13 @@ func TestAFailedPutBackBlocksNewOpsUntilRecoverPutsItBack(t *testing.T) {
 	w := newWorld(t)
 	r := w.review()
 	w.run.fail["caddy reload"] = errors.New("exit 1") // Caddy refuses: the install's reload and the put-back's
-	if op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); op.State != "rollback_failed" {
+	if op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); op.State != "rollback_failed" {
 		t.Fatalf("state %q", op.State)
 	}
 	if _, err := w.e.Review(context.Background(), "bazarr", defaults()); err != nil {
 		t.Fatalf("a review should still work: %v", err)
 	}
-	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); err == nil || !strings.Contains(err.Error(), "aurora-store recover") {
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); err == nil || !strings.Contains(err.Error(), "aurora-store recover") {
 		t.Fatalf("install: %v", err)
 	}
 	// Caddy is fine again: recover finishes the put-back.
@@ -999,7 +1089,7 @@ func TestRecoverAfterACrashAtAnyInstallStep(t *testing.T) {
 			before := w.tree()
 			r := w.review()
 			w.e.crash = func(step string) bool { return strings.HasPrefix(step, at) || strings.Contains(step, at) }
-			if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); !errors.Is(err, errCrash) {
+			if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); !errors.Is(err, errCrash) {
 				t.Fatalf("no crash: %v", err)
 			}
 			w.e.crash = nil
@@ -1032,7 +1122,7 @@ func TestRecoverAfterACrashDuringRemove(t *testing.T) {
 			before := w.tree()
 			reloads, ups := w.run.reloads, w.run.upCount
 			w.e.crash = func(step string) bool { return strings.HasPrefix(step, at) }
-			if _, err := w.e.Remove(context.Background(), "bazarr", nil); !errors.Is(err, errCrash) {
+			if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); !errors.Is(err, errCrash) {
 				t.Fatalf("no crash: %v", err)
 			}
 			w.e.crash = nil
@@ -1057,7 +1147,7 @@ func TestAPutBackWhoseComposeDownFailsStillRemovesTheContainer(t *testing.T) {
 	r := w.review()
 	w.probe.healthErr = errors.New("down")
 	w.run.fail[" down"] = errors.New("exit 1")
-	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	if err == nil || op.State != "rolled_back" {
 		t.Fatalf("op %q err %v", op.State, err)
 	}
@@ -1100,14 +1190,14 @@ func TestARetriedPutBackOfAnInstallThatReachedTheTileStepFinishes(t *testing.T) 
 	r := w.review()
 	// The tile step fails, and so does Caddy's reload while putting back.
 	w.failTileHealth(func() { w.failRunner("caddy reload", errors.New("exit 1")) })
-	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	if err == nil || op.State != "rollback_failed" {
 		t.Fatalf("op %q err %v", op.State, err)
 	}
 	if len(op.Left) != 1 || !strings.Contains(op.Left[0], "caddy_reload") {
 		t.Fatalf("left: %v", op.Left)
 	}
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "aurora-store recover") {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err == nil || !strings.Contains(err.Error(), "aurora-store recover") {
 		t.Fatalf("remove while a put-back is unfinished: %v", err)
 	}
 	// Caddy is fine again: the retry runs only what was left, and finishes.
@@ -1144,7 +1234,7 @@ func TestATileFailurePutsBackTheEnvAnEarlierInstallKept(t *testing.T) {
 	if _, err := w.install(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err != nil {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err != nil {
 		t.Fatal(err)
 	}
 	// The kept .env, with a line someone added by hand.
@@ -1152,7 +1242,7 @@ func TestATileFailurePutsBackTheEnvAnEarlierInstallKept(t *testing.T) {
 	must(t, os.WriteFile(w.path("apps/bazarr/.env"), []byte(kept), 0o600))
 	r := w.review()
 	w.failTileHealth(nil)
-	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	if err == nil || op.State != "rolled_back" {
 		t.Fatalf("op %q err %v", op.State, err)
 	}
@@ -1173,7 +1263,7 @@ func TestACrashDuringAPutBackIsFinishedWithoutRepeatingWhatRan(t *testing.T) {
 	// The container is taken down, then the engine dies before the next undo.
 	ran := 0
 	w.e.crashUndo = func(Undo) bool { ran++; return ran == 2 }
-	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); !errors.Is(err, errCrash) {
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); !errors.Is(err, errCrash) {
 		t.Fatalf("no crash: %v", err)
 	}
 	w.e.crashUndo = nil
@@ -1204,7 +1294,7 @@ func TestAbandonSetsAsideAnUnfinishedOpSoNewOpsStart(t *testing.T) {
 	w := newWorld(t)
 	r := w.review()
 	w.failRunner("caddy reload", errors.New("exit 1"))
-	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	if op.State != "rollback_failed" {
 		t.Fatalf("state %q", op.State)
 	}
@@ -1229,7 +1319,7 @@ func TestAbandonSetsAsideAnUnfinishedOpSoNewOpsStart(t *testing.T) {
 		t.Fatal("abandoned an op twice")
 	}
 	// New ops start again, and recover leaves it alone.
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
 		t.Fatalf("remove after abandon: %v", err)
 	}
 	w.failRunner("caddy reload", nil)
@@ -1257,14 +1347,14 @@ func TestAbandonAnOpOnlyThisEngineKnowsTheEndingOf(t *testing.T) {
 		}
 		return nil
 	}
-	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	w.e.failSave = nil
 	must(t, w.e.Abandon(op.ID, "looked"))
 	got, _, _ := w.e.OpByID(op.ID)
 	if got.State != "abandoned" || strings.Contains(strings.Join(got.Warnings, "|"), "couldn't record this ending") {
 		t.Fatalf("op: %+v", got)
 	}
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
 		t.Fatalf("remove after abandon: %v", err)
 	}
 }
@@ -1318,12 +1408,12 @@ func TestATileFailureReachesTheTileStep(t *testing.T) {
 	if _, err := w.install(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err != nil {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err != nil {
 		t.Fatal(err)
 	}
 	r := w.review()
 	w.failTileHealth(nil)
-	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	op, _ := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	if !strings.Contains(op.Error, "with the tile's widget") {
 		t.Fatalf("the second install didn't fail at the tile step: %q", op.Error)
 	}
@@ -1342,11 +1432,11 @@ func TestAJournalThatCantBeSavedPartwayThroughAPutBack(t *testing.T) {
 		}
 		return nil
 	}
-	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil)
+	op, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil)
 	if err == nil || !strings.Contains(err.Error(), "while putting things back") {
 		t.Fatalf("install: %v", err)
 	}
-	if _, err := w.e.Remove(context.Background(), "bazarr", nil); err == nil || !strings.Contains(err.Error(), "couldn't record how the last operation ended") {
+	if _, err := w.e.Remove(context.Background(), "bazarr", Root, nil); err == nil || !strings.Contains(err.Error(), "couldn't record how the last operation ended") {
 		t.Fatalf("remove while the journal is behind: %v", err)
 	}
 	// Recover while the disk is still full says so.
@@ -1383,7 +1473,7 @@ func TestRecoverReportsAPutBackTheJournalStopped(t *testing.T) {
 	w := newWorld(t)
 	r := w.review()
 	w.e.crash = func(step string) bool { return strings.HasPrefix(step, "Caddy route added") }
-	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, nil); !errors.Is(err, errCrash) {
+	if _, err := w.e.Install(context.Background(), "bazarr", defaults(), r.Hash, Root, nil); !errors.Is(err, errCrash) {
 		t.Fatalf("no crash: %v", err)
 	}
 	w.e.crash = nil
