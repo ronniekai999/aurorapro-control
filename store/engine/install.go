@@ -222,6 +222,17 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	if err := e.step(op, fmt.Sprintf("Health check passed: 127.0.0.1:%d%s", a.HostPort, a.Health.Path)); err != nil {
 		return err
 	}
+	// It answers with its database there: the image runs the migrations that
+	// make the database and its first admin before it answers. Recorded, so a
+	// later review knows the database isn't one a first start stopped in the
+	// middle of making (whose admin, made later without the password, would
+	// get the app's default one).
+	if ask && !users && e.hasDatabase(a, st) {
+		op.AdminMade = true
+		if err := e.save(op); err != nil {
+			return err
+		}
+	}
 
 	// 7. Its route. Caddy keeps its old config if the new one is refused.
 	if err := e.push(op, Undo{Kind: "caddy_reload"}); err != nil {

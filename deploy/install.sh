@@ -487,14 +487,17 @@ tile_card() {
 # fds 3 to 9 closed), so it can reach neither root's terminal nor root's
 # settings. Root's own timeout stops it after 30 s and root's own head takes
 # at most DASH_MAX+1 bytes of what it reads, so nothing the owner does to its
-# processes can hold the command up or fill root's disk. It reads a plain
-# file only, and writes nothing it couldn't read back. In a folder of root's, it writes only when every folder above is
-# root's alone too. Root's own copies (the file as read, the backup) stay in
-# a folder of root's, 0700.
+# processes can hold the command up or fill root's disk. The owner is looked
+# up once per update (dash_ids_now), and each child checks the folder still
+# has that owner before it runs, so a change of owner in between stops the
+# update rather than switching whom it reads or writes as. It reads a plain
+# file only, and writes nothing it couldn't read back. In a folder of root's,
+# it writes only when every folder above is root's alone too. Root's own
+# copies (the file as read, the backup) stay in a folder of root's, 0700.
 DASH_MAX=1048576
 DASH_SECONDS=30 # root's timeout for each child (it kills it 5 s after)
 DASH_PATH=/usr/sbin:/usr/bin:/sbin:/bin
-dash_file="" dash_bak="" dash_work="" dash_state="" dash_said=""
+dash_file="" dash_bak="" dash_work="" dash_state="" dash_said="" dash_ids_now=""
 # dash_owner <file>: the uid:gid that owns the file's folder.
 dash_owner() { stat -c '%u:%g' "${1%/*}"; }
 # dash_ids <file>: the uid:gid the child runs as: the folder's owner with that
@@ -512,14 +515,16 @@ dash_ids() {
   printf '%s:%s\n' "$uid" "$gid"
 }
 # dash_put_back_command: the command that puts the file back from its
-# backup as its folder's owner, as dash_put_back does, for a person to run.
+# backup as its folder's owner, as dash_put_back does, for a person to run:
+# in a session of its own, with a clean environment, as the owner with no
+# other groups and no new privileges.
 dash_put_back_command() {
   local ids
-  ids="$(dash_ids "$dash_file" 2>/dev/null || echo '?:?')"
+  ids="${dash_ids_now:-$(dash_ids "$dash_file" 2>/dev/null || echo '?:?')}"
   if [[ "$ids" == 0:0 ]]; then
-    printf "sh -c 'cat > \"\$1\"' sh %q < %q" "$dash_file" "$dash_bak"
+    printf "setsid -w env -i PATH=%s sh -c 'cat > \"\$1\"' sh %q < %q" "$DASH_PATH" "$dash_file" "$dash_bak"
   else
-    printf "setpriv --reuid=%s --regid=%s --clear-groups -- sh -c 'cat > \"\$1\"' sh %q < %q" "${ids%%:*}" "${ids#*:}" "$dash_file" "$dash_bak"
+    printf "setsid -w env -i PATH=%s setpriv --reuid=%s --regid=%s --clear-groups --no-new-privs -- sh -c 'cat > \"\$1\"' sh %q < %q" "$DASH_PATH" "${ids%%:*}" "${ids#*:}" "$dash_file" "$dash_bak"
   fi
 }
 # dash_unsafe_above <folder>: the first folder above <folder>, up to /, that
@@ -541,12 +546,19 @@ dash_unsafe_above() {
   done
 }
 # dash_as_owner <file> <command...>: the command as the owner of the file's
-# folder (in a folder of root's, as root), as above. The caller gives it
-# its input and output, which may not be a terminal.
+# folder (in a folder of root's, as root), as above: the owner dash_update
+# looked up (dash_ids_now), which the folder must still have, else (outside
+# an update) the folder's owner now. The caller gives it its input and
+# output, which may not be a terminal.
 dash_as_owner() {
   local ids priv=()
   [[ ! -t 0 && ! -t 1 ]] || return 1
-  ids="$(dash_ids "$1")" || return 1
+  if [[ -n "$dash_ids_now" ]]; then
+    ids="$dash_ids_now"
+    [[ "$(stat -c '%u' "${1%/*}" 2>/dev/null)" == "${ids%%:*}" ]] || return 1
+  else
+    ids="$(dash_ids "$1")" || return 1
+  fi
   [[ "$ids" == 0:0 ]] || priv=(setpriv --reuid="${ids%%:*}" --regid="${ids#*:}" --clear-groups --no-new-privs --)
   timeout -k 5 "$DASH_SECONDS" setsid -w env -i PATH="$DASH_PATH" "${priv[@]}" "${@:2}" 2>/dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
 }
@@ -599,7 +611,7 @@ dash_end() {
 # ("…, so no card was added"), fail's what came of it.
 dash_update() {
   local file="$1" backups="$2" own above="" orig new base bk n r=0
-  dash_file="$file" dash_bak="" dash_work="" dash_state="" dash_said=""
+  dash_file="$file" dash_bak="" dash_work="" dash_state="" dash_said="" dash_ids_now=""
   if [[ -L "$file" ]]; then
     dash_end skip "$file is a link, and only a plain file is written"
     return 0
@@ -622,7 +634,8 @@ dash_update() {
     dash_end skip "$file isn't owned by its folder's owner, as whom it's written"
     return 0
   fi
-  if [[ "$own" != 0:* ]] && ! dash_ids "$file" >/dev/null; then
+  if ! dash_ids_now="$(dash_ids "$file")" || [[ "${dash_ids_now%%:*}" != "${own%%:*}" ]]; then
+    dash_ids_now=""
     dash_end skip "${file%/*}'s owner (uid ${own%%:*}) isn't a user on this server, as whom it would be written"
     return 0
   fi

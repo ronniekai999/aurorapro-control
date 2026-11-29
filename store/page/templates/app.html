@@ -190,7 +190,7 @@
 <input id="admin-password" name="password" type="password" required minlength="12" maxlength="{{or $r.FirstAdmin.Max 128}}" autocomplete="new-password" aria-describedby="admin-password-hint{{if $v.PasswordError}} admin-password-error{{end}}"{{if $v.PasswordError}} aria-invalid="true" autofocus{{end}}>
 </div>
 {{with $v.PasswordError}}<span class="field-error" id="admin-password-error" role="alert">{{template "icon-warn"}}{{.}}</span>{{end}}
-<span class="hint" id="admin-password-hint">{{if $r.FirstAdmin.File}}12 to {{$r.FirstAdmin.Max}} characters (fewer with accents or symbols: its hash reads {{$r.FirstAdmin.Max}} bytes).{{else}}12 to 128 characters.{{end}}</span>
+<span class="hint" id="admin-password-hint">{{if $r.FirstAdmin.File}}12 to {{$r.FirstAdmin.Max}} characters (fewer with accented letters, emoji or other non-English characters: its hash reads {{$r.FirstAdmin.Max}} bytes).{{else}}12 to 128 characters.{{end}}</span>
 </div>
 <div class="field">
 <label for="admin-password-again">Type it again</label>

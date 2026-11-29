@@ -618,6 +618,6 @@ func TestInstallsTileSaysHowToPutBackAsTheFoldersOwner(t *testing.T) {
 		check(t, dir, "")
 	})
 	t.Run("the apps' user's folder", func(t *testing.T) {
-		check(t, otherUsersFolder(t), "setpriv --reuid=65534 --regid=65534 --clear-groups -- ")
+		check(t, otherUsersFolder(t), "setsid -w env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs -- ")
 	})
 }

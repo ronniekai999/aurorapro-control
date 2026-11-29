@@ -56,8 +56,11 @@ func openRootsFolder(dir string) (*os.File, error) {
 
 // writeLogin writes the app's login file with password's hash, as a new
 // file only (an earlier one is never overwritten: its presence means no
-// password is asked), journaled first so a failure removes it again. The
-// step names the file, never the hash or the password.
+// password is asked), journaled first so a failure removes it again, even
+// one in the middle of writing it. When the file can't be made (one is there
+// already, say, put there after the review), the undo is taken off the
+// journal again: a put-back must never remove a file this op didn't write.
+// The step names the file, never the hash or the password.
 func (e *Engine) writeLogin(op *Op, a catalog.App, st stack.Stack, password string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), loginCost)
 	if err != nil {
@@ -78,6 +81,11 @@ func (e *Engine) writeLogin(op *Op, a catalog.App, st stack.Stack, password stri
 	}
 	fd, err := syscall.Openat(int(dir.Fd()), filepath.Base(file), syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
+		// O_EXCL: nothing was made, so nothing is this op's to remove.
+		op.Undo = op.Undo[:len(op.Undo)-1]
+		if serr := e.save(op); serr != nil {
+			return fmt.Errorf("writing %s: %v (and the journal couldn't drop its undo: %v; check the file before a put-back)", file, err, serr)
+		}
 		return fmt.Errorf("writing %s: %v", file, err)
 	}
 	f := os.NewFile(uintptr(fd), file)

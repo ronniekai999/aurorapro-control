@@ -327,7 +327,7 @@ func TestTheDashboardPutBackCommandIsTheOwners(t *testing.T) {
 	bak := filepath.Join(filepath.Dir(dir), "services.yaml.bak")
 	os.WriteFile(bak, []byte(dashboard), 0o600)
 	out, err := tileShell(t, `dash_file="$1" dash_bak="$2"; dash_put_back_command`, file, bak)
-	want := "setpriv --reuid=65534 --regid=65534 --clear-groups -- sh -c 'cat > \"$1\"' sh " + file + " < " + bak
+	want := "setsid -w env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs -- sh -c 'cat > \"$1\"' sh " + file + " < " + bak
 	if err != nil || out != want {
 		t.Fatalf("%v\n%q\nwant\n%q", err, out, want)
 	}
@@ -356,7 +356,7 @@ func TestTheDashboardPutBackCommandIsTheOwners(t *testing.T) {
 	os.Chown(file, 65534, 65534)
 	ok, said := runTile(t, file, "example.org", filepath.Join(filepath.Dir(dir), "b"),
 		`dash_write() { return 1; }; dash_copy_in() { return 1; }`)
-	if ok != "0" || !strings.Contains(said, "nor put it back; put it back as its folder's owner with: setpriv --reuid=65534 --regid=65534 --clear-groups -- sh -c 'cat > \"$1\"' sh "+file+" < ") || strings.Contains(said, "copy ") {
+	if ok != "0" || !strings.Contains(said, "nor put it back; put it back as its folder's owner with: setsid -w env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs -- sh -c 'cat > \"$1\"' sh "+file+" < ") || strings.Contains(said, "copy ") {
 		t.Fatalf("ok=%s said=%q", ok, said)
 	}
 }
@@ -379,5 +379,34 @@ func TestTheDashboardBackupsInOneSecondAreKeptApart(t *testing.T) {
 	second, _ := os.ReadFile(filepath.Join(backups, "services.yaml.20261129-120000.2"))
 	if string(first) != dashboard || !strings.Contains(string(second), "https://store.example.org") {
 		t.Errorf("the backups: %v", backupsIn(t, backups))
+	}
+}
+
+// The owner is looked up once per update: a folder that changes owner
+// between the read and the write stops the write (3.2a's review, N1), and
+// the file is left as it was, never written as another user.
+func TestTheDashboardBlockStopsWhenTheFoldersOwnerChanges(t *testing.T) {
+	dir := otherUsersFolder(t)
+	if out, err := exec.Command("setsid", "--help").CombinedOutput(); err != nil || !strings.Contains(string(out), "--wait") {
+		t.Skip("no setsid with --wait here")
+	}
+	file := filepath.Join(dir, "services.yaml")
+	if err := os.WriteFile(file, []byte("a: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(file, 65534, 65534); err != nil {
+		t.Fatal(err)
+	}
+	backups := filepath.Join(filepath.Dir(dir), "backups")
+	out, err := tileShell(t, `change() { chown 65533 "${dash_file%/*}"; printf 'a: 2\n' > "$2"; }
+dash_update "$1" "$2" change; printf '%s|%s\n' "$dash_state" "$dash_said"`, file, backups)
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if !strings.HasPrefix(out, "fail|couldn't write "+file) {
+		t.Errorf("an owner changed mid-update: %q", out)
+	}
+	if b, _ := os.ReadFile(file); string(b) != "a: 1\n" {
+		t.Errorf("written as another user: %q", b)
 	}
 }

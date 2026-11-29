@@ -978,8 +978,8 @@ func TestPutBackNeverEmptiesAFolder(t *testing.T) {
 	dir := w.path("apps/bazarr")
 	must(t, os.MkdirAll(dir, 0o755))
 	must(t, os.WriteFile(filepath.Join(dir, "someone-elses.txt"), []byte("x"), 0o644))
-	if err := w.e.undo(context.Background(), Undo{Kind: "remove_dir", Path: dir}); err != nil {
-		t.Fatal(err)
+	if err := w.e.undo(context.Background(), Undo{Kind: "remove_dir", Path: dir}); !errors.Is(err, errLeftInPlace) {
+		t.Fatalf("a folder with something in it: %v", err)
 	}
 	if !w.exists(filepath.Join(dir, "someone-elses.txt")) {
 		t.Fatal("a folder with something in it was emptied")

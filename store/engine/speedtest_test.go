@@ -185,7 +185,7 @@ func TestSpeedtestsInstallWritesItsKeyAndPasswordIntoItsSecretsFolderOnly(t *tes
 	// Its first start had the password's file; the container it runs now
 	// doesn't: the compose file names neither its value nor its file.
 	if len(w.composesUp) != 2 || !strings.Contains(w.composesUp[0], `FILE__ADMIN_PASSWORD: "/run/store-secrets/admin_password"`) ||
-		!strings.Contains(w.composesUp[0], "/apps/speedtest-tracker/secrets/admin_password:/run/store-secrets/admin_password:ro") {
+		!strings.Contains(w.composesUp[0], "/apps/speedtest-tracker/secrets/admin_password\"\n        target: \"/run/store-secrets/admin_password\"\n        read_only: true\n        bind:\n          create_host_path: false") {
 		t.Fatalf("the first start's compose file:\n%v", w.composesUp)
 	}
 	final, _ := os.ReadFile(w.path("apps/speedtest-tracker/compose.yaml"))
@@ -333,6 +333,18 @@ func TestAFailedFirstInstallKeepsTheKeyOnlyOnceTheDatabaseIsMade(t *testing.T) {
 	if !saw {
 		t.Errorf("the put-back doesn't say it kept the key: %q", w2.logs)
 	}
+	// Its secrets folder (holding the kept key) and app folder stay, and the
+	// log says so: never that they were removed.
+	for _, d := range []string{"apps/speedtest-tracker/secrets", "apps/speedtest-tracker"} {
+		kept, removed := false, false
+		for _, l := range w2.logs {
+			kept = kept || strings.Contains(l, "✓ kept "+w2.path(d)+": it isn't empty")
+			removed = removed || strings.HasSuffix(l, "✓ remove dir "+w2.path(d))
+		}
+		if !kept || removed {
+			t.Errorf("%s: logged as kept %v, as removed %v: %q", d, kept, removed, w2.logs)
+		}
+	}
 	r = w2.speedtestReview()
 	if r.FirstAdmin == nil || r.FirstAdmin.Ask {
 		t.Fatalf("after a failure past the first start: %+v", r.FirstAdmin)
@@ -364,11 +376,51 @@ func TestOnlyARealDatabaseKeepsThePasswordOut(t *testing.T) {
 			t.Errorf("%s: no password asked", name)
 		}
 	}
+	// A real database alone isn't enough either: no install the journal
+	// records made its admin in it, so the password is asked again and the
+	// review says why. (One an install made keeps it out: the undo and
+	// reinstall tests.)
 	os.RemoveAll(db)
 	must(t, os.WriteFile(db, []byte("SQLite format 3\x00"), 0o644))
-	if r := w.speedtestReview(); r.FirstAdmin.Ask {
-		t.Error("a database: the password asked again")
+	r := w.speedtestReview()
+	if !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Errorf("a database no install made: %+v", r.FirstAdmin)
 	}
+	said := false
+	for _, n := range r.Notes {
+		said = said || strings.Contains(n, "no record of an install making with its admin")
+	}
+	if !said {
+		t.Errorf("the review doesn't say why it asks again: %q", r.Notes)
+	}
+}
+
+// A first start stopped before it answers can leave a database without its
+// admin (the image makes the admin in a later migration). The next review
+// asks for the password again: started without it, the app would make its
+// admin with its default password. One that answered with its database made
+// has its admin, and the next review doesn't ask (the failed first install
+// test above).
+func TestAFirstStartThatNeverAnsweredIsAskedAgain(t *testing.T) {
+	w := newWorld(t)
+	w.probe.healthErr = errors.New("still migrating")
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.State != "rolled_back" || op.AdminMade {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if _, err := os.Lstat(filepath.Join(w.appdata, "speedtest-tracker", "database.sqlite")); err != nil {
+		t.Fatalf("the test needs the first start's database left behind: %v", err)
+	}
+	r := w.speedtestReview()
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("the next review must ask for the password again: %+v", r.FirstAdmin)
+	}
+	w.probe.healthErr = nil
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminMade {
+		t.Fatalf("the next install: %v %+v", err, op)
+	}
+	w.secretsLeft(nil, fakePassword, "fake pass")
 }
 
 // An app whose first start doesn't make its database isn't left running on
@@ -448,6 +500,9 @@ func TestComposeShowsTheSecretsFilesNeverTheirValues(t *testing.T) {
 			Volumes     []struct {
 				Source, Target string
 				ReadOnly       bool `json:"read_only"`
+				Bind           struct {
+					CreateHostPath *bool `json:"create_host_path"`
+				} `json:"bind"`
 			} `json:"volumes"`
 		} `json:"services"`
 	}
@@ -467,6 +522,12 @@ func TestComposeShowsTheSecretsFilesNeverTheirValues(t *testing.T) {
 			mounts++
 			if !v.ReadOnly || v.Source != w.path("apps/speedtest-tracker/secrets/"+strings.TrimPrefix(v.Target, "/run/store-secrets/")) {
 				t.Errorf("mount: %+v", v)
+			}
+			// A missing file must stop the container, not come back as a
+			// folder Docker makes (the short form's create_host_path, which
+			// compose leaves out of its view: only an explicit false shows).
+			if v.Bind.CreateHostPath == nil || *v.Bind.CreateHostPath {
+				t.Errorf("mount %s would make its missing file a folder: %+v", v.Target, v)
 			}
 		}
 	}

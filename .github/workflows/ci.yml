@@ -36,6 +36,18 @@ jobs:
           # One module at the repo root (go.mod); every package under it.
           go vet ./...
           go test -count=1 ./...
+      - name: the secrets' mounts through the real compose
+        run: |
+          # store/engine's compose test reads Speedtest Tracker's compose file
+          # with the real docker compose (config needs no daemon): its secret
+          # files are paths, never values, and mounted with create_host_path
+          # off. The step needs the test's own PASS line, as below.
+          apk add --no-cache docker-cli docker-cli-compose >/dev/null
+          status=0
+          STORE_COMPOSE="$(command -v docker)" go test -count=1 -v -run TestComposeShowsTheSecretsFilesNeverTheirValues ./store/engine/ > /tmp/compose-test.log 2>&1 || status=$?
+          cat /tmp/compose-test.log
+          [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
+          grep -q -- '--- PASS: TestComposeShowsTheSecretsFilesNeverTheirValues' /tmp/compose-test.log || { echo "TestComposeShowsTheSecretsFilesNeverTheirValues didn't run and pass"; exit 1; }
       - name: the page's forms from a real browser
         run: |
           # store/page/browser_test.go sends the page's forms from Chromium,

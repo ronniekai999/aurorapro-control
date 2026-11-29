@@ -63,7 +63,7 @@ func TestDozzlesReviewAsksForItsLoginsPassword(t *testing.T) {
 	mustHave(t, "the review's Install form", install,
 		`name="admin" value="ask"`, `name="password" type="password" required minlength="12" maxlength="72" autocomplete="new-password"`,
 		`name="password_again" type="password" required minlength="12" maxlength="72"`, "Dozzle's login", "Only its bcrypt hash is kept, in <span class=\"mono\">"+dzLoginFile+"</span>",
-		"12 to 72 characters (fewer with accents or symbols")
+		"12 to 72 characters (fewer with accented letters, emoji or other non-English characters")
 	mustNotHave(t, "the review's Install form", install, "secrets/admin_password", "first start only", `name="password" value`)
 	mustHave(t, "the review", page, "Its login", "admin, with the password you type below", "Only its bcrypt hash is kept, in "+dzLoginFile)
 
@@ -96,7 +96,7 @@ func TestDozzlesLoginPasswordIsSentOrRefusedWithTheFieldEmpty(t *testing.T) {
 	for name, c := range map[string]struct{ password, again, says string }{
 		"too short":          {dzPasswordShort, dzPasswordShort, "The password must be at least 12 characters."},
 		"over 72 bytes":      {long73, long73, "The password must be at most 72 bytes"},
-		"72 bytes, accented": {accents, accents, "fewer with accents or symbols"},
+		"72 bytes, accented": {accents, accents, "fewer with accented letters, emoji or other non-English characters"},
 		"typed two ways":     {dzPagePassword, dzPagePassword + "x", "The two passwords don't match."},
 		"in quotes is fine":  {`"` + dzPagePassword + `"`, `"` + dzPagePassword + `"`, ""},
 	} {

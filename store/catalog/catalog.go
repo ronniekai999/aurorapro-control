@@ -140,7 +140,7 @@ func (fl FirstLogin) CheckPassword(p string) error {
 		return err
 	}
 	if len(p) > BcryptMax {
-		return fmt.Errorf("the password must be at most %d bytes, as its login file keeps it (a bcrypt hash): %d plain letters and digits, fewer with accents or symbols", BcryptMax, BcryptMax)
+		return fmt.Errorf("the password must be at most %d bytes, as its login file keeps it (a bcrypt hash): %d letters, digits and keyboard symbols, fewer with accented letters, emoji or other non-English characters", BcryptMax, BcryptMax)
 	}
 	return nil
 }

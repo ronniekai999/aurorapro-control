@@ -111,8 +111,17 @@ func ComposeParts(a catalog.App, s catalog.Settings, st stack.Stack, p Parts) st
 			}
 			w("      - %s\n", q(hostPath(a, v, st)+":"+v.Target+mode))
 		}
+		// A secret file is mounted in the long form with create_host_path off:
+		// in the short form, a file that went missing would come back as an
+		// empty folder Docker makes in its place, and the app would start
+		// without its secret. This way the container doesn't start at all.
 		for _, f := range secrets {
-			w("      - %s\n", q(path.Join(SecretsFolder(a, st), f)+":"+path.Join(SecretsDir, f)+":ro"))
+			w("      - type: bind\n")
+			w("        source: %s\n", q(path.Join(SecretsFolder(a, st), f)))
+			w("        target: %s\n", q(path.Join(SecretsDir, f)))
+			w("        read_only: true\n")
+			w("        bind:\n")
+			w("          create_host_path: false\n")
 		}
 	}
 	w("    ports:\n")
