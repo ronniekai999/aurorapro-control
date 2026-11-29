@@ -299,12 +299,16 @@ networks:
   # Dozzle's proxy only, at .2 (see dozzle-socket-proxy above). Dozzle joins
   # it from its own compose project (the Store's apps/dozzle) at .3, the one
   # address the proxy answers; no service in this file does. Internal and
-  # its subnet fixed, as dockerproxy's.
+  # its subnet fixed, as dockerproxy's. Docker hands out addresses from
+  # .4/30 only, never .2 or .3, to anything that joins without one of its
+  # own; the gateway (the host) stays .1.
   dozzleproxy:
     internal: true
     ipam:
       config:
         - subnet: 10.42.44.0/29
+          ip_range: 10.42.44.4/30
+          gateway: 10.42.44.1
   # The VPN's own network, with IPv6 turned on (see the VPN section above).
   wg:
     driver: bridge
