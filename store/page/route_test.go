@@ -12,8 +12,12 @@ import (
 // deploy/store.caddy is the page's route, which install.sh writes into
 // caddy-apps. Its order is what the page's trust rests on: inside one route
 // block (a bare forward_auth would run before request_header), the browser's
-// Remote-* headers go, then Tinyauth's forward_auth copies its own, then its
-// cookies go, then the request reaches the page's socket. Nothing else.
+// Remote-* and Connection headers go (a Connection header names headers the
+// proxy then drops, Tinyauth's among them), Tinyauth's forward_auth copies
+// its own, an OAuth or LDAP login is refused there and then, its cookies go,
+// and the request reaches the page's socket. Responses default to no
+// framing, Caddy's own errors included. TestTheRouteThroughARealCaddy runs
+// it in Caddy itself.
 func TestThePagesRoute(t *testing.T) {
 	b, err := os.ReadFile("../../deploy/store.caddy")
 	if err != nil {
@@ -28,14 +32,26 @@ func TestThePagesRoute(t *testing.T) {
 	want := []string{
 		"store.{$DOMAIN} {",
 		"route {",
+		"header ?X-Frame-Options DENY",
+		`header ?Content-Security-Policy "frame-ancestors 'none'"`,
 		"request_header -Remote-*",
+		"request_header -Connection",
 		"forward_auth " + render.TinyauthAddr + " {",
 		"uri /api/auth/caddy",
 		"copy_headers Remote-User Remote-Email Remote-Sub Remote-Groups",
 		"}",
+		"@oauth header Remote-Sub *",
+		`respond @oauth "The Store takes local Tinyauth users only." 403`,
+		"@ldap header Remote-Groups *",
+		`respond @ldap "The Store takes local Tinyauth users only." 403`,
 		render.NoTinyauthCookie[0],
 		render.NoTinyauthCookie[1],
 		"reverse_proxy unix//var/lib/aurora-store-page/sock/page.sock",
+		"}",
+		"handle_errors {",
+		"header X-Frame-Options DENY",
+		`header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'"`,
+		`respond "{err.status_code} {err.status_text}" {err.status_code}`,
 		"}",
 		"}",
 	}
