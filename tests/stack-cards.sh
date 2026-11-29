@@ -126,7 +126,11 @@ check "run again: unchanged, no new backup" bash -c '[[ "$(cat "$1")" == "$2" &&
 out="$(run remove plex)"
 check "remove plex takes its card out" is "$dashboard"
 check "and says where the old file is" grep -q "Removed plex from the dashboard (the old file is in $bk/services.yaml\." <<<"$out"
-check "a second backup, the file with the card" bash -c '[[ "$2" == 2 ]] && grep -q "# stack:plex begin" $(ls -1t "$1"/services.yaml.* | head -n1)' _ "$bk" "$(backups)"
+# The second backup is the one that isn't the first: both can carry the same
+# second in their names (the second gets ".2") and the same mtime, so neither
+# name order nor ls -t tells them apart.
+b2="$(find "$bk" -maxdepth 1 -name 'services.yaml.*' ! -path "$b1")"
+check "a second backup, the file with the card" bash -c '[[ "$2" == 2 && -n "$1" ]] && grep -q "# stack:plex begin" "$1"' _ "$b2" "$(backups)"
 out="$(run remove plex)"
 check "remove again: nothing to do, nothing said" bash -c '! grep -q dashboard <<<"$1" && [[ "$2" == 2 ]]' _ "$out" "$(backups)"
 
