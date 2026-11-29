@@ -407,15 +407,27 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// preOpCheck bounds the check right before a page's install or remove.
+const preOpCheck = time.Minute
+
 // pageMayChange checks Tinyauth's settings again, right before the page's
 // install or remove runs, rather than trusting a check up to an hour old. It
 // answers 503 page_off (and says no) when the check finds an OAuth or LDAP
-// setting or can't tell. Root's ops don't wait on it.
+// setting, can't tell, or doesn't finish. The check runs on the engine's
+// lifetime, with its own bound, so a caller that leaves can't cut it short;
+// and only a check that found local users only lets the op run. Root's ops
+// don't wait on it.
 func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine.Who) bool {
 	if by.Via != "page" {
 		return true
 	}
-	if err := s.Gate.Check(r.Context()); err != nil {
+	base := s.Ctx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(base, preOpCheck)
+	defer cancel()
+	if err := s.Gate.Check(ctx); err != nil {
 		reply(w, 503, apiError{Error: err.Error(), Reason: ReasonPageOff})
 		return false
 	}

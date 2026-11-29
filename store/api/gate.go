@@ -32,9 +32,12 @@ type Gate struct {
 	Probe func(context.Context) error
 	Log   func(string)
 
-	mu  sync.Mutex
-	err error
-	set bool
+	checking sync.Mutex // one check at a time, so results are recorded in order
+
+	mu   sync.Mutex
+	err  error
+	set  bool
+	wake chan struct{} // told when a result is "can't tell", so Watch retries soon
 }
 
 var errNotChecked = errors.New("the engine hasn't checked Tinyauth's settings yet")
@@ -53,27 +56,53 @@ func (g *Gate) Err() error {
 }
 
 // Set records a check's result and says whether that changed what the gate
-// says.
+// says. A "can't tell" result wakes Watch, whatever set it, so it's checked
+// again within Watch's retry rather than its hour.
 func (g *Gate) Set(err error) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	changed := !g.set || (g.err == nil) != (err == nil) || (err != nil && g.err.Error() != err.Error())
 	g.err, g.set = err, true
+	if isCantTell(err) {
+		select {
+		case g.wakeLocked() <- struct{}{}:
+		default: // Watch has been told already
+		}
+	}
 	return changed
 }
 
+func (g *Gate) wakeLocked() chan struct{} {
+	if g.wake == nil {
+		g.wake = make(chan struct{}, 1)
+	}
+	return g.wake
+}
+
+// errCheckCut is a check that didn't finish because its caller's context
+// ended: it records nothing, and says no.
+var errCheckCut = errors.New("the engine's check of Tinyauth's settings didn't finish")
+
 // Check runs the probe now (bounded to a minute), records its result and
-// logs a change. It returns what the gate says afterwards. With no Probe, it
-// returns what the gate already says.
+// logs a change. It returns the result: nil only when this check found
+// local users only. Checks run one at a time, so a slow one can't record
+// over a later one. When ctx ends first, it records nothing and returns an
+// error (it fails closed). With no Probe, it returns what the gate already
+// says.
 func (g *Gate) Check(ctx context.Context) error {
 	if g == nil || g.Probe == nil {
 		return g.Err()
+	}
+	g.checking.Lock()
+	defer g.checking.Unlock()
+	if ctx.Err() != nil {
+		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
 	}
 	c, cancel := context.WithTimeout(ctx, time.Minute)
 	err := g.Probe(c)
 	cancel()
 	if ctx.Err() != nil {
-		return g.Err()
+		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
 	}
 	if g.Set(err) && g.Log != nil {
 		if err == nil {
@@ -85,18 +114,26 @@ func (g *Gate) Check(ctx context.Context) error {
 	return err
 }
 
-// cantTell says whether the last result was "can't tell" (not a setting
-// found): those are checked again sooner.
-func (g *Gate) cantTell() bool {
-	err := g.Err()
+// isCantTell says whether a result is "can't tell" (an error that isn't a
+// setting found): those are checked again sooner.
+func isCantTell(err error) bool {
 	var nl NotLocalError
 	return err != nil && !errors.As(err, &nl)
 }
 
+// cantTell says whether the last result was "can't tell".
+func (g *Gate) cantTell() bool { return isCantTell(g.Err()) }
+
 // Watch checks again until ctx ends: every interval, or after retry while
-// the last result was "can't tell" (Docker didn't answer, say). The first
-// check is the caller's (Check, before the engine serves).
+// the last result was "can't tell" (Docker didn't answer, say). A "can't
+// tell" from any check (the one right before a page's install, say) wakes
+// it, so the next check comes within retry, not at the end of the hour it
+// was waiting. The first check is the caller's (Check, before the engine
+// serves).
 func (g *Gate) Watch(ctx context.Context, every, retry time.Duration) {
+	g.mu.Lock()
+	wake := g.wakeLocked()
+	g.mu.Unlock()
 	for {
 		wait := every
 		if g.cantTell() {
@@ -107,6 +144,8 @@ func (g *Gate) Watch(ctx context.Context, every, retry time.Duration) {
 		case <-ctx.Done():
 			t.Stop()
 			return
+		case <-wake:
+			t.Stop() // wait again, as the result now says
 		case <-t.C:
 			g.Check(ctx)
 		}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -606,6 +607,8 @@ func TestTheTinyauthCheck(t *testing.T) {
 		"OAuth (v5)":            {env: base + "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID\n", notLocal: "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID"},
 		"OAuth, lower case":     {env: base + "tinyauth_oauth_providers_google_clientsecretfile\n", notLocal: "tinyauth_oauth_providers_google_clientsecretfile"},
 		"LDAP (v5)":             {env: base + "TINYAUTH_LDAP_ADDRESS\n", notLocal: "TINYAUTH_LDAP_ADDRESS"},
+		"LDAP's bind DN alone":  {env: base + "TINYAUTH_LDAP_BINDDN\n", notLocal: "TINYAUTH_LDAP_BINDDN"},
+		"LDAP's base DN (v4)":   {env: base + "LDAP_BASE_DN\n", notLocal: "LDAP_BASE_DN"},
 		"OAuth (v4)":            {env: base + "GITHUB_CLIENT_ID\n", notLocal: "GITHUB_CLIENT_ID"},
 		"LDAP by a flag":        {env: base, flags: "--ldap.address\n", notLocal: "--ldap.address"},
 		"OAuth by a flag":       {env: base, flags: "--oauth.providers.github.clientid\n", notLocal: "--oauth.providers.github.clientid"},
@@ -737,6 +740,176 @@ func TestTheGateChecks(t *testing.T) {
 	}
 	if w.Err() != nil {
 		t.Fatalf("the gate: %v", w.Err())
+	}
+}
+
+// install.sh's checks of Tinyauth's setting names say what the engine's say,
+// name for name: its grep patterns are run here (as Go regular expressions,
+// which read these POSIX ones the same) over the same names.
+func TestInstallShChecksTheSameNames(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pats := regexp.MustCompile(`(?m)^if grep -qiE '([^']+)' <<<"\$ta_names"; then$`).FindAllStringSubmatch(string(b), -1)
+	if len(pats) != 2 {
+		t.Fatalf("install.sh has %d name checks, want 2 (OAuth or LDAP, then a config file)", len(pats))
+	}
+	notLocal := regexp.MustCompile("(?i)" + pats[0][1])
+	config := regexp.MustCompile("(?i)" + pats[1][1])
+	for _, n := range []string{
+		"TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID", "tinyauth_oauth_providers_google_clientsecretfile", "OAUTH_PROVIDERS_X_CLIENTID",
+		"PROVIDERS_GENERIC_CLIENTID", "TINYAUTH_PROVIDERS_X", "TINYAUTH_LDAP_ADDRESS", "TINYAUTH_LDAP_BINDDN", "LDAP_BASE_DN", "ldap_insecure",
+		"GITHUB_CLIENT_ID", "GOOGLE_CLIENT_ID", "GENERIC_CLIENT_ID", "GITHUB_CLIENT_ID_FILE", "TINYAUTH_GITHUB_CLIENT_ID",
+		"--ldap.address", "-ldap-binddn", "--oauth.providers.github.clientid", "--providers-x", "--ldapx", "--oauth",
+		"TINYAUTH_CONFIGFILE", "CONFIG_FILE", "TINYAUTH_CONFIG_FILE", "CONFIGFILE_X", "--config-file", "-config", "--configx",
+		"TINYAUTH_AUTH_USERS", "USERS", "TINYAUTH_APPURL", "PATH", "TINYAUTH_SECRET", "--log-level", "NOT_LDAP_X", "XLDAP_Y", "",
+	} {
+		goNotLocal := notLocalEnvRE.MatchString(n) || notLocalFlagRE.MatchString(n)
+		goConfig := configEnvRE.MatchString(n) || configFlagRE.MatchString(n)
+		if notLocal.MatchString(n) != goNotLocal {
+			t.Errorf("%q: install.sh says OAuth or LDAP %v, the engine %v", n, notLocal.MatchString(n), goNotLocal)
+		}
+		if config.MatchString(n) != goConfig {
+			t.Errorf("%q: install.sh says a config file %v, the engine %v", n, config.MatchString(n), goConfig)
+		}
+	}
+}
+
+// A "can't tell" from a check that isn't Watch's own (the one right before a
+// page's install) wakes Watch, which checks again within its retry, not at
+// the end of the hour it was waiting.
+func TestACantTellFromAnyCheckWakesWatch(t *testing.T) {
+	var mu sync.Mutex
+	var answer error // local users only
+	calls := 0
+	g := &Gate{Probe: func(context.Context) error {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		return answer
+	}}
+	g.Check(context.Background()) // before the engine serves: open
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go g.Watch(ctx, time.Hour, 20*time.Millisecond)
+	time.Sleep(50 * time.Millisecond) // Watch is in its hour's wait
+
+	mu.Lock()
+	answer = errors.New("Docker didn't answer")
+	mu.Unlock()
+	if err := g.Check(context.Background()); err == nil || g.Err() == nil { // the pre-op check: can't tell
+		t.Fatalf("the check: %v, the gate: %v", err, g.Err())
+	}
+	mu.Lock()
+	answer = nil // Docker answers again
+	before := calls
+	mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for g.Err() != nil {
+		if time.Now().After(deadline) {
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("Watch didn't check again after a can't-tell (%d checks since)", calls-before)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// And once it can tell, it waits its hour again: no busy loop.
+	mu.Lock()
+	after := calls
+	mu.Unlock()
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if calls != after {
+		t.Fatalf("%d more checks after a known answer", calls-after)
+	}
+}
+
+// The check right before a page's install fails closed: a caller that
+// leaves mid-check can't cut it short (it runs on the engine's lifetime),
+// and an install runs only on a check that found local users only.
+func TestThePreOpCheckFailsClosed(t *testing.T) {
+	c, e, srv, uid := setupAs(t, slowProbe{})
+	var rv engine.Review
+	if err := c.Do(context.Background(), "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	srv.Gate = &Gate{Probe: func(ctx context.Context) error {
+		started <- struct{}{}
+		select {
+		case <-time.After(400 * time.Millisecond): // a slow Docker, then the answer
+			return NotLocalError{Setting: "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID"}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	srv.Gate.Set(nil) // the last check found local users only
+	uid.Store(pageUID)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-started; time.Sleep(100 * time.Millisecond); cancel() }() // the caller leaves mid-check
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash, User: "tester"}, nil); err == nil {
+		t.Fatal("the install was answered as started")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for srv.Gate.Err() == nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	var nl NotLocalError
+	if !errors.As(srv.Gate.Err(), &nl) {
+		t.Fatalf("the check didn't finish on its own: the gate says %v", srv.Gate.Err())
+	}
+	time.Sleep(100 * time.Millisecond)
+	if ops, _ := e.Activity(10); len(ops) != 0 {
+		t.Fatalf("an op ran: %+v", ops)
+	}
+
+	// A check whose own context ends records nothing and says no.
+	g := &Gate{Probe: func(ctx context.Context) error { <-ctx.Done(); return nil }}
+	g.Set(nil)
+	cut, cancelCut := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelCut()
+	if err := g.Check(cut); err == nil || g.Err() != nil {
+		t.Fatalf("a cut-short check: %v, the gate: %v", err, g.Err())
+	}
+}
+
+// Checks run one at a time: a slow one can't record its result over a
+// later one's.
+func TestChecksRecordInOrder(t *testing.T) {
+	slow := make(chan struct{})
+	n := 0
+	var mu sync.Mutex
+	g := &Gate{Probe: func(context.Context) error {
+		mu.Lock()
+		n++
+		first := n == 1
+		mu.Unlock()
+		if first {
+			<-slow
+			return NotLocalError{Setting: "LDAP_ADDRESS"} // the older answer
+		}
+		return nil // the newer one: local users only
+	}}
+	done := make(chan struct{})
+	go func() { g.Check(context.Background()); close(done) }()
+	for {
+		mu.Lock()
+		started := n == 1
+		mu.Unlock()
+		if started {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	second := make(chan error)
+	go func() { second <- g.Check(context.Background()) }()
+	time.Sleep(20 * time.Millisecond)
+	close(slow)
+	<-done
+	if err := <-second; err != nil || g.Err() != nil {
+		t.Fatalf("the later check: %v, the gate: %v", err, g.Err())
 	}
 }
 
