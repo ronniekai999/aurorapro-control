@@ -239,6 +239,38 @@ func TestScreenshots(t *testing.T) {
 		Message: "Tinyauth has an OAuth or LDAP setting (TINYAUTH_LDAP_ADDRESS); the page takes local Tinyauth users only, since another kind of login could carry the same name"}}, name)
 	stranger := serve(catalogEngine(), "someone-else")
 
+	// The Installed and Activity tabs: Bazarr installed from the page, after
+	// an undo and an earlier install that was put back; another app (an
+	// example) installed from the command line.
+	listed := func() *fakeEngine {
+		e := installedApp()
+		ex := speedtest
+		ex.Installed = true
+		e.apps = append(e.apps, ex)
+		e.recs = append(e.recs, api.InstalledApp{Record: engine.Record{App: "speedtest-tracker", Settings: catalog.Settings{Subdomain: "speedtest", Group: "Run the server", Kuma: true},
+			Installed: at("18:42:10"), Op: "20261128T184151000000000-install-speedtest-tracker"}, Address: "https://speedtest.aurorapro.app", AppData: "/srv/appdata/speedtest-tracker"})
+		page := engine.Who{Via: "page", UID: 990, Name: name}
+		ended := func(o engine.Op, d time.Duration) engine.Op { o.Ended = o.Started.Add(d); return o }
+		e.activity = []engine.Op{
+			ended(engine.Op{ID: installID, Kind: "install", App: "bazarr", State: "done", Started: at("21:04:10"), By: page}, 35*time.Second),
+			ended(engine.Op{ID: "20261128T203002113907482-remove-bazarr", Kind: "remove", App: "bazarr", State: "done", Started: at("20:30:02"), By: page}, 4*time.Second),
+			ended(engine.Op{ID: "20261128T191500000000000-install-bazarr", Kind: "install", App: "bazarr", State: "done", Started: at("19:15:00"), By: engine.Root}, 41*time.Second),
+			ended(engine.Op{ID: "20261128T184151000000000-install-speedtest-tracker", Kind: "install", App: "speedtest-tracker", State: "done", Started: at("18:41:51"), By: engine.Root}, 19*time.Second),
+			ended(engine.Op{ID: "20261128T183000000000000-install-bazarr", Kind: "install", App: "bazarr", State: "rolled_back", Started: at("18:30:00"), By: engine.Root}, 3*time.Minute+2*time.Second),
+			ended(engine.Op{ID: "20261127T221200000000000-install-bazarr", Kind: "install", App: "bazarr", State: "done", Started: at("09:12:00").Add(-24 * time.Hour)}, 52*time.Second),
+		}
+		return e
+	}
+	lists := serve(listed(), name)
+	listsBusy := func() string {
+		e := listed()
+		e.activity = append([]engine.Op{{ID: otherID, Kind: "install", App: "speedtest-tracker", State: "running", Started: at("21:20:01"), By: engine.Who{Via: "page", UID: 990, Name: name}}}, e.activity...)
+		e.activity[1].State = "interrupted"
+		e.activity[1].Ended = time.Time{}
+		return serve(e, name)
+	}()
+	empty := serve(catalogEngine(), name)
+
 	q := url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}}.Encode()
 	installQ := q + "&hash=" + review.Hash
 	for _, s := range []struct {
@@ -266,6 +298,11 @@ func TestScreenshots(t *testing.T) {
 		{"19-no-answer-504.png", noAnswer + "/post/apps/bazarr/install?" + installQ, 1440, 760},
 		{"20-undo-install-changed.png", installedAgain + "/post/apps/bazarr/remove?install=" + installID, 1440, 1100},
 		{"21-page-off-cant-tell-503.png", cantTell + "/apps/bazarr", 1440, 820},
+		{"22-installed-tab.png", lists + "/installed", 1440, 900},
+		{"23-activity-tab.png", lists + "/activity", 1440, 980},
+		{"24-activity-running-and-stopped.png", listsBusy + "/activity", 1440, 1040},
+		{"25-installed-empty.png", empty + "/installed", 1440, 700},
+		{"26-activity-empty.png", empty + "/activity", 1440, 700},
 		{"phone-01-catalog.png", fresh + "/", 390, 1100},
 		{"phone-02-settings.png", fresh + "/apps/bazarr", 390, 2000},
 		{"phone-03-review-passing.png", reviewed + "/post/apps/bazarr/review?" + q, 390, 4400},
@@ -279,6 +316,9 @@ func TestScreenshots(t *testing.T) {
 		{"phone-11-undo-failed-put-back.png", undoFailed + "/apps/bazarr/ops/" + removeID, 390, 2300},
 		{"phone-12-engine-refused.png", refusing + "/post/apps/bazarr/install?" + installQ, 390, 2300},
 		{"phone-13-page-off-503.png", off + "/apps/bazarr", 390, 1100},
+		{"phone-14-installed-tab.png", lists + "/installed", 390, 1900},
+		{"phone-15-activity-tab.png", lists + "/activity", 390, 2400},
+		{"phone-16-no-answer-504.png", noAnswer + "/post/apps/bazarr/install?" + installQ, 390, 1000},
 	} {
 		out := filepath.Join(dir, s.file)
 		cmd := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",

@@ -444,6 +444,127 @@ fi
 ln -sf "$cur" /usr/local/bin/stack
 ok "/usr/local/bin/stack -> $cur"
 
+say "the dashboard's Store tile"
+# >>> store_tile: the Store's card on the dashboard (Homepage's services.yaml),
+# in the "Run the server" group, between marker lines, the way the stack
+# command adds its cards, and found as stack finds the file. Its widget reads
+# the page's two counts at https://store.<domain>/api/summary, which Caddy and
+# the page answer without a login. store_tile changes nothing unless the card
+# is missing or out of date; it backs the file up first, writes it through
+# itself (its owner and mode stay, as stack's cards do), and puts it back if
+# the write doesn't come out as meant. A test runs these functions.
+TILE_GROUP="Run the server"
+TILE_BEGIN="# aurora-store:tile begin"
+TILE_END="# aurora-store:tile end"
+# tile_services_yaml <stack dir>: services.yaml's path, as stack works it out
+# (its env_get: the first APPDATA= line of the stack's .env, as written).
+tile_services_yaml() {
+  local appdata
+  appdata="$({ sed -n 's/^APPDATA=//p' "$1/.env" 2>/dev/null || true; } | head -n1)"
+  [[ -n "$appdata" ]] && printf '%s/homepage/services.yaml\n' "$appdata"
+  return 0
+}
+# tile_card <indent> <domain>: the card, between its markers.
+tile_card() {
+  local i="$1" d="$2"
+  printf '%s\n' "$i$TILE_BEGIN" "$i- Store:" "$i    icon: mdi-storefront" "$i    href: https://store.$d" \
+    "$i    description: Install apps from the catalog" "$i    widget:" "$i      type: customapi" \
+    "$i      url: https://store.$d/api/summary" "$i      refreshInterval: 30000" "$i      mappings:" \
+    "$i        - field: installed" "$i          label: Installed" "$i        - field: catalog" \
+    "$i          label: Catalog" "$i$TILE_END"
+}
+tile_write() { cat "$1" > "$2"; }
+tile_file="" tile_bak="" tile_work=""
+# tile_put_back: the file as it was before store_tile wrote it.
+tile_put_back() {
+  if [[ -n "$tile_bak" && -f "$tile_bak" ]]; then
+    cat "$tile_bak" > "$tile_file" && cmp -s "$tile_bak" "$tile_file"
+  fi
+}
+tile_done() { # tile_done <ok 0|1> <what>
+  tile_ok="$1" tile_said="$2"
+  [[ -z "$tile_work" ]] || rm -rf "$tile_work"
+  tile_work=""
+}
+# store_tile <services.yaml> <domain> <backup folder>: puts the card in, or
+# brings it up to date. Sets tile_ok (1: done, or nothing to do) and
+# tile_said; tile_ok=0 leaves the file as it was.
+store_tile() {
+  local file="$1" domain="$2" backups="$3" rest new n nb ne ind was="added to"
+  tile_file="$file" tile_bak="" tile_work=""
+  if [[ ! -f "$file" || -L "$file" ]]; then
+    tile_done 1 "skipped: no dashboard config at $file, so no card was added"
+    return 0
+  fi
+  # Its markers: none, or one of each, in order.
+  local rb="[[:space:]]*${TILE_BEGIN}[[:space:]]*" re="[[:space:]]*${TILE_END}[[:space:]]*"
+  nb="$(grep -c -x "$rb" "$file" || true)"
+  ne="$(grep -c -x "$re" "$file" || true)"
+  if [[ "$nb" != "$ne" || "$nb" -gt 1 ]] || { [[ "$nb" == 1 ]] &&
+    (( $(grep -n -m1 -x "$rb" "$file" | cut -d: -f1) > $(grep -n -m1 -x "$re" "$file" | cut -d: -f1) )); }; then
+    tile_done 0 "$file has its Store tile markers more than once, unpaired or out of order; nothing was changed (fix them by hand)"
+    return 0
+  fi
+  [[ "$nb" == 0 ]] || was="brought up to date in"
+  install -d -m 0700 "$backups"
+  tile_work="$(mktemp -d "$backups/.tile.XXXXXX")"
+  rest="$tile_work/rest" new="$tile_work/new"
+  # The file without the card (between its markers).
+  awk -v b="$TILE_BEGIN" -v e="$TILE_END" '
+    { t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t) }
+    t == b { skip = 1; next }
+    t == e { skip = 0; next }
+    !skip { print }' "$file" > "$rest"
+  if grep -qF "https://store.$domain" "$rest"; then
+    tile_done 1 "skipped: $file already has a card for https://store.$domain that install.sh didn't add (left as it is)"
+    return 0
+  fi
+  # Into the group, first in it, at its cards' indent; or, as stack does, a
+  # new group at the end.
+  n="$(grep -n -m1 -x "[[:space:]]*- $TILE_GROUP:[[:space:]]*" "$rest" | cut -d: -f1 || true)"
+  if [[ -n "$n" ]]; then
+    ind="$(sed -n "${n}s/^\([[:space:]]*\).*/\1/p" "$rest")    "
+    { head -n "$n" "$rest"; tile_card "$ind" "$domain"; tail -n +"$((n + 1))" "$rest"; } > "$new"
+  else
+    {
+      cat "$rest"
+      if [[ -s "$rest" && -n "$(tail -c 1 "$rest")" ]]; then echo; fi
+      printf '\n- %s:\n' "$TILE_GROUP"
+      tile_card "    " "$domain"
+    } > "$new"
+  fi
+  if cmp -s "$new" "$file"; then
+    tile_done 1 "$file: the Store tile unchanged"
+    return 0
+  fi
+  tile_bak="$backups/services.yaml.$(date +%Y%m%d-%H%M%S)"
+  cp -p "$file" "$tile_bak"
+  chmod 0600 "$tile_bak"
+  if ! tile_write "$new" "$file" || ! cmp -s "$new" "$file"; then
+    if tile_put_back; then
+      tile_done 0 "couldn't write $file; it was put back as it was"
+    else
+      tile_done 0 "couldn't write $file, nor put it back: copy $tile_bak over it"
+    fi
+    return 0
+  fi
+  tile_done 1 "the Store tile $was $file (\"$TILE_GROUP\"); the old file is in $tile_bak"
+}
+# <<< store_tile
+services="$(tile_services_yaml "$STACK_DIR")"
+if [[ -z "$services" ]]; then
+  warn "no APPDATA in $STACK_DIR/.env, so no dashboard card was added"
+else
+  trap 'tile_put_back || true; [[ -z "$tile_work" ]] || rm -rf "$tile_work"; die "stopped at line $LINENO: $BASH_COMMAND (services.yaml left as it was)"' ERR
+  store_tile "$services" "$DOMAIN" /var/backups/aurora-store
+  trap 'die "stopped at line $LINENO: $BASH_COMMAND"' ERR
+  case "$tile_ok:$tile_said" in
+    1:skipped:*) warn "${tile_said#skipped: }" ;;
+    1:*) ok "$tile_said" ;;
+    *) die "$tile_said" ;;
+  esac
+fi
+
 say "the catalog"
 aurora-store list
 

@@ -623,7 +623,8 @@ func TestGETsChangeNothing(t *testing.T) {
 		eng.ops = map[string]api.OpStatus{opInstall: run, opRemove: fakeOp(opRemove, "remove", "done")}
 		hs := newHarness(t, eng)
 		for _, path := range []string{"/", "/apps/bazarr", "/apps/bazarr/undo", "/apps/bazarr/ops/" + opInstall, "/apps/bazarr/ops/" + opInstall + "/status",
-			"/apps/bazarr/ops/" + opRemove, "/apps/bazarr/review", "/apps/bazarr/install", "/apps/bazarr/remove"} {
+			"/apps/bazarr/ops/" + opRemove, "/apps/bazarr/review", "/apps/bazarr/install", "/apps/bazarr/remove",
+			"/installed", "/activity", "/api/summary"} {
 			for _, method := range []string{"GET", "HEAD"} {
 				hs.do(method, path, "", as(allowed))
 			}

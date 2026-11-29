@@ -1,7 +1,8 @@
 # The Store page (aurora-store-page). Written by the Store's install.sh, not by
 # the engine; "stack" leaves it alone. Every request goes through these steps
 # in this order. What reaches the page is Tinyauth's word on who is signed in;
-# the page then refuses anything but one allowed name.
+# the page then refuses anything but one allowed name. The one exception is the
+# dashboard tile's GET /api/summary (two counts, public by choice).
 store.{$DOMAIN} {
 	route {
 		# Nothing here may be framed, whoever answers (the page says so itself;
@@ -13,6 +14,16 @@ store.{$DOMAIN} {
 		# on the way to the page, Tinyauth's among them.
 		request_header -Remote-*
 		request_header -Connection
+		# The dashboard's Store tile: exactly GET /api/summary goes to the page
+		# without Tinyauth, with no cookie, and the page answers it two counts
+		# and nothing else (it answers nothing else without a name). Any other
+		# method or path goes on to Tinyauth.
+		@summary {
+			method GET
+			path /api/summary
+		}
+		request_header @summary -Cookie
+		reverse_proxy @summary unix//var/lib/aurora-store-page/sock/page.sock
 		# 2. Tinyauth's login first. It answers a visitor who isn't signed in
 		# (login page or 401), and copies who is signed in for the page.
 		forward_auth 127.0.0.1:3010 {

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,7 +37,9 @@ func TestTheRouteThroughARealCaddy(t *testing.T) {
 	dir := t.TempDir()
 
 	// The fake Tinyauth: who is signed in comes from its cookie.
+	var asks atomic.Int64 // how often Caddy asked it
 	tinyauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asks.Add(1)
 		c, err := r.Cookie("tinyauth-session-test")
 		if err != nil {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -118,12 +121,14 @@ func TestTheRouteThroughARealCaddy(t *testing.T) {
 	}
 
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	send := func(name, path string, headers ...string) (*http.Response, http.Header) {
+	// sendAs sends a request with no body; it returns the answer, its body,
+	// and the headers the page got (nil: it never reached the page).
+	sendAs := func(name, method, path string, headers ...string) (*http.Response, string, http.Header) {
 		t.Helper()
 		mu.Lock()
 		before := len(got)
 		mu.Unlock()
-		req, err := http.NewRequest("GET", base+path, nil)
+		req, err := http.NewRequest(method, base+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,13 +141,19 @@ func TestTheRouteThroughARealCaddy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		mu.Lock()
 		defer mu.Unlock()
 		if len(got) > before {
-			return resp, got[len(got)-1]
+			return resp, string(b), got[len(got)-1]
 		}
-		return resp, nil
+		return resp, string(b), nil
+	}
+	send := func(name, path string, headers ...string) (*http.Response, http.Header) {
+		t.Helper()
+		resp, _, seen := sendAs(name, "GET", path, headers...)
+		return resp, seen
 	}
 	framed := func(name string, resp *http.Response) {
 		t.Helper()
@@ -258,6 +269,79 @@ func TestTheRouteThroughARealCaddy(t *testing.T) {
 	resp, _ = send("the poll not signed in", "/apps/bazarr/ops/"+opInstall+"/status")
 	if resp.StatusCode != 401 {
 		t.Errorf("the poll not signed in, through Caddy: %d", resp.StatusCode)
+	}
+
+	// The dashboard tile: exactly GET /api/summary reaches the page without
+	// Tinyauth (never asked), with no Remote-* header, Connection or cookie
+	// the browser sent, and the page answers its two counts.
+	for name, hdrs := range map[string][]string{
+		"the tile, not signed in":                 nil,
+		"the tile, forging a name":                {"Remote-User: " + allowed, "Remote-Sub: 1", "Remote-Groups: g", "remote-email: x@example.org", "Remote-Name: x"},
+		"the tile, Connection naming Remote-User": {"Connection: Remote-User", "Remote-User: " + allowed},
+		"the tile, signed in":                     {local},
+		"the tile, an OAuth login's cookie":       {"Cookie: tinyauth-session-test=oauth"},
+		"the tile, with a query":                  nil,
+	} {
+		path := "/api/summary"
+		if strings.HasSuffix(name, "query") {
+			path += "?x=1"
+		}
+		before := asks.Load()
+		resp, body, seen := sendAs(name, "GET", path, hdrs...)
+		if resp.StatusCode != 200 || body != `{"installed":0,"catalog":1}` || seen == nil {
+			t.Errorf("%s: %d %q, reached the page: %v", name, resp.StatusCode, body, seen != nil)
+			continue
+		}
+		if asks.Load() != before {
+			t.Errorf("%s: Caddy asked Tinyauth", name)
+		}
+		framed(name, resp)
+		for h := range seen {
+			if strings.HasPrefix(strings.ToLower(h), "remote-") || h == "Cookie" || h == "Connection" {
+				t.Errorf("%s: the page got %s", name, h)
+			}
+		}
+	}
+	// Any other method on that path goes to Tinyauth, which stops a visitor
+	// who isn't signed in: HEAD too (the route lets GET past, nothing else).
+	for _, method := range []string{"HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"} {
+		before := asks.Load()
+		resp, _, seen := sendAs("the tile's path, "+method, method, "/api/summary", "Remote-User: "+allowed)
+		if resp.StatusCode != 401 || seen != nil || asks.Load() == before {
+			t.Errorf("%s /api/summary, not signed in: %d, reached the page: %v, Tinyauth asked: %v", method, resp.StatusCode, seen != nil, asks.Load() != before)
+		}
+		framed(method+" /api/summary", resp)
+	}
+	// Signed in, a POST there reaches the page as any form does, which
+	// refuses it without its Origin and token.
+	if resp, _, seen := sendAs("a POST to the tile's path, signed in", "POST", "/api/summary", local); resp.StatusCode != 403 || seen == nil {
+		t.Errorf("a POST to the tile's path, signed in: %d, reached the page: %v", resp.StatusCode, seen != nil)
+	}
+	// Any other path goes to Tinyauth, which stops a visitor who isn't
+	// signed in before the page.
+	for _, path := range []string{"/", "/installed", "/activity", "/static/style.css", "/api/summary/", "/api/summaryx", "/api", "/api/",
+		"/api/summary%2F", "/api/summary/x", "/apps/bazarr/ops/" + opInstall + "/status"} {
+		before := asks.Load()
+		resp, body, seen := sendAs("not signed in, "+path, "GET", path, "Remote-User: "+allowed)
+		if resp.StatusCode != 401 || seen != nil || asks.Load() == before || strings.Contains(body, `"installed"`) {
+			t.Errorf("%s, not signed in: %d, reached the page: %v, Tinyauth asked: %v", path, resp.StatusCode, seen != nil, asks.Load() != before)
+		}
+	}
+	// Spellings Caddy's path matcher takes for /api/summary too (it ignores
+	// case, reads escapes and merges slashes) reach the page with no name,
+	// which refuses them: never the counts.
+	for _, path := range []string{"/API/SUMMARY", "/api/Summary", "/api/%73ummary", "/api//summary", "//api/summary"} {
+		resp, body, seen := sendAs("not signed in, "+path, "GET", path, "Remote-User: "+allowed)
+		switch {
+		case resp.StatusCode == 200 || strings.Contains(body, `"installed"`):
+			t.Errorf("%s, not signed in: %d %q", path, resp.StatusCode, body)
+		case seen == nil && resp.StatusCode != 401:
+			t.Errorf("%s, not signed in: %d without the page", path, resp.StatusCode)
+		case seen != nil && (resp.StatusCode != 403 || seen.Get("Remote-User") != ""):
+			t.Errorf("%s, not signed in, reached the page: %d, Remote-User %q", path, resp.StatusCode, seen.Get("Remote-User"))
+		case seen != nil:
+			t.Logf("%s, not signed in: Caddy let it past Tinyauth; the page refused it (%d)", path, resp.StatusCode)
+		}
 	}
 
 	// Caddy's own error, with the page down, still forbids framing.

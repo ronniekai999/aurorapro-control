@@ -1,0 +1,36 @@
+{{define "content"}}
+<section class="hero">
+<div class="hero-text">
+<span class="eyebrow">Activity · {{len .Activity}} {{plural (len .Activity) "operation" "operations"}}</span>
+<h1>What the Store has done</h1>
+<p class="lede">Its installs and undos, newest first, whether they were started here or on the server's command line. Each one opens its steps and log.</p>
+</div>
+</section>
+{{if .Activity}}
+<section class="card activity-card" aria-labelledby="activity-title">
+<h2 id="activity-title" class="sr-only">Operations, newest first</h2>
+<table class="activity">
+<thead><tr><th scope="col">Operation</th><th scope="col">State</th><th scope="col">Started from</th><th scope="col">When</th><th scope="col"><span class="sr-only">Its steps and log</span></th></tr></thead>
+<tbody>
+{{range .Activity}}
+<tr>
+<td class="act-op"><div class="act-op-in"><div class="badge badge-sm tone-{{.BadgeTone}}" aria-hidden="true">{{.Badge}}</div><div class="act-what"><span class="act-title">{{.Kind}} {{.AppName}}</span><span class="act-id">{{.ID}}</span></div></div></td>
+<td class="act-state"><span class="state state-{{.Tone}}">{{if eq .Tone "run"}}<span class="spinner spinner-small" aria-hidden="true"></span>{{else if eq .Tone "ok"}}{{template "icon-check"}}{{else if eq .Tone "bad"}}{{template "icon-x"}}{{else}}{{template "icon-warn"}}{{end}}{{.State}}</span></td>
+<td class="act-from"><span class="act-label">Started from: </span>{{.From}}</td>
+<td class="act-when">{{date .Started}}{{if .Took}}<span class="act-took">took {{.Took}}</span>{{end}}</td>
+<td class="act-link">{{if .Link}}<a class="btn btn-secondary btn-small" href="{{.Link}}">Steps and log<span class="sr-only">: {{.Kind}} {{.AppName}}, {{date .Started}}</span>{{template "icon-arrow"}}</a>{{end}}</td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</section>
+<p class="note">The engine lists its 50 most recent operations. On the server, <code>aurora-store status &lt;operation&gt;</code> shows one in full, including who started it.</p>
+{{else}}
+<section class="card empty" aria-labelledby="empty-title">
+<div class="empty-icon">{{template "icon-clock-large"}}</div>
+<h2 id="empty-title">No operations yet</h2>
+<p class="muted">Each install and undo shows here once it starts, from this page or from the server's command line, with its state and a way to its steps and log.</p>
+<p class="actions"><a class="btn btn-primary" href="/">Go to the catalog{{template "icon-arrow"}}</a></p>
+</section>
+{{end}}
+{{end}}

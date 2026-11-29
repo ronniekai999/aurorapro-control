@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,15 @@ import (
 // themselves, which is how the 2.2 deploy shipped "Referrer-Policy:
 // no-referrer": under it a browser sends "Origin: null" with a form POST,
 // even to the page itself, and the page refused every form.
+//
+// No form may carry rel="noreferrer" either: Safari then sends "Origin:
+// null" too, but Chrome (and so this test) sends the page's Origin all the
+// same, so only TestThePagesLetTheirFormsCarryTheirOrigin's look at each
+// form guards against it.
+//
+// It also checks that the page's script, on the op's page each run ends on,
+// polled the op's status (/apps/<app>/ops/<op>/status) and got a 200 at
+// least once.
 //
 // It runs when STORE_PAGE_CHROME names a browser (CI installs Chromium for
 // it), or /usr/bin/google-chrome exists; it fails if STORE_PAGE_CHROME names
@@ -61,14 +71,17 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		start string   // the page the browser opens
 		posts []string // the forms it sends, in turn: "<path> <status>"
 		asked []string // what they ask the engine, in turn
+		polls string   // the op's status the page's script polls
 	}{
 		// The settings form, then the review's Install, then the op's page
 		// (which has no form).
 		{"settings, review, install", notInstalled(), "/apps/bazarr",
-			[]string{"/apps/bazarr/review 200", "/apps/bazarr/install 303"}, []string{"Review", "Install"}},
+			[]string{"/apps/bazarr/review 200", "/apps/bazarr/install 303"}, []string{"Review", "Install"},
+			"/apps/bazarr/ops/" + opInstall + "/status"},
 		// The undo's confirm, then the undo's page.
 		{"the undo's confirm", installedHere(), "/apps/bazarr/undo",
-			[]string{"/apps/bazarr/remove 303"}, []string{"Remove"}},
+			[]string{"/apps/bazarr/remove 303"}, []string{"Remove"},
+			"/apps/bazarr/ops/" + opRemove + "/status"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := serveForBrowser(t, c.eng)
@@ -104,6 +117,19 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			if strings.Contains(dom, "didn't come from the Store") || strings.Contains(dom, "out of date") {
 				t.Errorf("the browser ended on a refusal")
 			}
+			// The op's page each run ends on is live: its script polled the
+			// op's status, and got it.
+			ok := 0
+			var polled []string
+			for _, g := range b.statusGets {
+				polled = append(polled, fmt.Sprintf("%s %d", g.path, g.code))
+				if g.path == c.polls && g.code == 200 {
+					ok++
+				}
+			}
+			if ok == 0 {
+				t.Errorf("no status poll of %s got a 200; the polls: %q", c.polls, polled)
+			}
 		})
 	}
 }
@@ -119,8 +145,11 @@ type browserServer struct {
 	port        int // where https://store.aurorapro.test is served (Chrome maps it here)
 	mu          sync.Mutex
 	posts       []browserPost
+	statusGets  []browserPost // the live steps' polls of an op's status
 	logs        []string
 }
+
+var statusPathRE = regexp.MustCompile(`^/apps/[^/]+/ops/[^/]+/status$`)
 
 // pressScript presses the page's form button once the page has loaded:
 // Install's or the undo's when the page has one, else the settings form's
@@ -178,6 +207,11 @@ func serveForBrowser(t *testing.T, eng Engine) *browserServer {
 			b.posts = append(b.posts, browserPost{path: r.URL.Path, origin: origin, code: rec.Code})
 			b.mu.Unlock()
 		}
+		if r.Method == http.MethodGet && statusPathRE.MatchString(r.URL.Path) {
+			b.mu.Lock()
+			b.statusGets = append(b.statusGets, browserPost{path: r.URL.Path, code: rec.Code})
+			b.mu.Unlock()
+		}
 		body := rec.Body.Bytes()
 		if strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
 			body = bytes.Replace(body, []byte("</body>"), []byte(`<script src="/test-browser/press.js"></script></body>`), 1)
@@ -208,6 +242,9 @@ func (b *browserServer) open(t *testing.T, chrome, path string) string {
 		"--no-first-run", "--no-default-browser-check", "--user-data-dir="+t.TempDir(),
 		"--no-proxy-server", fmt.Sprintf("--host-resolver-rules=MAP %s:443 127.0.0.1:%d", host, b.port), "--ignore-certificate-errors",
 		"--virtual-time-budget=10000", "--dump-dom", b.url+path)
+	// Chrome's helpers can keep its output open after it exits: stop
+	// waiting for them 10 s on.
+	cmd.WaitDelay = 10 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

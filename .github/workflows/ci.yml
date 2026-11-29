@@ -34,7 +34,15 @@ jobs:
         run: |
           # store/page/browser_test.go sends the page's forms from Chromium,
           # so their Origin is the browser's (the step above skips it). With
-          # STORE_PAGE_CHROME set, the test fails rather than skips.
+          # STORE_PAGE_CHROME set, the test fails rather than skips. A -run
+          # that matched no test would pass with "no tests to run", so the
+          # step also needs the test's own PASS line. Its output goes through
+          # a file, not a pipe: the step's shell (sh -e, or bash -e) has no
+          # pipefail, and go test's exit status must count.
           apk add --no-cache chromium >/dev/null
           chrome="$(command -v chromium || command -v chromium-browser)"
-          STORE_PAGE_CHROME="$chrome" go test -count=1 -v -run TestARealBrowsersFormsAreTaken ./store/page/
+          status=0
+          STORE_PAGE_CHROME="$chrome" go test -count=1 -v -run TestARealBrowsersFormsAreTaken ./store/page/ > /tmp/browser-test.log 2>&1 || status=$?
+          cat /tmp/browser-test.log
+          [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
+          grep -q -- '--- PASS: TestARealBrowsersFormsAreTaken' /tmp/browser-test.log || { echo "TestARealBrowsersFormsAreTaken didn't run and pass"; exit 1; }

@@ -17,7 +17,9 @@
 <header class="topbar">
 <a class="brand" href="/">{{template "icon-logo"}}<span class="brand-words"><span class="brand-name">AURORAPRO</span><span class="brand-sub">STORE</span></span></a>
 <nav class="tabs" aria-label="Store sections">
-<a class="tab" href="/"{{if eq .Current "catalog"}} aria-current="page"{{end}}>Catalog{{if ge .Count 0}}<span class="count">{{.Count}}</span>{{end}}</a>
+<a class="tab" href="/"{{if eq .Current "catalog"}} aria-current="page"{{end}}>Catalog{{if ge .Nav.Catalog 0}}<span class="count">{{.Nav.Catalog}}</span>{{end}}</a>
+<a class="tab" href="/installed"{{if eq .Current "installed"}} aria-current="page"{{end}}>Installed{{if ge .Nav.Installed 0}}<span class="count">{{.Nav.Installed}}</span>{{end}}</a>
+<a class="tab" href="/activity"{{if eq .Current "activity"}} aria-current="page"{{end}}>Activity{{if ge .Nav.Activity 0}}<span class="count">{{.Nav.Activity}}</span>{{end}}</a>
 </nav>
 <div class="topbar-end">
 {{if .Dashboard}}<a class="toplink" href="{{.Dashboard}}">Dashboard</a>{{end}}

@@ -11,7 +11,10 @@
 //     from Tinyauth, having removed whatever the browser sent) naming one of
 //     the settings' allowed names, and no Remote-Sub or Remote-Groups (sent
 //     only for OAuth and LDAP logins, which could carry the same name).
-//     Anything else is a 403, static files included.
+//     Anything else is a 403, static files included. The one exception is
+//     the dashboard tile's GET /api/summary (summary.go), exactly that path
+//     (HEAD too, the same, since Go's mux serves a GET route's HEAD): two
+//     counts, public by choice, which the route serves without Tinyauth.
 //  3. Forms: any method but GET and HEAD needs the page's own Origin and a
 //     token for the signed-in name and the day (Token), today's or
 //     yesterday's. A GET never changes anything.
@@ -32,10 +35,12 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 //go:embed templates/*.html
@@ -57,6 +62,7 @@ type Page struct {
 	refused  *template.Template
 	bareCSS  template.CSS // the refusal page's own styles (it can't load the page's)
 	bareHash string       // their hash, for its Content-Security-Policy
+	summary  summaryCache // the tile's counts, kept summaryTTL
 }
 
 type staticFile struct {
@@ -116,6 +122,8 @@ func (p *Page) Handler() (http.Handler, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", p.catalog)
+	mux.HandleFunc("GET /installed", p.installedList)
+	mux.HandleFunc("GET /activity", p.activityList)
 	mux.HandleFunc("GET /apps/{id}", p.app)
 	mux.HandleFunc("POST /apps/{id}/review", p.review)
 	mux.HandleFunc("POST /apps/{id}/install", p.install)
@@ -188,6 +196,13 @@ func (p *Page) checks(next http.Handler) http.Handler {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Cache-Control", "no-store")
 
+		// The dashboard tile's counts: the one request answered without a
+		// name, served here and by no route of the mux, so nothing else can
+		// be reached this way.
+		if summaryRequest(r) {
+			p.serveSummary(w, r)
+			return
+		}
 		name, why := p.who(r)
 		if why != "" {
 			reason = why
@@ -201,8 +216,37 @@ func (p *Page) checks(next http.Handler) http.Handler {
 				return
 			}
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, name)))
+		ctx := context.WithValue(r.Context(), ctxKey{}, name)
+		ctx = context.WithValue(ctx, readsKey{}, &reads{})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// reads keeps what a request has read from the engine that another part of
+// the same request reads again: the activity (the running op, the nav's
+// count).
+type reads struct {
+	mu       sync.Mutex
+	done     bool
+	activity []engine.Op
+	err      error
+}
+
+type readsKey struct{}
+
+// activity is the engine's recent ops, newest first, read once a request.
+func (p *Page) activity(ctx context.Context) ([]engine.Op, error) {
+	rd, _ := ctx.Value(readsKey{}).(*reads)
+	if rd == nil {
+		return p.Engine.Activity(ctx)
+	}
+	rd.mu.Lock()
+	defer rd.mu.Unlock()
+	if !rd.done {
+		rd.activity, rd.err = p.Engine.Activity(ctx)
+		rd.done = true
+	}
+	return rd.activity, rd.err
 }
 
 // who checks who is asking, from the headers Caddy copied from Tinyauth. It
@@ -253,17 +297,20 @@ func (p *Page) formCheck(w http.ResponseWriter, r *http.Request, name string) st
 // view is what every page's template gets.
 type view struct {
 	Title     string
-	Name      string // the signed-in name
-	Token     string // the forms' token, for the page's scripts and forms
-	Static    string // the static files' version
-	Dashboard string // the dashboard's URL, or ""
-	Count     int    // the catalog's size, for the nav (-1: unknown)
-	Current   string // the nav entry this page is under
-	Domain    string // the stack's domain: an app's address is <subdomain>.<Domain>
+	Name      string    // the signed-in name
+	Token     string    // the forms' token, for the page's scripts and forms
+	Static    string    // the static files' version
+	Dashboard string    // the dashboard's URL, or ""
+	Nav       navCounts // the nav's counts
+	Current   string    // the nav entry this page is under: catalog, installed or activity
+	Domain    string    // the stack's domain: an app's address is <subdomain>.<Domain>
 
 	Apps    []appView
 	App     *appView
 	Problem *problem
+
+	Installed []installedView // the Installed tab's apps
+	Activity  []activityView  // the Activity tab's ops
 
 	Form    *settingsForm // an app's settings, before an install
 	Review  *reviewView   // what an install would do
@@ -271,7 +318,20 @@ type view struct {
 	Locked  bool          // an op runs or needs the server: nothing new starts
 	Undo    *undoView     // what an undo takes out and keeps
 	Op      *opView       // an op's steps and log
+
+	// quiet: render asks the engine nothing more for the nav (the 504
+	// screen: the engine has just not answered, and asking again could keep
+	// the screen waiting as long).
+	quiet bool
 }
+
+// navCounts are the nav's counts: the catalog's apps, the apps installed,
+// and the recent ops the Activity tab lists (-1: unknown, not shown).
+type navCounts struct {
+	Catalog, Installed, Activity int
+}
+
+var noCounts = navCounts{-1, -1, -1}
 
 // appView is one catalog app as the page shows it.
 type appView struct {
@@ -340,7 +400,7 @@ func badge(a api.CatalogApp, i int) (string, string) {
 }
 
 func (p *Page) base(r *http.Request, title string) view {
-	v := view{Title: title, Name: signedIn(r), Static: p.version, Count: -1, Domain: p.Settings.Domain}
+	v := view{Title: title, Name: signedIn(r), Static: p.version, Nav: noCounts, Domain: p.Settings.Domain}
 	v.Token = Token(p.Settings.TokenKey, v.Name, p.now())
 	if p.Settings.Dashboard != "" {
 		v.Dashboard = "https://" + p.Settings.Dashboard
@@ -348,15 +408,17 @@ func (p *Page) base(r *http.Request, title string) view {
 	return v
 }
 
-// apps reads the catalog and what's installed, as the page shows them.
-func (p *Page) apps(ctx context.Context) ([]appView, error) {
+// apps reads the catalog and what's installed, as the page shows them: the
+// catalog's apps, the engine's installed records, and the nav's counts of
+// both (its activity count is render's).
+func (p *Page) apps(ctx context.Context) ([]appView, []api.InstalledApp, navCounts, error) {
 	cat, err := p.Engine.Catalog(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, noCounts, err
 	}
 	recs, err := p.Engine.Installed(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, noCounts, err
 	}
 	installed := map[string]api.InstalledApp{}
 	for _, r := range recs {
@@ -378,25 +440,27 @@ func (p *Page) apps(ctx context.Context) ([]appView, error) {
 		v.Search = strings.ToLower(strings.Join([]string{a.Name, a.ID, a.Summary, v.Group}, " "))
 		out = append(out, v)
 	}
-	return out, nil
+	return out, recs, navCounts{Catalog: len(cat), Installed: len(recs), Activity: -1}, nil
 }
 
 func (p *Page) catalog(w http.ResponseWriter, r *http.Request) {
 	v := p.base(r, "Catalog")
 	v.Current = "catalog"
-	apps, err := p.apps(r.Context())
+	apps, _, nav, err := p.apps(r.Context())
 	if err != nil {
 		p.engineDown(w, r, err)
 		return
 	}
-	v.Apps, v.Count = apps, len(apps)
-	p.render(w, http.StatusOK, "catalog", v)
+	v.Apps, v.Nav = apps, nav
+	p.render(w, r, http.StatusOK, "catalog", v)
 }
 
+// notFound asks the engine nothing (a path that isn't there needn't), so
+// its nav has no counts.
 func (p *Page) notFound(w http.ResponseWriter, r *http.Request) {
 	v := p.base(r, "Not found")
-	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog, each app's page and its installs and undos; nothing else lives at this address."}
-	p.render(w, http.StatusNotFound, "problem", v)
+	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog, what's installed, the activity, each app's page and its installs and undos; nothing else lives at this address."}
+	p.render(w, r, http.StatusNotFound, "problem", v)
 }
 
 // logEngine logs an engine error: its status and reason only, never its
@@ -443,7 +507,7 @@ func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
 		} else {
 			v.Problem.HintSays, v.Problem.Hint = "The engine couldn't tell, so it checks again every minute, and this page comes back once it can. To see why, on the server", "journalctl -u aurora-store -n 20"
 		}
-		p.render(w, http.StatusServiceUnavailable, "problem", v)
+		p.render(w, r, http.StatusServiceUnavailable, "problem", v)
 		return
 	}
 	v := p.base(r, "The engine isn't answering")
@@ -455,10 +519,18 @@ func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
 		Message: "The page asks the engine for the catalog, and it didn't answer. Nothing was changed.",
 		Detail:  detail, Hint: "systemctl status aurora-store", HintSays: "To see why, on the server",
 		Back: again(r), BackText: "Try again", Alone: true}
-	p.render(w, http.StatusServiceUnavailable, "problem", v)
+	p.render(w, r, http.StatusServiceUnavailable, "problem", v)
 }
 
-func (p *Page) render(w http.ResponseWriter, code int, name string, v view) {
+// render draws a page. A page that has read the catalog shows the nav's
+// counts: the activity's is read here when the page hasn't read it already
+// (unknown, and left out, if the engine doesn't answer that).
+func (p *Page) render(w http.ResponseWriter, r *http.Request, code int, name string, v view) {
+	if v.Nav.Catalog >= 0 && v.Nav.Activity < 0 && !v.quiet {
+		if ops, err := p.activity(r.Context()); err == nil {
+			v.Nav.Activity = len(ops)
+		}
+	}
 	t := p.pages[name]
 	var b strings.Builder
 	if err := t.ExecuteTemplate(&b, "layout", v); err != nil {
@@ -603,7 +675,7 @@ func (p *Page) load() error {
 		"args":     func(v ...any) []any { return v },
 	}
 	p.pages = map[string]*template.Template{}
-	for _, name := range []string{"catalog", "app", "undo", "op", "problem"} {
+	for _, name := range []string{"catalog", "installed", "activity", "app", "undo", "op", "problem"} {
 		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/parts.html", "templates/"+name+".html")
 		if err != nil {
 			return err
