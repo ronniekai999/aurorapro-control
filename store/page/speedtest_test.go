@@ -190,7 +190,7 @@ func TestTheTileKeyForm(t *testing.T) {
 	page := hs.do("GET", "/apps/speedtest-tracker", "", as(allowed)).Body.String()
 	form := page[strings.Index(page, `action="/apps/speedtest-tracker/tilekey"`):]
 	form = form[:strings.Index(form, "</form>")]
-	mustHave(t, "the Tile key form", form, `name="install" value="`+stInstall+`"`, `name="key" type="password" required minlength="16" maxlength="256" autocomplete="off"`,
+	mustHave(t, "the Tile key form", form, `name="install" value="`+stInstall+`"`, `name="key" type="password" required minlength="16" maxlength="256" autocomplete="one-time-code"`,
 		"Save the tile key")
 	mustHave(t, "the app's page", page, `id="tile-key"`, "None yet: the tile shows no numbers", "/admin/api-tokens", "Read Results",
 		"Its first login</dt><dd class=\"mono\">admin@example.com", "Once a day at 4:30 AM, Indianapolis time")
@@ -316,7 +316,8 @@ func TestTheDoneScreenSaysHowToSignIn(t *testing.T) {
 		never []string
 	}{
 		"typed": {"typed", false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
-			"You can change both in Speedtest Tracker", "used only for Speedtest Tracker's first start",
+			"You can change both in Speedtest Tracker", "apps/speedtest-tracker/secrets/admin_password (root's alone), is used only for Speedtest Tracker's first start",
+			"was started again without it", "apps/speedtest-tracker/secrets/app_key",
 			"Its tile shows numbers once you save its Tile key", `href="/apps/speedtest-tracker#tile-key">Save it on Speedtest Tracker's page`}, nil},
 		"kept":        {"kept", false, []string{"It kept the admin account its settings folder already had"}, []string{"you just typed"}},
 		"the tile on": {"typed", true, []string{"you just typed"}, []string{"Its tile shows numbers once"}},

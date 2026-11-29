@@ -419,7 +419,7 @@ func TestAnOpsPage(t *testing.T) {
 			[]string{"Bazarr is running", "Bazarr's page"},
 			[]string{"Open Bazarr", "Undo install"}},
 		{"an undo done", fakeOp(opRemove, "remove", "done", "Caddy route removed: caddy-apps/bazarr.caddy", "Stopped and removed container bazarr"), false,
-			[]string{"Bazarr is removed", "settings folder and .env (its keys) are kept", "Install it again", "Back to the catalog"},
+			[]string{"Bazarr is removed", "settings folder and its keys (its .env, and its secrets folder when it has one) are kept", "Install it again", "Back to the catalog"},
 			[]string{"Open Bazarr", "data-running"}},
 		{"an install put back", withUndo(withError(fakeOp(opInstall, "install", "rolled_back", steps[:3]...), "health check: bazarr didn't answer on 127.0.0.1:6767 within 2m0s"), true,
 			engine.Undo{Kind: "remove_dir", Path: "/opt/mediastack/apps/bazarr"}, engine.Undo{Kind: "remove_file", Path: "/opt/mediastack/apps/bazarr/compose.yaml"}, engine.Undo{Kind: "compose_down", App: "bazarr"}), false,

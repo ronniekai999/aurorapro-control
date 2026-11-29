@@ -118,6 +118,41 @@ func TestCheckRefusesBadEntries(t *testing.T) {
 	}
 }
 
+// A generated key or a typed password reaches its container as a file,
+// through LinuxServer's FILE__ variables: so a LinuxServer image only, FILE__
+// names no other variable takes, and no volume over the folder they're
+// mounted in.
+func TestCheckKeepsTheSecretFilesWayIn(t *testing.T) {
+	good := bazarr
+	good.KeyVar = "APP_KEY"
+	good.FirstLogin = &FirstLogin{PasswordVar: "ADMIN_PASSWORD", User: "admin@example.org", Database: "db.sqlite"}
+	if err := good.Check(); err != nil {
+		t.Fatalf("the entry to break: %v", err)
+	}
+	cases := map[string]struct {
+		breakIt func(a *App)
+		says    string
+	}{
+		"a key on an image that isn't LinuxServer's":      {func(a *App) { a.FirstLogin = nil; a.LinuxServer = false }, "a LinuxServer image only"},
+		"a password on an image that isn't LinuxServer's": {func(a *App) { a.KeyVar = ""; a.LinuxServer = false }, "a LinuxServer image only"},
+		"the key's file variable taken":                   {func(a *App) { a.Env = append(a.Env, EnvVar{Name: "FILE__APP_KEY", Value: "/x"}) }, "env FILE__APP_KEY set twice"},
+		"the password's file variable taken":              {func(a *App) { a.Env = append(a.Env, EnvVar{Name: "FILE__ADMIN_PASSWORD", Value: "/x"}) }, "env FILE__ADMIN_PASSWORD set twice"},
+		"a volume over the secrets' folder":               {func(a *App) { a.Volumes = append(a.Volumes, Volume{Kind: "data", Target: "/run/store-secrets"}) }, "where the Store mounts its secret files"},
+		"a volume in the secrets' folder": {func(a *App) {
+			a.Volumes = append(a.Volumes, Volume{Kind: "data", Target: "/run/store-secrets/app_key"})
+		}, "where the Store mounts its secret files"},
+	}
+	for name, c := range cases {
+		a := good
+		a.Volumes = append([]Volume(nil), good.Volumes...)
+		a.Env = append([]EnvVar(nil), good.Env...)
+		c.breakIt(&a)
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v, want it to say %q", name, err, c.says)
+		}
+	}
+}
+
 func TestSettingsValidate(t *testing.T) {
 	ok := []Settings{
 		{Subdomain: "bazarr", Group: "Find and add"},

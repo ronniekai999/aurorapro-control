@@ -143,15 +143,25 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		}
 	}
 
-	// 3. Its .env (secrets only; 0600). An earlier install's is kept, with
-	// its key; a generated key goes in when it has none, and the first
-	// admin's password when the review asked for it.
-	if err := e.writeEnv(op, a, ask, password); err != nil {
+	// 3. Its .env (0600: the tile's key, later). An earlier install's is
+	// kept.
+	if _, err := os.Stat(e.envPath(a.ID)); os.IsNotExist(err) {
+		if err := e.push(op, Undo{Kind: "remove_file", Path: e.envPath(a.ID)}); err != nil {
+			return err
+		}
+		head := "# " + a.Name + "'s secrets, written by the Store. Kept when it's removed.\n"
+		if err := writeAtomic(e.envPath(a.ID), []byte(head), 0o600); err != nil {
+			return err
+		}
+	}
+	// Its secret files: its key (generated when there's none) and the first
+	// admin's password (when the review asked for it).
+	if err := e.writeSecrets(op, a, st, ask, password); err != nil {
 		return err
 	}
 
 	// 4. The compose file and the Store's record.
-	if err := e.writeNew(op, e.composePath(a.ID), []byte(render.Compose(a, s, st, false)), 0o644); err != nil {
+	if err := e.writeNew(op, e.composePath(a.ID), []byte(render.ComposeParts(a, s, st, render.Parts{First: ask})), 0o644); err != nil {
 		return err
 	}
 	rec := Record{App: a.ID, Settings: s, Image: a.Image, Installed: e.Now().UTC(), Op: op.ID}
@@ -220,6 +230,12 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	// look like one) changes nothing and leaves the tile without numbers,
 	// with a warning. Once the key is in, the restart with the widget is
 	// proven like every other step, or the whole install is put back.
+	// Its first start made its database, with its first admin: the
+	// password's file is mounted no longer (below, or with the tile's
+	// restart).
+	if ask && !e.hasDatabase(a, st) {
+		return fmt.Errorf("%s answers, but its database (%s) isn't there, so its first admin may not have been made", a.Name, filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
+	}
 	if w := a.Widget; w != nil {
 		var key string
 		var err error
@@ -229,78 +245,95 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 			key, err = e.keptTileKey(ctx, a)
 			if errors.Is(err, errNoTileKey) {
 				e.logf(op.ID, "→ the tile waits for its key, typed on %s's Store page", a.Name)
-				return nil
 			}
 		} else {
 			key, err = e.readTileKey(ctx, a, st)
 		}
-		if err != nil {
+		switch {
+		case err == nil:
+			return e.tileOn(ctx, op, a, s, st, rec, key, ask) // its restart leaves the password's file out too
+		case !errors.Is(err, errNoTileKey):
 			op.Warnings = append(op.Warnings, "Tile numbers: "+err.Error())
 			e.logf(op.ID, "! tile numbers: %v", err)
-			return nil
 		}
-		return e.tileOn(ctx, op, a, s, st, rec, key)
+	}
+	if ask {
+		return e.firstOver(ctx, op, a, s, st)
 	}
 	return nil
 }
 
-// writeEnv writes the app's .env, 0600: a new one with its header, or an
-// earlier install's, kept, with what it lacks added (backed up first). It
-// adds a generated key when the app has one (catalog KeyVar) and the .env
-// has none, and the first admin's password when ask. Neither value goes
-// anywhere else: the step names the variables only.
-func (e *Engine) writeEnv(op *Op, a catalog.App, ask bool, password string) error {
-	path := e.envPath(a.ID)
-	vars, err := envNames(path)
-	isNew := os.IsNotExist(err)
-	if err != nil && !isNew {
+// firstOver starts the app again without its first admin's password (the
+// file and its FILE__ variable), once its first start has made its database
+// with it: from then on its container has no copy of it. The file stays in
+// the app's secrets folder.
+func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack) error {
+	if err := writeAtomic(e.composePath(a.ID), []byte(render.ComposeParts(a, s, st, render.Parts{})), 0o644); err != nil {
 		return err
 	}
-	type line struct{ name, value, says string }
-	var add []line
-	if a.KeyVar != "" && !vars[a.KeyVar] {
-		key, err := e.newAppKey()
-		if err != nil {
-			return fmt.Errorf("generating %s's key: %v", a.Name, err)
-		}
-		add = append(add, line{a.KeyVar, key, a.KeyVar + " generated"})
+	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
+		return fmt.Errorf("starting %s again without its first admin's password: %s", a.ID, lastLine(out, err))
 	}
-	if a.FirstLogin != nil && ask {
-		add = append(add, line{a.FirstLogin.PasswordVar, envQuote(password), a.FirstLogin.PasswordVar + " as typed"})
+	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.Probe.Health(c, a.HostPort, a.Health.Path) }); err != nil {
+		return fmt.Errorf("%s didn't answer after it started again without its first admin's password: %v", a.Name, err)
 	}
-	var says []string
-	for _, l := range add {
-		says = append(says, l.says)
-	}
-	if isNew {
-		if err := e.push(op, Undo{Kind: "remove_file", Path: path}); err != nil {
-			return err
-		}
-		b := "# " + a.Name + "'s secrets, written by the Store. Kept when it's removed.\n"
-		for _, l := range add {
-			b += l.name + "=" + l.value + "\n"
-		}
-		if err := writeAtomic(path, []byte(b), 0o600); err != nil {
-			return err
-		}
-	} else if len(add) > 0 {
-		bk, err := e.backup(op, path)
-		if err != nil {
-			return err
-		}
-		if err := e.push(op, Undo{Kind: "restore_file", Path: path, Backup: bk}); err != nil {
-			return err
-		}
-		for _, l := range add {
-			if err := setEnv(path, l.name, l.value); err != nil {
-				return err
-			}
-		}
-	}
-	if len(add) == 0 {
+	return e.step(op, "Started container "+a.ID+" again without its first admin's password (its database is made)")
+}
+
+// writeSecrets writes the app's secret files, in its secrets folder
+// (apps/<id>/secrets/, root's 0700; each file 0600, one value, no line
+// break, which LinuxServer's FILE__ reading would keep): its key (catalog
+// KeyVar), generated when there's none and never changed after, and its
+// first admin's password when ask (an earlier one backed up first). Neither
+// value goes anywhere else: the step names the files only. A new key's undo
+// keeps it once the app has made its database with it (remove_key).
+func (e *Engine) writeSecrets(op *Op, a catalog.App, st stack.Stack, ask bool, password string) error {
+	if a.KeyVar == "" && (a.FirstLogin == nil || !ask) {
 		return nil
 	}
-	return e.step(op, "Wrote apps/"+a.ID+"/.env: "+strings.Join(says, ", ")+" (not shown)")
+	dir := render.SecretsFolder(a, st)
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return err
+		}
+		if err := e.push(op, Undo{Kind: "remove_dir", Path: dir}); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return err
+	}
+	var says []string
+	if a.KeyVar != "" {
+		file := filepath.Join(dir, render.KeyFile)
+		if _, err := os.Lstat(file); os.IsNotExist(err) {
+			key, err := e.newAppKey()
+			if err != nil {
+				return fmt.Errorf("generating %s's key: %v", a.Name, err)
+			}
+			if err := e.push(op, Undo{Kind: "remove_key", Path: file, App: a.ID}); err != nil {
+				return err
+			}
+			if err := writeAtomic(file, []byte(key), 0o600); err != nil {
+				return err
+			}
+			says = append(says, render.KeyFile+" generated")
+		} else if err != nil {
+			return err
+		}
+	}
+	if a.FirstLogin != nil && ask {
+		if err := e.writeNew(op, filepath.Join(dir, render.PasswordFile), []byte(password), 0o600); err != nil {
+			return err
+		}
+		says = append(says, render.PasswordFile+" as typed")
+	}
+	if len(says) == 0 {
+		return nil
+	}
+	return e.step(op, "Wrote apps/"+a.ID+"/secrets/: "+strings.Join(says, ", ")+" (not shown)")
 }
 
 // newAppKey is a key in Laravel's APP_KEY form: "base64:" and 32 random
@@ -315,16 +348,6 @@ func (e *Engine) newAppKey() (string, error) {
 		return "", err
 	}
 	return "base64:" + base64.StdEncoding.EncodeToString(b), nil
-}
-
-// envQuote writes a value for an app's .env so that compose reads it back
-// exactly, whatever it holds: double-quoted, with \, " and $ escaped
-// (compose's dotenv reader takes \\ and \" as themselves and \$ as a $ that
-// starts no variable). The values it takes have no control characters
-// (catalog.CheckAdminPassword).
-func envQuote(v string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `$`, `\$`)
-	return `"` + r.Replace(v) + `"`
 }
 
 // errNoTileKey: the app's .env holds no tile key yet.
@@ -412,7 +435,7 @@ func (e *Engine) readTileKey(ctx context.Context, a catalog.App, st stack.Stack)
 // tileOn puts the key in the app's .env and restarts it with the widget
 // labels. Its file changes are journaled first; a failure (or a crash)
 // returns an error that puts the whole install back.
-func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack, rec Record, key string) error {
+func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack, rec Record, key string, first bool) error {
 	envBefore, err := e.backup(op, e.envPath(a.ID))
 	if err != nil {
 		return err
@@ -438,6 +461,11 @@ func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Se
 	rec.Tile = true
 	if err := e.writeRecord(op, rec, false); err != nil {
 		return err
+	}
+	if first {
+		if err := e.step(op, "Started container "+a.ID+" again without its first admin's password (its database is made)"); err != nil {
+			return err
+		}
 	}
 	return e.step(op, "Tile numbers on: "+s.Group+" / "+a.Name)
 }

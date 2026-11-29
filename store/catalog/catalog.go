@@ -47,16 +47,19 @@ type App struct {
 	AddressVar string
 	// Schedule is a job the app runs on its own clock; nil for none.
 	Schedule *Schedule
-	// KeyVar, when set, is a key the engine writes into the app's own .env
-	// (0600) at its first install, "base64:" and 32 random bytes (the form
-	// of Laravel's APP_KEY), and never changes after: the app's stored data
-	// needs it. Its compose file passes it as ${KeyVar}; its value is never
-	// shown, logged or journaled.
+	// KeyVar, when set, is a key the engine writes at the app's first
+	// install, "base64:" and 32 random bytes (the form of Laravel's
+	// APP_KEY), and never changes after: the app's stored data needs it. It
+	// lives in the app's secrets folder (render.KeyFile), mounted read-only
+	// into the container, which LinuxServer's FILE__ variables read (so a
+	// LinuxServer image only); its value is never shown, logged, journaled
+	// in an op's record or log, or put in the container's settings.
 	KeyVar string
 	// FirstLogin is set for an app that makes its first admin account from
 	// its settings when it first makes its database. Its password is typed
 	// at install (the Store page asks for it) and written into the app's
-	// own .env; nil for an app that has none.
+	// secrets folder (render.PasswordFile), mounted for its first start
+	// only; nil for an app that has none.
 	FirstLogin *FirstLogin
 
 	Health Health
@@ -100,7 +103,7 @@ type Schedule struct {
 // FirstLogin is an app's first admin account, made from its settings when
 // it first makes its database (later starts ignore them).
 type FirstLogin struct {
-	PasswordVar string // the variable it reads the password from (in its .env, never the compose file)
+	PasswordVar string // the variable it reads the password from (through FILE__<it>, never a value in the compose file)
 	User        string // the login name it makes (set by Env), shown on the done screen
 	// Database is the file, under APPDATA/<id>, that the app makes with the
 	// account. While it's there the account exists, so an install asks for
@@ -241,6 +244,9 @@ func (a App) Check() error {
 		if !path.IsAbs(v.Target) || path.Clean(v.Target) != v.Target || strings.ContainsAny(v.Target, " :\n\"$") || v.Target == "/" {
 			bad = append(bad, fmt.Sprintf("volume target %q must be a clean absolute path", v.Target))
 		}
+		if v.Target == "/run/store-secrets" || strings.HasPrefix(v.Target, "/run/store-secrets/") {
+			bad = append(bad, fmt.Sprintf("volume target %q is where the Store mounts its secret files", v.Target))
+		}
 		if targets[v.Target] {
 			bad = append(bad, fmt.Sprintf("volume target %q twice", v.Target))
 		}
@@ -285,9 +291,14 @@ func (a App) Check() error {
 	}
 	if a.KeyVar != "" {
 		name(a.KeyVar, "key variable")
+		name("FILE__"+a.KeyVar, "key file variable")
+	}
+	if (a.KeyVar != "" || a.FirstLogin != nil) && !a.LinuxServer {
+		bad = append(bad, "a generated key or a typed password reaches the container through LinuxServer's FILE__ variables: a LinuxServer image only")
 	}
 	if fl := a.FirstLogin; fl != nil {
 		name(fl.PasswordVar, "first login's password variable")
+		name("FILE__"+fl.PasswordVar, "first login's password file variable")
 		if !userRE.MatchString(fl.User) {
 			bad = append(bad, "first login's user must be a plain login name")
 		}

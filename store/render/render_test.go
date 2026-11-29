@@ -103,28 +103,40 @@ func speedtest(t *testing.T) catalog.App {
 func TestSpeedtestTrackerFiles(t *testing.T) {
 	a := speedtest(t)
 	golden(t, "speedtest-tracker.compose.yaml", Compose(a, a.Defaults(), st, false))
+	golden(t, "speedtest-tracker.first.compose.yaml", ComposeParts(a, a.Defaults(), st, Parts{First: true}))
 	golden(t, "speedtest-tracker.tile.compose.yaml", Compose(a, a.Defaults(), st, true))
 	golden(t, "speedtest-tracker.caddy", Caddy(a, a.Defaults()))
 }
 
-// The app's secrets reach its compose file as ${NAME}, filled in from its own
-// .env: never a value, and only the variables the catalog names.
-func TestSecretsAreNamedNeverWritten(t *testing.T) {
+// The app's generated key and its first admin's password reach its
+// container through LinuxServer's FILE__ variables: a path in its settings,
+// and the file mounted read-only from the app's own secrets folder. The
+// password's only for its first start (Parts.First). Only the tile's key is
+// a variable compose fills in from the .env (for the widget's label).
+func TestSecretsReachTheContainerAsFilesNeverValues(t *testing.T) {
 	a := speedtest(t)
-	if got := SecretVars(a); strings.Join(got, " ") != "APP_KEY ADMIN_PASSWORD "+TileKeyVar {
-		t.Fatalf("secret variables: %v", got)
-	}
-	c := Compose(a, a.Defaults(), st, true)
-	for _, want := range []string{`APP_KEY: "${APP_KEY}"`, `ADMIN_PASSWORD: "${ADMIN_PASSWORD}"`, `homepage.widget.key: "${STORE_TILE_KEY}"`} {
-		if !strings.Contains(c, want) {
-			t.Errorf("compose lacks %s", want)
+	first := ComposeParts(a, a.Defaults(), st, Parts{First: true})
+	for _, want := range []string{`FILE__APP_KEY: "/run/store-secrets/app_key"`, `FILE__ADMIN_PASSWORD: "/run/store-secrets/admin_password"`,
+		`- "/opt/mediastack/apps/speedtest-tracker/secrets/app_key:/run/store-secrets/app_key:ro"`,
+		`- "/opt/mediastack/apps/speedtest-tracker/secrets/admin_password:/run/store-secrets/admin_password:ro"`} {
+		if !strings.Contains(first, want) {
+			t.Errorf("the first start's compose lacks %s", want)
 		}
 	}
-	if n := strings.Count(c, "${"); n != 3 {
-		t.Errorf("%d variables in the compose file, want 3:\n%s", n, c)
+	later := ComposeParts(a, a.Defaults(), st, Parts{Tile: true})
+	if strings.Contains(later, "admin_password") || strings.Contains(later, "ADMIN_PASSWORD") || !strings.Contains(later, `FILE__APP_KEY: "/run/store-secrets/app_key"`) {
+		t.Errorf("after its first start:\n%s", later)
 	}
-	if b := bazarr(t); strings.Join(SecretVars(b), " ") != TileKeyVar {
-		t.Errorf("Bazarr's secret variables: %v", SecretVars(b))
+	for _, c := range []string{first, later} {
+		if n := strings.Count(c, "${"); n != strings.Count(c, "${STORE_TILE_KEY}") {
+			t.Errorf("a variable other than the tile's key:\n%s", c)
+		}
+		if strings.Contains(c, "APP_KEY: ") && !strings.Contains(c, "FILE__APP_KEY: ") {
+			t.Errorf("APP_KEY as a value:\n%s", c)
+		}
+	}
+	if b := Compose(bazarr(t), bazarr(t).Defaults(), st, true); strings.Contains(b, "FILE__") || strings.Contains(b, "store-secrets") {
+		t.Errorf("Bazarr has secret files:\n%s", b)
 	}
 }
 

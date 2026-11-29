@@ -28,10 +28,15 @@ import (
 // isn't read here: store/api's TestTheCallerIsTheSocketsPeer and TestPeerUID
 // read it.
 
-type e2eRun struct{}
+// e2eRun plays Docker; on "up -d", Speedtest Tracker makes its database in
+// its settings folder (under appdata), as its first start does.
+type e2eRun struct{ appdata string }
 
-func (e2eRun) Run(_ context.Context, _ string, args ...string) (string, error) {
+func (r e2eRun) Run(_ context.Context, _ string, args ...string) (string, error) {
 	cmd := strings.Join(args, " ")
+	if strings.Contains(cmd, "/speedtest-tracker/compose.yaml up -d") && r.appdata != "" {
+		_ = os.WriteFile(filepath.Join(r.appdata, "speedtest-tracker", "database.sqlite"), []byte("SQLite format 3\x00 (a stand-in)"), 0o644)
+	}
 	switch {
 	case strings.HasPrefix(cmd, "ps --filter name=^caddy$"):
 		return "caddy\n", nil
@@ -121,7 +126,7 @@ func newE2EAt(t *testing.T, domain, appdata string) *e2e {
 		}
 	}
 	probe := &e2eProbe{}
-	e := engine.New(stack, filepath.Join(root, "state"), e2eRun{}, probe)
+	e := engine.New(stack, filepath.Join(root, "state"), e2eRun{appdata: appdata}, probe)
 	e.ProcNet = filepath.Join(root, "proc")
 	e.Chown = func(string, int, int) error { return nil }
 	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond
@@ -415,8 +420,10 @@ func TestSpeedtestThroughTheRealEngine(t *testing.T) {
 		t.Fatalf("review: %d\n%s", r.StatusCode, page)
 	}
 	mustHave(t, "the review", page, `name="admin" value="ask"`, `name="password" type="password"`,
-		"ADMIN_PASSWORD: the first admin's password (admin@example.com), typed at install, not shown.",
-		"APP_KEY: Speedtest Tracker's key, generated at its first install and never changed after; not shown.")
+		"apps/speedtest-tracker/secrets/admin_password", "ADMIN_PASSWORD: the first admin's password (admin@example.com), typed at install, not shown.",
+		"apps/speedtest-tracker/secrets/app_key", "APP_KEY: Speedtest Tracker's key, generated at its first install and never changed after; not shown.",
+		"Its tile key (not shown)", "Its key (not shown)", "Its first admin's password (not shown)")
+	mustNotHave(t, "the review (its .env holds the tile key only)", page, "Its keys")
 	f := url.Values{"subdomain": {"speedtest-tracker"}, "group": {"Run the server"}, "kuma": {"on"}, "hash": {m[1]},
 		"admin": {"ask"}, "password": {password}, "password_again": {password}}
 	r = x.post("/apps/speedtest-tracker/install", f)
@@ -444,9 +451,15 @@ func TestSpeedtestThroughTheRealEngine(t *testing.T) {
 	page = x.do("GET", loc, "", as(allowed)).Body.String()
 	mustHave(t, "the done screen", page, "Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
 		"Its tile shows numbers once you save its Tile key", "#tile-key")
-	env, err := os.ReadFile(filepath.Join(x.stack, "apps/speedtest-tracker/.env"))
-	if err != nil || !strings.Contains(string(env), "ADMIN_PASSWORD=\"fake e2e password \\\"\\$x\\\"\"\n") || !strings.Contains(string(env), "APP_KEY=base64:") {
-		t.Fatalf(".env: %v", err)
+	// The key and the password, in the app's secrets folder, as they are
+	// (one value a file, no line break).
+	pw, err := os.ReadFile(filepath.Join(x.stack, "apps/speedtest-tracker/secrets/admin_password"))
+	key, err2 := os.ReadFile(filepath.Join(x.stack, "apps/speedtest-tracker/secrets/app_key"))
+	if err != nil || err2 != nil || string(pw) != password || !strings.HasPrefix(string(key), "base64:") || strings.Contains(string(key), "\n") {
+		t.Fatalf("the secret files: %v %v", err, err2)
+	}
+	if compose, _ := os.ReadFile(filepath.Join(x.stack, "apps/speedtest-tracker/compose.yaml")); strings.Contains(string(compose), "admin_password") {
+		t.Fatal("the running compose file still mounts the first admin's password")
 	}
 
 	// The tile key, from the app's page.

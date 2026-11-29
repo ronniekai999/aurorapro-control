@@ -43,6 +43,45 @@ func AppDataDir(a catalog.App, st stack.Stack) string { return path.Join(st.AppD
 // Compose renders the app's compose file. tile adds the widget labels, which
 // read the key from the app's .env; leave it off until the key is there.
 func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) string {
+	return ComposeParts(a, s, st, Parts{Tile: tile})
+}
+
+// Parts are the parts of an app's compose file that come and go.
+type Parts struct {
+	// Tile adds the widget's labels (its key read from the app's .env).
+	Tile bool
+	// First adds the first admin's password (catalog FirstLogin), for the
+	// app's first start only: FILE__<its variable> and its file's mount.
+	// The engine starts the app again without it once it has made its
+	// database (and its admin account) with it.
+	First bool
+}
+
+// SecretsDir is where an app's secret files are mounted in its container,
+// read-only, one file a value.
+const SecretsDir = "/run/store-secrets"
+
+// KeyFile and PasswordFile are the files, in the app's own secrets folder
+// (apps/<id>/secrets/, root's: the folder 0700, each file 0600, one value
+// with no line break), that hold its generated key (catalog KeyVar) and its
+// first admin's password (catalog FirstLogin). Each is mounted read-only at
+// SecretsDir/<file>, and the container's FILE__<variable> names it:
+// LinuxServer's init (init-envfile, as root, before the app's own init and
+// services) reads it into the variable. docker inspect shows the path, never
+// the value.
+const (
+	KeyFile      = "app_key"
+	PasswordFile = "admin_password"
+)
+
+// SecretsFolder is the app's secrets folder on the host.
+func SecretsFolder(a catalog.App, st stack.Stack) string {
+	return path.Join(st.Dir, "apps", a.ID, "secrets")
+}
+
+// ComposeParts renders the app's compose file with the parts p names.
+func ComposeParts(a catalog.App, s catalog.Settings, st stack.Stack, p Parts) string {
+	tile := p.Tile
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 
@@ -54,14 +93,15 @@ func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) strin
 	w("    image: %s\n", q(a.Image))
 	w("    container_name: %s\n", q(a.ID))
 	w("    restart: unless-stopped\n")
-	env := environment(a, s, st)
+	env := environment(a, s, st, p)
 	if len(env) > 0 {
 		w("    environment:\n")
 		for _, e := range env {
 			w("      %s: %s\n", e.Name, q(e.Value))
 		}
 	}
-	if len(a.Volumes) > 0 {
+	secrets := secretFiles(a, p)
+	if len(a.Volumes) > 0 || len(secrets) > 0 {
 		w("    volumes:\n")
 		for _, v := range a.Volumes {
 			mode := ""
@@ -69,6 +109,9 @@ func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) strin
 				mode = ":ro"
 			}
 			w("      - %s\n", q(hostPath(a, v, st)+":"+v.Target+mode))
+		}
+		for _, f := range secrets {
+			w("      - %s\n", q(path.Join(SecretsFolder(a, st), f)+":"+path.Join(SecretsDir, f)+":ro"))
 		}
 	}
 	w("    ports:\n")
@@ -174,9 +217,9 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 
 // environment is the container's environment, in order: the stack's own
 // (LinuxServer apps), the catalog's literals, the app's address, its
-// schedule, then its secrets, which compose fills in from the app's own
-// .env (${NAME}): never a value in the compose file.
-func environment(a catalog.App, s catalog.Settings, st stack.Stack) []catalog.EnvVar {
+// schedule, then its secrets' files (FILE__<variable>: a path, never a
+// value).
+func environment(a catalog.App, s catalog.Settings, st stack.Stack, p Parts) []catalog.EnvVar {
 	var env []catalog.EnvVar
 	tz, zone := ScheduleZone(a, st)
 	if a.LinuxServer {
@@ -194,27 +237,23 @@ func environment(a catalog.App, s catalog.Settings, st stack.Stack) []catalog.En
 	if sc := a.Schedule; sc != nil {
 		env = append(env, catalog.EnvVar{Name: sc.Var, Value: sc.Cron}, catalog.EnvVar{Name: sc.ZoneVar, Value: zone})
 	}
-	for _, v := range SecretVars(a) {
-		if v != TileKeyVar {
-			env = append(env, catalog.EnvVar{Name: v, Value: "${" + v + "}"})
-		}
+	if a.KeyVar != "" {
+		env = append(env, catalog.EnvVar{Name: "FILE__" + a.KeyVar, Value: path.Join(SecretsDir, KeyFile)})
+	}
+	if a.FirstLogin != nil && p.First {
+		env = append(env, catalog.EnvVar{Name: "FILE__" + a.FirstLogin.PasswordVar, Value: path.Join(SecretsDir, PasswordFile)})
 	}
 	return env
 }
 
-// SecretVars are the variables of the app's own .env that its compose file
-// names: its generated key, its first admin's password, and its tile's key
-// (which only the widget's label names).
-func SecretVars(a catalog.App) []string {
+// secretFiles are the secret files the compose file mounts, with parts p.
+func secretFiles(a catalog.App, p Parts) []string {
 	var out []string
 	if a.KeyVar != "" {
-		out = append(out, a.KeyVar)
+		out = append(out, KeyFile)
 	}
-	if a.FirstLogin != nil {
-		out = append(out, a.FirstLogin.PasswordVar)
-	}
-	if a.Widget != nil {
-		out = append(out, TileKeyVar)
+	if a.FirstLogin != nil && p.First {
+		out = append(out, PasswordFile)
 	}
 	return out
 }

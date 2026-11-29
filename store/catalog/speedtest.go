@@ -5,7 +5,10 @@ package catalog
 // on top of Tinyauth: its first admin is made from ADMIN_NAME, ADMIN_EMAIL
 // and ADMIN_PASSWORD when it first makes its database (the users table's
 // migration; later starts ignore them), so the password is typed at install
-// rather than left at its default ("password"). Its database is SQLite, at
+// rather than left at its default ("password"). Its APP_KEY and that password
+// reach it through LinuxServer's FILE__ variables (render.KeyFile and
+// render.PasswordFile, the password's for its first start only), so its
+// container's settings name files, never values. Its database is SQLite, at
 // /config/database.sqlite. /api/healthcheck answers without a login. It
 // reads SPEEDTEST_SCHEDULE in the zone DISPLAY_TIMEZONE names
 // (CheckForScheduledSpeedtests), and keeps results forever with
@@ -62,5 +65,6 @@ var speedtestTracker = App{
 	Risks: []string{
 		"Each test can move up to about 20 GB on a 10 Gbps line, once a day; the line's traffic cap, if it has one, isn't known.",
 		"It answers /api/speedtest/latest (the latest result) without its login, to anything on the stack's network; from outside, Tinyauth is in front of it.",
+		"Its port, 127.0.0.1:8765, takes any program on the server without Tinyauth (its own login still applies), as every Store app's port does.",
 	},
 }

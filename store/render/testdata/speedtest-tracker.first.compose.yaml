@@ -1,0 +1,42 @@
+# Speedtest Tracker. Written by the Store (aurora-store); "stack remove speedtest-tracker" takes it out.
+# Its settings and data are in /srv/appdata/speedtest-tracker, kept when it's removed.
+name: "speedtest-tracker"
+services:
+  speedtest-tracker:
+    image: "lscr.io/linuxserver/speedtest-tracker:latest"
+    container_name: "speedtest-tracker"
+    restart: unless-stopped
+    environment:
+      PUID: "999"
+      PGID: "986"
+      TZ: "America/Indiana/Indianapolis"
+      UMASK: "002"
+      DB_CONNECTION: "sqlite"
+      PRUNE_RESULTS_OLDER_THAN: "0"
+      ADMIN_NAME: "Admin"
+      ADMIN_EMAIL: "admin@example.com"
+      APP_URL: "https://speedtest-tracker.aurorapro.app"
+      SPEEDTEST_SCHEDULE: "30 4 * * *"
+      DISPLAY_TIMEZONE: "America/Indiana/Indianapolis"
+      FILE__APP_KEY: "/run/store-secrets/app_key"
+      FILE__ADMIN_PASSWORD: "/run/store-secrets/admin_password"
+    volumes:
+      - "/srv/appdata/speedtest-tracker:/config"
+      - "/opt/mediastack/apps/speedtest-tracker/secrets/app_key:/run/store-secrets/app_key:ro"
+      - "/opt/mediastack/apps/speedtest-tracker/secrets/admin_password:/run/store-secrets/admin_password:ro"
+    ports:
+      - "127.0.0.1:8765:80"
+    networks: [stack]
+    labels:
+      aurora-store.app: "speedtest-tracker"
+      homepage.group: "Run the server"
+      homepage.name: "Speedtest Tracker"
+      homepage.icon: "speedtest-tracker.png"
+      homepage.href: "https://speedtest-tracker.aurorapro.app"
+      homepage.description: "Runs an internet speed test once a day and keeps every result, with charts of how the line does over time."
+      kuma.speedtest-tracker.http.name: "Speedtest Tracker"
+      kuma.speedtest-tracker.http.url: "https://speedtest-tracker.aurorapro.app/api/healthcheck"
+networks:
+  stack:
+    external: true
+    name: "mediastack_default"

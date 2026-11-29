@@ -20,11 +20,15 @@ import (
 )
 
 // fakeRun answers every command with success; docker ps lists nothing but
-// Caddy, which is running.
-type fakeRun struct{}
+// Caddy, which is running. On "up -d", Speedtest Tracker makes its database
+// in its settings folder (under appdata), as its first start does.
+type fakeRun struct{ appdata string }
 
-func (fakeRun) Run(_ context.Context, name string, args ...string) (string, error) {
+func (r fakeRun) Run(_ context.Context, name string, args ...string) (string, error) {
 	cmd := strings.Join(args, " ")
+	if strings.Contains(cmd, "/speedtest-tracker/compose.yaml up -d") && r.appdata != "" {
+		_ = os.WriteFile(filepath.Join(r.appdata, "speedtest-tracker", "database.sqlite"), []byte("SQLite format 3\x00"), 0o644)
+	}
 	switch {
 	case strings.HasPrefix(cmd, "ps --filter name=^caddy$"):
 		return "caddy\n", nil
@@ -100,7 +104,7 @@ func setupAs(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Serve
 			t.Fatal(err)
 		}
 	}
-	e := engine.New(stack, filepath.Join(root, "state"), fakeRun{}, probe)
+	e := engine.New(stack, filepath.Join(root, "state"), fakeRun{appdata: filepath.Join(root, "appdata")}, probe)
 	e.ProcNet = filepath.Join(root, "proc")
 	e.Chown = func(string, int, int) error { return nil }
 	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond

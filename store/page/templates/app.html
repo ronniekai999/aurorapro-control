@@ -78,14 +78,14 @@
 {{$a := .App}}
 <section class="card stack" id="tile-key" aria-labelledby="tile-key-title">
 <div class="panel-head"><h2 id="tile-key-title">Tile key</h2>{{if $a.Tile}}<span class="chip chip-green">{{template "icon-check"}}Saved: the tile shows numbers</span>{{else}}<span class="chip chip-amber">None yet: the tile shows no numbers</span>{{end}}</div>
-<p class="note">{{$a.TileKey}} Then paste it here. Saving it brings {{$a.Name}} up again (a few seconds) so the dashboard reads it; the key goes into its .env only, and isn't shown again.</p>
+<p class="note">{{$a.TileKey}} Then paste it here. Saving it brings {{$a.Name}} up again (a few seconds) so the dashboard reads it. The key goes into its .env and from there into its container's labels, where the dashboard reads it (as every tile key is: the server's Docker proxies list labels to the dashboard and to the programs on the server). It isn't shown again here.</p>
 <form class="settings" method="post" action="/apps/{{$a.ID}}/tilekey" data-once>
 <input type="hidden" name="token" value="{{.Token}}">
 <input type="hidden" name="install" value="{{$a.InstallOp}}">
 <div class="field">
 <label for="tile-key-input">{{if $a.Tile}}A new key{{else}}Its key{{end}}</label>
 <div class="suffix-input{{if .TileKeyError}} invalid{{end}}">
-<input id="tile-key-input" name="key" type="password" required minlength="16" maxlength="256" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="tile-key-hint{{if .TileKeyError}} tile-key-error{{end}}"{{if .TileKeyError}} aria-invalid="true"{{end}}>
+<input id="tile-key-input" name="key" type="password" required minlength="16" maxlength="256" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" aria-describedby="tile-key-hint{{if .TileKeyError}} tile-key-error{{end}}"{{if .TileKeyError}} aria-invalid="true"{{end}}>
 </div>
 {{with .TileKeyError}}<span class="field-error" id="tile-key-error" role="alert">{{template "icon-warn"}}{{.}}</span>{{end}}
 <span class="hint" id="tile-key-hint">Pasted, never shown. The engine checks it opens {{$a.Name}}'s API before it saves it.</span>
@@ -180,7 +180,7 @@
 <input type="hidden" name="admin" value="ask">
 <fieldset class="first-admin" id="first-admin">
 <legend>{{$a.Name}}'s first admin</legend>
-<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into its .env only, is never shown again, and {{$a.Name}} reads it only when it first makes its database. You can change both in {{$a.Name}} later.</p>
+<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into <span class="mono">apps/{{$a.ID}}/secrets/admin_password</span> only (root's), is never shown again, and its container gets it for its first start only, when {{$a.Name}} makes its database with it. You can change both in {{$a.Name}} later.</p>
 <div class="fields">
 <div class="field">
 <label for="admin-password">Password</label>

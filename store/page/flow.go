@@ -119,6 +119,7 @@ type putBackView struct {
 
 var putBackTitles = map[string]string{
 	"remove_file":  "Removed the new file",
+	"remove_key":   "Its new key: taken out, or kept if its database was made with it",
 	"restore_file": "Put the file back",
 	"remove_dir":   "Removed the new folder",
 	"compose_down": "Stopped and removed the container",
@@ -485,10 +486,28 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 			row = reviewRow{Icon: "file", Title: "New compose file", Detail: f.Path, Count: len(f.Lines)}
 		case strings.HasSuffix(f.Path, ".caddy"):
 			row = reviewRow{Icon: "globe", Title: "New Caddy route", Detail: f.Path, Count: len(f.Lines)}
-		case strings.HasSuffix(f.Path, "/.env") && f.Action == "keep":
-			row = reviewRow{Icon: "key", Title: "Its keys, kept from before", Detail: f.Path, Note: f.Note}
+		case strings.Contains(f.Path, "/secrets/"):
+			title := "Its first admin's password (not shown)"
+			if strings.HasSuffix(f.Path, "/secrets/app_key") {
+				title = "Its key (not shown)"
+			}
+			if f.Action == "keep" {
+				title = strings.Replace(title, " (not shown)", ", kept from before", 1)
+			}
+			row = reviewRow{Icon: "lock", Title: title, Detail: f.Path, Note: f.Note}
 		case strings.HasSuffix(f.Path, "/.env"):
-			row = reviewRow{Icon: "key", Title: "Its keys (not shown)", Detail: f.Path, Note: f.Note}
+			// An app whose tile key is typed here keeps only that in its
+			// .env (its other secrets are files of their own, above).
+			title := "Its keys"
+			if a.TileKey != "" {
+				title = "Its tile key"
+			}
+			if f.Action == "keep" {
+				title += ", kept from before"
+			} else {
+				title += " (not shown)"
+			}
+			row = reviewRow{Icon: "key", Title: title, Detail: f.Path, Note: f.Note}
 		case strings.HasSuffix(f.Path, "/store.json"):
 			row = reviewRow{Icon: "record", Title: "The Store's record", Detail: f.Path}
 		}
@@ -499,7 +518,7 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 	}
 	if fa := rv.FirstAdmin; fa != nil {
 		if fa.Ask {
-			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. It goes into its .env only, and " + a.Name + " reads it only when it first makes its database."})
+			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. It goes into apps/" + a.ID + "/secrets/admin_password only (root's), and its container gets it for its first start only, when " + a.Name + " makes its database with it."})
 		} else {
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its admin account, there already", Detail: fa.User + " (or what you changed it to), in its kept settings folder", Note: "No password is asked: it keeps the account and the password it has."})
 		}
@@ -900,7 +919,7 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 			if title == "" {
 				title = strings.ReplaceAll(u.Kind, "_", " ")
 			}
-			v.PutBack = append(v.PutBack, putBackView{Title: title, Detail: u.Path + u.App, Done: u.Done})
+			v.PutBack = append(v.PutBack, putBackView{Title: title, Detail: u.What(), Done: u.Done})
 		}
 	}
 	server := []string{"aurora-store status " + st.ID, "aurora-store recover"}
@@ -926,7 +945,7 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 			v.Next, v.TileKey = installNext(st, a, v.Address)
 		} else {
 			v.Eyebrow, v.Headline = "Undone", a.Name+" is removed"
-			v.Lede = "Its container, address, dashboard tile and Uptime Kuma check are gone. Its settings folder and .env (its keys) are kept, so installing it again picks up where it was."
+			v.Lede = "Its container, address, dashboard tile and Uptime Kuma check are gone. Its settings folder and its keys (its .env, and its secrets folder when it has one) are kept, so installing it again picks up where it was."
 		}
 	case "rolled_back":
 		v.Tone = "bad"
@@ -962,7 +981,7 @@ func installNext(st api.OpStatus, a *appView, address string) (next []string, ti
 		switch st.Admin {
 		case "typed":
 			next = append(next, "Sign in at "+address+" as "+a.Admin+" with the password you just typed. You can change both in "+a.Name+", on its profile page.",
-				"The Store's copy of that password, in apps/"+a.ID+"/.env, is used only for "+a.Name+"'s first start; changing it in "+a.Name+" doesn't change that copy, and doesn't need to.")
+				"The Store's copy of that password, in apps/"+a.ID+"/secrets/admin_password (root's alone), is used only for "+a.Name+"'s first start: its container had it then, and was started again without it. Changing the password in "+a.Name+" doesn't change that copy, and doesn't need to. Its key is beside it, in apps/"+a.ID+"/secrets/app_key: its container reads that one at every start.")
 		case "kept":
 			next = append(next, "It kept the admin account its settings folder already had: sign in at "+address+" as that one ("+a.Admin+", unless you changed it).")
 		}
@@ -981,7 +1000,7 @@ func tileKeyOpView(v *opView, st api.OpStatus, a *appView) {
 	switch st.State {
 	case "running":
 		v.Tone, v.Eyebrow, v.Headline = "run", "In progress", "Saving "+a.Name+"'s tile key"
-		v.Lede = "The engine checks the key opens " + a.Name + "'s API, saves it in its .env, and brings it up again so the dashboard reads it. You can leave this page: it carries on."
+		v.Lede = "The engine checks the key opens " + a.Name + "'s API, saves it in its .env, and brings it up again so the dashboard reads it from its labels. You can leave this page: it carries on."
 	case "done":
 		v.Tone, v.Eyebrow, v.Headline = "ok", "Saved", a.Name+"'s tile key is saved"
 		v.Lede = "The dashboard's tile reads its numbers with it. They show once " + a.Name + " has a result" + scheduleSays(a) + ", and within a minute or so of the dashboard's next look."

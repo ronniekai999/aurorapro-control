@@ -281,15 +281,35 @@ func TestScreenshots(t *testing.T) {
 	if err != nil || !stReview.OK || stReview.FirstAdmin == nil || !stReview.FirstAdmin.Ask {
 		t.Fatalf("the engine's Speedtest review: %v %+v %+v", err, stReview.Checks, stReview.FirstAdmin)
 	}
+	// The test's stack folder stands in for /opt/mediastack: the compose
+	// file's secret mounts are drawn as on the server.
+	for i, f := range stReview.Files {
+		lines := append([]string(nil), f.Lines...)
+		for j := range lines {
+			lines[j] = strings.ReplaceAll(lines[j], x.stack, "/opt/mediastack")
+		}
+		stReview.Files[i].Lines = lines
+	}
 	stKept := stReview
 	stKept.FirstAdmin = &engine.FirstAdmin{Ask: false, User: "admin@example.com"}
 	stKept.AppDataKept = true
 	stKept.Files = append([]engine.FileChange(nil), stReview.Files...)
+	// As the engine draws the files an earlier install kept (its .env, with
+	// a tile key, and its secrets folder), and the compose file's note
+	// without the first start's password.
 	for i, f := range stKept.Files {
-		if strings.HasSuffix(f.Path, "/.env") {
-			// As the engine draws a .env an earlier install kept.
+		switch {
+		case strings.HasSuffix(f.Path, "/compose.yaml"):
+			stKept.Files[i].Note = "Starts without the homepage.widget labels; they go in, with a restart, once you save its Tile key on its Store page (a key made in Speedtest Tracker)."
+		case strings.HasSuffix(f.Path, "/.env"):
 			stKept.Files[i].Action = "keep"
-			stKept.Files[i].Note = "Kept from an earlier install. APP_KEY: Speedtest Tracker's key, kept as it is (it's never changed: its stored data needs it); not shown. ADMIN_PASSWORD: kept from before; its admin account is there already, in its kept database; not shown. STORE_TILE_KEY: the tile's key, kept from before: if it still opens Speedtest Tracker's API, the tile shows numbers at once; not shown. Mode 0600."
+			stKept.Files[i].Note = "Kept from an earlier install. STORE_TILE_KEY: the tile's key, kept from before: if it still opens Speedtest Tracker's API, the tile shows numbers at once; not shown. Mode 0600."
+		case strings.HasSuffix(f.Path, "/secrets/app_key"):
+			stKept.Files[i].Action = "keep"
+			stKept.Files[i].Note = "Kept from an earlier install. APP_KEY: Speedtest Tracker's key, kept as it is (it's never changed: its stored data needs it); not shown. Root's alone (0600, in a 0700 folder), mounted read-only into its container, whose FILE__APP_KEY names it."
+		case strings.HasSuffix(f.Path, "/secrets/admin_password"):
+			stKept.Files[i].Action = "keep"
+			stKept.Files[i].Note = "Kept from before, and not mounted: its admin account is there already, in its kept database; not shown."
 		}
 	}
 	const (
@@ -312,7 +332,7 @@ func TestScreenshots(t *testing.T) {
 	stInstallDone := stOp(stInstallID, "install", "done", []string{
 		"21:30:01 → install Speedtest Tracker at https://speedtest-tracker.aurorapro.app (from the Store page)",
 		"21:30:01 ✓ Made /srv/appdata/speedtest-tracker",
-		"21:30:01 ✓ Wrote apps/speedtest-tracker/.env: APP_KEY generated, ADMIN_PASSWORD as typed (not shown)",
+		"21:30:01 ✓ Wrote apps/speedtest-tracker/secrets/: app_key generated, admin_password as typed (not shown)",
 		"21:30:01 ✓ Wrote apps/speedtest-tracker/compose.yaml",
 		"21:30:02 → pulling lscr.io/linuxserver/speedtest-tracker:latest",
 		"21:30:31 ✓ Image ready: lscr.io/linuxserver/speedtest-tracker:latest",
@@ -323,6 +343,7 @@ func TestScreenshots(t *testing.T) {
 		"21:30:53 → checking https://speedtest-tracker.aurorapro.app (Caddy gets its certificate on the first visit)",
 		"21:31:01 ✓ https://speedtest-tracker.aurorapro.app answers, behind Tinyauth",
 		"21:31:01 → the tile waits for its key, typed on Speedtest Tracker's Store page",
+		"21:31:02 ✓ Started container speedtest-tracker again without its first admin's password (its database is made)",
 		"21:31:02 done: Speedtest Tracker is running at https://speedtest-tracker.aurorapro.app",
 	}, "")
 	stInstallDone.Admin = "typed"

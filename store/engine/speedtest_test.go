@@ -15,12 +15,15 @@ import (
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
-// Speedtest Tracker (step 3.1): a key the engine generates once, a first
-// admin's password typed at install, and a tile key typed on the Store page,
-// saved by an op of its own. None of the three is ever in a review, a log
-// line, the journal's record (op.json) or its log (op.log).
+// Speedtest Tracker (step 3.1): a key the engine generates once and a first
+// admin's password typed at install, each in a file of the app's secrets
+// folder that its container reads through LinuxServer's FILE__ variables
+// (the password's for its first start only); and a tile key typed on the
+// Store page, saved by an op of its own into its .env. None of the three is
+// ever in a review, a log line, the journal's record (op.json) or its log
+// (op.log), or the compose file (so the container's settings).
 
-const fakePassword = `fake pass "word" $HOME \ end` // obviously fake, and every character compose's reader treats specially
+const fakePassword = `fake pass "word" $HOME \ end` // obviously fake, with characters a .env or a shell would treat specially
 
 func speedtestDefaults() catalog.Settings {
 	a, _ := catalog.Get("speedtest-tracker")
@@ -64,12 +67,16 @@ func (w *world) installSpeedtest(password string) (Op, error) {
 }
 
 // secretsLeft fails the test if any of the secrets is anywhere but the app's
-// .env and the journal's file backups: the engine's log lines, the journal's
-// records and logs, the review.
+// secrets folder, its .env and the journal's file backups: the engine's log
+// lines, the journal's records and logs, the review, the compose file.
 func (w *world) secretsLeft(review any, secrets ...string) {
 	w.t.Helper()
 	var places []string
 	places = append(places, strings.Join(w.logs, "\n"))
+	if b, err := os.ReadFile(w.path("apps/speedtest-tracker/compose.yaml")); err == nil {
+		places = append(places, string(b))
+	}
+	places = append(places, w.composesUp...)
 	if review != nil {
 		b, _ := json.Marshal(review)
 		places = append(places, string(b))
@@ -90,29 +97,48 @@ func (w *world) secretsLeft(review any, secrets ...string) {
 	}
 }
 
+func (w *world) secret(name string) string {
+	w.t.Helper()
+	b, err := os.ReadFile(w.path("apps/speedtest-tracker/secrets/" + name))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func fileChange(r Review, suffix string) (FileChange, bool) {
+	for _, f := range r.Files {
+		if strings.HasSuffix(f.Path, suffix) {
+			return f, true
+		}
+	}
+	return FileChange{}, false
+}
+
 func TestSpeedtestsReviewAsksForTheFirstAdminsPasswordOnANewFolder(t *testing.T) {
 	w := newWorld(t)
 	r := w.speedtestReview()
 	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || r.FirstAdmin.User != "admin@example.com" || r.AppDataKept {
 		t.Fatalf("first admin: %+v, kept %v", r.FirstAdmin, r.AppDataKept)
 	}
-	var env FileChange
-	for _, f := range r.Files {
-		if strings.HasSuffix(f.Path, "/.env") {
-			env = f
+	// Its secret files, by name: its key generated, the password typed at
+	// install, neither shown; the tile's key in its .env, later.
+	for suffix, want := range map[string]string{
+		"/secrets/app_key":        "APP_KEY: Speedtest Tracker's key, generated at its first install and never changed after; not shown. Root's alone (0600, in a 0700 folder), mounted read-only into its container, whose FILE__APP_KEY names it.",
+		"/secrets/admin_password": "ADMIN_PASSWORD: the first admin's password (admin@example.com), typed at install, not shown. Root's alone (0600), mounted into its container (FILE__ADMIN_PASSWORD) for its first start only",
+		"/.env":                   "STORE_TILE_KEY: the tile's key, added later, when you save its Tile key on its Store page; not shown.",
+	} {
+		f, ok := fileChange(r, suffix)
+		if !ok || f.Action != "new" || len(f.Lines) != 0 || !strings.Contains(f.Note, want) {
+			t.Errorf("%s: %+v", suffix, f)
 		}
 	}
-	// The .env, by name only: its key generated, the password typed at
-	// install, neither shown.
-	for _, want := range []string{"APP_KEY: Speedtest Tracker's key, generated at its first install and never changed after; not shown.",
-		"ADMIN_PASSWORD: the first admin's password (admin@example.com), typed at install, not shown.",
-		"STORE_TILE_KEY: the tile's key, added later, when you save its Tile key on its Store page; not shown."} {
-		if !strings.Contains(env.Note, want) {
-			t.Errorf(".env's note lacks %q:\n%s", want, env.Note)
-		}
-	}
-	if env.Action != "new" || len(env.Lines) != 0 {
-		t.Errorf(".env: %+v", env)
+	// The compose file as it ends up: no password's file; its note says the
+	// first start has it.
+	compose, _ := fileChange(r, "/compose.yaml")
+	if all := strings.Join(compose.Lines, "\n"); strings.Contains(all, "ADMIN_PASSWORD") || !strings.Contains(all, `FILE__APP_KEY: "/run/store-secrets/app_key"`) ||
+		!strings.Contains(compose.Note, "Its first start also has FILE__ADMIN_PASSWORD") {
+		t.Errorf("compose: %s\n%s", compose.Note, all)
 	}
 	// Its network: only for the tile, as its review says.
 	said := false
@@ -122,13 +148,9 @@ func TestSpeedtestsReviewAsksForTheFirstAdminsPasswordOnANewFolder(t *testing.T)
 	if !said {
 		t.Errorf("the review doesn't say why it joins the stack's network: %q", r.Risks)
 	}
-	// The compose check had a placeholder for every variable the file names.
-	if !w.run.saw("compose -f") {
-		t.Error("no compose check")
-	}
 }
 
-func TestSpeedtestsInstallWritesItsKeyAndPasswordIntoItsEnvOnly(t *testing.T) {
+func TestSpeedtestsInstallWritesItsKeyAndPasswordIntoItsSecretsFolderOnly(t *testing.T) {
 	w := newWorld(t)
 	w.e.Rand = fixedRand(0x11)
 	r := w.speedtestReview()
@@ -136,81 +158,97 @@ func TestSpeedtestsInstallWritesItsKeyAndPasswordIntoItsEnvOnly(t *testing.T) {
 	if err != nil || op.State != "done" {
 		t.Fatalf("install: %v %+v", err, op)
 	}
-	env := w.path("apps/speedtest-tracker/.env")
-	b, err := os.ReadFile(env)
-	must(t, err)
-	want := "# Speedtest Tracker's secrets, written by the Store. Kept when it's removed.\n" +
-		"APP_KEY=" + fixedKey + "\n" +
-		`ADMIN_PASSWORD="fake pass \"word\" \$HOME \\ end"` + "\n"
-	if string(b) != want {
-		t.Fatalf(".env:\n%s\nwant:\n%s", b, want)
+	// One value a file, no line break (LinuxServer's FILE__ keeps one).
+	if w.secret("app_key") != fixedKey || w.secret("admin_password") != fakePassword {
+		t.Fatal("the secret files don't hold the key and the password as they are")
 	}
-	if fi, _ := os.Stat(env); fi.Mode().Perm() != 0o600 {
-		t.Errorf(".env is %v", fi.Mode().Perm())
+	for name, mode := range map[string]os.FileMode{"secrets": 0o700, "secrets/app_key": 0o600, "secrets/admin_password": 0o600, ".env": 0o600} {
+		if fi, err := os.Stat(w.path("apps/speedtest-tracker/" + name)); err != nil || fi.Mode().Perm() != mode {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	if key, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(fixedKey, "base64:")); len(key) != 32 {
-		t.Errorf("the key is %d bytes", len(key))
+	if env, _ := os.ReadFile(w.path("apps/speedtest-tracker/.env")); string(env) != "# Speedtest Tracker's secrets, written by the Store. Kept when it's removed.\n" {
+		t.Errorf(".env:\n%s", env)
 	}
 	if op.Admin != "typed" {
 		t.Errorf("the op says the admin was %q", op.Admin)
 	}
-	saw := false
+	var names []string
 	for _, s := range op.Steps {
-		saw = saw || s.Name == "Wrote apps/speedtest-tracker/.env: APP_KEY generated, ADMIN_PASSWORD as typed (not shown)"
+		names = append(names, s.Name)
 	}
-	if !saw {
-		t.Errorf("steps: %+v", op.Steps)
+	all := strings.Join(names, "\n")
+	if !strings.Contains(all, "Wrote apps/speedtest-tracker/secrets/: app_key generated, admin_password as typed (not shown)") ||
+		!strings.HasSuffix(all, "Started container speedtest-tracker again without its first admin's password (its database is made)") {
+		t.Errorf("steps:\n%s", all)
+	}
+	// Its first start had the password's file; the container it runs now
+	// doesn't: the compose file names neither its value nor its file.
+	if len(w.composesUp) != 2 || !strings.Contains(w.composesUp[0], `FILE__ADMIN_PASSWORD: "/run/store-secrets/admin_password"`) ||
+		!strings.Contains(w.composesUp[0], "/apps/speedtest-tracker/secrets/admin_password:/run/store-secrets/admin_password:ro") {
+		t.Fatalf("the first start's compose file:\n%v", w.composesUp)
+	}
+	final, _ := os.ReadFile(w.path("apps/speedtest-tracker/compose.yaml"))
+	if strings.Contains(string(final), "admin_password") || strings.Contains(string(final), "ADMIN_PASSWORD") || !strings.Contains(string(final), `FILE__APP_KEY: "/run/store-secrets/app_key"`) {
+		t.Errorf("the compose file it runs on:\n%s", final)
 	}
 	// The tile waits for its key: no widget labels yet, no warning.
-	compose, _ := os.ReadFile(w.path("apps/speedtest-tracker/compose.yaml"))
-	if strings.Contains(string(compose), "homepage.widget") || len(op.Warnings) != 0 {
+	if strings.Contains(string(final), "homepage.widget") || len(op.Warnings) != 0 {
 		t.Errorf("the tile is on without a key, or warned: %v", op.Warnings)
 	}
 	w.secretsLeft(r, fixedKey, strings.TrimPrefix(fixedKey, "base64:"), fakePassword, "fake pass")
 }
 
-// The key is the first install's for ever: an undo keeps the .env, and an
-// install on the kept folder (its database there) neither makes a new key
-// nor asks for a password.
+// The key is the first install's for ever: an undo keeps the secrets folder
+// and the .env, and an install on the kept folder (its database there)
+// neither makes a new key nor asks for a password.
 func TestSpeedtestsKeyAndPasswordAreKeptOverAnUndoAndReinstall(t *testing.T) {
 	w := newWorld(t)
 	w.e.Rand = fixedRand(0x11)
 	if op, err := w.installSpeedtest(fakePassword); err != nil {
 		t.Fatalf("install: %v %+v", err, op)
 	}
-	before, _ := os.ReadFile(w.path("apps/speedtest-tracker/.env"))
+	before := w.secretsSnapshot()
 	if _, err := w.e.Remove(context.Background(), "speedtest-tracker", Root, nil); err != nil {
 		t.Fatal(err)
 	}
-	if after, _ := os.ReadFile(w.path("apps/speedtest-tracker/.env")); !bytes.Equal(after, before) {
-		t.Fatal("the undo changed the .env")
+	if w.secretsSnapshot() != before {
+		t.Fatal("the undo changed the secrets folder or the .env")
 	}
 	w.e.Rand = noRand{t}
 	r := w.speedtestReview()
 	if r.FirstAdmin == nil || r.FirstAdmin.Ask || !r.AppDataKept {
 		t.Fatalf("the reinstall's review: %+v kept %v", r.FirstAdmin, r.AppDataKept)
 	}
-	for _, f := range r.Files {
-		if strings.HasSuffix(f.Path, "/.env") && (f.Action != "keep" || !strings.Contains(f.Note, "APP_KEY: Speedtest Tracker's key, kept as it is") ||
-			!strings.Contains(f.Note, "ADMIN_PASSWORD: kept from before")) {
-			t.Errorf(".env: %+v", f)
-		}
+	if f, _ := fileChange(r, "/secrets/app_key"); f.Action != "keep" || !strings.Contains(f.Note, "kept as it is") {
+		t.Errorf("app_key: %+v", f)
+	}
+	if f, _ := fileChange(r, "/secrets/admin_password"); f.Action != "keep" || !strings.Contains(f.Note, "not mounted") {
+		t.Errorf("admin_password: %+v", f)
+	}
+	compose, _ := fileChange(r, "/compose.yaml")
+	if strings.Contains(compose.Note, "first start") {
+		t.Errorf("a kept folder's first start: %s", compose.Note)
 	}
 	// A password now is refused: the account is there.
 	if _, err := w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil); err == nil || !strings.Contains(err.Error(), "takes no password") {
 		t.Fatalf("a password on a kept folder: %v", err)
 	}
+	ups := len(w.composesUp)
 	op, err := w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, "", Root, nil)
 	if err != nil || op.State != "done" || op.Admin != "kept" {
 		t.Fatalf("reinstall: %v %+v", err, op)
 	}
-	if after, _ := os.ReadFile(w.path("apps/speedtest-tracker/.env")); !bytes.Equal(after, before) {
-		t.Fatalf("the reinstall changed the .env:\n%s", after)
+	if w.secretsSnapshot() != before {
+		t.Fatal("the reinstall changed the secrets folder or the .env")
+	}
+	if len(w.composesUp) != ups+1 || strings.Contains(w.composesUp[ups], "admin_password") {
+		t.Errorf("a kept folder's start mounted the password's file, or started twice: %d", len(w.composesUp)-ups)
 	}
 }
 
-// A kept .env without a key (written before the app had one) gets one, and
-// keeps everything else.
+// A kept .env without a key (written before the app had one) gets a key
+// file, and keeps everything else.
 func TestAKeptEnvWithoutAKeyGetsOne(t *testing.T) {
 	w := newWorld(t)
 	w.e.Rand = fixedRand(0x11)
@@ -219,8 +257,7 @@ func TestAKeptEnvWithoutAKeyGetsOne(t *testing.T) {
 	if op, err := w.installSpeedtest(fakePassword); err != nil {
 		t.Fatalf("install: %v %+v", err, op)
 	}
-	b, _ := os.ReadFile(w.path("apps/speedtest-tracker/.env"))
-	if !strings.HasPrefix(string(b), "# old\nSTORE_TILE_KEY="+fakeTileKey+"\nAPP_KEY="+fixedKey+"\nADMIN_PASSWORD=") {
+	if b, _ := os.ReadFile(w.path("apps/speedtest-tracker/.env")); string(b) != "# old\nSTORE_TILE_KEY="+fakeTileKey+"\n" || w.secret("app_key") != fixedKey {
 		t.Fatalf(".env:\n%s", b)
 	}
 }
@@ -258,9 +295,10 @@ func TestSpeedtestsPasswordIsCheckedBeforeAnythingIsJournaled(t *testing.T) {
 
 // A first install that failed before the app made its database leaves its
 // settings folder (the Store never deletes one) but no account: the next
-// review asks for the password again. The failed install's .env is put back
-// (removed), its key with it.
-func TestAFirstInstallThatFailedBeforeTheDatabaseAsksForThePasswordAgain(t *testing.T) {
+// review asks for the password again, and its key, which nothing used, is
+// put back with the rest. One that failed after its first start keeps the
+// key the database was made with (L2), and the next install uses it.
+func TestAFailedFirstInstallKeepsTheKeyOnlyOnceTheDatabaseIsMade(t *testing.T) {
 	w := newWorld(t)
 	w.e.Rand = fixedRand(0x11)
 	w.run.fail["pull"] = errors.New("registry down")
@@ -269,24 +307,42 @@ func TestAFirstInstallThatFailedBeforeTheDatabaseAsksForThePasswordAgain(t *test
 	if err == nil || op.State != "rolled_back" {
 		t.Fatalf("install: %v %+v", err, op)
 	}
-	if w.exists(w.path("apps/speedtest-tracker/.env")) || !w.exists(filepath.Join(w.appdata, "speedtest-tracker")) {
+	if w.exists(w.path("apps/speedtest-tracker")) || !w.exists(filepath.Join(w.appdata, "speedtest-tracker")) {
 		t.Fatalf("after the put-back: %v", w.tree())
 	}
 	r := w.speedtestReview()
 	if !r.AppDataKept || r.FirstAdmin == nil || !r.FirstAdmin.Ask {
 		t.Fatalf("the next review: kept %v, %+v", r.AppDataKept, r.FirstAdmin)
 	}
-	// And one that failed after it: the account is there, so no password.
+
 	w2 := newWorld(t)
 	w2.e.Rand = fixedRand(0x22)
 	w2.probe.addrErr = errors.New("no certificate yet")
 	if op, err := w2.installSpeedtest(fakePassword); err == nil || op.State != "rolled_back" {
 		t.Fatalf("install: %v %+v", err, op)
 	}
-	if r := w2.speedtestReview(); r.FirstAdmin == nil || r.FirstAdmin.Ask {
+	key := "base64:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x22}, 32))
+	if w2.secret("app_key") != key || w2.exists(w2.path("apps/speedtest-tracker/secrets/admin_password")) ||
+		w2.exists(w2.path("apps/speedtest-tracker/.env")) || w2.exists(w2.path("apps/speedtest-tracker/compose.yaml")) {
+		t.Fatalf("after a failure past the first start: %v", w2.tree())
+	}
+	saw := false
+	for _, l := range w2.logs {
+		saw = saw || strings.Contains(l, "✓ kept "+w2.path("apps/speedtest-tracker/secrets/app_key")+": speedtest-tracker made its database with it")
+	}
+	if !saw {
+		t.Errorf("the put-back doesn't say it kept the key: %q", w2.logs)
+	}
+	r = w2.speedtestReview()
+	if r.FirstAdmin == nil || r.FirstAdmin.Ask {
 		t.Fatalf("after a failure past the first start: %+v", r.FirstAdmin)
 	}
-	w2.secretsLeft(nil, fakePassword, "fake pass", strings.TrimPrefix("base64:"+base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x22}, 32)), "base64:"))
+	w2.probe.addrErr = nil
+	w2.e.Rand = noRand{t}
+	if op, err := w2.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, "", Root, nil); err != nil || op.State != "done" || w2.secret("app_key") != key {
+		t.Fatalf("the next install: %v %+v", err, op)
+	}
+	w2.secretsLeft(nil, fakePassword, "fake pass", strings.TrimPrefix(key, "base64:"))
 }
 
 // A database that's empty, or isn't a plain file, doesn't count: the app
@@ -315,60 +371,110 @@ func TestOnlyARealDatabaseKeepsThePasswordOut(t *testing.T) {
 	}
 }
 
-// envQuote's form, as compose reads it back.
-func TestEnvQuote(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain-password":     `"plain-password"`,
-		`with "quotes"`:      `"with \"quotes\""`,
-		`a $VAR and ${X}`:    `"a \$VAR and \${X}"`,
-		`back\slash\`:        `"back\\slash\\"`,
-		`it's # not a note`:  `"it's # not a note"`,
-		`\$\"`:               `"\\\$\\\""`,
-		" spaces both ends ": `" spaces both ends "`,
-	} {
-		if got := envQuote(in); got != want {
-			t.Errorf("envQuote(%q) = %s, want %s", in, got, want)
+// An app whose first start doesn't make its database isn't left running on
+// a password it would read later: the install fails and is put back.
+func TestAnInstallWhoseFirstStartMadeNoDatabaseIsPutBack(t *testing.T) {
+	w := newWorld(t)
+	w.run.onUp = func() {} // starts, answers, makes nothing
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "its database") {
+		t.Fatalf("%v %+v", err, op)
+	}
+}
+
+// Each copy an op backs up has a name of its own, so a file two steps back
+// up is put back as it was before the first; and an app's .env and its
+// secret files come back root's alone (0600), whatever mode they had then.
+func TestAFileBackedUpTwiceInOneOpIsPutBackAsItWas(t *testing.T) {
+	for _, rel := range []string{"apps/x/.env", "apps/x/secrets/admin_password", "apps/x/secrets/app_key"} {
+		w := newWorld(t)
+		file := w.path(rel)
+		must(t, os.MkdirAll(filepath.Dir(file), 0o700))
+		must(t, os.WriteFile(file, []byte("v1"), 0o600))
+		op, err := w.e.newOp("install", "bazarr", defaults(), Root)
+		must(t, err)
+		for _, next := range []string{"v2", "v3"} {
+			bk, err := w.e.backup(op, file)
+			must(t, err)
+			must(t, w.e.push(op, Undo{Kind: "restore_file", Path: file, Backup: bk}))
+			must(t, os.WriteFile(file, []byte(next), 0o644))
+			must(t, os.Chmod(file, 0o644))
+		}
+		if op.Undo[0].Backup == op.Undo[1].Backup {
+			t.Fatalf("%s: both copies have one name: %s", rel, op.Undo[0].Backup)
+		}
+		_ = w.e.rollback(context.Background(), op, errors.New("a step failed"))
+		b, _ := os.ReadFile(file)
+		fi, err := os.Stat(file)
+		must(t, err)
+		if string(b) != "v1" || op.State != "rolled_back" || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: put back as %q (%s), %v", rel, b, op.State, fi.Mode())
 		}
 	}
 }
 
 // With STORE_COMPOSE naming Docker (with the compose plugin), the real
-// compose reads each password back from the .env exactly, as the
-// container's ADMIN_PASSWORD. "docker compose config" needs no daemon.
-func TestComposeReadsTheTypedPasswordBackExactly(t *testing.T) {
+// compose reads the compose file as the engine writes it for a first start:
+// the container's settings hold the secret files' paths (FILE__…) and their
+// read-only mounts, never a value. "docker compose config" needs no daemon.
+func TestComposeShowsTheSecretsFilesNeverTheirValues(t *testing.T) {
 	docker := os.Getenv("STORE_COMPOSE")
 	if docker == "" {
-		t.Skip("set STORE_COMPOSE to the docker binary to read the .env with the real compose")
+		t.Skip("set STORE_COMPOSE to the docker binary to read the compose file with the real compose")
 	}
-	passwords := []string{fakePassword, `a\b"c$d $$ ${X} \\ end\`, `it's 'q' \'x\' #hash # sp`, `\$\"\n\0\t end`, " lead and trail ", "$", "üñí€ 中文 fake", `'abc'x`, `\`, `x\`, `$$$${A:-b}`}
+	w := newWorld(t)
+	w.e.Rand = fixedRand(0x11)
+	var first string
+	w.run.onUp = func() {
+		if first == "" {
+			b, _ := os.ReadFile(w.path("apps/speedtest-tracker/compose.yaml"))
+			first = string(b)
+		}
+		_ = os.WriteFile(filepath.Join(w.appdata, "speedtest-tracker/database.sqlite"), []byte("SQLite format 3\x00"), 0o644)
+	}
+	if op, err := w.installSpeedtest(fakePassword); err != nil || op.State != "done" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
 	dir := t.TempDir()
-	var env, compose strings.Builder
-	compose.WriteString("name: t\nservices:\n  a:\n    image: \"example.org/fake\"\n    environment:\n")
-	for i, p := range passwords {
-		env.WriteString("P" + string(rune('A'+i)) + "=" + envQuote(p) + "\n")
-		compose.WriteString("      P" + string(rune('A'+i)) + ": \"${P" + string(rune('A'+i)) + "}\"\n")
-	}
-	must(t, os.WriteFile(filepath.Join(dir, ".env"), []byte(env.String()), 0o600))
-	must(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(compose.String()), 0o600))
-	cmd := exec.Command(docker, "compose", "-f", filepath.Join(dir, "compose.yaml"), "config", "--format", "json")
-	cmd.Stderr = nil
-	out, err := cmd.Output()
+	must(t, os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(first), 0o600))
+	must(t, os.WriteFile(filepath.Join(dir, ".env"), []byte("STORE_TILE_KEY=placeholder\n"), 0o600))
+	out, err := exec.Command(docker, "compose", "-f", filepath.Join(dir, "compose.yaml"), "config", "--format", "json").Output()
 	if err != nil {
 		t.Fatalf("docker compose config: %v", err)
 	}
 	var got struct {
 		Services map[string]struct {
 			Environment map[string]string `json:"environment"`
+			Volumes     []struct {
+				Source, Target string
+				ReadOnly       bool `json:"read_only"`
+			} `json:"volumes"`
 		} `json:"services"`
 	}
 	must(t, json.Unmarshal(out, &got))
-	for i, p := range passwords {
-		// compose config prints a $ as $$, so its output reads as a compose
-		// file again; the container gets one.
-		v := strings.ReplaceAll(got.Services["a"].Environment["P"+string(rune('A'+i))], "$$", "$")
-		if v != p {
-			t.Errorf("%q came back as %q", p, v)
+	svc := got.Services["speedtest-tracker"]
+	if svc.Environment["FILE__APP_KEY"] != "/run/store-secrets/app_key" || svc.Environment["FILE__ADMIN_PASSWORD"] != "/run/store-secrets/admin_password" {
+		t.Errorf("environment: %v", svc.Environment)
+	}
+	for _, v := range []string{"APP_KEY", "ADMIN_PASSWORD"} {
+		if _, ok := svc.Environment[v]; ok {
+			t.Errorf("%s is in the container's settings", v)
 		}
+	}
+	mounts := 0
+	for _, v := range svc.Volumes {
+		if strings.HasPrefix(v.Target, "/run/store-secrets/") {
+			mounts++
+			if !v.ReadOnly || v.Source != w.path("apps/speedtest-tracker/secrets/"+strings.TrimPrefix(v.Target, "/run/store-secrets/")) {
+				t.Errorf("mount: %+v", v)
+			}
+		}
+	}
+	if mounts != 2 {
+		t.Errorf("%d secret mounts", mounts)
+	}
+	if strings.Contains(string(out), "fake pass") || strings.Contains(string(out), strings.TrimPrefix(fixedKey, "base64:")) {
+		t.Error("a secret's value is in compose's view of the file")
 	}
 }
 
@@ -405,10 +511,13 @@ func TestSavingTheTileKey(t *testing.T) {
 		t.Errorf("op ID %s", op.ID)
 	}
 	env, _ := os.ReadFile(w.path("apps/speedtest-tracker/.env"))
-	if !strings.Contains(string(env), "\nSTORE_TILE_KEY="+fakeTileKey+"\n") || !strings.Contains(string(env), "APP_KEY="+fixedKey+"\n") {
+	if !strings.Contains(string(env), "\nSTORE_TILE_KEY="+fakeTileKey+"\n") || w.secret("app_key") != fixedKey {
 		t.Fatalf(".env:\n%s", env)
 	}
 	compose, _ := os.ReadFile(w.path("apps/speedtest-tracker/compose.yaml"))
+	if strings.Contains(string(compose), "admin_password") {
+		t.Error("the tile key's compose file mounts the first admin's password again")
+	}
 	for _, want := range []string{`homepage.widget.type: "speedtest"`, `homepage.widget.version: "2"`, `homepage.widget.key: "${STORE_TILE_KEY}"`, `homepage.widget.url: "http://speedtest-tracker:80"`} {
 		if !strings.Contains(string(compose), want) {
 			t.Errorf("compose lacks %s", want)
@@ -608,4 +717,27 @@ func (w *world) snapshot() string {
 		})
 	}
 	return b.String()
+}
+
+// A first install on a new settings folder whose kept .env holds a tile key
+// that still opens the app's API: the tile's restart is also the one that
+// leaves the password's file out, once.
+func TestAFirstStartWithAKeptTileKeyDropsThePasswordWithTheTilesRestart(t *testing.T) {
+	w := newWorld(t)
+	w.e.Rand = fixedRand(0x11)
+	must(t, os.MkdirAll(w.path("apps/speedtest-tracker"), 0o755))
+	must(t, os.WriteFile(w.path("apps/speedtest-tracker/.env"), []byte("STORE_TILE_KEY="+fakeTileKey+"\n"), 0o600))
+	op, err := w.installSpeedtest(fakePassword)
+	if err != nil || op.State != "done" || !w.record("speedtest-tracker").Tile {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if len(w.composesUp) != 2 || !strings.Contains(w.composesUp[0], "admin_password") || strings.Contains(w.composesUp[1], "admin_password") ||
+		!strings.Contains(w.composesUp[1], "homepage.widget.key") {
+		t.Fatalf("the starts:\n%v", w.composesUp)
+	}
+	n := len(op.Steps)
+	if n < 2 || op.Steps[n-2].Name != "Started container speedtest-tracker again without its first admin's password (its database is made)" ||
+		!strings.HasPrefix(op.Steps[n-1].Name, "Tile numbers on:") {
+		t.Fatalf("steps: %+v", op.Steps)
+	}
 }

@@ -145,6 +145,8 @@ type world struct {
 	probe   *fakeProbe
 	chowns  []string
 	logs    []string
+	// composesUp is Speedtest Tracker's compose file at each "up -d".
+	composesUp []string
 }
 
 const caddyfile = `{$DOMAIN} {
@@ -184,6 +186,9 @@ func newWorld(t *testing.T) *world {
 		dir := filepath.Join(w.appdata, "bazarr/config")
 		_ = os.MkdirAll(dir, 0o755)
 		_ = os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("analytics:\n  enabled: false\nauth:\n  apikey: "+fakeKey+"\n  type: null\ngeneral:\n  port: 6767\n"), 0o644)
+		if b, err := os.ReadFile(w.path("apps/speedtest-tracker/compose.yaml")); err == nil {
+			w.composesUp = append(w.composesUp, string(b))
+		}
 		if st := filepath.Join(w.appdata, "speedtest-tracker"); w.exists(st) {
 			_ = os.WriteFile(filepath.Join(st, "database.sqlite"), []byte("SQLite format 3\x00 (a stand-in)"), 0o644)
 		}
@@ -209,6 +214,16 @@ func must(t *testing.T, err error) {
 }
 
 func (w *world) path(rel string) string { return filepath.Join(w.stack, rel) }
+
+// secretsSnapshot is Speedtest Tracker's secrets folder and .env, as they are.
+func (w *world) secretsSnapshot() string {
+	var b strings.Builder
+	for _, f := range []string{".env", "secrets/app_key", "secrets/admin_password"} {
+		c, err := os.ReadFile(w.path("apps/speedtest-tracker/" + f))
+		fmt.Fprintf(&b, "%s %v %q\n", f, err == nil, c)
+	}
+	return b.String()
+}
 
 func (w *world) exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 

@@ -18,10 +18,10 @@ services:
       APP_URL: "https://speedtest-tracker.aurorapro.app"
       SPEEDTEST_SCHEDULE: "30 4 * * *"
       DISPLAY_TIMEZONE: "America/Indiana/Indianapolis"
-      APP_KEY: "${APP_KEY}"
-      ADMIN_PASSWORD: "${ADMIN_PASSWORD}"
+      FILE__APP_KEY: "/run/store-secrets/app_key"
     volumes:
       - "/srv/appdata/speedtest-tracker:/config"
+      - "/opt/mediastack/apps/speedtest-tracker/secrets/app_key:/run/store-secrets/app_key:ro"
     ports:
       - "127.0.0.1:8765:80"
     networks: [stack]
