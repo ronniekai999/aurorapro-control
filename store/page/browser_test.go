@@ -1,0 +1,218 @@
+package page
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/api"
+)
+
+// TestARealBrowsersFormsAreTaken sends the page's own forms from headless
+// Chrome, so the Origin the page checks is the one a browser sends under the
+// page's headers and <meta>, not one a test wrote. The other tests set Origin
+// themselves, which is how the 2.2 deploy shipped "Referrer-Policy:
+// no-referrer": under it a browser sends "Origin: null" with a form POST,
+// even to the page itself, and the page refused every form.
+//
+// It runs when STORE_PAGE_CHROME names a browser (CI installs Chromium for
+// it), or /usr/bin/google-chrome exists; it fails if STORE_PAGE_CHROME names
+// one that isn't there. The page is served over TLS on a port of
+// 127.0.0.1, which Chrome reaches as https://store.aurorapro.test,
+// through a stand-in for Caddy that sets Remote-User, and adds to each HTML
+// page one script of its own, served by the page's origin as the page's
+// policy allows, which presses the page's form button once it has loaded.
+// Nothing here is in the page's binary.
+func TestARealBrowsersFormsAreTaken(t *testing.T) {
+	chrome := os.Getenv("STORE_PAGE_CHROME")
+	if chrome == "" {
+		chrome = "/usr/bin/google-chrome"
+		if _, err := os.Stat(chrome); err != nil {
+			t.Skip("no Chrome here: set STORE_PAGE_CHROME to a browser to run this")
+		}
+	} else if _, err := exec.LookPath(chrome); err != nil {
+		t.Fatalf("STORE_PAGE_CHROME=%s: %v", chrome, err)
+	}
+
+	installedHere := func() *fakeEngine {
+		eng := installed("subs", "Download", true)
+		eng.opID = opRemove
+		eng.ops = map[string]api.OpStatus{opRemove: fakeOp(opRemove, "remove", "running", "Container stopped")}
+		return eng
+	}
+	notInstalled := func() *fakeEngine {
+		eng := catalogEngine()
+		eng.opID = opInstall
+		eng.ops = map[string]api.OpStatus{opInstall: fakeOp(opInstall, "install", "running", "Image pulled")}
+		return eng
+	}
+	for _, c := range []struct {
+		name  string
+		eng   *fakeEngine
+		start string   // the page the browser opens
+		posts []string // the forms it sends, in turn: "<path> <status>"
+		asked []string // what they ask the engine, in turn
+	}{
+		// The settings form, then the review's Install, then the op's page
+		// (which has no form).
+		{"settings, review, install", notInstalled(), "/apps/bazarr",
+			[]string{"/apps/bazarr/review 200", "/apps/bazarr/install 303"}, []string{"Review", "Install"}},
+		// The undo's confirm, then the undo's page.
+		{"the undo's confirm", installedHere(), "/apps/bazarr/undo",
+			[]string{"/apps/bazarr/remove 303"}, []string{"Remove"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := serveForBrowser(t, c.eng)
+			dom := b.open(t, chrome, c.start)
+
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			var got []string
+			for _, p := range b.posts {
+				got = append(got, fmt.Sprintf("%s %d", p.path, p.code))
+				if len(p.origin) != 1 || p.origin[0] != b.origin {
+					t.Errorf("%s: the browser sent Origin %q; the page takes only %q", p.path, p.origin, b.origin)
+				}
+			}
+			if strings.Join(got, ", ") != strings.Join(c.posts, ", ") {
+				t.Errorf("the forms sent: %q, want %q", got, c.posts)
+			}
+			for _, l := range b.logs {
+				if strings.Contains(l, "refused") {
+					t.Errorf("the page logged %q", l)
+				}
+			}
+			var asked []string
+			for _, s := range c.eng.sentNow() {
+				asked = append(asked, s.Method)
+				if s.User != allowed {
+					t.Errorf("%s passed the name %q, want %q", s.Method, s.User, allowed)
+				}
+			}
+			if strings.Join(asked, ", ") != strings.Join(c.asked, ", ") {
+				t.Errorf("the engine was asked: %q, want %q", asked, c.asked)
+			}
+			if strings.Contains(dom, "didn't come from the Store") || strings.Contains(dom, "out of date") {
+				t.Errorf("the browser ended on a refusal")
+			}
+		})
+	}
+}
+
+type browserPost struct {
+	path   string
+	origin []string
+	code   int
+}
+
+type browserServer struct {
+	url, origin string
+	port        int // where https://store.aurorapro.test is served (Chrome maps it here)
+	mu          sync.Mutex
+	posts       []browserPost
+	logs        []string
+}
+
+// pressScript presses the page's form button once the page has loaded:
+// Install's or the undo's when the page has one, else the settings form's
+// (the review page has both Install and "Review again").
+const pressScript = `window.addEventListener("load", function () {
+  var keys = ["install", "remove", "review"];
+  for (var i = 0; i < keys.length; i++) {
+    var f = document.querySelector('form[method="post"][action$="/' + keys[i] + '"]');
+    if (f) { f.querySelector('button[type="submit"]').click(); return; }
+  }
+});`
+
+func serveForBrowser(t *testing.T, eng Engine) *browserServer {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	b := &browserServer{port: port}
+	p := &Page{
+		Settings: Settings{Domain: "aurorapro.test", Dashboard: "dash.aurorapro.test", Allow: []string{allowed}, TokenKey: testKey},
+		Engine:   eng,
+		Log: func(f string, a ...any) {
+			b.mu.Lock()
+			b.logs = append(b.logs, fmt.Sprintf(f, a...))
+			b.mu.Unlock()
+		},
+	}
+	b.origin = p.Settings.Origin()
+	b.url = b.origin
+	h, err := p.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/test-browser/press.js" {
+			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprint(w, pressScript)
+			return
+		}
+		// Caddy's part: Remote-* comes from Tinyauth only.
+		for k := range r.Header {
+			if strings.HasPrefix(strings.ToLower(k), "remote-") {
+				r.Header.Del(k)
+			}
+		}
+		r.Header.Set("Remote-User", allowed)
+		origin := r.Header.Values("Origin")
+
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if r.Method == http.MethodPost {
+			b.mu.Lock()
+			b.posts = append(b.posts, browserPost{path: r.URL.Path, origin: origin, code: rec.Code})
+			b.mu.Unlock()
+		}
+		body := rec.Body.Bytes()
+		if strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+			body = bytes.Replace(body, []byte("</body>"), []byte(`<script src="/test-browser/press.js"></script></body>`), 1)
+		}
+		for k, v := range rec.Header() {
+			if k != "Content-Length" {
+				w.Header()[k] = v
+			}
+		}
+		w.WriteHeader(rec.Code)
+		w.Write(body)
+	}))
+	srv.Listener.Close()
+	srv.Listener = ln
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return b
+}
+
+// open has Chrome load path and follow what the page's script presses, then
+// returns the DOM it ended on.
+func (b *browserServer) open(t *testing.T, chrome, path string) string {
+	t.Helper()
+	host := strings.TrimPrefix(b.origin, "https://")
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+		"--no-first-run", "--no-default-browser-check", "--user-data-dir="+t.TempDir(),
+		"--no-proxy-server", fmt.Sprintf("--host-resolver-rules=MAP %s:443 127.0.0.1:%d", host, b.port), "--ignore-certificate-errors",
+		"--virtual-time-budget=10000", "--dump-dom", b.url+path)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("chrome: %v\n%s", err, stderr.String())
+	}
+	return string(out)
+}

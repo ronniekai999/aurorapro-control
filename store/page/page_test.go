@@ -362,6 +362,42 @@ func TestFramingHeadersOnEveryResponse(t *testing.T) {
 		if h.Get("X-Content-Type-Options") != "nosniff" {
 			t.Errorf("%s: no nosniff", name)
 		}
+		// No no-referrer: under it a browser sends "Origin: null" with the
+		// page's own forms, which formCheck refuses (browser_test.go).
+		if rp := h.Values("Referrer-Policy"); len(rp) != 1 || rp[0] != "same-origin" {
+			t.Errorf("%s (%d): Referrer-Policy %q", name, w.Code, rp)
+		}
+	}
+}
+
+// A page's <meta name="referrer"> overrides the header, and a form's
+// rel="noreferrer" overrides both: each page says same-origin once, and no
+// form says noreferrer, so the browser sends the page's Origin with it.
+func TestThePagesLetTheirFormsCarryTheirOrigin(t *testing.T) {
+	meta := regexp.MustCompile(`(?i)<meta\s+name="referrer"\s+content="([^"]*)"`)
+	form := regexp.MustCompile(`(?is)<form\b[^>]*>`)
+	forms := 0
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"the catalog":        newHarness(t, catalogEngine()).do("GET", "/", "", as(allowed)),
+		"an app's form":      newHarness(t, catalogEngine()).do("GET", "/apps/bazarr", "", as(allowed)),
+		"the undo's confirm": newHarness(t, installed("subs", "Download", true)).do("GET", "/apps/bazarr/undo", "", as(allowed)),
+		"a review": newHarness(t, catalogEngine()).do("POST", "/apps/bazarr/review",
+			"subdomain=subs&group=Download&kuma=on&token="+Token(testKey, allowed, noon), as(allowed), "Origin: "+origin),
+		"a refusal": newHarness(t, catalogEngine()).do("GET", "/", "", as("intruder")),
+	} {
+		page := w.Body.String()
+		if m := meta.FindAllStringSubmatch(page, -1); len(m) != 1 || m[0][1] != "same-origin" {
+			t.Errorf("%s (%d): referrer <meta> %q", name, w.Code, m)
+		}
+		for _, f := range form.FindAllString(page, -1) {
+			forms++
+			if strings.Contains(strings.ToLower(f), "noreferrer") {
+				t.Errorf("%s: %s", name, f)
+			}
+		}
+	}
+	if forms < 3 { // the settings form, the review's Install, the undo's confirm
+		t.Errorf("only %d forms looked at", forms)
 	}
 }
 

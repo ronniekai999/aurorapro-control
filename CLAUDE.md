@@ -60,6 +60,10 @@ ClickUp (AuroraPro › Lumi › Server).
   are left out when empty, so the engine's settings check is the one that holds), and
   anything but GET and HEAD needs the page's Origin and its token. A GET never changes
   anything.
+  Its Referrer-Policy is `same-origin`, in the header and each page's `<meta>`, never
+  `no-referrer`: under that a browser sends `Origin: null` with the page's own forms,
+  and it refuses them all (the 2.2 deploy found it). `store/page/browser_test.go` sends
+  them from a real browser; CI runs it in Chromium.
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),

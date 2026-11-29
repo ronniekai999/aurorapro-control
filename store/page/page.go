@@ -64,6 +64,11 @@ type staticFile struct {
 	ctype string
 }
 
+// ReferrerPolicy is the page's, in its header and its pages' <meta>: a
+// browser then sends the page's Origin with its own forms, and other sites
+// get no Referer.
+const ReferrerPolicy = "same-origin"
+
 // CSP is every page's Content-Security-Policy: nothing but the page's own
 // styles, script, fonts and forms, and no framing.
 const CSP = "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
@@ -174,7 +179,11 @@ func (p *Page) checks(next http.Handler) http.Handler {
 		h.Set("Content-Security-Policy", CSP)
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
+		// same-origin, never no-referrer: under no-referrer a browser sends
+		// "Origin: null" with a form POST, even to the page itself, and
+		// formCheck refuses every form (the 2.2 deploy found it). Other
+		// sites still get no Referer: same-origin sends one only here.
+		h.Set("Referrer-Policy", ReferrerPolicy)
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Cache-Control", "no-store")
