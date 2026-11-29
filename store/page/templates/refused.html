@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Not allowed · AuroraPro Store</title>
+<style>{{.CSS}}</style>
+</head>
+<body>
+<main class="wrap">
+<div class="brand">{{template "icon-logo"}}<span class="brand-words"><span class="brand-name">AURORAPRO</span><span class="brand-sub">STORE</span></span></div>
+<section class="card">
+<div class="lock">{{template "icon-lock-large"}}</div>
+<span class="eyebrow">403 · Not allowed</span>
+<h1>{{.Title}}</h1>
+<p>{{.Message}}</p>
+{{if .Name}}<p class="name">Signed in to Tinyauth as <span class="mono">{{.Name}}</span>.</p>{{end}}
+{{if .Back}}<p><a class="btn" href="/">Back to the Store</a></p>{{end}}
+</section>
+</main>
+</body>
+</html>

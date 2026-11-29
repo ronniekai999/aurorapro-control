@@ -1,0 +1,54 @@
+{{define "content"}}
+<section class="hero">
+<div class="hero-text">
+<span class="eyebrow">Catalog · {{.Count}} {{plural .Count "app" "apps"}}</span>
+<h1>Install an app</h1>
+<p class="lede">Every app here is made for your stack. Each install gets its own address behind your Tinyauth login, its dashboard tile and its uptime check, and you see every change before it runs.</p>
+</div>
+</section>
+{{if .Apps}}
+<label class="search" hidden data-search-box>
+{{template "icon-search"}}
+<span class="sr-only">Search the catalog</span>
+<input type="search" placeholder="Search apps: subtitles, speed tests, logs…" autocomplete="off" spellcheck="false" data-search>
+<kbd>/</kbd>
+</label>
+<section class="section" aria-labelledby="all-apps">
+<div class="section-head">
+<h2 id="all-apps">All apps</h2>
+<span class="muted" data-search-count>Showing {{len .Apps}} of {{len .Apps}}</span>
+</div>
+<div class="grid">
+{{range .Apps}}
+<article class="card app-card{{if not .Installed}} app-card-open{{end}}" data-app data-search-text="{{.Search}}">
+<div class="card-top">
+<div class="badge tone-{{.Tone}}" aria-hidden="true">{{.Badge}}</div>
+<div class="card-title">
+<h3><a href="/apps/{{.ID}}">{{.Name}}</a></h3>
+<span class="kicker">{{.Group}}</span>
+</div>
+</div>
+<p class="summary">{{.Summary}}</p>
+<div class="chips">{{template "login-chips" .}}</div>
+<div class="card-foot">
+{{if .Installed}}
+<span class="ok">{{template "icon-check"}}Installed</span>
+<a class="btn btn-secondary btn-small" href="{{.Address}}" target="_blank" rel="noopener noreferrer">Open{{template "icon-external"}}</a>
+{{else}}
+<span class="host">{{.Host}}</span>
+<a class="btn btn-primary" href="/apps/{{.ID}}">Install{{template "icon-arrow"}}</a>
+{{end}}
+</div>
+</article>
+{{end}}
+</div>
+<p class="card empty-search" hidden data-search-empty>No app in the catalog matches that.</p>
+</section>
+{{else}}
+<section class="card empty" aria-labelledby="empty-title">
+<div class="empty-icon">{{template "icon-box"}}</div>
+<h2 id="empty-title">No apps in the catalog yet</h2>
+<p class="muted">The catalog is built into the Store's engine, so new apps arrive with an update to it. Nothing on this page can add one.</p>
+</section>
+{{end}}
+{{end}}

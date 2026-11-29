@@ -1,0 +1,20 @@
+# The Store page (aurora-store-page). Written by the Store's install.sh, not by
+# the engine; "stack" leaves it alone. Every request goes through these steps
+# in this order, so the page sees only what Tinyauth said about it:
+store.{$DOMAIN} {
+	route {
+		# 1. Remote-* headers come from Tinyauth only: drop any the browser sent.
+		request_header -Remote-*
+		# 2. Tinyauth's login first. It answers a visitor who isn't signed in
+		# (login page or 401), and copies who is signed in for the page.
+		forward_auth 127.0.0.1:3010 {
+			uri /api/auth/caddy
+			copy_headers Remote-User Remote-Email Remote-Sub Remote-Groups
+		}
+		# 3. Tinyauth's login cookies aren't the page's business (see the Caddyfile).
+		request_header Cookie `(^|;)\s*tinyauth-[^=;]*=[^;]*` ""
+		request_header Cookie `^;\s*` ""
+		# 4. The page, on a socket only Caddy (as root) can open.
+		reverse_proxy unix//var/lib/aurora-store-page/sock/page.sock
+	}
+}

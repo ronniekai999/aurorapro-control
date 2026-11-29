@@ -1,0 +1,33 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<meta name="store-token" content="{{.Token}}">
+<title>{{.Title}} · AuroraPro Store</title>
+<link rel="icon" href="/static/icon.svg?v={{.Static}}" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css?v={{.Static}}">
+<script src="/static/app.js?v={{.Static}}" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the page</a>
+<div class="shell">
+<header class="topbar">
+<a class="brand" href="/">{{template "icon-logo"}}<span class="brand-words"><span class="brand-name">AURORAPRO</span><span class="brand-sub">STORE</span></span></a>
+<nav class="tabs" aria-label="Store sections">
+<a class="tab" href="/"{{if eq .Current "catalog"}} aria-current="page"{{end}}>Catalog{{if ge .Count 0}}<span class="count">{{.Count}}</span>{{end}}</a>
+</nav>
+<div class="topbar-end">
+{{if .Dashboard}}<a class="toplink" href="{{.Dashboard}}">Dashboard</a>{{end}}
+<span class="signed-in">{{template "icon-lock"}}<span>Signed in · <span class="who">{{.Name}}</span></span></span>
+</div>
+</header>
+<main id="main">
+{{template "content" .}}
+</main>
+</div>
+</body>
+</html>
+{{end}}

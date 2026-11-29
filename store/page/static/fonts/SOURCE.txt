@@ -1,0 +1,5 @@
+Orbitron, Outfit and JetBrains Mono: the latin subsets from Fontsource 5.3.0
+(@fontsource/orbitron, @fontsource/outfit, @fontsource/jetbrains-mono),
+unmodified. Each is under the SIL Open Font License 1.1, in the OFL-*.txt
+file beside it. The Store page embeds them, so it loads no font from
+anywhere else.

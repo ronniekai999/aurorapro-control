@@ -1,0 +1,575 @@
+// Package page is the Store page (aurora-store-page): the Store's web page at
+// store.<domain>, behind Caddy and Tinyauth. It runs as its own system user,
+// listens only on a Unix socket that Caddy alone can open, and asks the
+// engine only what the Store invariant allows (Engine).
+//
+// Every request passes the same checks, in this order, before any route:
+//
+//  1. Every response says it may not be framed (frame-ancestors 'none' and
+//     X-Frame-Options: DENY) and carries a strict Content-Security-Policy.
+//  2. Who: the request must carry exactly one Remote-User (which Caddy copies
+//     from Tinyauth, having removed whatever the browser sent) naming one of
+//     the settings' allowed names, and no Remote-Sub or Remote-Groups (sent
+//     only for OAuth and LDAP logins, which could carry the same name).
+//     Anything else is a 403, static files included.
+//  3. Forms: any method but GET and HEAD needs the page's own Origin and a
+//     token for the signed-in name and the day (Token), today's or
+//     yesterday's. A GET never changes anything.
+package page
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"embed"
+	"encoding/base64"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"path"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/api"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
+)
+
+//go:embed templates/*.html
+var templateFS embed.FS
+
+//go:embed static
+var staticFS embed.FS
+
+// Page serves the Store page.
+type Page struct {
+	Settings Settings
+	Engine   Engine
+	Now      func() time.Time     // nil: time.Now
+	Log      func(string, ...any) // request lines: method, path, status; never a name or a token
+	extra    func(*http.ServeMux) // tests add routes here (the page itself has no POST route yet)
+	pages    map[string]*template.Template
+	static   map[string]staticFile
+	version  string // of the static files, for their URLs
+	refused  *template.Template
+	bareCSS  template.CSS // the refusal page's own styles (it can't load the page's)
+	bareHash string       // their hash, for its Content-Security-Policy
+}
+
+type staticFile struct {
+	body  []byte
+	ctype string
+}
+
+// CSP is every page's Content-Security-Policy: nothing but the page's own
+// styles, script, fonts and forms, and no framing.
+const CSP = "default-src 'none'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
+// Token is the form token for name on day: an HMAC of both with the
+// settings' key, so it's good for one name, and for a day and the next.
+func Token(key []byte, name string, day time.Time) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte("aurora-store-page form token v1\x00" + name + "\x00" + day.UTC().Format("2006-01-02")))
+	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
+}
+
+func (p *Page) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// tokenOK takes today's token (UTC) or yesterday's, so a form left open
+// past midnight still works.
+func (p *Page) tokenOK(name, tok string) bool {
+	if tok == "" {
+		return false
+	}
+	now := p.now()
+	for _, day := range []time.Time{now, now.Add(-24 * time.Hour)} {
+		if hmac.Equal([]byte(tok), []byte(Token(p.Settings.TokenKey, name, day))) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Page) logf(format string, args ...any) {
+	if p.Log != nil {
+		p.Log(format, args...)
+	}
+}
+
+// Handler is the page: the checks, then its routes.
+func (p *Page) Handler() (http.Handler, error) {
+	if err := p.load(); err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", p.catalog)
+	mux.HandleFunc("GET /apps/{id}", p.app)
+	mux.HandleFunc("GET /static/{file...}", p.staticFile)
+	mux.HandleFunc("/", p.notFound)
+	if p.extra != nil {
+		p.extra(mux)
+	}
+	return p.checks(mux), nil
+}
+
+type ctxKey struct{}
+
+// signedIn is the allowed name the checks let through.
+func signedIn(r *http.Request) string {
+	name, _ := r.Context().Value(ctxKey{}).(string)
+	return name
+}
+
+// statusWriter keeps the status, for the request's log line.
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.code == 0 {
+		w.code = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.code == 0 {
+		w.code = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// checks runs every request through the headers, who and forms checks.
+func (p *Page) checks(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		w := &statusWriter{ResponseWriter: rw}
+		reason := ""
+		defer func() {
+			// The path only: no query, no name, no token.
+			line := fmt.Sprintf("%s %s %d %s", r.Method, r.URL.Path, w.code, time.Since(start).Round(time.Millisecond))
+			if reason != "" {
+				line += " refused: " + reason
+			}
+			p.logf("%s", line)
+		}()
+
+		h := w.Header()
+		h.Set("Content-Security-Policy", CSP)
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Cache-Control", "no-store")
+
+		name, why := p.who(r)
+		if why != "" {
+			reason = why
+			p.refuse(w, why, r.Header.Get("Remote-User"))
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if why := p.formCheck(w, r, name); why != "" {
+				reason = why
+				p.refuse(w, why, "")
+				return
+			}
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, name)))
+	})
+}
+
+// who checks who is asking, from the headers Caddy copied from Tinyauth. It
+// returns the name, or why it's refused.
+func (p *Page) who(r *http.Request) (string, string) {
+	if _, ok := r.Header["Remote-Sub"]; ok {
+		return "", "oauth"
+	}
+	if _, ok := r.Header["Remote-Groups"]; ok {
+		return "", "groups"
+	}
+	users := r.Header.Values("Remote-User")
+	switch {
+	case len(users) == 0 || users[0] == "":
+		return "", "no-name"
+	case len(users) > 1:
+		return "", "two-names"
+	case !p.Settings.Allowed(users[0]):
+		return "", "not-allowed"
+	}
+	return users[0], ""
+}
+
+// formCheck checks a request that could change something: it must come
+// from the page itself (its Origin, and Sec-Fetch-Site when the browser
+// sends one) with the token for the signed-in name, in the X-Store-Token
+// header or the form's "token" field.
+func (p *Page) formCheck(w http.ResponseWriter, r *http.Request, name string) string {
+	if o := r.Header.Values("Origin"); len(o) != 1 || o[0] != p.Settings.Origin() {
+		return "origin"
+	}
+	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" {
+		return "fetch-site"
+	}
+	tok := r.Header.Get("X-Store-Token")
+	if tok == "" {
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		tok = r.PostFormValue("token")
+	}
+	if !p.tokenOK(name, tok) {
+		return "token"
+	}
+	return ""
+}
+
+// ---- views ---------------------------------------------------------------
+
+// view is what every page's template gets.
+type view struct {
+	Title     string
+	Name      string // the signed-in name
+	Token     string // the forms' token, for the page's scripts and forms
+	Static    string // the static files' version
+	Dashboard string // the dashboard's URL, or ""
+	Count     int    // the catalog's size, for the nav (-1: unknown)
+	Current   string // the nav entry this page is under
+
+	Apps    []appView
+	App     *appView
+	Problem *problem
+}
+
+// appView is one catalog app as the page shows it.
+type appView struct {
+	ID, Name, Summary, Image string
+	Group                    string // its dashboard group: the install's, else its default
+	Badge, Tone              string // its initials and colour
+	Login                    string // "none" or "own"
+	Installed                bool
+	Address                  string // https://<subdomain>.<domain>: the install's, else the default
+	Host                     string // the address without https://
+	Kuma                     bool
+	InstalledAt              time.Time
+	Notes, Risks             []string
+	Search                   string // what the catalog's search matches
+}
+
+type problem struct {
+	Code    int
+	Kind    string // a word or two after the code
+	Title   string
+	Message string
+	Detail  string // the engine's own words, when it gave some
+	Hint    string // a command to run on the server
+}
+
+// badges are the apps' initials and colours, as the mockups show them; an
+// app not listed gets its first letter and next consonant.
+var badges = map[string][2]string{
+	"bazarr":            {"BZ", "purple"},
+	"speedtest-tracker": {"SP", "teal"},
+	"dozzle":            {"DZ", "amber"},
+}
+
+var tones = []string{"teal", "blue", "purple", "amber"}
+
+func badge(a api.CatalogApp, i int) (string, string) {
+	if b, ok := badges[a.ID]; ok {
+		return b[0], b[1]
+	}
+	name := strings.ToUpper(a.Name)
+	out := ""
+	for _, r := range name {
+		if r < 'A' || r > 'Z' {
+			continue
+		}
+		if out == "" {
+			out = string(r)
+			continue
+		}
+		if !strings.ContainsRune("AEIOU", r) {
+			out += string(r)
+			break
+		}
+	}
+	if len(out) < 2 && len(name) > 1 {
+		out = name[:2]
+	}
+	return out, tones[i%len(tones)]
+}
+
+func (p *Page) base(r *http.Request, title string) view {
+	v := view{Title: title, Name: signedIn(r), Static: p.version, Count: -1}
+	v.Token = Token(p.Settings.TokenKey, v.Name, p.now())
+	if p.Settings.Dashboard != "" {
+		v.Dashboard = "https://" + p.Settings.Dashboard
+	}
+	return v
+}
+
+// apps reads the catalog and what's installed, as the page shows them.
+func (p *Page) apps(ctx context.Context) ([]appView, error) {
+	cat, err := p.Engine.Catalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	recs, err := p.Engine.Installed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	installed := map[string]engine.Record{}
+	for _, r := range recs {
+		installed[r.App] = r
+	}
+	out := make([]appView, 0, len(cat))
+	for i, a := range cat {
+		v := appView{ID: a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image, Login: a.Login,
+			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Notes: a.Notes, Risks: a.Risks}
+		v.Badge, v.Tone = badge(a, i)
+		sub := a.Defaults.Subdomain
+		if rec, ok := installed[a.ID]; ok && a.Installed {
+			v.Installed = true
+			v.Group, v.Kuma, v.InstalledAt = rec.Settings.Group, rec.Settings.Kuma, rec.Installed
+			sub = rec.Settings.Subdomain
+		}
+		v.Host = sub + "." + p.Settings.Domain
+		v.Address = "https://" + v.Host
+		v.Search = strings.ToLower(strings.Join([]string{a.Name, a.ID, a.Summary, v.Group}, " "))
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (p *Page) catalog(w http.ResponseWriter, r *http.Request) {
+	v := p.base(r, "Catalog")
+	v.Current = "catalog"
+	apps, err := p.apps(r.Context())
+	if err != nil {
+		p.engineDown(w, r, err)
+		return
+	}
+	v.Apps, v.Count = apps, len(apps)
+	p.render(w, http.StatusOK, "catalog", v)
+}
+
+func (p *Page) app(w http.ResponseWriter, r *http.Request) {
+	apps, err := p.apps(r.Context())
+	if err != nil {
+		p.engineDown(w, r, err)
+		return
+	}
+	id := r.PathValue("id")
+	for i := range apps {
+		if apps[i].ID == id {
+			v := p.base(r, apps[i].Name)
+			v.Current, v.Count, v.App = "catalog", len(apps), &apps[i]
+			p.render(w, http.StatusOK, "app", v)
+			return
+		}
+	}
+	v := p.base(r, "Not in the catalog")
+	v.Current, v.Count = "catalog", len(apps)
+	v.Problem = &problem{Code: 404, Kind: "Not in the catalog", Title: "That app isn't in the catalog",
+		Message: "The Store installs the apps in its own catalog only. This one isn't there, or its name is spelled differently."}
+	p.render(w, http.StatusNotFound, "problem", v)
+}
+
+func (p *Page) notFound(w http.ResponseWriter, r *http.Request) {
+	v := p.base(r, "Not found")
+	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog and an app's own page; nothing else lives at this address."}
+	p.render(w, http.StatusNotFound, "problem", v)
+}
+
+func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
+	p.logf("engine: %v", err)
+	v := p.base(r, "The engine isn't answering")
+	v.Problem = &problem{Code: 503, Kind: "Engine down", Title: "The Store's engine isn't answering",
+		Message: "The page asks the engine for the catalog, and it didn't answer. Nothing was changed.",
+		Detail:  err.Error(), Hint: "systemctl status aurora-store"}
+	p.render(w, http.StatusServiceUnavailable, "problem", v)
+}
+
+func (p *Page) render(w http.ResponseWriter, code int, name string, v view) {
+	t := p.pages[name]
+	var b strings.Builder
+	if err := t.ExecuteTemplate(&b, "layout", v); err != nil {
+		p.logf("template %s: %v", name, err)
+		http.Error(w, "the page couldn't be drawn", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	_, _ = w.Write([]byte(b.String()))
+}
+
+// refusal is what a 403 says, by reason.
+type refusal struct {
+	Title, Message string
+	Name           string // the name Tinyauth sent, when it's not on the list
+	Back           bool   // offer the way back to the Store (a form's refusal)
+	CSS            template.CSS
+}
+
+func (p *Page) refuse(w http.ResponseWriter, why, name string) {
+	var v refusal
+	switch why {
+	case "not-allowed":
+		v = refusal{Title: "This sign-in can't use the Store",
+			Message: "The Store page installs containers on the server, so it answers only the Tinyauth names in its settings, and this isn't one of them.",
+			Name:    name}
+		if len(v.Name) > 64 {
+			v.Name = v.Name[:64] + "…"
+		}
+	case "oauth", "groups":
+		v = refusal{Title: "This sign-in can't use the Store",
+			Message: "This sign-in came through OAuth or LDAP. The Store page takes local Tinyauth users only, since another kind of login could carry the same name."}
+	case "origin", "fetch-site":
+		v = refusal{Title: "That form didn't come from the Store",
+			Message: "The Store page only takes forms sent from its own pages. Nothing was changed.", Back: true}
+	case "token":
+		v = refusal{Title: "That form is out of date",
+			Message: "Its token is missing, or more than a day old. Nothing was changed: go back to the Store, reload the page and try again.", Back: true}
+	default: // no-name, two-names
+		v = refusal{Title: "Tinyauth didn't say who you are",
+			Message: "The Store page answers only through Tinyauth, signed in as one of the names in its settings."}
+	}
+	v.CSS = p.bareCSS
+	var b strings.Builder
+	if err := p.refused.Execute(&b, v); err != nil {
+		p.logf("template refused: %v", err)
+		http.Error(w, "refused", http.StatusForbidden)
+		return
+	}
+	// The refusal carries its own styles (a refused request gets no static
+	// files), allowed by their hash and nothing else.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src '"+p.bareHash+"'; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = w.Write([]byte(b.String()))
+}
+
+// ---- static files and templates --------------------------------------------
+
+var ctypes = map[string]string{
+	".css":   "text/css; charset=utf-8",
+	".js":    "text/javascript; charset=utf-8",
+	".woff2": "font/woff2",
+	".svg":   "image/svg+xml",
+	".txt":   "text/plain; charset=utf-8",
+}
+
+func (p *Page) staticFile(w http.ResponseWriter, r *http.Request) {
+	f, ok := p.static[r.PathValue("file")]
+	if !ok {
+		p.notFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", f.ctype)
+	w.Header().Set("Cache-Control", "private, max-age=86400")
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(f.body)
+}
+
+// load reads the templates and static files once.
+func (p *Page) load() error {
+	if p.pages != nil {
+		return nil
+	}
+	if p.Engine == nil {
+		return fmt.Errorf("the page needs the engine")
+	}
+	if err := p.Settings.Check(); err != nil {
+		return fmt.Errorf("settings: %v", err)
+	}
+	p.static = map[string]staticFile{}
+	sum := sha256.New()
+	var names []string
+	err := fs.WalkDir(staticFS, "static", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		names = append(names, name)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		b, err := staticFS.ReadFile(name)
+		if err != nil {
+			return err
+		}
+		ctype, ok := ctypes[path.Ext(name)]
+		if !ok {
+			return fmt.Errorf("static file %s: no content type for it", name)
+		}
+		p.static[strings.TrimPrefix(name, "static/")] = staticFile{b, ctype}
+		sum.Write([]byte(name))
+		sum.Write(b)
+	}
+	p.version = fmt.Sprintf("%x", sum.Sum(nil))[:12]
+
+	funcs := template.FuncMap{
+		"plural": func(n int, one, many string) string {
+			if n == 1 {
+				return one
+			}
+			return many
+		},
+		"date": func(t time.Time) string { return t.Local().Format("2 Jan 2006, 15:04") },
+	}
+	p.pages = map[string]*template.Template{}
+	for _, name := range []string{"catalog", "app", "problem"} {
+		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/"+name+".html")
+		if err != nil {
+			return err
+		}
+		p.pages[name] = t
+	}
+	p.refused, err = template.New("refused.html").Funcs(funcs).ParseFS(templateFS, "templates/refused.html", "templates/icons.html")
+	if err != nil {
+		return err
+	}
+	css, err := bareStyles()
+	if err != nil {
+		return err
+	}
+	p.bareCSS = template.CSS(css)
+	h := sha256.Sum256([]byte(css))
+	p.bareHash = "sha256-" + base64.StdEncoding.EncodeToString(h[:])
+	return nil
+}
+
+// bareStyles are the refusal page's styles: refused.css, with the two
+// fonts it uses inlined (a refused request can't fetch the page's own).
+func bareStyles() (string, error) {
+	css, err := staticFS.ReadFile("static/refused.css")
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, f := range []struct{ family, file, weight string }{
+		{"Orbitron", "orbitron-latin-600-normal.woff2", "600"},
+		{"Outfit", "outfit-latin-400-normal.woff2", "400"},
+	} {
+		font, err := staticFS.ReadFile("static/fonts/" + f.file)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "@font-face{font-family:'%s';font-style:normal;font-weight:%s;font-display:swap;src:url(data:font/woff2;base64,%s) format('woff2')}\n",
+			f.family, f.weight, base64.StdEncoding.EncodeToString(font))
+	}
+	b.Write(css)
+	return b.String(), nil
+}
