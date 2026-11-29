@@ -1,7 +1,9 @@
 [Unit]
 Description=AuroraPro Store page: store.<domain>, behind Caddy and Tinyauth
 Documentation=https://github.com/ronniekai999/aurorapro-control
-After=aurora-store.service
+# Its socket comes from aurora-store-page.socket: root's, 0600, for Caddy.
+Requires=aurora-store-page.socket
+After=aurora-store-page.socket aurora-store.service
 Wants=aurora-store.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
@@ -25,14 +27,13 @@ SupplementaryGroups=aurora-store
 LoadCredential=settings:/etc/aurora-store-page/settings
 UMask=0077
 
-# The sandbox. The page writes only its socket folder (0700, its own; Caddy
-# reaches the socket through a read-only mount, as root), opens no network
-# socket at all (Unix sockets only: its own and the engine's), holds no
-# capability, and can't see the stack, the app data, the engine's state or
-# Docker's socket.
+# The sandbox. The page writes nowhere (systemd hands it its socket, already
+# listening), opens no network socket at all (Unix sockets only: the one it
+# is handed and the engine's), holds no capability, and can't see the stack,
+# the app data, the engine's state, its own socket's folder or Docker's
+# socket.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/aurora-store-page/sock
-InaccessiblePaths=-/opt/mediastack -/srv -/etc/aurora-store-page -/var/lib/aurora-store -/run/docker.sock -/var/run/docker.sock -/run/containerd -/root
+InaccessiblePaths=-/opt/mediastack -/srv -/etc/aurora-store-page -/var/lib/aurora-store -/var/lib/aurora-store-page -/run/docker.sock -/var/run/docker.sock -/run/containerd -/root
 NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX
 PrivateNetwork=yes

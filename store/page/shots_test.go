@@ -40,6 +40,10 @@ func TestScreenshots(t *testing.T) {
 	const name = "demo" // a stand-in name for the screenshots
 	installedAt := time.Date(2026, 11, 28, 9, 41, 0, 0, time.Local)
 
+	// serve plays Caddy for one screen. as is the Remote-User it sets ("" for
+	// none); a GET of /post-* is sent on as a POST (Chrome draws only GETs):
+	// /post-other-origin with another Origin, /post-stale with the page's
+	// Origin and no token.
 	serve := func(eng *fakeEngine, as string) string {
 		p := &Page{
 			Settings: Settings{Domain: "aurorapro.app", Dashboard: "dash.aurorapro.app", Allow: []string{name}, TokenKey: testKey},
@@ -58,6 +62,18 @@ func TestScreenshots(t *testing.T) {
 			if as != "" {
 				r.Header.Set("Remote-User", as)
 			}
+			switch r.URL.Path {
+			case "/post-other-origin":
+				r.Method = "POST"
+				r.Header.Set("Origin", "https://elsewhere.example")
+			case "/post-stale":
+				// As the page's own form would come: same origin, here
+				// without a token. (Chrome's address-bar GET says
+				// Sec-Fetch-Site: none, which the page would refuse first.)
+				r.Method = "POST"
+				r.Header.Set("Origin", "https://store.aurorapro.app")
+				r.Header.Set("Sec-Fetch-Site", "same-origin")
+			}
 			h.ServeHTTP(w, r)
 		}))
 		t.Cleanup(srv.Close)
@@ -73,7 +89,10 @@ func TestScreenshots(t *testing.T) {
 	done := serve(installed(), name)
 	empty := serve(&fakeEngine{apps: []api.CatalogApp{}}, name)
 	stranger := serve(catalogEngine(), "someone-else")
+	nobody := serve(catalogEngine(), "")
 	down := serve(&fakeEngine{err: errEngineDown}, name)
+	off := serve(&fakeEngine{err: &api.Error{Status: 503, Reason: api.ReasonPageOff,
+		Message: "Tinyauth has an OAuth or LDAP setting (TINYAUTH_LDAP_ADDRESS); the page takes local Tinyauth users only, since another kind of login could carry the same name"}}, name)
 
 	for _, s := range []struct {
 		file, url string
@@ -88,7 +107,13 @@ func TestScreenshots(t *testing.T) {
 		{"app-bazarr-phone.png", fresh + "/apps/bazarr", 390, 1900},
 		{"refused-403.png", stranger + "/", 1440, 760},
 		{"refused-403-phone.png", stranger + "/", 390, 844},
+		{"refused-no-name-403.png", nobody + "/", 1440, 760},
+		{"refused-form-stale-403.png", fresh + "/post-stale", 1440, 760},
+		{"refused-form-origin-403.png", fresh + "/post-other-origin", 1440, 760},
+		{"not-found-404.png", fresh + "/nowhere", 1440, 760},
+		{"not-in-catalog-404.png", fresh + "/apps/portainer", 1440, 760},
 		{"engine-down-503.png", down + "/", 1440, 760},
+		{"page-off-503.png", off + "/", 1440, 820},
 	} {
 		out := filepath.Join(dir, s.file)
 		cmd := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",

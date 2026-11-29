@@ -7,8 +7,8 @@
 #
 # Run from the folder that holds src/ (the aurorapro-control tarball, unpacked
 # here). It builds the engine and the page, puts them in /usr/local/sbin,
-# installs aurora-store.service and aurora-store-page.service, makes the
-# page's user and group, its settings and its socket folder, writes the page's
+# installs aurora-store.service, aurora-store-page.service and its socket
+# unit, makes the page's user and group and its settings, writes the page's
 # Caddy route (caddy-apps/store.caddy) and updates /opt/mediastack/stack (the
 # Store's hand-off) with a backup. It installs no app: that's
 # "stack install <app>", after "stack review <app>".
@@ -35,13 +35,15 @@ GROUP=aurora-store
 PAGE_USER=aurora-store-page
 PAGE_BIN=/usr/local/sbin/aurora-store-page
 PAGE_UNIT=/etc/systemd/system/aurora-store-page.service
+PAGE_SOCKET_UNIT=/etc/systemd/system/aurora-store-page.socket
 PAGE_DIR=/var/lib/aurora-store-page
 PAGE_SOCK_DIR=$PAGE_DIR/sock
 PAGE_SOCKET=$PAGE_SOCK_DIR/page.sock
 SETTINGS_DIR=/etc/aurora-store-page
 SETTINGS=$SETTINGS_DIR/settings
 ROUTE_NAME=store.caddy
-TINYAUTH="${TINYAUTH_CONTAINER:-tinyauth}"
+TINYAUTH=tinyauth # the engine checks this container's settings too (aurora-store serve -tinyauth)
+SCRATCH_NAME=.store-page-check # install.sh's own scratch folder in caddy-apps, as the engine's review has one
 NAME_RE='^[A-Za-z0-9._@-]{1,64}$'
 HOST_RE='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$'
 
@@ -81,23 +83,19 @@ sd="$(systemctl --version | awk 'NR == 1 {print $2}')"
 ok "systemd $sd"
 
 # The page trusts Tinyauth's Remote-User, which is the same for local, OAuth
-# and LDAP logins: Tinyauth must have local users only. This reads the names
-# of its settings (never their values).
-[[ -n "$(docker ps -aq --filter "name=^${TINYAUTH}\$")" ]] || die "no container named $TINYAUTH; set TINYAUTH_CONTAINER to Tinyauth's container name"
-# Its arguments can hold values, so they're matched in bash, never passed on.
-ta_names="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$TINYAUTH" | cut -d= -f1)"
-ta_args=" $(docker inspect -f '{{join .Config.Entrypoint " "}} {{join .Config.Cmd " "}}' "$TINYAUTH")"
-shopt -s nocasematch
-if grep -qiE '^(TINYAUTH_)?(OAUTH_PROVIDERS_|PROVIDERS_|LDAP_ADDRESS$|GITHUB_CLIENT_ID$|GOOGLE_CLIENT_ID$|GENERIC_CLIENT_ID$)' <<<"$ta_names" \
-   || [[ "$ta_args" =~ [[:space:]]--?(oauth|ldap|providers)[.-] ]]; then
+# and LDAP logins: Tinyauth must have local users only. The engine checks this
+# too, at its start and every hour, and answers the page nothing otherwise.
+# Docker prints the names of Tinyauth's settings and flags only (the same
+# templates as the engine's api.Tinyauth): no value leaves Docker.
+[[ -n "$(docker ps -aq --filter "name=^${TINYAUTH}\$")" ]] || die "no container named $TINYAUTH: the page needs Tinyauth, under that name"
+ta_names="$(docker inspect --type container --format '{{range .Config.Env}}{{index (split . "=") 0}}{{println}}{{end}}' "$TINYAUTH")"
+ta_names+=$'\n'"$(docker inspect --type container --format '{{range .Config.Entrypoint}}{{if eq (printf "%.1s" .) "-"}}{{index (split . "=") 0}}{{println}}{{end}}{{end}}{{range .Config.Cmd}}{{if eq (printf "%.1s" .) "-"}}{{index (split . "=") 0}}{{println}}{{end}}{{end}}' "$TINYAUTH")"
+if grep -qiE '^(TINYAUTH_)?(OAUTH_PROVIDERS_|PROVIDERS_|LDAP_ADDRESS$|GITHUB_CLIENT_ID$|GOOGLE_CLIENT_ID$|GENERIC_CLIENT_ID$)|^--?(oauth|ldap|providers)[.-]' <<<"$ta_names"; then
   die "Tinyauth has an OAuth or LDAP setting. The page accepts local Tinyauth users only (another login could carry the same name); take that setting out first."
 fi
-if grep -qiE '^(TINYAUTH_)?CONFIG_?FILE$' <<<"$ta_names" || [[ "$ta_args" =~ [[:space:]]--?config ]]; then
-  [[ "${TINYAUTH_LOCAL_ONLY:-0}" == 1 ]] || die "Tinyauth reads a config file, which this can't check. If it has no oauth or ldap section, run again with TINYAUTH_LOCAL_ONLY=1."
-  warn "Tinyauth reads a config file; taking your word that it has no oauth or ldap section"
+if grep -qiE '^(TINYAUTH_)?CONFIG_?FILE$|^--?config' <<<"$ta_names"; then
+  die "Tinyauth reads a config file, whose settings neither this nor the engine can check, so the page would stay off; give Tinyauth its settings by environment instead."
 fi
-shopt -u nocasematch
-unset ta_args
 ok "Tinyauth has local users only"
 
 # Caddy's container mounts the page's socket folder read-only (step 2.0):
@@ -108,6 +106,18 @@ if docker inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}} {{.RW}}{{pri
 else
   die "Caddy's container doesn't mount $PAGE_SOCK_DIR read-only; recreate it from the stack's compose file (step 2.0) first"
 fi
+# The page's socket is root's, 0600 (systemd makes it), and the review's
+# scratch copy of the routes is root's 0700: Caddy must run as root, with
+# the usual capabilities.
+IFS='|' read -r caddy_user caddy_drop < <(docker inspect -f '{{.Config.User}}|{{.HostConfig.CapDrop}}' caddy)
+case "$caddy_user" in
+  "" | root | 0 | root:root | 0:0 | root:0 | 0:root) ;;
+  *) die "Caddy's container runs as user $caddy_user; it must run as root to open the page's socket" ;;
+esac
+if [[ "${caddy_drop^^}" =~ (^|[^A-Z_])(ALL|DAC_OVERRIDE|CAP_DAC_OVERRIDE)([^A-Z_]|$) ]]; then
+  die "Caddy's container drops $caddy_drop; it needs root's DAC_OVERRIDE to open the page's socket"
+fi
+ok "Caddy runs as root"
 
 # The live stack command must be a version this repo knows (or the new one),
 # so a change made to it on the server isn't overwritten.
@@ -127,11 +137,44 @@ say "the page's settings"
 install -d -o root -g root -m 0700 "$SETTINGS_DIR"
 chown root:root "$SETTINGS_DIR"
 chmod 0700 "$SETTINGS_DIR"
+# >>> read_settings: reads the file as the page does (store/page ParseSettings):
+# one key=value a line, spaces around both trimmed, # comments, "allow" one
+# name a line or a comma list. A test holds the two to the same answers.
+read_settings() { # read_settings <file>: sets set_names (array) and set_key
+  local line key val n
+  set_names=()
+  set_key=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    key="${key%"${key##*[![:space:]]}"}"
+    val="${val#"${val%%[![:space:]]*}"}"
+    case "$key" in
+      token_key) [[ -z "$set_key" ]] && set_key="$val" ;;
+      allow)
+        while :; do
+          n="${val%%,*}"
+          n="${n#"${n%%[![:space:]]*}"}"
+          n="${n%"${n##*[![:space:]]}"}"
+          set_names+=("$n")
+          [[ "$val" == *,* ]] || break
+          val="${val#*,}"
+        done
+        ;;
+    esac
+  done < "$1"
+}
+# <<< read_settings
 key=""
 names=()
 if [[ -f "$SETTINGS" ]]; then
-  key="$(grep -E '^token_key=' "$SETTINGS" | head -n 1 | cut -d= -f2- || true)"
-  mapfile -t names < <(grep -E '^allow=' "$SETTINGS" | cut -d= -f2- || true)
+  read_settings "$SETTINGS"
+  key="$set_key"
+  names=("${set_names[@]}")
+  unset set_key set_names
 fi
 ask_names() {
   local a b
@@ -153,13 +196,19 @@ if [[ -n "${PAGE_NAMES_FILE:-}" || "${PAGE_ASK_NAMES:-0}" == 1 || ${#names[@]} -
   names_new=1
 fi
 (( ${#names[@]} > 0 )) || die "no Tinyauth name given: nobody could use the page"
+unique=()
 for n in "${names[@]}"; do
   [[ "$n" =~ $NAME_RE ]] || die "a Tinyauth name must be 1 to 64 letters, digits and ._@- (one didn't fit; it isn't shown)"
+  dup=0
+  for u in "${unique[@]}"; do [[ "$u" == "$n" ]] && dup=1; done
+  (( dup )) || unique+=("$n")
 done
+names=("${unique[@]}")
+unset unique
 # Each name should be one of Tinyauth's users. Its users come from its
-# settings (TINYAUTH_AUTH_USERS or USERS: user:hash, comma-separated); only
-# the user part is compared, nothing is printed.
-mapfile -t ta_users < <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$TINYAUTH" | grep -E '^(TINYAUTH_AUTH_USERS|USERS)=' | tail -n 1 | cut -d= -f2- | tr ',' '\n' | cut -d: -f1 || true)
+# settings (TINYAUTH_AUTH_USERS or USERS: user:hash, comma-separated); Docker
+# prints the user part of each and nothing else, and nothing is printed here.
+mapfile -t ta_users < <(docker inspect --type container --format '{{range .Config.Env}}{{$kv := split . "="}}{{if or (eq (index $kv 0) "TINYAUTH_AUTH_USERS") (eq (index $kv 0) "USERS")}}{{range split (index $kv 1) ","}}{{index (split . ":") 0}}{{println}}{{end}}{{end}}{{end}}' "$TINYAUTH" || true)
 if (( ${#ta_users[@]} > 0 )) && [[ -n "${ta_users[0]}" ]]; then
   for n in "${names[@]}"; do
     found=0
@@ -233,6 +282,15 @@ page_uid="$(id -u "$PAGE_USER")"
 page_groups="$(id -nG "$PAGE_USER" | tr ' ' '\n' | sort | tr '\n' ' ')"
 [[ "$page_groups" == "$GROUP $PAGE_USER " ]] || die "$PAGE_USER is in other groups too ($page_groups); it may be in $GROUP and its own only"
 ok "$PAGE_USER is in $GROUP and its own group only"
+# Anyone in $GROUP can open the engine's socket (the engine still answers
+# only root and $PAGE_USER): nobody else may be in it, as a member or by
+# their own primary group.
+group_members="$(getent group "$GROUP" | cut -d: -f4)"
+[[ "$group_members" == "$PAGE_USER" ]] || die "group $GROUP has members besides $PAGE_USER ($group_members); take them out (gpasswd -d <user> $GROUP)"
+group_gid="$(getent group "$GROUP" | cut -d: -f3)"
+primary="$(awk -F: -v g="$group_gid" '$4 == g {print $1}' /etc/passwd | tr '\n' ' ')"
+[[ -z "$primary" ]] || die "users have $GROUP as their own group ($primary); only $PAGE_USER may be in it"
+ok "$GROUP has $PAGE_USER only"
 
 say "the engine"
 mv -f "$BIN.new" "$BIN"
@@ -264,36 +322,47 @@ sock_mode="$(stat -c '%a %U:%G' "$SOCKET")"
 ok "the engine's socket is 660 root:$GROUP"
 
 say "the page"
-# The socket folder Docker made for Caddy's mount (root 0755) becomes the
-# page's own, 0700. It's changed in place, never removed: Caddy's bind mount
-# would keep the old one.
-chown root:root "$PAGE_DIR"
-chmod 0755 "$PAGE_DIR"
-chown "$PAGE_USER:$PAGE_USER" "$PAGE_SOCK_DIR"
-chmod 0700 "$PAGE_SOCK_DIR"
-ok "$PAGE_SOCK_DIR is $(stat -c '%a %U' "$PAGE_SOCK_DIR")"
+# The socket folder Docker made for Caddy's mount stays root's, 0755: systemd
+# makes the page's socket in it (aurora-store-page.socket, root 0600) and
+# hands it to the page, which writes nowhere. The folder is never removed:
+# Caddy's bind mount would keep the old one.
+chown root:root "$PAGE_DIR" "$PAGE_SOCK_DIR"
+chmod 0755 "$PAGE_DIR" "$PAGE_SOCK_DIR"
+ok "$PAGE_SOCK_DIR is $(stat -c '%a %U:%G' "$PAGE_SOCK_DIR")"
 mv -f "$PAGE_BIN.new" "$PAGE_BIN"
 ok "$PAGE_BIN"
-if ! cmp -s "$SRC/deploy/aurora-store-page.service" "$PAGE_UNIT" 2>/dev/null; then
-  install -m 0644 "$SRC/deploy/aurora-store-page.service" "$PAGE_UNIT"
-  systemctl daemon-reload
-  ok "installed $PAGE_UNIT"
-else
-  ok "$PAGE_UNIT unchanged"
-fi
-systemctl reset-failed aurora-store-page >/dev/null 2>&1 || true
-systemctl enable aurora-store-page >/dev/null 2>&1
-systemctl restart aurora-store-page
+units_changed=0
+for pair in "aurora-store-page.service:$PAGE_UNIT" "aurora-store-page.socket:$PAGE_SOCKET_UNIT"; do
+  src="$SRC/deploy/${pair%%:*}"
+  dst="${pair#*:}"
+  if cmp -s "$src" "$dst" 2>/dev/null; then
+    ok "$dst unchanged"
+  else
+    install -m 0644 "$src" "$dst"
+    units_changed=1
+    ok "installed $dst"
+  fi
+done
+(( units_changed )) && systemctl daemon-reload
+systemctl stop aurora-store-page.service aurora-store-page.socket >/dev/null 2>&1 || true
+# A socket systemd didn't make (none should be there) goes before it makes its own.
+[[ -S "$PAGE_SOCKET" || -L "$PAGE_SOCKET" ]] && rm -f "$PAGE_SOCKET"
+systemctl reset-failed aurora-store-page.service aurora-store-page.socket >/dev/null 2>&1 || true
+systemctl enable aurora-store-page.socket aurora-store-page.service >/dev/null 2>&1
+systemctl start aurora-store-page.socket aurora-store-page.service
 for _ in $(seq 1 30); do
-  [[ -S "$PAGE_SOCKET" ]] && break
+  systemctl is-active --quiet aurora-store-page.service && break
   sleep 1
 done
-if [[ -S "$PAGE_SOCKET" ]] && systemctl is-active --quiet aurora-store-page; then
+if systemctl is-active --quiet aurora-store-page.socket && systemctl is-active --quiet aurora-store-page.service; then
   ok "aurora-store-page is running"
 else
   journalctl -u aurora-store-page -n 20 --no-pager >&2 || true
-  die "aurora-store-page didn't start (systemctl status aurora-store-page)"
+  die "aurora-store-page didn't start (systemctl status aurora-store-page.socket aurora-store-page)"
 fi
+sock_mode="$(stat -c '%a %U:%G' "$PAGE_SOCKET")"
+[[ "$sock_mode" == "600 root:root" ]] || die "the page's socket is $sock_mode, not 600 root:root"
+ok "the page's socket is 600 root:root (systemd's)"
 # Asked straight on its socket (root can open it, as Caddy does): no name is
 # refused; an allowed one gets the catalog, which the page asks the engine
 # for. The name goes to curl through a pipe, never on its command line.
@@ -312,6 +381,27 @@ if cmp -s "$SRC/deploy/$ROUTE_NAME" "$route"; then
 elif [[ "$(docker ps --filter name=^caddy$ --filter status=running --format '{{.Names}}')" != caddy ]]; then
   warn "Caddy isn't running, so $route wasn't written; run this again once it is"
 else
+  # First a scratch copy, as the engine's review does: the Caddyfile importing
+  # a copy of caddy-apps with the new route, in a root-only folder Caddy's
+  # "import *.caddy" doesn't reach. Nothing Caddy serves changes until it
+  # passes.
+  scratch="$STACK_DIR/caddy-apps/$SCRATCH_NAME"
+  rm -rf "$scratch"
+  mkdir -m 0700 "$scratch"
+  trap 'rm -rf "$scratch"; die "stopped at line $LINENO: $BASH_COMMAND"' ERR
+  [[ "$(grep -c '^import /etc/caddy/apps/\*\.caddy$' "$STACK_DIR/Caddyfile")" == 1 ]] || die "the Caddyfile must import caddy-apps/*.caddy exactly once"
+  sed "s#^import /etc/caddy/apps/\*\.caddy\$#import /etc/caddy/apps/$SCRATCH_NAME/*.caddy#" "$STACK_DIR/Caddyfile" > "$scratch/Caddyfile"
+  for f in "$STACK_DIR"/caddy-apps/*.caddy; do
+    [[ -f "$f" && "$f" != "$route" ]] && cp "$f" "$scratch/"
+  done
+  cp "$SRC/deploy/$ROUTE_NAME" "$scratch/$ROUTE_NAME"
+  chmod 0600 "$scratch"/*
+  valid=1
+  docker exec caddy caddy validate --config "/etc/caddy/apps/$SCRATCH_NAME/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || valid=0
+  rm -rf "$scratch"
+  trap 'die "stopped at line $LINENO: $BASH_COMMAND"' ERR
+  (( valid )) || die "Caddy refused the config with the page's route, so nothing was changed. (Its reason isn't shown: it can quote the stack's settings.)"
+  ok "Caddy takes the config with the page's route (checked on a scratch copy)"
   bak=""
   if [[ -f "$route" ]]; then
     bak="$route.bak.$(date +%Y%m%d-%H%M%S)"
@@ -323,10 +413,6 @@ else
   cat "$SRC/deploy/$ROUTE_NAME" > "$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "$route"
-  if ! docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
-    put_back
-    die "Caddy refused the config with the page's route, so it was taken back out (see why: docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile)"
-  fi
   if ! docker exec caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; then
     put_back
     die "Caddy didn't reload with the page's route (it keeps the config it had); the route was taken back out"

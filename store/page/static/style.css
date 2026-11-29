@@ -226,7 +226,7 @@ h3 { font-size: 16px; font-weight: 600; }
   .shell, main { gap: 20px; }
   .topbar { padding: 10px 12px; gap: 8px 12px; }
   .brand-name { font-size: 15px; letter-spacing: 0.18em; }
-  .tabs { order: 3; flex-basis: 100%; }
+  .tabs { flex-basis: 100%; }
   .topbar-end { gap: 6px; }
   .toplink { padding: 0 6px; }
   h1 { font-size: 26px; }

@@ -64,32 +64,37 @@ func TestThePagesRoute(t *testing.T) {
 	}
 }
 
-// The page listens where the route sends requests, and the unit lets it
-// write only there.
-func TestThePageListensWhereTheRouteSends(t *testing.T) {
-	main, err := os.ReadFile("../../cmd/aurora-store-page/main.go")
+// The page's socket is systemd's, where the route sends requests: root's,
+// 0600, in the root-owned folder Caddy mounts. The page writes nowhere.
+func TestThePagesSocketAndUnit(t *testing.T) {
+	sock, err := os.ReadFile("../../deploy/aurora-store-page.socket")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(main), `defaultListen = "/var/lib/aurora-store-page/sock/page.sock"`) {
-		t.Fatal("the page's default socket isn't the route's")
+	for _, want := range []string{
+		"\nListenStream=/var/lib/aurora-store-page/sock/page.sock\n", "\nSocketUser=root\n", "\nSocketGroup=root\n",
+		"\nSocketMode=0600\n", "\nDirectoryMode=0755\n", "\nAccept=no\n", "\nService=aurora-store-page.service\n",
+	} {
+		if !strings.Contains(string(sock), want) {
+			t.Errorf("the page's socket unit lacks %q", strings.TrimSpace(want))
+		}
 	}
 	unit, err := os.ReadFile("../../deploy/aurora-store-page.service")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
+		"\nRequires=aurora-store-page.socket\n",
 		"\nUser=aurora-store-page\n", "\nSupplementaryGroups=aurora-store\n",
 		"\nLoadCredential=settings:/etc/aurora-store-page/settings\n",
-		"\nReadWritePaths=/var/lib/aurora-store-page/sock\n",
 		"\nProtectSystem=strict\n", "\nNoNewPrivileges=yes\n", "\nRestrictAddressFamilies=AF_UNIX\n",
-		"\nPrivateNetwork=yes\n", "\nCapabilityBoundingSet=\n",
+		"\nPrivateNetwork=yes\n", "\nCapabilityBoundingSet=\n", " -/var/lib/aurora-store-page ", " -/run/docker.sock ",
 	} {
 		if !strings.Contains(string(unit), want) {
 			t.Errorf("the page's unit lacks %q", strings.TrimSpace(want))
 		}
 	}
-	for _, never := range []string{"DynamicUser=yes", "docker.sock:", "AF_INET", "User=root"} {
+	for _, never := range []string{"DynamicUser=yes", "ReadWritePaths", "StateDirectory", "AF_INET", "User=root"} {
 		if strings.Contains(string(unit), never) {
 			t.Errorf("the page's unit has %q", never)
 		}

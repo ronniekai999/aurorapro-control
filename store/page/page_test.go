@@ -368,7 +368,11 @@ func TestTheCatalog(t *testing.T) {
 			t.Errorf("the catalog doesn't show %q", want)
 		}
 	}
-	for _, never := range []string{"<b>history", "Speedtest <Tracker>", "Paste your own compose", "Updates", "Recommended", "recover", "abandon"} {
+	// Until 2.2 a card's button opens the app's page, which can't install yet.
+	if !strings.Contains(body, `href="/apps/bazarr">Details`) {
+		t.Error("the card's button isn't Details")
+	}
+	for _, never := range []string{"<b>history", "Speedtest <Tracker>", "Paste your own compose", "Updates", "Recommended", "recover", "abandon", ">Install<"} {
 		if strings.Contains(body, never) {
 			t.Errorf("the catalog shows %q", never)
 		}
