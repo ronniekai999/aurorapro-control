@@ -2,7 +2,7 @@
 
 The AuroraPro server's stack scripts (`server/`) and the Store (`store/`, `cmd/`,
 `deploy/`). One Go module at the repo root. Plan: `plans/archive/store-plan.md` (S0 to
-S3, done and deployed Nov 29; its follow-ups are in ClickUp); tracker: ClickUp
+S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickUp
 (AuroraPro › Lumi › Server).
 
 ## Workflow
@@ -21,12 +21,14 @@ S3, done and deployed Nov 29; its follow-ups are in ClickUp); tracker: ClickUp
 - Deploys go in step order, each from merged `main`. When steps that build on each
   other are merged together, `main` may have no commit for an earlier step alone (#15
   carried #14's commits): those steps then share one tarball from the later merge. The
-  earlier step deploys only what `deploy/install.sh` doesn't touch, and install.sh,
-  which installs everything in the tree (engine, page, `stack`), runs once, in the later
-  step, after that step backs up what it replaces.
-- The repo's test scripts (`tests/*.sh`) are CI's. Never run them on the live server:
-  `stack-store.sh` reaches the live engine there (its fake `aurora-store` is removed
-  mid-test), and `stack-cards.sh` waits on a hidden Plex prompt in a terminal.
+  earlier step deploys only what `deploy/install.sh` doesn't touch, and install.sh
+  (which installs the Store's engine, page, units, page route and tile, and `stack`;
+  never the compose files, the Caddyfile or `setup.sh`) runs once, in the later step,
+  after that step backs up what it replaces.
+- The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
+  the live server: `stack-store.sh` reaches the live engine there (its fake
+  `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
+  prompt in a terminal.
 
 ## Secrets
 
@@ -154,11 +156,13 @@ S3, done and deployed Nov 29; its follow-ups are in ClickUp); tracker: ClickUp
   (`/API/SYSTEM/PING`) got past Tinyauth to Bazarr's catch-all, whose page holds its API
   key (Nov 28 to 29). It was fixed by hand on the server until 3.2's deploy (Nov 29),
   which undid and reinstalled Bazarr and Speedtest Tracker (also installed before 3.2)
-  from the page, so every live Store route now has the exact matcher (fingerprints
-  checked; other spellings stop at Tinyauth: 401, or its 400 for `//`); Ronnie then
-  changed Bazarr's API key. An older engine (2.3's, 3.1's) still writes `path` alone:
-  after rolling the programs back to one, don't undo or reinstall an app with a public
-  health path until 3.2's engine is back.
+  from the page, so every live Store route now has the exact matcher (all three route
+  fingerprints checked; capitals and a query got 401 and `//` a 400, before the app;
+  escapes and dot segments rest on the CI test). Ronnie then changed Bazarr's API key,
+  so Bazarr's tile holds the old one until Bazarr is undone and installed again from
+  the page (the install reads the key from Bazarr's settings). An older engine (2.3's,
+  3.1's) still writes `path` alone: after rolling the programs back to one, don't undo
+  or reinstall an app with a public health path until 3.2's engine is back.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
 - The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
@@ -194,9 +198,10 @@ S3, done and deployed Nov 29; its follow-ups are in ClickUp); tracker: ClickUp
     (`TestProxyNetworksBelongToOneApp`, `TestDozzlesCatalogEntryMatchesItsProxy`). Its
     review checks that the network is there as the stack makes it (internal, its
     subnet, nothing on it but the proxy) and the proxy is running on it alone at
-    10.42.44.2, and says to deploy 3.2a first when either is missing. Dozzle asks it
-    for `/system/df` (disk usage) once at start; that's refused on purpose (not on its
-    list), and Dozzle works without it.
+    10.42.44.2, and says to deploy 3.2a first when either is missing. Dozzle also asks
+    it for `/system/df` (disk usage; seen once on Nov 29), which the list, taken from
+    Dozzle's client calls, missed; it's refused, Dozzle works without it, and it stays
+    off the list unless Ronnie wants Dozzle's disk figures.
 
 ## `server/`
 
@@ -252,9 +257,11 @@ S3, done and deployed Nov 29; its follow-ups are in ClickUp); tracker: ClickUp
   stack. A failed put-back's message (both scripts) gives the command that puts the
   file back as the folder's owner (`setpriv ... sh -c 'cat > "$1"'`), never a root
   copy into a path the owner controls, where a link could be waiting.
-  `tests/stack-cards.sh` runs stack's, in CI. On the server, nothing tried a card write
-  before 3.2's deploy (Nov 29): the first `stack install` or `stack remove` of one of
-  stack's own apps is the first live one (`services.yaml` is backed up first).
+  `tests/stack-cards.sh` runs stack's, in CI. On the server, install.sh's tile has run
+  the block (at 3.2's deploy it only read: the card was unchanged), but `stack`'s cards
+  haven't gone through it yet: the first `stack install` or `stack remove` of one of
+  stack's own apps since Nov 29 is its first live write (`services.yaml` backed up
+  first). 3.2a's planned check of that was left for then.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
   byte (since step 2.0b): the Beszel agent reads the hub's key from
@@ -292,11 +299,16 @@ S3, done and deployed Nov 29; its follow-ups are in ClickUp); tracker: ClickUp
     (Caddy warns on every reload otherwise).
   - Route files in `caddy-apps/`: `cp` over the live file, validate, reload
     (`caddy reload --config /etc/caddy/Caddyfile`, as `stack` does).
-  - The Store's programs, put back by hand (a rollback): first check no operation is
-    running or waiting to be put back (`aurora-store activity`; an op one engine started
-    only that engine can finish or put back), then stop the page's socket, the page and
-    the engine, copy each program back through a `.new` file and `mv`, and start the
-    engine before the socket and the page.
+  - The Store's programs, put back by hand (a rollback): install.sh keeps no copy of
+    them (it backs up only `stack`), so each deploy's steps copy both first
+    (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
+    Undo first any app the older engine's catalog lacks (it can't undo those). Then
+    check no operation is running or waiting to be put back (`aurora-store activity`;
+    an op one engine started only that engine can finish or put back), stop the page's
+    socket, the page and the engine, copy each program back through a `.new` file and
+    `mv`, and start the engine before the socket and the page. That assumes the unit
+    files didn't change in between (S3 changed none); and see above: an older engine
+    writes public health routes with `path` alone.
   - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
     file and the new one, the new one kept elsewhere and read with `--project-directory
     /opt/mediastack -f <new> -f docker-compose.override.yml` (so `.env` and relative
