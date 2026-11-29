@@ -100,7 +100,7 @@ var Root = Who{Via: "root", UID: 0}
 // leaves enough to put things back at the next start.
 type Op struct {
 	ID       string           `json:"id"`
-	Kind     string           `json:"kind"` // install or remove
+	Kind     string           `json:"kind"` // install, remove or tilekey
 	App      string           `json:"app"`
 	Settings catalog.Settings `json:"settings"`
 	State    string           `json:"state"` // running, done, rolled_back, rollback_failed
@@ -115,6 +115,11 @@ type Op struct {
 	Left []string `json:"left,omitempty"`
 	// By is who started it (ops journaled before the Store page have none).
 	By Who `json:"by,omitzero"`
+	// Admin is, for an install of an app that makes its first admin account
+	// from its settings, whether this install gave it the password typed at
+	// install ("typed") or found the account there ("kept"). Never the
+	// password.
+	Admin string `json:"admin,omitempty"`
 }
 
 // Step is one finished step.
@@ -125,13 +130,21 @@ type Step struct {
 
 // Undo is how to take one change back.
 type Undo struct {
-	Kind   string `json:"kind"`             // remove_file, restore_file, remove_dir, compose_down, compose_up, caddy_reload
+	Kind   string `json:"kind"`             // remove_file, remove_key, restore_file, remove_dir, compose_down, compose_up, caddy_reload
 	Path   string `json:"path,omitempty"`   // the file or folder
 	Backup string `json:"backup,omitempty"` // restore_file: the copy in the op's folder
-	App    string `json:"app,omitempty"`    // compose_down, compose_up
+	App    string `json:"app,omitempty"`    // compose_down, compose_up, remove_key (whose database decides)
 	// Done is set (and saved) as soon as this undo has run, so a put-back
 	// that's retried, or that a crash cut off, runs only what's left.
 	Done bool `json:"done,omitempty"`
+}
+
+// What is what an undo acts on, for a log line: its path, or its app.
+func (u Undo) What() string {
+	if u.Path != "" {
+		return u.Path
+	}
+	return u.App
 }
 
 func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), id) }
@@ -188,18 +201,31 @@ func (e *Engine) push(op *Op, u Undo) error {
 	return e.save(op)
 }
 
-// backup copies path into the op's folder and returns the copy's path.
+// backup copies path into the op's folder and returns the copy's path. Each
+// copy in an op has its own name (a number first), so a file backed up twice
+// in one op keeps both copies: its put-back, last first, ends on the first.
 func (e *Engine) backup(op *Op, path string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
-	name := strings.ReplaceAll(strings.TrimPrefix(path, "/"), "/", "__")
-	dst := filepath.Join(e.opDir(op.ID), "backup", name)
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+	dir := filepath.Join(e.opDir(op.ID), "backup")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	return dst, writeAtomic(dst, b, 0o600)
+	name := strings.ReplaceAll(strings.TrimPrefix(path, "/"), "/", "__")
+	for n := 1; ; n++ {
+		dst := filepath.Join(dir, fmt.Sprintf("%03d-%s", n, name))
+		f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // a name no copy has
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		f.Close()
+		return dst, writeAtomic(dst, b, 0o600)
+	}
 }
 
 // rollback takes the op's changes back, last first. It goes on past a
@@ -219,9 +245,20 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		if e.crashUndo != nil && e.crashUndo(u) {
 			return errCrash
 		}
+		if u.Kind == "remove_key" && e.keyInUse(u.App) {
+			// The app made its database with this key: taking it out would
+			// leave what it stored unreadable. Kept, as its settings folder is.
+			op.Undo[i].Done = true
+			if err := e.save(op); err != nil {
+				e.setUnsaved(op, err)
+				return fmt.Errorf("%v; and the journal couldn't be saved while putting things back: %v", cause, err)
+			}
+			e.logf(op.ID, "✓ kept %s: %s made its database with it", u.Path, u.App)
+			continue
+		}
 		if err := e.undo(ctx, u); err != nil {
-			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.Path+u.App, err))
-			e.logf(op.ID, "✗ couldn't %s %s: %v", strings.ReplaceAll(u.Kind, "_", " "), u.Path+u.App, err)
+			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.What(), err))
+			e.logf(op.ID, "✗ couldn't %s %s: %v", strings.ReplaceAll(u.Kind, "_", " "), u.What(), err)
 			continue
 		}
 		op.Undo[i].Done = true
@@ -229,7 +266,7 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 			e.setUnsaved(op, err)
 			return fmt.Errorf("%v; and the journal couldn't be saved while putting things back: %v", cause, err)
 		}
-		e.logf(op.ID, "✓ %s %s", strings.ReplaceAll(u.Kind, "_", " "), u.Path+u.App)
+		e.logf(op.ID, "✓ %s %s", strings.ReplaceAll(u.Kind, "_", " "), u.What())
 	}
 	op.Ended = e.Now().UTC()
 	op.State = "rolled_back"
@@ -261,7 +298,7 @@ func (e *Engine) finish(op *Op) error {
 
 func (e *Engine) undo(ctx context.Context, u Undo) error {
 	switch u.Kind {
-	case "remove_file":
+	case "remove_file", "remove_key":
 		if err := os.Remove(u.Path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -272,8 +309,8 @@ func (e *Engine) undo(ctx context.Context, u Undo) error {
 			return err
 		}
 		mode := os.FileMode(0o644)
-		if filepath.Base(u.Path) == ".env" {
-			mode = 0o600
+		if filepath.Base(u.Path) == ".env" || filepath.Base(filepath.Dir(u.Path)) == "secrets" {
+			mode = 0o600 // an app's .env and its secret files are root's alone
 		}
 		return writeAtomic(u.Path, b, mode)
 	case "remove_dir":
@@ -309,6 +346,20 @@ func (e *Engine) undo(ctx context.Context, u Undo) error {
 		return e.reloadCaddy(ctx)
 	}
 	return fmt.Errorf("unknown undo %q", u.Kind)
+}
+
+// keyInUse says whether app id's settings folder holds the database its
+// first start makes (catalog FirstLogin): its key, made with it, is kept.
+func (e *Engine) keyInUse(id string) bool {
+	a, ok := catalog.Get(id)
+	if !ok {
+		return false
+	}
+	st, err := e.stack()
+	if err != nil {
+		return true // can't tell: keep the key, the safe side
+	}
+	return e.hasDatabase(a, st)
 }
 
 // Recover puts back what didn't end cleanly: an op still "running" (the

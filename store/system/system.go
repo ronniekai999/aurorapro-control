@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 // Exec runs commands with os/exec.
@@ -64,6 +67,33 @@ func (h HTTP) Health(ctx context.Context, port int, path string) error {
 		return fmt.Errorf("answered %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// Key checks http://127.0.0.1:<port><path> answers 200 to a request with
+// "Authorization: Bearer <key>" (and "Accept: application/json", which
+// Laravel apps want of an API client). A 401 or 403 is an
+// *engine.KeyRefused, so the engine stops waiting. The key goes in that
+// header only; no error carries it, nor anything the app answered.
+func (h HTTP) Key(ctx context.Context, port int, path, key string) error {
+	c := &http.Client{Timeout: 10 * time.Second, CheckRedirect: noRedirect}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.Do(req)
+	if err != nil {
+		return errors.New("no answer from the app")
+	}
+	resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return &engine.KeyRefused{Status: resp.StatusCode}
+	}
+	return fmt.Errorf("answered %d", resp.StatusCode)
 }
 
 // Address asks Caddy for https://<host>/ as a browser would (Tinyauth tells

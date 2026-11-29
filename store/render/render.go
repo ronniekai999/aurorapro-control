@@ -10,6 +10,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata" // the stack's zone is compared without the system's tz database
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/stack"
@@ -18,7 +20,7 @@ import (
 // TileKeyVar is the variable in the app's own .env that holds its tile's API
 // key. The compose file names it; the value never appears in a file the
 // Store shows.
-const TileKeyVar = "STORE_TILE_KEY"
+const TileKeyVar = catalog.TileKeyVar
 
 // StackNetwork is the stack's network, which Store apps join to reach the
 // arrs and to be reached by Homepage.
@@ -41,6 +43,45 @@ func AppDataDir(a catalog.App, st stack.Stack) string { return path.Join(st.AppD
 // Compose renders the app's compose file. tile adds the widget labels, which
 // read the key from the app's .env; leave it off until the key is there.
 func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) string {
+	return ComposeParts(a, s, st, Parts{Tile: tile})
+}
+
+// Parts are the parts of an app's compose file that come and go.
+type Parts struct {
+	// Tile adds the widget's labels (its key read from the app's .env).
+	Tile bool
+	// First adds the first admin's password (catalog FirstLogin), for the
+	// app's first start only: FILE__<its variable> and its file's mount.
+	// The engine starts the app again without it once it has made its
+	// database (and its admin account) with it.
+	First bool
+}
+
+// SecretsDir is where an app's secret files are mounted in its container,
+// read-only, one file a value.
+const SecretsDir = "/run/store-secrets"
+
+// KeyFile and PasswordFile are the files, in the app's own secrets folder
+// (apps/<id>/secrets/, root's: the folder 0700, each file 0600, one value
+// with no line break), that hold its generated key (catalog KeyVar) and its
+// first admin's password (catalog FirstLogin). Each is mounted read-only at
+// SecretsDir/<file>, and the container's FILE__<variable> names it:
+// LinuxServer's init (init-envfile, as root, before the app's own init and
+// services) reads it into the variable. docker inspect shows the path, never
+// the value.
+const (
+	KeyFile      = "app_key"
+	PasswordFile = "admin_password"
+)
+
+// SecretsFolder is the app's secrets folder on the host.
+func SecretsFolder(a catalog.App, st stack.Stack) string {
+	return path.Join(st.Dir, "apps", a.ID, "secrets")
+}
+
+// ComposeParts renders the app's compose file with the parts p names.
+func ComposeParts(a catalog.App, s catalog.Settings, st stack.Stack, p Parts) string {
+	tile := p.Tile
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 
@@ -52,14 +93,15 @@ func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) strin
 	w("    image: %s\n", q(a.Image))
 	w("    container_name: %s\n", q(a.ID))
 	w("    restart: unless-stopped\n")
-	env := environment(a, st)
+	env := environment(a, s, st, p)
 	if len(env) > 0 {
 		w("    environment:\n")
 		for _, e := range env {
 			w("      %s: %s\n", e.Name, q(e.Value))
 		}
 	}
-	if len(a.Volumes) > 0 {
+	secrets := secretFiles(a, p)
+	if len(a.Volumes) > 0 || len(secrets) > 0 {
 		w("    volumes:\n")
 		for _, v := range a.Volumes {
 			mode := ""
@@ -67,6 +109,9 @@ func Compose(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) strin
 				mode = ":ro"
 			}
 			w("      - %s\n", q(hostPath(a, v, st)+":"+v.Target+mode))
+		}
+		for _, f := range secrets {
+			w("      - %s\n", q(path.Join(SecretsFolder(a, st), f)+":"+path.Join(SecretsDir, f)+":ro"))
 		}
 	}
 	w("    ports:\n")
@@ -104,10 +149,11 @@ func Labels(a catalog.App, s catalog.Settings, st stack.Stack, tile bool) [][2]s
 			[2]string{"homepage.widget.type", a.Widget.Type},
 			[2]string{"homepage.widget.url", "http://" + a.ID + ":" + strconv.Itoa(a.Port)},
 		)
-		if a.Widget.Key != nil {
-			// Compose fills this in from the app's own .env (0600).
-			l = append(l, [2]string{"homepage.widget.key", "${" + TileKeyVar + "}"})
+		if a.Widget.Version != "" {
+			l = append(l, [2]string{"homepage.widget.version", a.Widget.Version})
 		}
+		// Compose fills this in from the app's own .env (0600).
+		l = append(l, [2]string{"homepage.widget.key", "${" + TileKeyVar + "}"})
 	}
 	if s.Kuma {
 		target := "https://" + host
@@ -169,17 +215,101 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 	return b.String()
 }
 
-func environment(a catalog.App, st stack.Stack) []catalog.EnvVar {
+// environment is the container's environment, in order: the stack's own
+// (LinuxServer apps), the catalog's literals, the app's address, its
+// schedule, then its secrets' files (FILE__<variable>: a path, never a
+// value).
+func environment(a catalog.App, s catalog.Settings, st stack.Stack, p Parts) []catalog.EnvVar {
 	var env []catalog.EnvVar
+	tz, zone := ScheduleZone(a, st)
 	if a.LinuxServer {
 		env = append(env,
 			catalog.EnvVar{Name: "PUID", Value: st.PUID},
 			catalog.EnvVar{Name: "PGID", Value: st.PGID},
-			catalog.EnvVar{Name: "TZ", Value: st.TZ},
+			catalog.EnvVar{Name: "TZ", Value: tz},
 			catalog.EnvVar{Name: "UMASK", Value: "002"}, // as the stack's apps: the media group can manage their files
 		)
 	}
-	return append(env, a.Env...)
+	env = append(env, a.Env...)
+	if a.AddressVar != "" {
+		env = append(env, catalog.EnvVar{Name: a.AddressVar, Value: "https://" + Host(s, st)})
+	}
+	if sc := a.Schedule; sc != nil {
+		env = append(env, catalog.EnvVar{Name: sc.Var, Value: sc.Cron}, catalog.EnvVar{Name: sc.ZoneVar, Value: zone})
+	}
+	if a.KeyVar != "" {
+		env = append(env, catalog.EnvVar{Name: "FILE__" + a.KeyVar, Value: path.Join(SecretsDir, KeyFile)})
+	}
+	if a.FirstLogin != nil && p.First {
+		env = append(env, catalog.EnvVar{Name: "FILE__" + a.FirstLogin.PasswordVar, Value: path.Join(SecretsDir, PasswordFile)})
+	}
+	return env
+}
+
+// secretFiles are the secret files the compose file mounts, with parts p.
+func secretFiles(a catalog.App, p Parts) []string {
+	var out []string
+	if a.KeyVar != "" {
+		out = append(out, KeyFile)
+	}
+	if a.FirstLogin != nil && p.First {
+		out = append(out, PasswordFile)
+	}
+	return out
+}
+
+// ScheduleZone is the container's time zone (TZ) and the zone its schedule
+// is read in, for an app with a Schedule (the stack's zone, twice, for one
+// without). The decision (Ronnie, Nov 29): the job runs at its time in the
+// schedule's own zone (Indianapolis). When the stack's zone (STACK_TZ) is
+// that zone, or one whose clock reads the same there at every hour (America/
+// New_York, say), both are the stack's: the cron is written for it as it is.
+// Otherwise both are the schedule's zone: the container's TZ alone wouldn't
+// move the job, since the app reads its cron in the zone variable (Speedtest
+// Tracker: DISPLAY_TIMEZONE), so in that case it shows its times in the
+// schedule's zone too.
+func ScheduleZone(a catalog.App, st stack.Stack) (tz, zone string) {
+	if a.Schedule == nil || SameClock(st.TZ, a.Schedule.Zone) {
+		return st.TZ, st.TZ
+	}
+	return a.Schedule.Zone, a.Schedule.Zone
+}
+
+// sameClockFrom and sameClockTo are the hours SameClock compares: ten years
+// from 2026, every hour, both ways round each change of the clocks.
+var (
+	sameClockFrom = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	sameClockTo   = time.Date(2036, 1, 1, 0, 0, 0, 0, time.UTC)
+)
+
+// SameClock says whether two zones' clocks read the same at every hour from
+// 2026 to 2036: the same zone, or another that keeps the same offset all year
+// (America/Indiana/Indianapolis and America/New_York, but not America/
+// Chicago, nor UTC, nor a zone whose clocks change on other days). A name
+// that isn't a zone matches nothing.
+func SameClock(x, y string) bool {
+	if x == y {
+		return x != ""
+	}
+	if x == "" || y == "" || x == "Local" || y == "Local" {
+		return false
+	}
+	lx, err := time.LoadLocation(x)
+	if err != nil {
+		return false
+	}
+	ly, err := time.LoadLocation(y)
+	if err != nil {
+		return false
+	}
+	for t := sameClockFrom; t.Before(sameClockTo); t = t.Add(time.Hour) {
+		_, ox := t.In(lx).Zone()
+		_, oy := t.In(ly).Zone()
+		if ox != oy {
+			return false
+		}
+	}
+	return true
 }
 
 func hostPath(a catalog.App, v catalog.Volume, st stack.Stack) string {

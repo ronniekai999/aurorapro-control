@@ -32,6 +32,7 @@ type fakeEngine struct {
 	apps     []api.CatalogApp
 	recs     []api.InstalledApp
 	groups   []string // nil: catalog.Groups
+	zone     string   // the stack's time zone the groups answer names ("": none)
 	activity []engine.Op
 	ops      map[string]api.OpStatus
 	seq      map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
@@ -50,6 +51,8 @@ type sent struct {
 	Method, App string
 	Settings    catalog.Settings
 	Hash, User  string
+	Password    string // an install's
+	Key         string // a tile key's
 }
 
 func (f *fakeEngine) note(name string) {
@@ -80,14 +83,14 @@ func (f *fakeEngine) Installed(context.Context) ([]api.InstalledApp, error) {
 	return f.recs, f.err
 }
 
-func (f *fakeEngine) Groups(context.Context) ([]string, error) {
+func (f *fakeEngine) Groups(context.Context) (api.Groups, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.note("Groups")
 	if f.groups == nil {
-		return catalog.Groups, f.err
+		return api.Groups{Groups: catalog.Groups, TimeZone: f.zone}, f.err
 	}
-	return f.groups, f.err
+	return api.Groups{Groups: f.groups, TimeZone: f.zone}, f.err
 }
 
 func (f *fakeEngine) Activity(context.Context) ([]engine.Op, error) {
@@ -132,11 +135,11 @@ func (f *fakeEngine) Review(_ context.Context, app string, s catalog.Settings, u
 	return passingReview(app, s), nil
 }
 
-func (f *fakeEngine) Install(_ context.Context, app string, s catalog.Settings, hash, user string) (string, error) {
+func (f *fakeEngine) Install(_ context.Context, app string, s catalog.Settings, hash, password, user string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.note("Install")
-	f.sent = append(f.sent, sent{Method: "Install", App: app, Settings: s, Hash: hash, User: user})
+	f.sent = append(f.sent, sent{Method: "Install", App: app, Settings: s, Hash: hash, User: user, Password: password})
 	if f.err != nil || f.stepErr != nil {
 		return "", errors.Join(f.err, f.stepErr)
 	}
@@ -148,6 +151,17 @@ func (f *fakeEngine) Remove(_ context.Context, app, user string) (string, error)
 	defer f.mu.Unlock()
 	f.note("Remove")
 	f.sent = append(f.sent, sent{Method: "Remove", App: app, User: user})
+	if f.err != nil || f.stepErr != nil {
+		return "", errors.Join(f.err, f.stepErr)
+	}
+	return f.opID, nil
+}
+
+func (f *fakeEngine) SaveTileKey(_ context.Context, app, key, user string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("SaveTileKey")
+	f.sent = append(f.sent, sent{Method: "SaveTileKey", App: app, User: user, Key: key})
 	if f.err != nil || f.stepErr != nil {
 		return "", errors.Join(f.err, f.stepErr)
 	}
@@ -769,11 +783,11 @@ func TestWhenTheEngineSaysThePageIsOff(t *testing.T) {
 }
 
 // The page can ask the engine only what the Store invariant lists: the
-// catalog, what's installed, the groups, an op and the activity, and a
-// review, install or remove; never recover or abandon.
+// catalog, what's installed, the groups, an op and the activity, a review,
+// install or remove, and saving a tile's key; never recover or abandon.
 func TestThePageAsksTheEngineOnlyItsList(t *testing.T) {
 	allowedMethods := map[string]bool{"Catalog": true, "Installed": true, "Groups": true, "Activity": true, "Op": true,
-		"Review": true, "Install": true, "Remove": true}
+		"Review": true, "Install": true, "Remove": true, "SaveTileKey": true}
 	e := reflect.TypeOf((*Engine)(nil)).Elem()
 	for i := 0; i < e.NumMethod(); i++ {
 		if m := e.Method(i).Name; !allowedMethods[m] {

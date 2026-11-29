@@ -50,6 +50,7 @@ func activityEngine() *fakeEngine {
 // address, group, check, settings folder and install, with Open and Undo.
 func TestTheInstalledTab(t *testing.T) {
 	eng := installed("subs", "Download", true)
+	eng.zone = "America/Indiana/Indianapolis"
 	at := time.Date(2026, 11, 28, 9, 30, 0, 0, time.UTC)
 	eng.recs[0].Installed = at
 	// An app the catalog no longer has: listed, with no page or undo here.
@@ -63,7 +64,7 @@ func TestTheInstalledTab(t *testing.T) {
 	mustHave(t, "the Installed tab", page,
 		`href="/installed" aria-current="page">Installed<span class="count">2</span>`, "Installed · 2 apps",
 		`<a href="/apps/bazarr">Bazarr</a>`, "Finds and downloads subtitles", `href="https://subs.example.org"`, ">subs.example.org<", "Download",
-		"Uptime Kuma check</dt><dd>Yes", "/srv/appdata/bazarr", `href="/apps/bazarr/ops/`+opInstall+`">`+at.Local().Format("2 Jan 2006, 15:04"),
+		"Uptime Kuma check</dt><dd>Yes", "/srv/appdata/bazarr", `href="/apps/bazarr/ops/`+opInstall+`">28 Nov 2026, 4:30 AM EST`,
 		`href="/apps/bazarr/undo"`, "Undo", "Open",
 		// The app the catalog no longer has.
 		">oldapp<", "https://old.example.org", "isn't in the Store's catalog any more", "the Store can't undo it", "Watch")
@@ -113,7 +114,7 @@ func TestTheActivityTab(t *testing.T) {
 	for i, wr := range want {
 		row := rows[i][1]
 		mustHave(t, fmt.Sprintf("row %d", i), row, wr.what, wr.state, "Started from: </span>"+wr.from, eng.activity[i].ID,
-			eng.activity[i].Started.Local().Format("2 Jan 2006, 15:04"))
+			zone{}.Date(eng.activity[i].Started))
 		if wr.took != "" {
 			mustHave(t, fmt.Sprintf("row %d", i), row, wr.took)
 		} else {

@@ -20,11 +20,15 @@ import (
 )
 
 // fakeRun answers every command with success; docker ps lists nothing but
-// Caddy, which is running.
-type fakeRun struct{}
+// Caddy, which is running. On "up -d", Speedtest Tracker makes its database
+// in its settings folder (under appdata), as its first start does.
+type fakeRun struct{ appdata string }
 
-func (fakeRun) Run(_ context.Context, name string, args ...string) (string, error) {
+func (r fakeRun) Run(_ context.Context, name string, args ...string) (string, error) {
 	cmd := strings.Join(args, " ")
+	if strings.Contains(cmd, "/speedtest-tracker/compose.yaml up -d") && r.appdata != "" {
+		_ = os.WriteFile(filepath.Join(r.appdata, "speedtest-tracker", "database.sqlite"), []byte("SQLite format 3\x00"), 0o644)
+	}
 	switch {
 	case strings.HasPrefix(cmd, "ps --filter name=^caddy$"):
 		return "caddy\n", nil
@@ -47,6 +51,20 @@ func (p slowProbe) Health(ctx context.Context, _ int, _ string) error {
 	return nil
 }
 func (slowProbe) Address(context.Context, string, string, bool) error { return nil }
+
+// Key takes fakeTileKey only, as the app's API would a token it made.
+func (slowProbe) Key(_ context.Context, _ int, _, key string) error {
+	if key != fakeTileKey {
+		return &engine.KeyRefused{Status: 401}
+	}
+	return nil
+}
+
+// fakeTileKey and fakePassword are obviously fake.
+const (
+	fakeTileKey  = "7|fakefakefakefakefakefakefakefakefake0001"
+	fakePassword = "fake-password-for-tests"
+)
 
 func setup(t *testing.T, probe engine.Prober) (*Client, *engine.Engine) {
 	c, e, _ := setupServer(t, probe)
@@ -86,7 +104,7 @@ func setupAs(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Serve
 			t.Fatal(err)
 		}
 	}
-	e := engine.New(stack, filepath.Join(root, "state"), fakeRun{}, probe)
+	e := engine.New(stack, filepath.Join(root, "state"), fakeRun{appdata: filepath.Join(root, "appdata")}, probe)
 	e.ProcNet = filepath.Join(root, "proc")
 	e.Chown = func(string, int, int) error { return nil }
 	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond
@@ -388,7 +406,7 @@ func TestAbandon(t *testing.T) {
 // every route, any other caller only those.
 func TestTheCallerCheck(t *testing.T) {
 	c, _, srv, uid := setupAs(t, slowProbe{})
-	want := "GET /v1/catalog GET /v1/groups GET /v1/installed POST /v1/review POST /v1/install POST /v1/remove GET /v1/ops/{id} GET /v1/activity"
+	want := "GET /v1/catalog GET /v1/groups GET /v1/installed POST /v1/review POST /v1/install POST /v1/remove POST /v1/tilekey GET /v1/ops/{id} GET /v1/activity"
 	var page []string
 	for _, rt := range srv.routes() {
 		if rt.page {
@@ -987,6 +1005,11 @@ func TestThePagesOpsRecheckTinyauth(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Reason != ReasonPageOff || probes != 2 {
 		t.Fatalf("remove from the page: %v (probes %d)", err, probes)
 	}
+	srv.Gate.Set(nil)
+	err = c.Do(ctx, "POST", "/v1/tilekey", TileKeyRequest{App: "speedtest-tracker", Key: fakeTileKey, User: "tester"}, nil)
+	if !errors.As(err, &ae) || ae.Reason != ReasonPageOff || probes != 3 {
+		t.Fatalf("a tile key from the page: %v (probes %d)", err, probes)
+	}
 	if ops, _ := e.Activity(10); len(ops) != 0 {
 		t.Fatalf("journaled: %+v", ops)
 	}
@@ -996,7 +1019,103 @@ func TestThePagesOpsRecheckTinyauth(t *testing.T) {
 	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash}, &st); err != nil {
 		t.Fatal(err)
 	}
-	if s := waitOp(t, c, st.Op); s.State != "done" || probes != 2 {
+	if s := waitOp(t, c, st.Op); s.State != "done" || probes != 3 {
 		t.Fatalf("root's install: %s (probes %d)", s.State, probes)
+	}
+}
+
+// The tile key route: the page may call it, with a name; it starts an op
+// whose record and log never carry the key; a key the API refuses (or the
+// engine does) is a 400 that doesn't quote it.
+func TestTheTileKeyRoute(t *testing.T) {
+	c, e, _, uid := setupAs(t, slowProbe{})
+	ctx := context.Background()
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "speedtest-tracker"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	if rv.FirstAdmin == nil || !rv.FirstAdmin.Ask {
+		t.Fatalf("the review: %+v", rv.FirstAdmin)
+	}
+	var st Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "speedtest-tracker", Settings: &rv.Settings, Hash: rv.Hash, Password: fakePassword}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if s := waitOp(t, c, st.Op); s.State != "done" {
+		t.Fatalf("install: %+v", s)
+	}
+	uid.Store(pageUID)
+	for name, c2 := range map[string]struct {
+		req  any
+		says string
+	}{
+		"no name":                 {TileKeyRequest{App: "speedtest-tracker", Key: fakeTileKey}, "names who is signed in"},
+		"a key with a space":      {TileKeyRequest{App: "speedtest-tracker", Key: "fake key with spaces", User: "tester"}, "16 to 256"},
+		"not in the catalog":      {TileKeyRequest{App: "nope", Key: fakeTileKey, User: "tester"}, "isn't in the Store's catalog"},
+		"Bazarr":                  {TileKeyRequest{App: "bazarr", Key: fakeTileKey, User: "tester"}, "takes no typed key"},
+		"a field it doesn't take": {map[string]string{"app": "speedtest-tracker", "key": fakeTileKey, "user": "tester", "path": "/etc"}, "bad request"},
+	} {
+		err := c.Do(ctx, "POST", "/v1/tilekey", c2.req, nil)
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, c2.says) || strings.Contains(ae.Message, fakeTileKey) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := c.Do(ctx, "POST", "/v1/tilekey", TileKeyRequest{App: "speedtest-tracker", Key: fakeTileKey, User: "tester"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	s := waitOp(t, c, st.Op)
+	if s.State != "done" || s.Kind != "tilekey" || s.By != (engine.Who{Via: "page", UID: pageUID, Name: "tester"}) {
+		t.Fatalf("the tile key: %+v", s)
+	}
+	b, _ := json.Marshal(s)
+	if strings.Contains(string(b), fakeTileKey) || strings.Contains(string(b), fakePassword) {
+		t.Fatalf("the op's status carries a secret: %s", b)
+	}
+	if ops, _ := e.Activity(10); len(ops) != 2 {
+		t.Fatalf("%d ops", len(ops))
+	}
+}
+
+// A password goes with an install only, and a malformed install's refusal
+// never quotes what was sent.
+func TestOnlyAnInstallCarriesAPassword(t *testing.T) {
+	c, _, _, _ := setupAs(t, slowProbe{})
+	ctx := context.Background()
+	for path, req := range map[string]Request{
+		"/v1/review": {App: "speedtest-tracker", Password: fakePassword},
+		"/v1/remove": {App: "speedtest-tracker", Password: fakePassword},
+	} {
+		err := c.Do(ctx, "POST", path, req, nil)
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "takes no password") {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+	err := c.Do(ctx, "POST", "/v1/install", map[string]any{"app": "speedtest-tracker", "hash": "x", "password": fakePassword, "extra": 1}, nil)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Status != 400 || strings.Contains(ae.Message, fakePassword) {
+		t.Errorf("a malformed install: %v", err)
+	}
+}
+
+// The groups answer carries the stack's time zone, for the page's times.
+func TestTheGroupsCarryTheStacksTimeZone(t *testing.T) {
+	c, e := setup(t, slowProbe{})
+	var g Groups
+	if err := c.Do(context.Background(), "GET", "/v1/groups", nil, &g); err != nil {
+		t.Fatal(err)
+	}
+	if g.TimeZone != "UTC" || len(g.Groups) != 4 {
+		t.Fatalf("%+v", g)
+	}
+	// Settings it can't read: the groups, and no zone.
+	os.WriteFile(filepath.Join(e.StackDir, ".env"), []byte("STACK_TZ=Bad Zone\n"), 0o644)
+	g = Groups{}
+	if err := c.Do(context.Background(), "GET", "/v1/groups", nil, &g); err != nil {
+		t.Fatal(err)
+	}
+	if g.TimeZone != "" || len(g.Groups) != 4 {
+		t.Fatalf("%+v", g)
 	}
 }

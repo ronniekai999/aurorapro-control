@@ -28,10 +28,15 @@ import (
 // isn't read here: store/api's TestTheCallerIsTheSocketsPeer and TestPeerUID
 // read it.
 
-type e2eRun struct{}
+// e2eRun plays Docker; on "up -d", Speedtest Tracker makes its database in
+// its settings folder (under appdata), as its first start does.
+type e2eRun struct{ appdata string }
 
-func (e2eRun) Run(_ context.Context, _ string, args ...string) (string, error) {
+func (r e2eRun) Run(_ context.Context, _ string, args ...string) (string, error) {
 	cmd := strings.Join(args, " ")
+	if strings.Contains(cmd, "/speedtest-tracker/compose.yaml up -d") && r.appdata != "" {
+		_ = os.WriteFile(filepath.Join(r.appdata, "speedtest-tracker", "database.sqlite"), []byte("SQLite format 3\x00 (a stand-in)"), 0o644)
+	}
 	switch {
 	case strings.HasPrefix(cmd, "ps --filter name=^caddy$"):
 		return "caddy\n", nil
@@ -66,6 +71,16 @@ func (p *e2eProbe) Health(ctx context.Context, _ int, _ string) error {
 }
 
 func (p *e2eProbe) Address(context.Context, string, string, bool) error { return nil }
+
+// e2eTileKey is the only key the fake app's API takes; obviously fake.
+const e2eTileKey = "7|fakefakefakefakefakefakefakefakefake0001"
+
+func (p *e2eProbe) Key(_ context.Context, _ int, _, key string) error {
+	if key != e2eTileKey {
+		return &engine.KeyRefused{Status: 401}
+	}
+	return nil
+}
 
 func (p *e2eProbe) set(hold chan struct{}, failing bool) {
 	p.mu.Lock()
@@ -111,7 +126,7 @@ func newE2EAt(t *testing.T, domain, appdata string) *e2e {
 		}
 	}
 	probe := &e2eProbe{}
-	e := engine.New(stack, filepath.Join(root, "state"), e2eRun{}, probe)
+	e := engine.New(stack, filepath.Join(root, "state"), e2eRun{appdata: appdata}, probe)
 	e.ProcNet = filepath.Join(root, "proc")
 	e.Chown = func(string, int, int) error { return nil }
 	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond
@@ -388,4 +403,103 @@ func TestTheListsAndTheTileThroughTheRealEngine(t *testing.T) {
 			t.Errorf("%s shows who started the op", path)
 		}
 	}
+}
+
+// Speedtest Tracker through the real engine: the review asks for its first
+// admin's password, the install takes it to the app's .env, the done screen
+// says how to sign in, and the Tile key saves the tile's key. Neither secret
+// is in a page, the page's log, or the journal's records and logs.
+func TestSpeedtestThroughTheRealEngine(t *testing.T) {
+	x := newE2E(t)
+	const password = "fake e2e password \"$x\"" // obviously fake
+	form := url.Values{"subdomain": {"speedtest-tracker"}, "group": {"Run the server"}, "kuma": {"on"}}
+	r := x.post("/apps/speedtest-tracker/review", form)
+	page := body(r)
+	m := hashFieldRE.FindStringSubmatch(page)
+	if r.StatusCode != 200 || m == nil {
+		t.Fatalf("review: %d\n%s", r.StatusCode, page)
+	}
+	mustHave(t, "the review", page, `name="admin" value="ask"`, `name="password" type="password"`,
+		"apps/speedtest-tracker/secrets/admin_password", "ADMIN_PASSWORD: the first admin's password (admin@example.com), typed at install, not shown.",
+		"apps/speedtest-tracker/secrets/app_key", "APP_KEY: Speedtest Tracker's key, generated at its first install and never changed after; not shown.",
+		"Its tile key (not shown)", "Its key (not shown)", "Its first admin's password (not shown)")
+	mustNotHave(t, "the review (its .env holds the tile key only)", page, "Its keys")
+	f := url.Values{"subdomain": {"speedtest-tracker"}, "group": {"Run the server"}, "kuma": {"on"}, "hash": {m[1]},
+		"admin": {"ask"}, "password": {password}, "password_again": {password}}
+	r = x.post("/apps/speedtest-tracker/install", f)
+	loc := r.Header.Get("Location")
+	if r.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/speedtest-tracker/ops/") {
+		t.Fatalf("install: %d %q\n%s", r.StatusCode, loc, body(r))
+	}
+	until := func(path string) string {
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			w := x.do("GET", path+"/status", "", as(allowed))
+			var st opStatus
+			json.Unmarshal(w.Body.Bytes(), &st)
+			if w.Code == 200 && !st.Running {
+				return st.State
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s didn't end", path)
+		return ""
+	}
+	if s := until(loc); s != "done" {
+		t.Fatalf("install: %s", s)
+	}
+	page = x.do("GET", loc, "", as(allowed)).Body.String()
+	mustHave(t, "the done screen", page, "Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
+		"Its tile shows numbers once you save its Tile key", "#tile-key")
+	// The key and the password, in the app's secrets folder, as they are
+	// (one value a file, no line break).
+	pw, err := os.ReadFile(filepath.Join(x.stack, "apps/speedtest-tracker/secrets/admin_password"))
+	key, err2 := os.ReadFile(filepath.Join(x.stack, "apps/speedtest-tracker/secrets/app_key"))
+	if err != nil || err2 != nil || string(pw) != password || !strings.HasPrefix(string(key), "base64:") || strings.Contains(string(key), "\n") {
+		t.Fatalf("the secret files: %v %v", err, err2)
+	}
+	if compose, _ := os.ReadFile(filepath.Join(x.stack, "apps/speedtest-tracker/compose.yaml")); strings.Contains(string(compose), "admin_password") {
+		t.Fatal("the running compose file still mounts the first admin's password")
+	}
+
+	// The tile key, from the app's page.
+	page = x.do("GET", "/apps/speedtest-tracker", "", as(allowed)).Body.String()
+	install := regexp.MustCompile(`name="install" value="([^"]+)"`).FindStringSubmatch(page)
+	if install == nil {
+		t.Fatalf("no Tile key form:\n%s", page)
+	}
+	r = x.post("/apps/speedtest-tracker/tilekey", url.Values{"install": {install[1]}, "key": {e2eTileKey}})
+	loc = r.Header.Get("Location")
+	if r.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/speedtest-tracker/ops/") || !strings.Contains(loc, "-tilekey-") {
+		t.Fatalf("tile key: %d %q\n%s", r.StatusCode, loc, body(r))
+	}
+	if s := until(loc); s != "done" {
+		t.Fatalf("tile key: %s", s)
+	}
+	mustHave(t, "the tile key's page", x.do("GET", loc, "", as(allowed)).Body.String(), "Speedtest Tracker's tile key is saved")
+	mustHave(t, "the app's page", x.do("GET", "/apps/speedtest-tracker", "", as(allowed)).Body.String(), "Saved: the tile shows numbers")
+	recs, _ := x.eng.Installed()
+	if len(recs) != 1 || !recs[0].Tile {
+		t.Fatalf("records: %+v", recs)
+	}
+	// A key the app refuses: the op says so, and nothing changed.
+	r = x.post("/apps/speedtest-tracker/tilekey", url.Values{"install": {install[1]}, "key": {"8|fakefakefakefakefakefakefakefakewrong"}})
+	if s := until(r.Header.Get("Location")); s != "rolled_back" {
+		t.Fatalf("a refused key: %s", s)
+	}
+	if after, _ := os.ReadFile(filepath.Join(x.stack, "apps/speedtest-tracker/.env")); !strings.Contains(string(after), "STORE_TILE_KEY="+e2eTileKey+"\n") {
+		t.Fatal("a refused key changed the .env")
+	}
+
+	// Neither secret anywhere but the .env (and the journal's file copies).
+	x.noSecret("", password, e2eTileKey, "fake e2e password")
+	filepath.Walk(filepath.Join(filepath.Dir(x.stack), "state"), func(p string, fi os.FileInfo, err error) error {
+		if err == nil && !fi.IsDir() && !strings.Contains(p, "/backup/") {
+			b, _ := os.ReadFile(p)
+			if strings.Contains(string(b), e2eTileKey) || strings.Contains(string(b), "fake e2e password") {
+				t.Errorf("a secret in %s", p)
+			}
+		}
+		return nil
+	})
 }

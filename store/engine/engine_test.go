@@ -100,6 +100,27 @@ type fakeProbe struct {
 	healthCalls        int
 	addrHosts          []string
 	onHealth           func(n int) error // when set, answers the nth health check
+	keyCalls           int
+	keyOK              string                        // the key the app takes ("": fakeTileKey)
+	onKey              func(n int, key string) error // when set, answers the nth key check
+}
+
+// fakeTileKey is a typed tile key, obviously fake.
+const fakeTileKey = "7|fakefakefakefakefakefakefakefakefake0001"
+
+func (p *fakeProbe) Key(_ context.Context, _ int, _, key string) error {
+	p.keyCalls++
+	if p.onKey != nil {
+		return p.onKey(p.keyCalls, key)
+	}
+	want := p.keyOK
+	if want == "" {
+		want = fakeTileKey
+	}
+	if key != want {
+		return &KeyRefused{Status: 401}
+	}
+	return nil
 }
 
 func (p *fakeProbe) Health(context.Context, int, string) error {
@@ -124,6 +145,8 @@ type world struct {
 	probe   *fakeProbe
 	chowns  []string
 	logs    []string
+	// composesUp is Speedtest Tracker's compose file at each "up -d".
+	composesUp []string
 }
 
 const caddyfile = `{$DOMAIN} {
@@ -157,11 +180,18 @@ func newWorld(t *testing.T) *world {
 
 	w.run = &fakeRunner{caddyUp: true, names: "sonarr\nradarr\ncaddy\n", fail: map[string]error{}, failOnce: map[string]bool{}}
 	w.probe = &fakeProbe{}
-	// Bazarr writes its settings (with its key) once it starts.
+	// Bazarr writes its settings (with its key) once it starts; Speedtest
+	// Tracker makes its database (with its first admin).
 	w.run.onUp = func() {
 		dir := filepath.Join(w.appdata, "bazarr/config")
 		_ = os.MkdirAll(dir, 0o755)
 		_ = os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("analytics:\n  enabled: false\nauth:\n  apikey: "+fakeKey+"\n  type: null\ngeneral:\n  port: 6767\n"), 0o644)
+		if b, err := os.ReadFile(w.path("apps/speedtest-tracker/compose.yaml")); err == nil {
+			w.composesUp = append(w.composesUp, string(b))
+		}
+		if st := filepath.Join(w.appdata, "speedtest-tracker"); w.exists(st) {
+			_ = os.WriteFile(filepath.Join(st, "database.sqlite"), []byte("SQLite format 3\x00 (a stand-in)"), 0o644)
+		}
 	}
 	e := New(w.stack, filepath.Join(root, "var/lib/aurora-store"), w.run, w.probe)
 	e.ProcNet = filepath.Join(root, "proc/net")
@@ -184,6 +214,16 @@ func must(t *testing.T, err error) {
 }
 
 func (w *world) path(rel string) string { return filepath.Join(w.stack, rel) }
+
+// secretsSnapshot is Speedtest Tracker's secrets folder and .env, as they are.
+func (w *world) secretsSnapshot() string {
+	var b strings.Builder
+	for _, f := range []string{".env", "secrets/app_key", "secrets/admin_password"} {
+		c, err := os.ReadFile(w.path("apps/speedtest-tracker/" + f))
+		fmt.Fprintf(&b, "%s %v %q\n", f, err == nil, c)
+	}
+	return b.String()
+}
 
 func (w *world) exists(p string) bool { _, err := os.Lstat(p); return err == nil }
 

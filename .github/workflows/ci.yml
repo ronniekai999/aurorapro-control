@@ -15,8 +15,9 @@ jobs:
       - name: shell syntax
         run: |
           # setpriv: install.sh writes the dashboard's file as its folder's
-          # owner, and the tile tests check that as another user.
-          apk add --no-cache bash setpriv >/dev/null
+          # owner, and the tile tests check that as another user; setsid
+          # (util-linux's, with --wait): it does so in a session of its own.
+          apk add --no-cache bash setpriv util-linux-misc >/dev/null
           # Shell scripts: every *.sh, and server/stack (the one without .sh).
           # The list goes through a file, so a find error fails the step (sh -e).
           find . -path ./.git -prune -o -type f \( -name '*.sh' -o -path ./server/stack \) -print > /tmp/scripts

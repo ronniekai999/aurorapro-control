@@ -349,6 +349,13 @@ func printReview(rv engine.Review) {
 	} else {
 		fmt.Printf("  Settings folder: %s (new)\n", rv.AppData)
 	}
+	if fa := rv.FirstAdmin; fa != nil {
+		if fa.Ask {
+			fmt.Printf("  First admin: %s, its password typed at install (on the Store page)\n", fa.User)
+		} else {
+			fmt.Printf("  First admin: %s, there already (its settings folder and database are kept)\n", fa.User)
+		}
+	}
 	for _, r := range rv.Risks {
 		fmt.Printf("  ! %s\n", r)
 	}
@@ -429,6 +436,11 @@ func install(args []string) error {
 	if !rv.OK {
 		return errors.New("a check failed, so nothing was installed")
 	}
+	if rv.FirstAdmin != nil && rv.FirstAdmin.Ask {
+		// The password is typed on the Store page (Ronnie, Nov 29), never
+		// on a command line or in a chat.
+		return fmt.Errorf("%s's first admin password is typed at install, on the Store page: install it from there (https://store.%s/apps/%s). Nothing was installed", rv.Name, storeDomain(rv.Address), app)
+	}
 	if !*f.yes && !confirm("\nInstall "+rv.Name+"?") {
 		fmt.Println("Nothing was installed.")
 		return nil
@@ -457,6 +469,16 @@ func remove(args []string) error {
 		return err
 	}
 	return follow(st.Op)
+}
+
+// storeDomain is the stack's domain, from an app's address
+// (https://<subdomain>.<domain>).
+func storeDomain(address string) string {
+	host := strings.TrimPrefix(address, "https://")
+	if _, d, ok := strings.Cut(host, "."); ok {
+		return d
+	}
+	return host
 }
 
 // follow prints an op's log as it runs, until it ends.
