@@ -580,3 +580,44 @@ func TestInstallsTileNeedsUtilLinux(t *testing.T) {
 		t.Fatal("the file changed")
 	}
 }
+
+// When the write and its put-back both fail, store_tile says how to put the
+// file back by hand as its folder's owner (3.2a's review, and 3.1's): never
+// "copy it over", which as root would write through a link swapped in. The
+// command it gives works. (Ported from s3-1 to the shared dash_file block.)
+func TestInstallsTileSaysHowToPutBackAsTheFoldersOwner(t *testing.T) {
+	failing := `dash_copy_in() { return 1; }`
+	check := func(t *testing.T, dir, want string) {
+		file := filepath.Join(dir, "services.yaml")
+		os.WriteFile(file, []byte(dashboard), 0o644)
+		if want != "" {
+			os.Chown(file, 65534, 65534)
+		}
+		backups := filepath.Join(filepath.Dir(dir), "b-"+filepath.Base(dir))
+		ok, said := runTile(t, file, "example.org", backups, failing)
+		bk := backupsIn(t, backups)
+		if ok != "0" || len(bk) != 1 || !strings.Contains(said, "nor put it back") || strings.Contains(said, "copy ") || !strings.Contains(said, want+`sh -c 'cat > "$1"' sh `+file+" < "+filepath.Join(backups, bk[0])) {
+			t.Fatalf("ok=%s said=%q", ok, said)
+		}
+		// The command, as given, puts the file back.
+		os.WriteFile(file, []byte("broken\n"), 0o644)
+		cmd := said[strings.Index(said, "with: ")+len("with: "):]
+		if out, err := exec.Command("bash", "-c", cmd).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", cmd, err, out)
+		}
+		if got, _ := os.ReadFile(file); string(got) != dashboard {
+			t.Fatalf("not put back: %q", got)
+		}
+	}
+	t.Run("a folder of root's", func(t *testing.T) {
+		if os.Geteuid() != 0 {
+			t.Skip("needs root")
+		}
+		dir := filepath.Join(tileDir(t), "homepage")
+		os.Mkdir(dir, 0o755)
+		check(t, dir, "")
+	})
+	t.Run("the apps' user's folder", func(t *testing.T) {
+		check(t, otherUsersFolder(t), "setpriv --reuid=65534 --regid=65534 --clear-groups -- ")
+	})
+}

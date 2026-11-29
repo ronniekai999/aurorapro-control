@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -28,6 +29,10 @@ type Runner interface {
 type Prober interface {
 	// Health asks the app itself: GET http://127.0.0.1:<port><path> answers 200.
 	Health(ctx context.Context, port int, path string) error
+	// Key asks the app's API with a key: GET http://127.0.0.1:<port><path>
+	// with "Authorization: Bearer <key>" answers 200. An answer that refuses
+	// the key (401 or 403) is a *KeyRefused, which waiting won't change.
+	Key(ctx context.Context, port int, path, key string) error
 	// Address asks through Caddy, as a visitor would: https://<host>/ must be
 	// answered by Tinyauth (a redirect to its login or a 401, never the app),
 	// and, when public, https://<host><healthPath> by the app with a 200.
@@ -44,6 +49,9 @@ type Engine struct {
 	Probe Prober
 	Now   func() time.Time
 	Chown func(path string, uid, gid int) error
+	// Rand is where generated keys come from (nil: crypto/rand). A test
+	// seam: the engine's secret generation.
+	Rand io.Reader
 
 	// Log receives an operation's progress lines (op ID, line). Lines name
 	// files, steps and commands, never secret values.
@@ -125,6 +133,16 @@ func New(stackDir, stateDir string, run Runner, probe Prober) *Engine {
 		HealthTimeout: 3 * time.Minute, AddressTimeout: 3 * time.Minute,
 		KeyTimeout: 90 * time.Second, Poll: 2 * time.Second,
 	}
+}
+
+// KeyRefused is the app refusing a key (its API answered 401 or 403).
+type KeyRefused struct{ Status int }
+
+func (k *KeyRefused) Error() string {
+	if k.Status == 403 {
+		return "the app knows the key but says it isn't allowed what the tile reads (403): make one with the ability its page names"
+	}
+	return fmt.Sprintf("the app refused the key (%d): check it's the whole key", k.Status)
 }
 
 // ErrBusy is returned when another operation is running.

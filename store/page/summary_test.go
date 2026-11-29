@@ -252,12 +252,89 @@ func TestWhenTheSummaryCantBeRead(t *testing.T) {
 	}
 }
 
-// The tile's request is logged like any other: method, path, status.
+// The tile's request is logged by its path, method and status, and that it
+// read the engine.
 func TestTheSummaryIsLoggedByItsPath(t *testing.T) {
 	hs := newHarness(t, summaryEngine())
 	hs.do("GET", "/api/summary?who=someone", "", as("someone-else"))
-	if len(hs.logs) != 1 || hs.logs[0] != `GET "/api/summary" 200 0s` {
+	if len(hs.logs) != 1 || hs.logs[0] != `GET "/api/summary" 200 0s (read the engine)` {
 		t.Fatalf("the log: %q", hs.logs)
+	}
+}
+
+// L1 (2.3's review): the tile's requests don't write a line each. One that
+// reads the engine, or fails, is logged at once, with how many were
+// answered from the kept counts since the last line; those are logged at
+// most once a minute. Every other request is logged as before.
+func TestTheSummaryIsLoggedAtMostOnceAMinute(t *testing.T) {
+	eng := summaryEngine()
+	hs := newHarness(t, eng)
+	now := noon
+	hs.p.Now = func() time.Time { return now }
+	logged := func() []string { hs.logMu.Lock(); defer hs.logMu.Unlock(); return append([]string(nil), hs.logs...) }
+	hs.do("GET", "/api/summary", "") // reads the engine: logged
+	for i := 0; i < 5; i++ {         // the kept counts, within a minute: counted only
+		now = now.Add(5 * time.Second)
+		hs.do("GET", "/api/summary", "")
+	}
+	hs.do("HEAD", "/api/summary", "")
+	if l := logged(); len(l) != 1 {
+		t.Fatalf("logged %d lines: %q", len(l), l)
+	}
+	// Another request meanwhile is logged as always.
+	hs.do("GET", "/", "", as(allowed))
+	if l := logged(); len(l) != 2 || !strings.HasPrefix(l[1], `GET "/" 200`) {
+		t.Fatalf("the log: %q", l)
+	}
+	// Past the counts' 30 s, the next request reads the engine: logged at
+	// once, with the six answered from the kept counts since the last line.
+	now = noon.Add(31 * time.Second)
+	hs.do("GET", "/api/summary", "")
+	l := logged()
+	if len(l) != 3 || l[2] != `GET "/api/summary" 200 0s (read the engine; 6 more answered from the kept counts since 12:00:05)` {
+		t.Fatalf("the log: %q", l)
+	}
+	// Answered from the kept counts within a minute of that line: counted
+	// only.
+	for i := 0; i < 2; i++ { // 12:00:41 and 12:00:51
+		now = now.Add(10 * time.Second)
+		hs.do("GET", "/api/summary", "")
+	}
+	if l := logged(); len(l) != 3 {
+		t.Fatalf("logged within the minute: %q", l)
+	}
+	eng.mu.Lock()
+	eng.err = errors.New("the engine went away")
+	eng.mu.Unlock()
+	hs.p.summary.mu.Lock()
+	hs.p.summary.at = now // still fresh: answered from the kept counts
+	hs.p.summary.mu.Unlock()
+	now = now.Add(31 * time.Second) // the counts kept 31 s ago: read again, and it fails
+	hs.do("GET", "/api/summary", "")
+	l = logged()
+	// (The engine's failure has its own line, before the request's.)
+	if len(l) != 5 || l[3] != `engine: "the engine went away"` || l[4] != `GET "/api/summary" 503 0s (read the engine; 2 more answered from the kept counts since 12:00:41)` {
+		t.Fatalf("a failure: %q", l)
+	}
+	// A failure answered from the kept failure is logged at once too.
+	now = now.Add(time.Second)
+	hs.do("GET", "/api/summary", "")
+	if l := logged(); len(l) != 6 || l[5] != `GET "/api/summary" 503 0s` {
+		t.Fatalf("a kept failure: %q", logged())
+	}
+	// Only kept counts, a minute on: one line with their count.
+	eng.mu.Lock()
+	eng.err = nil
+	eng.mu.Unlock()
+	now = now.Add(31 * time.Second)
+	hs.do("GET", "/api/summary", "") // a read: logged
+	now = now.Add(61 * time.Second)
+	hs.p.summary.mu.Lock()
+	hs.p.summary.at = now.Add(-time.Second)
+	hs.p.summary.mu.Unlock()
+	hs.do("GET", "/api/summary", "")
+	if l := logged(); len(l) != 8 || l[7] != `"/api/summary": 1 request answered from the kept counts since `+now.UTC().Format("15:04:05") {
+		t.Fatalf("the minute's line: %q", logged())
 	}
 }
 

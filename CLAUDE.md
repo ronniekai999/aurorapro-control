@@ -28,9 +28,35 @@ ClickUp (AuroraPro › Lumi › Server).
 ## Store invariants
 
 - The Store page can ask the engine only to review, install or remove (undo) a catalog
-  app with validated settings, to read status and activity, and to save a key an app's
-  tile needs; with each review, install or remove it passes the signed-in Tinyauth
-  name, for the record only. It never sends an image, a path or compose text. (The
+  app with validated settings, and, for an app that needs it, its first admin's
+  password, typed at install; to read status and activity; and to save a key an app's
+  tile needs. With each review, install, remove or tile key it passes the signed-in
+  Tinyauth name, for the record only. It never sends an image, a path or compose text.
+  The password is one secret, sent only for an app whose catalog entry asks for it
+  (`FirstLogin`), and only when the engine's review asks for it: its settings folder
+  is new, or holds no database yet (step 3.1). The page never shows, logs or keeps the
+  password or a tile key (a refused one is drawn again with its field empty), and a
+  review names them, never their values. Where each secret is, and nowhere else (never
+  in a log line, an op's record or log, an error, or a compose file, which names them
+  only as `${STORE_TILE_KEY}` or a `FILE__` path):
+  - An app's generated key (`KeyVar`, Speedtest Tracker's `APP_KEY`):
+    `apps/<app>/secrets/app_key` (the folder root's 0700, the file 0600, one value
+    with no line break), mounted read-only into its container at
+    `/run/store-secrets/app_key`, whose `FILE__APP_KEY` names it; LinuxServer's init
+    reads it, as root, into the container's environment at every start (the app needs
+    it). `docker inspect` shows the path only.
+  - The first admin's password: `apps/<app>/secrets/admin_password` (0600), mounted
+    and named by `FILE__ADMIN_PASSWORD` for the app's first start only: once the app
+    has made its database, the engine starts it again without them, so no running
+    container has it. The file is kept, like the folder.
+  - A tile key (Bazarr's, read from its settings; Speedtest Tracker's, typed):
+    `apps/<app>/.env` (0600), and the container's `homepage.widget.key` label, where
+    Homepage reads it. Labels are in both proxies' container lists: Homepage's, and
+    the monitoring one's, which answers every program on the server.
+  - The journal's backup copies (`/var/lib/aurora-store/journal/<op>/backup/`, root's
+    0600 in 0700 folders) of any of these files an op changed.
+  Each of these stays when the app is removed (undone); a failed first install puts
+  back the new key too, unless the app had made its database with it, when it's kept. (The
   socket also answers `recover` and `abandon`, to root only, for the command line; the
   page never offers them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must
   have local users only: an OAuth or LDAP login can carry the same name), but for the
@@ -40,12 +66,12 @@ ClickUp (AuroraPro › Lumi › Server).
   and the group has the page's user only. The engine reads each caller's uid with
   `SO_PEERCRED`: root may call every route; the page's user (`aurora-store-page`,
   resolved at start) only the routes `store/api` marks for the page (catalog, groups,
-  installed, review, install, remove, ops, activity), so a new route is root's until
-  it's marked; any other caller nothing. It answers the page only while Tinyauth has
+  installed, review, install, remove, tile key, ops, activity), so a new route is
+  root's until it's marked; any other caller nothing. It answers the page only while Tinyauth has
   local users only, which it checks by setting names (never values) at its start,
   every hour, within a minute after any check that couldn't tell, and again right
-  before a page install or remove (on its own lifetime and bound; only a check that
-  found local users only lets that op run): an OAuth or LDAP setting, a config file,
+  before a page install, remove or tile key (on its own lifetime and bound; only a
+  check that found local users only lets that op run): an OAuth or LDAP setting, a config file,
   or no answer from Docker means 503 `page_off` for the page. Each op records who started it (`engine.Who`): root, or
   the page with the Tinyauth name it passed (1 to 64 letters, digits and `._@-`,
   refused otherwise), for the record only. No log line carries that name, and no page
@@ -169,9 +195,13 @@ ClickUp (AuroraPro › Lumi › Server).
   `/var/backups/aurora-store/` (root's, 0700; the copies root's, 0600). That folder is
   the apps' user's (Homepage's container writes it), so install.sh reads and writes the
   file as the folder's owner (`setpriv`), never as root: a link swapped in can't make
-  root read or write anything else. It reads a plain file only (at most 1 MiB, within
-  30 s), and leaves a link, a file its folder's owner doesn't own, or a folder of root's
-  that others may write in, alone. `install-dashboard.sh` rewrites that file from its template and
+  root read or write anything else. Those children get a clean environment (`env -i`,
+  a minimal PATH), a session of their own (`setsid -w`, no terminal), stdin from their
+  file only, and no stderr. It reads a plain file only (at most 1 MiB, within 30 s),
+  refuses before writing a file the card would take past that, and leaves a link, a
+  file its folder's owner doesn't own, or a folder of root's that others may write in,
+  or with a folder above it that isn't root's alone to change (another owner, a link,
+  writable by group or others), alone. `install-dashboard.sh` rewrites that file from its template and
   drops the card: run the Store's install.sh again after it.
 - `stack`'s dashboard cards (`card_add`, `card_remove`, since step 3.2a) and install.sh's
   tile read and write that file through one block of functions, `dash_file`, the same

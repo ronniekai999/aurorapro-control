@@ -34,6 +34,14 @@ type CatalogApp struct {
 	Notes     []string         `json:"notes"`
 	Risks     []string         `json:"risks"`
 	Installed bool             `json:"installed"`
+	// TileKey, for an app whose tile's key is typed on the Store page, says
+	// where to make it ("" for any other app).
+	TileKey string `json:"tile_key,omitempty"`
+	// Admin is the login its first admin account has, for an app that makes
+	// one from its settings ("" for any other).
+	Admin string `json:"admin,omitempty"`
+	// Schedule is its schedule in words ("" for none).
+	Schedule string `json:"schedule,omitempty"`
 }
 
 // Request is a review, install or remove request.
@@ -46,6 +54,18 @@ type Request struct {
 	// remove from the page must carry one. Root's requests (the command
 	// line) are root's: a name in one is checked but not recorded.
 	User string `json:"user,omitempty"`
+	// Password is an install's first admin's password, typed at install,
+	// for an app whose review asks for it (engine.FirstAdmin); never in a
+	// review or a remove. The engine writes it into the app's .env only.
+	Password string `json:"password,omitempty"`
+}
+
+// TileKeyRequest saves the key an installed app's tile needs, typed on the
+// Store page (engine.SaveTileKey).
+type TileKeyRequest struct {
+	App  string `json:"app"`
+	Key  string `json:"key"`
+	User string `json:"user,omitempty"` // as Request's: the page must name who is signed in
 }
 
 // Started is the answer to an install or remove: the op runs on.
@@ -59,9 +79,12 @@ type OpStatus struct {
 	Log []string `json:"log"`
 }
 
-// Groups lists the dashboard groups an app may join.
+// Groups lists the dashboard groups an app may join, with the stack's time
+// zone (STACK_TZ), which the page shows its times in ("" when the stack's
+// settings can't be read).
 type Groups struct {
-	Groups []string `json:"groups"`
+	Groups   []string `json:"groups"`
+	TimeZone string   `json:"time_zone,omitempty"`
 }
 
 // Server serves the API for one engine.
@@ -110,11 +133,12 @@ type route struct {
 func (s *Server) routes() []route {
 	return []route{
 		{"GET /v1/catalog", true, s.catalog},
-		{"GET /v1/groups", true, func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, Groups{catalog.Groups}) }},
+		{"GET /v1/groups", true, s.groups},
 		{"GET /v1/installed", true, s.installed},
 		{"POST /v1/review", true, s.review},
 		{"POST /v1/install", true, s.install},
 		{"POST /v1/remove", true, s.remove},
+		{"POST /v1/tilekey", true, s.tileKey},
 		{"GET /v1/ops/{id}", true, s.op},
 		{"GET /v1/activity", true, s.activity},
 		{"POST /v1/recover", false, s.recover}, // the command line's; the page never offers it
@@ -257,10 +281,30 @@ func (s *Server) catalog(w http.ResponseWriter, _ *http.Request) {
 	}
 	var out []CatalogApp
 	for _, a := range catalog.Apps {
-		out = append(out, CatalogApp{ID: a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image,
-			Login: a.Login, Defaults: a.Defaults(), Notes: a.Notes, Risks: a.Risks, Installed: installed[a.ID]})
+		ca := CatalogApp{ID: a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image,
+			Login: a.Login, Defaults: a.Defaults(), Notes: a.Notes, Risks: a.Risks, Installed: installed[a.ID]}
+		if a.Widget != nil && a.Widget.Typed != nil {
+			ca.TileKey = a.Widget.Typed.Where
+		}
+		if a.FirstLogin != nil {
+			ca.Admin = a.FirstLogin.User
+		}
+		if a.Schedule != nil {
+			ca.Schedule = a.Schedule.Says
+		}
+		out = append(out, ca)
 	}
 	reply(w, 200, out)
+}
+
+// groups answers the dashboard groups and the stack's time zone, which is
+// a zone name (stack.Load checks it), never anything secret.
+func (s *Server) groups(w http.ResponseWriter, _ *http.Request) {
+	g := Groups{Groups: catalog.Groups}
+	if st, err := stack.Load(s.Engine.StackDir); err == nil {
+		g.TimeZone = st.TZ
+	}
+	reply(w, 200, g)
 }
 
 // InstalledApp is an app the Store installed, with where it is: its address
@@ -302,6 +346,10 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := who(r, req.User, false); err != nil {
 		fail(w, 400, err)
+		return
+	}
+	if req.Password != "" {
+		fail(w, 400, errors.New("a review takes no password"))
 		return
 	}
 	_, set, err := s.settings(req)
@@ -362,7 +410,7 @@ func (s *Server) start(w http.ResponseWriter, run func(started func(string)) err
 func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 	var req Request
 	if err := decode(r, &req); err != nil {
-		fail(w, 400, err)
+		fail(w, 400, errors.New("bad request: an install names an app, its settings, its review's hash and who asked")) // never the decoder's words, which could quote a password
 		return
 	}
 	_, set, err := s.settings(req)
@@ -383,7 +431,35 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.start(w, func(started func(string)) error {
-		_, err := s.Engine.Install(s.Ctx, req.App, set, req.Hash, by, started)
+		_, err := s.Engine.InstallWithPassword(s.Ctx, req.App, set, req.Hash, req.Password, by, started)
+		return err
+	})
+}
+
+func (s *Server) tileKey(w http.ResponseWriter, r *http.Request) {
+	var req TileKeyRequest
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, errors.New("bad request: a tile key request names an app, its key and who asked")) // never the decoder's words, which could quote the key
+		return
+	}
+	if _, ok := catalog.Get(req.App); !ok {
+		fail(w, 400, fmt.Errorf("%q isn't in the Store's catalog", req.App))
+		return
+	}
+	if !catalog.ValidTileKey(req.Key) {
+		fail(w, 400, errors.New("the tile key must be 16 to 256 letters, digits and |._~+/=-"))
+		return
+	}
+	by, err := who(r, req.User, true)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if !s.pageMayChange(w, r, by) {
+		return
+	}
+	s.start(w, func(started func(string)) error {
+		_, err := s.Engine.SaveTileKey(s.Ctx, req.App, req.Key, by, started)
 		return err
 	})
 }
@@ -396,6 +472,10 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, ok := catalog.Get(req.App); !ok {
 		fail(w, 400, fmt.Errorf("%q isn't in the Store's catalog", req.App))
+		return
+	}
+	if req.Password != "" {
+		fail(w, 400, errors.New("a remove takes no password"))
 		return
 	}
 	by, err := who(r, req.User, true)
@@ -412,11 +492,12 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// preOpCheck bounds the check right before a page's install or remove.
+// preOpCheck bounds the check right before a page's install, remove or
+// tile key.
 const preOpCheck = time.Minute
 
 // pageMayChange checks Tinyauth's settings again, right before the page's
-// install or remove runs, rather than trusting a check up to an hour old. It
+// install, remove or tile key runs, rather than trusting a check up to an hour old. It
 // answers 503 page_off (and says no) when the check finds an OAuth or LDAP
 // setting, can't tell, or doesn't finish. The check runs on the engine's
 // lifetime, with its own bound, so a caller that leaves can't cut it short;

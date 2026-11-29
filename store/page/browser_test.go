@@ -82,6 +82,26 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		{"the undo's confirm", installedHere(), "/apps/bazarr/undo",
 			[]string{"/apps/bazarr/remove 303"}, []string{"Remove"},
 			"/apps/bazarr/ops/" + opRemove + "/status"},
+		// Speedtest Tracker: the review's Install form with its first
+		// admin's password, typed twice.
+		{"settings, review, install with a password", func() *fakeEngine {
+			eng := speedtestEngine()
+			eng.review = speedtestReview(true)
+			eng.opID = stInstall
+			eng.ops = map[string]api.OpStatus{stInstall: fakeOp(stInstall, "install", "running", "Image pulled")}
+			return eng
+		}(), "/apps/speedtest-tracker",
+			[]string{"/apps/speedtest-tracker/review 200", "/apps/speedtest-tracker/install 303"}, []string{"Review", "Install"},
+			"/apps/speedtest-tracker/ops/" + stInstall + "/status"},
+		// Its Tile key, on its page.
+		{"the tile key", func() *fakeEngine {
+			eng := speedtestInstalled(false)
+			eng.opID = stTileKey
+			eng.ops = map[string]api.OpStatus{stTileKey: fakeOp(stTileKey, "tilekey", "running", "The key opens Speedtest Tracker's API: /api/v1/results")}
+			return eng
+		}(), "/apps/speedtest-tracker",
+			[]string{"/apps/speedtest-tracker/tilekey 303"}, []string{"SaveTileKey"},
+			"/apps/speedtest-tracker/ops/" + stTileKey + "/status"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := serveForBrowser(t, c.eng)
@@ -110,6 +130,19 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 				if s.User != allowed {
 					t.Errorf("%s passed the name %q, want %q", s.Method, s.User, allowed)
 				}
+				// What the browser typed reached the engine, and only there.
+				if (s.Method == "Install" && c.eng.review != nil && c.eng.review.FirstAdmin != nil && s.Password != browserSecret) ||
+					(s.Method == "SaveTileKey" && s.Key != browserSecret) {
+					t.Errorf("%s: what the browser typed didn't reach the engine", s.Method)
+				}
+			}
+			for _, l := range b.logs {
+				if strings.Contains(l, browserSecret) {
+					t.Error("the page logged what the browser typed")
+				}
+			}
+			if strings.Contains(dom, browserSecret) {
+				t.Error("the page the browser ended on shows what it typed")
 			}
 			if strings.Join(asked, ", ") != strings.Join(c.asked, ", ") {
 				t.Errorf("the engine was asked: %q, want %q", asked, c.asked)
@@ -152,15 +185,24 @@ type browserServer struct {
 var statusPathRE = regexp.MustCompile(`^/apps/[^/]+/ops/[^/]+/status$`)
 
 // pressScript presses the page's form button once the page has loaded:
-// Install's or the undo's when the page has one, else the settings form's
-// (the review page has both Install and "Review again").
+// Install's, the undo's or the Tile key's when the page has one, else the
+// settings form's (the review page has both Install and "Review again").
+// It first types browserSecret in the form's password fields (the first
+// admin's password, twice, or the tile key), as a person would.
 const pressScript = `window.addEventListener("load", function () {
-  var keys = ["install", "remove", "review"];
+  var keys = ["install", "remove", "tilekey", "review"];
   for (var i = 0; i < keys.length; i++) {
     var f = document.querySelector('form[method="post"][action$="/' + keys[i] + '"]');
-    if (f) { f.querySelector('button[type="submit"]').click(); return; }
+    if (!f) continue;
+    f.querySelectorAll('input[type="password"]').forEach(function (p) { p.value = "` + browserSecret + `"; });
+    f.querySelector('button[type="submit"]').click();
+    return;
   }
 });`
+
+// browserSecret is what the browser types in a password field: a first
+// admin's password and a tile key both. Obviously fake.
+const browserSecret = "fake-browser-secret-0123456789"
 
 func serveForBrowser(t *testing.T, eng Engine) *browserServer {
 	t.Helper()

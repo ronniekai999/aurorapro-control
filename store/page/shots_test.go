@@ -43,8 +43,10 @@ func TestScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	const name = "demo" // a stand-in name for the screenshots
+	// The engine's times are UTC; the page shows them in the stack's zone
+	// (every fake engine here names Indianapolis's, as the server's .env does).
 	at := func(hms string) time.Time {
-		t, _ := time.ParseInLocation("2006-01-02 15:04:05", "2026-11-28 "+hms, time.Local)
+		t, _ := time.ParseInLocation("2006-01-02 15:04:05", "2026-11-28 "+hms, time.UTC)
 		return t
 	}
 
@@ -54,6 +56,9 @@ func TestScreenshots(t *testing.T) {
 	// the page's Origin and token. /post-other-origin and /post-stale are the
 	// refused forms.
 	serve := func(eng Engine, as string) string {
+		if fe, ok := eng.(*fakeEngine); ok && fe.zone == "" {
+			fe.zone = "America/Indiana/Indianapolis"
+		}
 		p := &Page{
 			Settings: Settings{Domain: "aurorapro.app", Dashboard: "dash.aurorapro.app", Allow: []string{name}, TokenKey: testKey},
 			Engine:   eng,
@@ -199,10 +204,8 @@ func TestScreenshots(t *testing.T) {
 	rollbackFailed.Left = []string{"remove_dir /opt/mediastack/apps/bazarr: directory not empty"}
 	rollbackFailed.Undo = installUndo(false)
 
-	// Another app, so the screenshot has one running: not in the catalog yet,
-	// so it's named as an example.
-	speedtest := api.CatalogApp{ID: "speedtest-tracker", Name: "Speedtest Tracker (example)", Summary: "Runs speed tests on a schedule and keeps their history.",
-		Image: "lscr.io/linuxserver/speedtest-tracker:latest", Login: "own", Defaults: catalog.Settings{Subdomain: "speedtest", Group: "Run the server", Kuma: true}}
+	// Another app, so the screenshot has one running.
+	speedtest := speedtestApp()
 	busy := opsEngine(catalogEngine(), api.OpStatus{Op: engine.Op{ID: otherID, Kind: "install", App: "speedtest-tracker", State: "running", Started: at("21:20:01")}})
 	busy.apps = append(busy.apps, speedtest)
 
@@ -245,11 +248,12 @@ func TestScreenshots(t *testing.T) {
 		ex := speedtest
 		ex.Installed = true
 		e.apps = append(e.apps, ex)
-		e.recs = append(e.recs, api.InstalledApp{Record: engine.Record{App: "speedtest-tracker", Settings: catalog.Settings{Subdomain: "speedtest", Group: "Run the server", Kuma: true},
-			Installed: at("18:42:10"), Op: "20261128T184151000000000-install-speedtest-tracker"}, Address: "https://speedtest.aurorapro.app", AppData: "/srv/appdata/speedtest-tracker"})
+		e.recs = append(e.recs, api.InstalledApp{Record: engine.Record{App: "speedtest-tracker", Settings: speedtest.Defaults,
+			Installed: at("18:42:10"), Op: "20261128T184151000000000-install-speedtest-tracker", Tile: true}, Address: "https://speedtest-tracker.aurorapro.app", AppData: "/srv/appdata/speedtest-tracker"})
 		page := engine.Who{Via: "page", UID: 990, Name: name}
 		ended := func(o engine.Op, d time.Duration) engine.Op { o.Ended = o.Started.Add(d); return o }
 		e.activity = []engine.Op{
+			ended(engine.Op{ID: "20261128T214500000000000-tilekey-speedtest-tracker", Kind: "tilekey", App: "speedtest-tracker", State: "done", Started: at("21:45:00"), By: page}, 9*time.Second),
 			ended(engine.Op{ID: installID, Kind: "install", App: "bazarr", State: "done", Started: at("21:04:10"), By: page}, 35*time.Second),
 			ended(engine.Op{ID: "20261128T203002113907482-remove-bazarr", Kind: "remove", App: "bazarr", State: "done", Started: at("20:30:02"), By: page}, 4*time.Second),
 			ended(engine.Op{ID: "20261128T191500000000000-install-bazarr", Kind: "install", App: "bazarr", State: "done", Started: at("19:15:00"), By: engine.Root}, 41*time.Second),
@@ -268,6 +272,112 @@ func TestScreenshots(t *testing.T) {
 		return serve(e, name)
 	}()
 	empty := serve(catalogEngine(), name)
+
+	// Speedtest Tracker (step 3.1): its review, as the real engine draws it
+	// for this server (a new settings folder: the first admin's password is
+	// asked), and as it draws it on a kept folder (no password).
+	stSettings := speedtest.Defaults
+	stReview, err := x.eng.Review(context.Background(), "speedtest-tracker", stSettings)
+	if err != nil || !stReview.OK || stReview.FirstAdmin == nil || !stReview.FirstAdmin.Ask {
+		t.Fatalf("the engine's Speedtest review: %v %+v %+v", err, stReview.Checks, stReview.FirstAdmin)
+	}
+	// The test's stack folder stands in for /opt/mediastack: the compose
+	// file's secret mounts are drawn as on the server.
+	for i, f := range stReview.Files {
+		lines := append([]string(nil), f.Lines...)
+		for j := range lines {
+			lines[j] = strings.ReplaceAll(lines[j], x.stack, "/opt/mediastack")
+		}
+		stReview.Files[i].Lines = lines
+	}
+	stKept := stReview
+	stKept.FirstAdmin = &engine.FirstAdmin{Ask: false, User: "admin@example.com"}
+	stKept.AppDataKept = true
+	stKept.Files = append([]engine.FileChange(nil), stReview.Files...)
+	// As the engine draws the files an earlier install kept (its .env, with
+	// a tile key, and its secrets folder), and the compose file's note
+	// without the first start's password.
+	for i, f := range stKept.Files {
+		switch {
+		case strings.HasSuffix(f.Path, "/compose.yaml"):
+			stKept.Files[i].Note = "Starts without the homepage.widget labels; they go in, with a restart, once you save its Tile key on its Store page (a key made in Speedtest Tracker)."
+		case strings.HasSuffix(f.Path, "/.env"):
+			stKept.Files[i].Action = "keep"
+			stKept.Files[i].Note = "Kept from an earlier install. STORE_TILE_KEY: the tile's key, kept from before: if it still opens Speedtest Tracker's API, the tile shows numbers at once; not shown. Mode 0600."
+		case strings.HasSuffix(f.Path, "/secrets/app_key"):
+			stKept.Files[i].Action = "keep"
+			stKept.Files[i].Note = "Kept from an earlier install. APP_KEY: Speedtest Tracker's key, kept as it is (it's never changed: its stored data needs it); not shown. Root's alone (0600, in a 0700 folder), mounted read-only into its container, whose FILE__APP_KEY names it."
+		case strings.HasSuffix(f.Path, "/secrets/admin_password"):
+			stKept.Files[i].Action = "keep"
+			stKept.Files[i].Note = "Kept from before, and not mounted: its admin account is there already, in its kept database; not shown."
+		}
+	}
+	const (
+		stInstallID = "20261128T213001482113907-install-speedtest-tracker"
+		stTileID    = "20261128T214500113907482-tilekey-speedtest-tracker"
+	)
+	stEngine := func() *fakeEngine { return &fakeEngine{apps: []api.CatalogApp{bazarr(), speedtest}} }
+	stInstalled := func(tile bool) *fakeEngine {
+		e := stEngine()
+		e.apps[1].Installed = true
+		e.recs = []api.InstalledApp{{Record: engine.Record{App: "speedtest-tracker", Settings: stSettings, Installed: at("21:31:02"), Op: stInstallID, Tile: tile},
+			Address: "https://speedtest-tracker.aurorapro.app", AppData: "/srv/appdata/speedtest-tracker"}}
+		return e
+	}
+	stOp := func(id, kind, state string, log []string, errText string) api.OpStatus {
+		st := op(id, kind, state, log, errText)
+		st.App, st.Settings = "speedtest-tracker", stSettings
+		return st
+	}
+	stInstallDone := stOp(stInstallID, "install", "done", []string{
+		"21:30:01 → install Speedtest Tracker at https://speedtest-tracker.aurorapro.app (from the Store page)",
+		"21:30:01 ✓ Made /srv/appdata/speedtest-tracker",
+		"21:30:01 ✓ Wrote apps/speedtest-tracker/secrets/: app_key generated, admin_password as typed (not shown)",
+		"21:30:01 ✓ Wrote apps/speedtest-tracker/compose.yaml",
+		"21:30:02 → pulling lscr.io/linuxserver/speedtest-tracker:latest",
+		"21:30:31 ✓ Image ready: lscr.io/linuxserver/speedtest-tracker:latest",
+		"21:30:33 ✓ Started container speedtest-tracker",
+		"21:30:33 → waiting for Speedtest Tracker to answer on 127.0.0.1:8765/api/healthcheck",
+		"21:30:52 ✓ Health check passed: 127.0.0.1:8765/api/healthcheck",
+		"21:30:52 ✓ Caddy route added: caddy-apps/speedtest-tracker.caddy",
+		"21:30:53 → checking https://speedtest-tracker.aurorapro.app (Caddy gets its certificate on the first visit)",
+		"21:31:01 ✓ https://speedtest-tracker.aurorapro.app answers, behind Tinyauth",
+		"21:31:01 → the tile waits for its key, typed on Speedtest Tracker's Store page",
+		"21:31:02 ✓ Started container speedtest-tracker again without its first admin's password (its database is made)",
+		"21:31:02 done: Speedtest Tracker is running at https://speedtest-tracker.aurorapro.app",
+	}, "")
+	stInstallDone.Admin = "typed"
+	stTileLog := []string{
+		"21:45:00 → save the tile key for Speedtest Tracker (from the Store page)",
+		"21:45:00 → checking the key opens Speedtest Tracker's API (127.0.0.1:8765/api/v1/results)",
+		"21:45:00 ✓ The key opens Speedtest Tracker's API: /api/v1/results",
+		"21:45:00 ✓ Saved the tile key in apps/speedtest-tracker/.env (not shown)",
+		"21:45:00 ✓ Wrote apps/speedtest-tracker/compose.yaml with the tile's widget",
+		"21:45:03 ✓ Restarted container speedtest-tracker with the tile's key",
+		"21:45:08 ✓ Health check passed: 127.0.0.1:8765/api/healthcheck",
+		"21:45:09 ✓ Tile numbers on: Run the server / Speedtest Tracker (the key opens /api/v1/results)",
+		"21:45:09 done: Speedtest Tracker's tile reads its numbers with the new key",
+	}
+	stTileDone := stOp(stTileID, "tilekey", "done", stTileLog, "")
+	stTileRunning := stOp(stTileID, "tilekey", "running", stTileLog[:5], "")
+	stTileRefused := stOp(stTileID, "tilekey", "rolled_back", []string{
+		"21:45:00 → save the tile key for Speedtest Tracker (from the Store page)",
+		"21:45:00 → checking the key opens Speedtest Tracker's API (127.0.0.1:8765/api/v1/results)",
+		"21:45:00 ✗ the key didn't open Speedtest Tracker's API at /api/v1/results: the app knows the key but says it isn't allowed what the tile reads (403): make one with the ability its page names",
+		"21:45:00 → putting things back",
+	}, "the key didn't open Speedtest Tracker's API at /api/v1/results: the app knows the key but says it isn't allowed what the tile reads (403): make one with the ability its page names")
+	stFresh := serve(stEngine(), name)
+	stReviewed := serve(withReview(stEngine(), stReview), name)
+	stReviewedKept := serve(withReview(stEngine(), stKept), name)
+	stDone := serve(opsEngine(stInstalled(false), stInstallDone), name)
+	stNoKey := serve(stInstalled(false), name)
+	stTileOn := serve(stInstalled(true), name)
+	stTileOps := serve(opsEngine(stInstalled(true), stTileDone), name)
+	stTileLive := serve(opsEngine(stInstalled(false), stTileRunning), name)
+	stTileBad := serve(opsEngine(stInstalled(false), stTileRefused), name)
+	stQ := url.Values{"subdomain": {stSettings.Subdomain}, "group": {stSettings.Group}, "kuma": {"on"}}.Encode()
+	stShort := stQ + "&" + url.Values{"hash": {stReview.Hash}, "admin": {"ask"}, "password": {"fake-short"}, "password_again": {"fake-short"}}.Encode()
+	stBadKey := url.Values{"install": {stInstallID}, "key": {"not a key"}}.Encode()
 
 	q := url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}}.Encode()
 	installQ := q + "&hash=" + review.Hash
@@ -301,6 +411,20 @@ func TestScreenshots(t *testing.T) {
 		{"24-activity-running-and-stopped.png", listsBusy + "/activity", 1440, 1040},
 		{"25-installed-empty.png", empty + "/installed", 1440, 700},
 		{"26-activity-empty.png", empty + "/activity", 1440, 700},
+		{"27-speedtest-catalog.png", stFresh + "/", 1440, 900},
+		{"28-speedtest-app.png", stFresh + "/apps/speedtest-tracker", 1440, 1400},
+		{"29-speedtest-review-password.png", stReviewed + "/post/apps/speedtest-tracker/review?" + stQ, 1440, 3700},
+		{"30-speedtest-review-kept-no-password.png", stReviewedKept + "/post/apps/speedtest-tracker/review?" + stQ, 1440, 3500},
+		{"31-speedtest-password-too-short.png", stReviewed + "/post/apps/speedtest-tracker/install?" + stShort, 1440, 3800},
+		{"32-speedtest-installed-sign-in.png", stDone + "/apps/speedtest-tracker/ops/" + stInstallID, 1440, 1300},
+		{"33-speedtest-tile-key-form.png", stNoKey + "/apps/speedtest-tracker", 1440, 1500},
+		{"34-speedtest-tile-key-saving.png", stTileLive + "/apps/speedtest-tracker/ops/" + stTileID, 1440, 1000},
+		{"35-speedtest-tile-key-saved.png", stTileOps + "/apps/speedtest-tracker/ops/" + stTileID, 1440, 1100},
+		{"36-speedtest-tile-key-refused-by-the-app.png", stTileBad + "/apps/speedtest-tracker/ops/" + stTileID, 1440, 1200},
+		{"37-speedtest-tile-key-not-a-key.png", stNoKey + "/post/apps/speedtest-tracker/tilekey?" + stBadKey, 1440, 1500},
+		{"38-speedtest-app-tile-on.png", stTileOn + "/apps/speedtest-tracker", 1440, 1500},
+		{"39-local-times-installed-tab.png", lists + "/installed", 1440, 1000},
+		{"40-local-times-activity-tab.png", lists + "/activity", 1440, 1060},
 		{"phone-01-catalog.png", fresh + "/", 390, 1100},
 		{"phone-02-settings.png", fresh + "/apps/bazarr", 390, 2000},
 		{"phone-03-review-passing.png", reviewed + "/post/apps/bazarr/review?" + q, 390, 4400},
@@ -317,6 +441,12 @@ func TestScreenshots(t *testing.T) {
 		{"phone-14-installed-tab.png", lists + "/installed", 390, 1900},
 		{"phone-15-activity-tab.png", lists + "/activity", 390, 2400},
 		{"phone-16-no-answer-504.png", noAnswer + "/post/apps/bazarr/install?" + installQ, 390, 1000},
+		{"phone-17-speedtest-app.png", stFresh + "/apps/speedtest-tracker", 390, 2600},
+		{"phone-18-speedtest-review-password.png", stReviewed + "/post/apps/speedtest-tracker/review?" + stQ, 390, 6200},
+		{"phone-19-speedtest-password-too-short.png", stReviewed + "/post/apps/speedtest-tracker/install?" + stShort, 390, 6200},
+		{"phone-20-speedtest-installed-sign-in.png", stDone + "/apps/speedtest-tracker/ops/" + stInstallID, 390, 2600},
+		{"phone-21-speedtest-tile-key-form.png", stNoKey + "/apps/speedtest-tracker", 390, 2800},
+		{"phone-22-speedtest-tile-key-saved.png", stTileOps + "/apps/speedtest-tracker/ops/" + stTileID, 390, 2200},
 	} {
 		out := filepath.Join(dir, s.file)
 		cmd := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",

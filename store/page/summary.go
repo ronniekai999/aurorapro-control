@@ -10,10 +10,16 @@ package page
 //
 // The counts are kept for summaryTTL, so however often anyone asks, the
 // engine is asked at most about twice a minute. A failure is kept as long.
+//
+// Its requests aren't logged one line each, as every other request is: a
+// request that read the engine, or failed, is logged at once (with how many
+// were answered from the kept counts since the last line); the others are
+// counted, and logged at most once a minute.
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -59,15 +65,15 @@ type summaryCache struct {
 }
 
 // counts returns the tile's answer (nil: the engine failed), from the cache
-// while it's fresh.
-func (p *Page) counts(ctx context.Context) ([]byte, bool) {
+// while it's fresh, and whether this request read the engine.
+func (p *Page) counts(ctx context.Context) (body []byte, ok, read bool) {
 	c := &p.summary
 	for {
 		c.mu.Lock()
 		if c.have && p.now().Sub(c.at) < summaryTTL && !p.now().Before(c.at) {
 			body := c.body
 			c.mu.Unlock()
-			return body, true
+			return body, true, false
 		}
 		if c.pending != nil {
 			wait := c.pending
@@ -76,7 +82,7 @@ func (p *Page) counts(ctx context.Context) ([]byte, bool) {
 			case <-wait:
 				continue
 			case <-ctx.Done():
-				return nil, false
+				return nil, false, false
 			}
 		}
 		done := make(chan struct{})
@@ -102,7 +108,7 @@ func (p *Page) counts(ctx context.Context) ([]byte, bool) {
 		c.mu.Unlock()
 		finished = true
 		close(done)
-		return body, true
+		return body, true, true
 	}
 }
 
@@ -128,10 +134,10 @@ func (p *Page) readCounts(ctx context.Context) []byte {
 	return b
 }
 
-// serveSummary answers the tile. The checks' headers are already set; the
-// request is logged like any other, by its path.
-func (p *Page) serveSummary(w http.ResponseWriter, r *http.Request) {
-	body, ok := p.counts(r.Context())
+// serveSummary answers the tile, and says whether it read the engine. The
+// checks' headers are already set; checks logs the request (logSummary).
+func (p *Page) serveSummary(w http.ResponseWriter, r *http.Request) (read bool) {
+	body, ok, read := p.counts(r.Context())
 	code := http.StatusOK
 	if !ok || body == nil {
 		body, code = []byte(summaryDown), http.StatusServiceUnavailable
@@ -141,4 +147,59 @@ func (p *Page) serveSummary(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(body)
 	}
+	return read
+}
+
+// summaryLogEvery is how often, at most, the tile's requests answered from
+// the kept counts are logged.
+const summaryLogEvery = time.Minute
+
+// summaryLog counts the tile's requests between its log lines.
+type summaryLog struct {
+	mu    sync.Mutex
+	last  time.Time // the last line's time (zero: none yet)
+	since time.Time // when the first request not yet logged came
+	n     int       // the requests answered from the kept counts since the last line
+}
+
+// logSummary logs a request for the tile's counts (line is the request's
+// line, as checks writes it for any request): at once when it read the
+// engine or didn't answer 200, with the count of those answered from the
+// kept counts since the last line; otherwise it's counted, and the count is
+// logged when a minute has passed since the last line.
+func (p *Page) logSummary(line string, read bool, code int) {
+	c := &p.sumLog
+	now := p.now()
+	c.mu.Lock()
+	if read || code != http.StatusOK {
+		n, since := c.n, c.since
+		c.n, c.last = 0, now
+		c.mu.Unlock()
+		if n > 0 {
+			line += fmt.Sprintf(" (read the engine; %d more answered from the kept counts since %s)", n, since.UTC().Format("15:04:05"))
+		} else if read {
+			line += " (read the engine)"
+		}
+		p.logf("%s", line)
+		return
+	}
+	if c.n == 0 {
+		c.since = now
+	}
+	c.n++
+	if !c.last.IsZero() && now.Sub(c.last) < summaryLogEvery && !now.Before(c.last) {
+		c.mu.Unlock()
+		return
+	}
+	n, since := c.n, c.since
+	c.n, c.last = 0, now
+	c.mu.Unlock()
+	p.logf("%q: %d %s answered from the kept counts since %s", SummaryPath, n, plural(n, "request", "requests"), since.UTC().Format("15:04:05"))
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
 }

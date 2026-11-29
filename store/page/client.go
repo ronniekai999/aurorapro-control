@@ -11,18 +11,23 @@ import (
 )
 
 // Engine is what the page asks the Store's engine: the Store invariant's
-// list. It reads the catalog, what's installed, the dashboard groups, an
-// op's status and the recent activity; it asks for a review, an install or a
-// remove (undo) of a catalog app by ID with its settings, passing the
-// signed-in Tinyauth name for the record. Never an image, a path or compose
-// text, and never recover or abandon, which the engine answers root only.
+// list. It reads the catalog, what's installed, the dashboard groups (with
+// the stack's time zone), an op's status and the recent activity; it asks
+// for a review, an install or a remove (undo) of a catalog app by ID with
+// its settings, and, for an app that needs it, its first admin's password,
+// typed at install; and it saves a key an app's tile needs. Each of those
+// passes the signed-in Tinyauth name for the record. Never an image, a path
+// or compose text, and never recover or abandon, which the engine answers
+// root only. The password and the tile key go to the engine only: the page
+// never shows, logs or keeps them.
 type Engine interface {
 	Catalog(ctx context.Context) ([]api.CatalogApp, error)
 	Installed(ctx context.Context) ([]api.InstalledApp, error)
-	Groups(ctx context.Context) ([]string, error)
+	Groups(ctx context.Context) (api.Groups, error)
 	Review(ctx context.Context, app string, s catalog.Settings, user string) (engine.Review, error)
-	Install(ctx context.Context, app string, s catalog.Settings, hash, user string) (op string, err error)
+	Install(ctx context.Context, app string, s catalog.Settings, hash, password, user string) (op string, err error)
 	Remove(ctx context.Context, app, user string) (op string, err error)
+	SaveTileKey(ctx context.Context, app, key, user string) (op string, err error)
 	Op(ctx context.Context, id string) (api.OpStatus, error)
 	Activity(ctx context.Context) ([]engine.Op, error)
 }
@@ -59,10 +64,11 @@ func (c Client) Installed(ctx context.Context) ([]api.InstalledApp, error) {
 	return out, c.get(ctx, "/v1/installed", &out)
 }
 
-// Groups lists the dashboard groups an app may join.
-func (c Client) Groups(ctx context.Context) ([]string, error) {
+// Groups lists the dashboard groups an app may join, with the stack's time
+// zone.
+func (c Client) Groups(ctx context.Context) (api.Groups, error) {
 	var out api.Groups
-	return out.Groups, c.get(ctx, "/v1/groups", &out)
+	return out, c.get(ctx, "/v1/groups", &out)
 }
 
 // Review asks what an install of app with settings s would do.
@@ -73,12 +79,23 @@ func (c Client) Review(ctx context.Context, app string, s catalog.Settings, user
 	return out, c.API.Do(ctx, "POST", "/v1/review", api.Request{App: app, Settings: &s, User: user}, &out)
 }
 
-// Install starts an install, as reviewed (hash), and returns its op's ID.
-func (c Client) Install(ctx context.Context, app string, s catalog.Settings, hash, user string) (string, error) {
+// Install starts an install, as reviewed (hash), with the first admin's
+// password when the review asked for one ("" otherwise), and returns its
+// op's ID.
+func (c Client) Install(ctx context.Context, app string, s catalog.Settings, hash, password, user string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	var out api.Started
-	return out.Op, c.API.Do(ctx, "POST", "/v1/install", api.Request{App: app, Settings: &s, Hash: hash, User: user}, &out)
+	return out.Op, c.API.Do(ctx, "POST", "/v1/install", api.Request{App: app, Settings: &s, Hash: hash, Password: password, User: user}, &out)
+}
+
+// SaveTileKey starts the op that saves an installed app's tile key, and
+// returns its ID.
+func (c Client) SaveTileKey(ctx context.Context, app, key, user string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	var out api.Started
+	return out.Op, c.API.Do(ctx, "POST", "/v1/tilekey", api.TileKeyRequest{App: app, Key: key, User: user}, &out)
 }
 
 // Remove starts an undo of app's install and returns its op's ID.

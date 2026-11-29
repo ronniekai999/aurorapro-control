@@ -43,7 +43,8 @@ Mockups: lab/mockups/project (Main, Review, Installed, Custom). Server layout: S
 - **Page** (`aurora-store-page`, its own binary and sandboxed systemd service; see
   Phase S2): serves store.aurorapro.app through Caddy and Tinyauth, talks only to the
   engine's socket. It can send "review / install / remove (undo) this catalog app with
-  these settings", read status and activity, and save a key an app's tile needs; never
+  these settings" (and, for an app that needs it, its first admin's password, typed at
+  install: 3.1), read status and activity, and save a key an app's tile needs; never
   an image, a path or a compose file.
 - **What an install writes:** `/opt/mediastack/apps/<app>/compose.yaml` (its own compose
   project, joined to `mediastack_default` when it needs the arrs or a dashboard widget,
@@ -422,6 +423,112 @@ Dozzle shows logs and can't stop or start anything.
 - Verification: tests; install from the page; first scheduled result.
 - Test seams: catalog render; engine secret generation.
 - Blocked by: 2.3.
+- As built (branch `s3-1`; the decisions it needed are in the log, marked Nov 29 and 3.1):
+  - Catalog (`store/catalog/speedtest.go`): LinuxServer's
+    `lscr.io/linuxserver/speedtest-tracker:latest`, container port 80 on 127.0.0.1:8765,
+    in "Run the server", behind Tinyauth with its own login on top; on
+    `mediastack_default` only so Homepage reaches its widget by name, and its review
+    says so (`StackNetworkFor`). Its settings folder (`/config`) holds its SQLite
+    database. Environment: `DB_CONNECTION=sqlite`, `PRUNE_RESULTS_OLDER_THAN=0` (kept
+    forever), no `SPEEDTEST_SERVERS` (the nearest), `ADMIN_NAME=Admin`,
+    `ADMIN_EMAIL=admin@example.com`, `APP_URL` its own address, `SPEEDTEST_SCHEDULE=30
+    4 * * *` and `DISPLAY_TIMEZONE`, and `FILE__APP_KEY` (and, for its first start
+    only, `FILE__ADMIN_PASSWORD`) naming its secret files, mounted read-only from
+    `apps/speedtest-tracker/secrets/`. Health `/api/healthcheck` (no login; public for
+    Uptime Kuma).
+    Its widget: `type: speedtest`, `version: 2`, `key: ${STORE_TILE_KEY}`, by container
+    name, in once a key is saved. New catalog fields, each checked by `App.Check`:
+    `AddressVar`, `Schedule`, `KeyVar`, `FirstLogin`, `StackNetworkFor`,
+    `Widget.Version` and `Widget.Typed` (a key typed on the page; a widget has exactly
+    one source for its key).
+  - The schedule (render `ScheduleZone`): Speedtest Tracker reads its cron in
+    `DISPLAY_TIMEZONE` (its `CheckForScheduledSpeedtests`, falling back to `TZ`). When
+    `STACK_TZ` is Indianapolis, or a zone whose clock reads the same at every hour from
+    2026 to 2036 (New York, Detroit, Toronto, US/Eastern), the container's `TZ` and
+    `DISPLAY_TIMEZONE` are `STACK_TZ` and the cron is `30 4 * * *`, as decided.
+    Otherwise both are `America/Indiana/Indianapolis`: setting `TZ` alone, as the
+    decision put it, wouldn't move the job, since `DISPLAY_TIMEZONE` (decided as
+    `STACK_TZ`) is what the app reads it in, so in that case it shows its times in
+    Indianapolis's too. The server's `STACK_TZ` is setup.sh's default, Indianapolis
+    (the runbook prints it), so the first branch is the one that runs there.
+  - The app key (the "engine secret generation" seam, `Engine.Rand`): `base64:` and
+    32 random bytes, written into `apps/speedtest-tracker/secrets/app_key` (the folder
+    root's 0700, the file 0600, no line break) at the first install, or whenever it's
+    missing; never changed after, never in a review (which says "generated at its first
+    install and never changed after; not shown"), a log line, an op's record or log,
+    the compose file or the container's settings. It's mounted read-only at
+    `/run/store-secrets/app_key`, and LinuxServer's init (`init-envfile`, a dependency
+    of `init-os-end`, before the image's own init and services) copies it, as root,
+    into the container's `APP_KEY` at every start; it keeps a trailing newline, so the
+    file has none. An undo keeps the secrets folder, so a reinstall keeps the key. A
+    failed first install puts the new key back (removes it) unless the app had made
+    its database by then: then it's kept (`remove_key`), since what the app stored
+    needs it, and the next install uses it.
+  - The first admin's password: the review asks for it (`Review.FirstAdmin.Ask`) when
+    the settings folder holds no database yet (`database.sqlite`, a non-empty regular
+    file): a new folder, or one a first install left before the app made its database
+    (the Store never deletes it). The page's review then has a password field, typed
+    twice, on its Install form (never the settings form): 12 to 128 characters, no
+    control characters, not wrapped in a pair of the same quote mark (Laravel's
+    `env()` drops them), checked by `catalog.CheckAdminPassword` on the page and in
+    the engine. A refusal draws the review again (asked afresh), the field empty, with
+    a notice up top and the focus on the field. It goes with the install request
+    (`api.Request.Password`), and the engine writes it, as typed, into
+    `apps/speedtest-tracker/secrets/admin_password` (0600). The compose file the
+    install starts the app with mounts it and names it in `FILE__ADMIN_PASSWORD`; once
+    the app answers and its database is there, the engine starts it again without
+    them (in the tile's restart when a kept key turns the tile on), so no running
+    container holds the password, and an install whose first start made no database
+    is put back. `docker compose config` of that first compose file shows paths only
+    (`TestComposeShowsTheSecretsFilesNeverTheirValues`, with `STORE_COMPOSE` naming
+    Docker). On a folder with its database: no field, no mount, and the engine refuses
+    a password. The op records `admin: typed` or `kept` (never the password) for the
+    done screen, which says to sign in at the app as admin@example.com with the
+    password just typed, to change both in the app if he likes, and where each secret
+    is: the password's copy in `secrets/admin_password`, used only for its first start,
+    and its key beside it. The command line (`stack install speedtest-tracker`)
+    reviews, then refuses an install that needs the password, pointing to the page; on
+    a kept folder it installs.
+  - The tile key: on the installed app's page, a "Tile key" form (a password field and
+    Save) with the page's Origin and token checks, naming the install it was drawn
+    for. It starts the engine's `tilekey` op (`POST /v1/tilekey`, marked for the page;
+    the Tinyauth check runs before it, as before an install): the op checks the key
+    opens `/api/v1/results` (the Read Results ability) on 127.0.0.1:8765 with
+    `Authorization: Bearer` before anything changes (a refused key changes nothing);
+    backs up the `.env` and writes `STORE_TILE_KEY` into it; puts the widget's labels
+    in the compose file (and `tile: true` in the record) when they weren't; brings the
+    container up again; checks its health and the key again. Journaled, one at a time,
+    put back on a failure, or at the next start after a crash (the container brought
+    up again last, with the files as they were). The key is never echoed, re-rendered,
+    logged or journaled in an op's record or log; it lives in the `.env` and in the
+    container's `homepage.widget.key` label (which both proxies' container lists
+    show); one typed on the page is 16 to 256 of `A-Za-z0-9|._~+/=-` (trimmed), in a
+    field with `autocomplete="one-time-code"`, so the browser doesn't offer the app's
+    saved password. An install whose kept `.env` holds a key turns the tile on at once when
+    the key still opens the API (a warning otherwise). The Installed card says "Tile
+    numbers: On" or "Waiting for its Tile key". Bazarr's key is still read from its
+    settings.
+  - Times: the engine's `/v1/groups` answer gains `time_zone` (`STACK_TZ`, a zone
+    name); the page keeps it 10 minutes (a failure a minute) and shows every time it
+    prints in it, named: "29 Nov 2026, 11:27 PM EST" on the Installed and Activity
+    tabs, the app's page, an op's page and the running op's notice, and an op's log
+    stamps (the engine's UTC `HH:MM:SS`, read on the op's date) as "11:27:05 PM", with
+    the zone named under the log. UTC, labelled "UTC", when it can't tell. The page
+    embeds the tz database (`time/tzdata`).
+  - The 2.3 review's follow-ups: install.sh's store_tile refuses before writing when
+    the card would take `services.yaml` past 1 MiB (L7); in a folder of root's, writes
+    only when every folder above it, up to `/`, is root's, not a link, and not writable
+    by group or others (N3); runs its children with `env -i` and a minimal PATH, under
+    `setsid -w`, stdin from their file only, no stderr (N5; CI installs util-linux's
+    setsid). `GET /api/summary` writes no line a request: one that read the engine or
+    failed is logged at once, with how many were answered from the kept counts since
+    the last line; those are logged at most once a minute (L1).
+  - Tests: the catalog's entry and validators; render goldens for its files and the
+    schedule's zones; the engine's key, password, review and tile key op (a crash at
+    each step, failures after the restart), and that no secret reaches a log line, the
+    review or the journal's records; the API's routes and refusals; the page's forms,
+    refusals, done screens and times; the flow through the real engine; Chrome sending
+    the password and tile key forms; store_tile's new guards; the summary's log.
 
 #### Step 3.2: Dozzle (Size: S)
 - Acceptance: reads Docker through the monitoring project's read-only proxy (no raw
@@ -524,8 +631,8 @@ so "no Store app gets the raw Docker socket" holds (Ronnie, Nov 29).
 | --- | --- | --- |
 | Code home | New private repo aurorapro-control (Nov 28) | The server's scripts aren't versioned anywhere and the Store changes `stack` |
 | Undo | The Store's own change journal, not git (Nov 28) | /opt/mediastack holds .env, login files and Lumi's keys; git there needs a perfect ignore list forever |
-| Tile numbers | Yes: Bazarr's key read from its settings, Speedtest Tracker's token typed into the page; keys in the app's own 0600 .env (Nov 28) | Mockup; keeps keys out of the main .env and the chat |
-| Speedtest schedule | Once a day (Nov 28) | Up to ~20 GB per test on 10 Gbps; traffic cap unknown |
+| Tile numbers | Yes: Bazarr's key read from its settings, Speedtest Tracker's token typed into the page; keys in the app's own 0600 .env (Nov 28). Speedtest Tracker's: typed on its page, an engine op of its own (journaled, backed up, one at a time, its op page like the others) that writes `STORE_TILE_KEY` and brings the container up again, then checks the widget's read answers; never echoed or logged; its route marked for the page; `type: speedtest`, `version: 2`, by container name; no numbers until a key is saved (Ronnie, Nov 28 and 29) | Mockup; keeps keys out of the main .env and the chat |
+| Speedtest schedule | Once a day (Nov 28), at 4:30 AM Indianapolis time: `30 4 * * *` in the stack's zone when it's Indianapolis or keeps its clock all year, else with the container's zone set to Indianapolis (Ronnie, Nov 29) | Up to ~20 GB per test on 10 Gbps; traffic cap unknown; a quiet hour where Ronnie is |
 | Store v1 scope | Catalog installs with review and undo; paste-your-own, updates, moving existing apps later (Nov 27) | Decided with Lumi Phase 4 ordering |
 | Who installs | The page picks catalog apps; a root engine on the server does the work (Nov 27) | A bug in the page can't run arbitrary containers |
 | First apps | Bazarr (S1), Speedtest Tracker and Dozzle (S3) (Nov 27; Bazarr moved to S1 so S1 is proven end to end) | |
@@ -588,9 +695,25 @@ so "no Store app gets the raw Docker socket" holds (Ronnie, Nov 29).
 | Page: the Installed tab | A card per installed record: address, group, Kuma check, settings folder, install date linking to its op, Open and Undo (to the confirm); an app the catalog no longer has is listed, saying the Store can't undo it (the engine and `stack` undo catalog apps only); no Manage (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | The mockup's installed cards, with what the engine can do |
 | Page: the Activity tab | A table of the engine's 50 newest ops (a block per op on a phone): kind and app, op ID, state in words, "Started from" Store page / Command line / Not recorded (ops before 2.1), when and how long, and a link to its op page for catalog apps and the engine's op IDs; never the Tinyauth name (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | Unmocked; the op ID is what `aurora-store status` takes; an op the page can't open isn't linked |
 | Engine: an op starting | The activity and an op's status read the held ops before and after the journal, and an op held in either reads as running (2.3, the 2.2 review's follow-up, decided earlier). Left: a reader whose second look falls between the op's journal save and its `started` call, with no file read in between, still sees "interrupted" until its next read (2.3; Nov 29, implementer's choice, for Ronnie's sign-off) | Closing that instant too would mean holding the op before it's journaled, a change to the engine's start; the page reads again within a second |
+| Speedtest Tracker: the entry | LinuxServer's image, behind Tinyauth with its own login on top, a 127.0.0.1 port no other app uses; on `mediastack_default` only so Homepage reaches its widget by name, which its review says; the nearest Ookla server (no `SPEEDTEST_SERVERS`); results kept forever; `DISPLAY_TIMEZONE` the stack's `STACK_TZ` (Ronnie, Nov 29) | The plan's S3 app; once a day keeps its traffic down |
+| Speedtest Tracker: its app key | The engine generates `APP_KEY` into the app's own `.env` (0600, root's) at its first install, never changes it after (a new key makes stored data unreadable), never shows it in the review (which says it's generated and not shown) and never logs it (Ronnie, Nov 29). Built in the app's secrets folder instead of its `.env` (the 3.1 review; row "where its key and password live") | The step's "engine secret generation" seam |
+| Speedtest Tracker: its first admin | Its password is typed into the Store page, on the review's Install form (not the settings form, so it never sits in a page as a hidden field), only when its settings folder is new; written by the engine as `ADMIN_PASSWORD` into the app's 0600 `.env`; never echoed back, re-rendered, logged, or put in an op's log or journal text; the review lists its line as "typed at install, not shown"; 12 to 128 characters, no control characters, a refusal drawn again with the field empty; the done screen says how to sign in. The CLAUDE.md invariant gains "and, for an app that needs it, its first admin's password, typed at install", kept that narrow (Ronnie, Nov 29, chosen over a generated password). Built in the app's secrets folder instead of its `.env` (the 3.1 review; row "where its key and password live") | No default password left in place; Ronnie chooses it, in the page, never in a chat |
+| Store page: times | Every time the page prints is in Ronnie's local time with the zone named ("29 Nov 2026, 11:27 PM EST"): the stack's `STACK_TZ`, which the engine already reads, given through a read the page already makes; UTC, labelled "UTC", when it can't be told (Ronnie, Nov 29) | Bare UTC times read wrong in Indianapolis |
+| 2.3's review follow-ups | Folded into 3.1: store_tile refuses a file the card would take past 1 MiB, before writing (L7); in a folder of root's, needs every folder above it root's and not writable by group or others (N3); its `setpriv` children run with a clean environment, in a new session, stdin from their file only, no terminal (N5); `GET /api/summary` logs at most once a minute with a count, always when it reads the engine or fails (L1) (Ronnie, Nov 29) | The 2.3 review's lows and notes |
+| Speedtest schedule: the other branch | When `STACK_TZ` isn't Indianapolis's clock, `DISPLAY_TIMEZONE` is set to Indianapolis too, beside the container's `TZ`; "the same offset all year" means the same clock at every hour from 2026 to 2036 (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | Speedtest Tracker reads its cron in `DISPLAY_TIMEZONE` (falling back to `TZ`), so `TZ` alone wouldn't move the job; on the server the first branch runs |
+| Speedtest Tracker: when the password is asked | When its settings folder holds no database yet (`database.sqlite`, a non-empty regular file), not only when the folder is new; a folder with it gets no field, and the engine refuses a password then (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | A first install that fails before the app makes its database leaves the folder (never deleted) with no admin; asking only on a new folder would then make its admin with a blank password |
+| Speedtest Tracker: the password's form | Typed twice (a second field), and also refused when wrapped in a pair of the same quote mark; a refusal asks the engine for the review again and draws it with a notice up top and the focus on the field; written into its file as typed, with no line break (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | A mistyped password locks the app's admin out; Laravel's `env()` drops wrapping quotes; LinuxServer's `FILE__` reading keeps a trailing newline |
+| Speedtest Tracker: other choices | Host port 8765; default address `speedtest-tracker.<domain>` (its ID); group "Run the server"; icon `speedtest-tracker.png`; health `/api/healthcheck`; the command line refuses an install that needs the password (pointing to the page) and installs on a kept folder; a kept folder without `secrets/app_key` gets one; its risks name the ~20 GB a test and the unauthenticated `/api/speedtest/latest` on the stack's network; the review's hash covers `FirstAdmin` (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | Not decided; the narrowest that fits the decisions |
+| Speedtest Tracker: the tile key op | Kind `tilekey`; it checks the key opens `/api/v1/results` (Read Results) before it writes anything and again after the restart, and puts the widget's labels in when the tile was off; the form is on the app's page only (the Installed card links to it), names its install as the undo's does, and trims what's pasted; a key is 16 to 256 of `A-Za-z0-9\|._~+/=-`; a reinstall whose kept `.env` holds a key turns the tile on when the key still opens the API, else warns (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | A wrong key changes nothing; the undo and reinstall keep the key, as the runbook checks |
+| Store page: how times are read | The zone comes with `/v1/groups` (`time_zone`), kept 10 minutes (a failure a minute); the log's stamps are shown as "11:27:05 PM" with the zone named under the log; the page embeds the tz database (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | The groups answer is already the page's; the page's sandbox may lack the system's tz files |
+| The follow-ups' details | L1: an engine read or failure logged at once with how many came from the kept counts since; else one line a minute, `"/api/summary": N requests answered from the kept counts since HH:MM:SS` (UTC), written at the next request. N3: up to `/`, a link counts as unsafe. N5: `setsid -w` (util-linux) is needed, else the card is skipped with a WARN; CI installs `util-linux-misc` (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | The simplest that meets each; nothing on the server needs more than util-linux |
+| Journal copies of `.env` | The journal's backup copies of an app's `.env` and secret files (root's, 0600, in the 0700 journal) hold their secrets, as Bazarr's `.env` copies already did; op records and logs never do. Each copy in an op has its own numbered name, so a file backed up twice keeps both (the 3.1 review) (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | "Every file is backed up before it is changed", and a put-back must restore it exactly |
+| Speedtest Tracker: where its key and password live | Not in its `.env` as decided, but in `apps/<app>/secrets/app_key` and `admin_password` (the folder 0700, the files 0600), mounted read-only and named by LinuxServer's `FILE__APP_KEY` and `FILE__ADMIN_PASSWORD`; the password's mount only for the first start, after which the engine starts the app again without it; the files are kept; a failed first install keeps the new key once the app made its database with it (the 3.1 review; Nov 29, implementer's choice, for Ronnie's sign-off) | From the `.env`, compose would put both values in the container's settings for good, and the stack's proxy answers container inspect (every value) to Homepage; this way the settings hold paths, and no running container holds the password |
+| Speedtest Tracker: the rest of its settings | `APP_URL` its own address; `ADMIN_NAME` Admin and `ADMIN_EMAIL` admin@example.com (the login; both changeable in the app); the done screen's line that the Store's copy of the password is used only for the first start (now naming `secrets/admin_password`); the Tile key form: a password field and "Save the tile key" on the app's page, with `autocomplete="one-time-code"` (3.1; Nov 29, implementer's choice, for Ronnie's sign-off) | Not among the decisions as given; the narrowest that fits them |
 
 ## Not yet specified
-- S3: Speedtest Tracker's settings for the first admin and the schedule: check at 3.1.
+- S3: Speedtest Tracker's settings for the first admin and the schedule: settled at 3.1
+  (decision log, Nov 29).
 - S3: Dozzle reads containers' logs, which neither proxy may answer (CLAUDE.md), so it
   needs a proxy of its own that only Dozzle can reach (logs, info, events, the list):
   settled Nov 29 (Ronnie): a third proxy in the stack, step 3.2a, deployed before 3.2.
@@ -622,8 +745,8 @@ so "no Store app gets the raw Docker socket" holds (Ronnie, Nov 29).
 | S1 engine + stack + Bazarr | Done (PR #2), deployed Nov 28: Bazarr installed, undone and reinstalled on the server |
 | S2.0 Caddy admin socket, Tinyauth cookie | Done (PR #6), deployed Nov 28: nothing on :2019, the cookie test app got `Cookie: keep=1`, Bazarr renewed |
 | S2.0b Docker proxies | Done (PR #7), deployed Nov 28: Homepage's proxy refuses the host (403) and logs even to Homepage; the monitoring one refuses container inspect, logs, archive, export, events and the dot-dot path (403) and POST (405); Homepage's dots, Beszel (key read from the file), AutoKuma (no check lost) and Diun run as before; Caddy reloads with no format warning; the leftovers check found no `media` process outside a container, no Docker TCP port, the socket at 660 root:docker, and no container but Tinyauth and the two proxies mounting Tinyauth's files or the socket; the live files are the repo's |
-| S2.1 to 2.3 page | 2.1 done (PR #9), deployed Nov 28: install.sh's checks passed, the engine logged "Store page: on", the page user got catalog 200 and recover 403 while other callers got nothing, every outside request without Tinyauth got 401 and none reached the page, `systemd-analyze security` 0.4; 2.2 done (PR #10, forms fix PR #11), deployed Nov 28: Bazarr undone and installed again from the page, both ops recorded as from the Store page, its settings folder (created Nov 28 21:32 UTC) and tile key kept, nothing left running; the page sends Referrer-Policy: same-origin; 2.3 built (branch `s2-3`): the Installed and Activity tabs, the dashboard's Store tile (`/api/summary`, its route and its card), and the 2.2 follow-ups |
-| S3 Speedtest Tracker, Dozzle | Not started |
+| S2.1 to 2.3 page | 2.1 done (PR #9), deployed Nov 28: install.sh's checks passed, the engine logged "Store page: on", the page user got catalog 200 and recover 403 while other callers got nothing, every outside request without Tinyauth got 401 and none reached the page, `systemd-analyze security` 0.4; 2.2 done (PR #10, forms fix PR #11), deployed Nov 28: Bazarr undone and installed again from the page, both ops recorded as from the Store page, its settings folder (created Nov 28 21:32 UTC) and tile key kept, nothing left running; the page sends Referrer-Policy: same-origin; 2.3 done (PR #12), deployed Nov 29: on the server, the route `9ec660f8…`, the Store card in `services.yaml` written as its folder's owner, `/api/summary` answering the counts from outside without a login while POST, HEAD, a query, capitals and forged names stopped at Tinyauth, and Homepage's tile showing Installed 1 / Catalog 1; in the browser, the Installed and Activity tabs looked right |
+| S3 Speedtest Tracker, Dozzle | 3.1 built (branch `s3-1`): Speedtest Tracker in the catalog (its key generated, its first admin's password typed at install, a test at 4:30 AM Indianapolis time, its Tile key form and op), the page's times in the stack's zone, and the 2.3 review's follow-ups (L1, L7, N3, N5) |
 | S3.2a Dozzle's Docker proxy, `stack`'s card writes | Built (branch `s3-2a`): `dozzle-socket-proxy` and its network in the stack's compose, pinned by `server/proxies_test.go`; `stack`'s cards written as install.sh's tile is (`dash_file`), tested by `tests/stack-cards.sh` |
 | S3.2 Dozzle | Built (branch `s3-2`, on `s3-2a`): its catalog entry and `ProxyNet`, its review's proxy checks, every public health path matched as sent |
 

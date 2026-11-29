@@ -2,11 +2,14 @@ package system
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 func port(t *testing.T, url string) int {
@@ -125,5 +128,47 @@ func TestOutputIsStdoutOnly(t *testing.T) {
 	out, err := Exec{}.Output(context.Background(), "sh", "-c", "echo NAME_ONE; echo 'Error: something' >&2; echo NAME_TWO")
 	if err != nil || out != "NAME_ONE\nNAME_TWO\n" {
 		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// The key check sends the key as a bearer token (and asks for JSON, as a
+// Laravel API wants); a 401 or 403 is the engine's KeyRefused, and nothing
+// it returns carries the key or what the app said.
+func TestKey(t *testing.T) {
+	const key = "7|fakefakefakefakefakefakefakefakefake0001" // obviously fake
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("Accept") != "application/json":
+			w.WriteHeader(406)
+		case r.URL.Path == "/api/v1/results" && r.Header.Get("Authorization") == "Bearer "+key:
+			w.WriteHeader(200)
+		case r.URL.Path == "/api/v1/results" && r.Header.Get("Authorization") == "Bearer no-ability-key-0000000":
+			w.WriteHeader(403)
+		case r.URL.Path == "/api/v1/results":
+			w.WriteHeader(401)
+			w.Write([]byte(`{"message":"` + r.Header.Get("Authorization") + `"}`))
+		default:
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	h := HTTP{}
+	p := port(t, srv.URL)
+	if err := h.Key(context.Background(), p, "/api/v1/results", key); err != nil {
+		t.Fatal(err)
+	}
+	for k, status := range map[string]int{"wrong-key-0000000000": 401, "no-ability-key-0000000": 403} {
+		err := h.Key(context.Background(), p, "/api/v1/results", k)
+		var kr *engine.KeyRefused
+		if !errors.As(err, &kr) || kr.Status != status || strings.Contains(err.Error(), k) {
+			t.Errorf("%d: %v", status, err)
+		}
+	}
+	if err := h.Key(context.Background(), p, "/elsewhere", key); err == nil || strings.Contains(err.Error(), key) {
+		t.Errorf("a 500: %v", err)
+	}
+	srv.Close()
+	if err := h.Key(context.Background(), p, "/api/v1/results", key); err == nil || strings.Contains(err.Error(), key) {
+		t.Errorf("no answer: %v", err)
 	}
 }
