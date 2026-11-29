@@ -30,3 +30,11 @@ jobs:
           # One module at the repo root (go.mod); every package under it.
           go vet ./...
           go test -count=1 ./...
+      - name: the page's forms from a real browser
+        run: |
+          # store/page/browser_test.go sends the page's forms from Chromium,
+          # so their Origin is the browser's (the step above skips it). With
+          # STORE_PAGE_CHROME set, the test fails rather than skips.
+          apk add --no-cache chromium >/dev/null
+          chrome="$(command -v chromium || command -v chromium-browser)"
+          STORE_PAGE_CHROME="$chrome" go test -count=1 -v -run TestARealBrowsersFormsAreTaken ./store/page/
