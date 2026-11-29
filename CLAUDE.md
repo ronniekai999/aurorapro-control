@@ -131,8 +131,11 @@ ClickUp (AuroraPro › Lumi › Server).
   segments and a query, and sends them on as they came, which an app like Dozzle
   answers with its page, its settings in it (pinned by
   `TestEveryPublicHealthPathIsExactThroughARealCaddy`, which runs when `STORE_CADDY`
-  names a binary). Bazarr's installed route keeps `path` alone until it is installed
-  again.
+  names a binary). Bazarr's live route, installed before 3.2, has `path` alone: other
+  cases (`/API/SYSTEM/PING`) get past Tinyauth to Bazarr's catch-all, whose page holds
+  its API key. It was fixed by hand on the server until 3.2's deploy, which undoes and
+  reinstalls Bazarr from the page right after Dozzle (checked by status codes), so its
+  route is written with the exact matcher; don't undo or reinstall Bazarr before then.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
 - The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
@@ -275,7 +278,9 @@ ClickUp (AuroraPro › Lumi › Server).
     its deploy steps check). Never change the `default` network's settings: other
     projects (Seerr, Lumi, Store apps) are attached to it, so compose can't recreate it:
     trying either stops and disconnects the stack's containers first or is skipped
-    without a word, depending on the compose version.
+    without a word, depending on the compose version. The same holds for `dozzleproxy`
+    once Dozzle is installed (its Store project is attached to it): change its settings
+    only with Dozzle removed (undone) first.
     Re-running `setup.sh` from an older source copy puts the old file back, so refresh
     that copy.
   - `monitoring/compose.yaml`: the same, in `/opt/mediastack/monitoring` (no `.env`, no

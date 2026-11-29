@@ -21,8 +21,8 @@ type proxyRunner struct {
 }
 
 const (
-	proxyNetOK = "mediastack_dozzleproxy|true|10.42.44.0/29 |dozzle-socket-proxy \n"
-	proxyOK    = "true|mediastack_dozzleproxy=10.42.44.2 \n"
+	proxyNetOK = "mediastack_dozzleproxy|true|10.42.44.0/29,10.42.44.4/30 |dozzle-socket-proxy \n"
+	proxyOK    = "mediastack|dozzle-socket-proxy|true|mediastack_dozzleproxy=10.42.44.2 \n"
 )
 
 func (p *proxyRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
@@ -126,17 +126,41 @@ func TestDozzlesReviewFailsWithoutItsProxy(t *testing.T) {
 			"Proxy network there", "Docker has no network mediastack_dozzleproxy: deploy the stack's step 3.2a (Dozzle's Docker proxy) first"},
 		"no proxy": {proxyNetOK, "Error: No such container: dozzle-socket-proxy\n", nil, gone,
 			"Its Docker proxy running", "there's no dozzle-socket-proxy container: deploy the stack's step 3.2a (Dozzle's Docker proxy) first"},
-		"the proxy stopped": {"mediastack_dozzleproxy|true|10.42.44.0/29 |\n", "false|mediastack_dozzleproxy=10.42.44.2 \n", nil, nil,
+		"no proxy (older Docker)": {proxyNetOK, "Error: No such object: dozzle-socket-proxy\n", nil, gone,
+			"Its Docker proxy running", "there's no dozzle-socket-proxy container: deploy the stack's step 3.2a (Dozzle's Docker proxy) first"},
+		"another thing not found": {"Error response from daemon: plugin \"bridge\" not found\n", proxyOK, gone, nil,
+			"Proxy network there", "couldn't ask Docker about mediastack_dozzleproxy: Error response from daemon: plugin"},
+		"another network missing": {"Error: No such network: mediastack_dozzleproxy2\n", proxyOK, gone, nil,
+			"Proxy network there", "couldn't ask Docker about mediastack_dozzleproxy"},
+		"another container missing": {proxyNetOK, "Error: No such container: dozzle-socket-proxy-old\n", nil, gone,
+			"Its Docker proxy running", "couldn't ask Docker about dozzle-socket-proxy"},
+		"the proxy stopped": {"mediastack_dozzleproxy|true|10.42.44.0/29,10.42.44.4/30 |\n", "mediastack|dozzle-socket-proxy|false|mediastack_dozzleproxy=10.42.44.2 \n", nil, nil,
 			"Its Docker proxy running", "dozzle-socket-proxy isn't running: start it in the stack's folder (docker compose up -d dozzle-socket-proxy), or deploy the stack's step 3.2a (Dozzle's Docker proxy) first"},
-		"the network not internal": {"mediastack_dozzleproxy|false|10.42.44.0/29 |dozzle-socket-proxy \n", proxyOK, nil, nil,
-			"Proxy network there", "mediastack_dozzleproxy isn't as the stack makes it (internal, 10.42.44.0/29 alone): deploy the stack's step 3.2a (Dozzle's Docker proxy) first"},
-		"another subnet": {"mediastack_dozzleproxy|true|10.42.45.0/29 |dozzle-socket-proxy \n", proxyOK, nil, nil,
+		"a container of another project by its name": {proxyNetOK, "lookalike|dozzle-socket-proxy|true|mediastack_dozzleproxy=10.42.44.2 \n", nil, nil,
+			"Its Docker proxy running", "the dozzle-socket-proxy container isn't the stack's (compose project mediastack, service dozzle-socket-proxy): deploy the stack's step 3.2a (Dozzle's Docker proxy) first"},
+		"another of the stack's services by its name": {proxyNetOK, "mediastack|socket-proxy|true|mediastack_dozzleproxy=10.42.44.2 \n", nil, nil,
+			"Its Docker proxy running", "isn't the stack's"},
+		"a container not compose's": {proxyNetOK, "||true|mediastack_dozzleproxy=10.42.44.2 \n", nil, nil,
+			"Its Docker proxy running", "isn't the stack's"},
+		"the network not internal": {"mediastack_dozzleproxy|false|10.42.44.0/29,10.42.44.4/30 |dozzle-socket-proxy \n", proxyOK, nil, nil,
+			"Proxy network there", "mediastack_dozzleproxy isn't as the stack makes it (internal, 10.42.44.0/29 alone, Docker's own addresses from a range that leaves out 10.42.44.2 and 10.42.44.3): deploy the stack's step 3.2a (Dozzle's Docker proxy) first"},
+		"another subnet": {"mediastack_dozzleproxy|true|10.42.45.0/29,10.42.45.4/30 |dozzle-socket-proxy \n", proxyOK, nil, nil,
 			"Proxy network there", "isn't as the stack makes it"},
-		"something else on the network": {"mediastack_dozzleproxy|true|10.42.44.0/29 |dozzle-socket-proxy someapp \n", proxyOK, nil, nil,
+		"no ip_range": {"mediastack_dozzleproxy|true|10.42.44.0/29, |dozzle-socket-proxy \n", proxyOK, nil, nil,
+			"Proxy network there", "isn't as the stack makes it"},
+		"an ip_range holding Dozzle's address": {"mediastack_dozzleproxy|true|10.42.44.0/29,10.42.44.0/30 |dozzle-socket-proxy \n", proxyOK, nil, nil,
+			"Proxy network there", "isn't as the stack makes it"},
+		"an ip_range holding the proxy's address": {"mediastack_dozzleproxy|true|10.42.44.0/29,10.42.44.2/31 |dozzle-socket-proxy \n", proxyOK, nil, nil,
+			"Proxy network there", "isn't as the stack makes it"},
+		"an ip_range outside the subnet": {"mediastack_dozzleproxy|true|10.42.44.0/29,10.42.45.4/30 |dozzle-socket-proxy \n", proxyOK, nil, nil,
+			"Proxy network there", "isn't as the stack makes it"},
+		"two subnets": {"mediastack_dozzleproxy|true|10.42.44.0/29,10.42.44.4/30 10.42.46.0/29,10.42.46.4/30 |dozzle-socket-proxy \n", proxyOK, nil, nil,
+			"Proxy network there", "isn't as the stack makes it"},
+		"something else on the network": {"mediastack_dozzleproxy|true|10.42.44.0/29,10.42.44.4/30 |dozzle-socket-proxy someapp \n", proxyOK, nil, nil,
 			"Proxy network there", "mediastack_dozzleproxy has someapp on it: only dozzle-socket-proxy belongs there, since it answers by address"},
-		"the proxy on another network too": {proxyNetOK, "true|mediastack_default=172.18.0.9 mediastack_dozzleproxy=10.42.44.2 \n", nil, nil,
+		"the proxy on another network too": {proxyNetOK, "mediastack|dozzle-socket-proxy|true|mediastack_default=172.18.0.9 mediastack_dozzleproxy=10.42.44.2 \n", nil, nil,
 			"Its Docker proxy running", "dozzle-socket-proxy isn't as the stack makes it (on mediastack_dozzleproxy alone, at 10.42.44.2)"},
-		"the proxy at another address": {proxyNetOK, "true|mediastack_dozzleproxy=10.42.44.4 \n", nil, nil,
+		"the proxy at another address": {proxyNetOK, "mediastack|dozzle-socket-proxy|true|mediastack_dozzleproxy=10.42.44.4 \n", nil, nil,
 			"Its Docker proxy running", "isn't as the stack makes it"},
 		"Docker not answering": {"Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?\n", proxyOK, gone, nil,
 			"Proxy network there", "couldn't ask Docker about mediastack_dozzleproxy: Cannot connect to the Docker daemon"},

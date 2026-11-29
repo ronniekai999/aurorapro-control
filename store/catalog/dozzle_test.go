@@ -33,6 +33,8 @@ func TestDozzlesEntry(t *testing.T) {
 		"DOZZLE_ENABLE_MCP":           "false",
 		"DOZZLE_IMAGE_CHECK_MODE":     "off",
 		"DOZZLE_DISABLE_SETUP_WIZARD": "true",
+		"DOZZLE_AUTO_UPDATE":          "off",
+		"DOZZLE_AUTO_CLEANUP":         "off",
 	}
 	got := map[string]string{}
 	for _, e := range a.Env {
@@ -56,26 +58,47 @@ func TestDozzlesEntry(t *testing.T) {
 	if !strings.Contains(strings.Join(a.Risks, " "), "Tinyauth is the only thing in front of it") {
 		t.Error("its risks must say it has no login of its own")
 	}
-}
-
-// A Docker proxy's network belongs to one app: no two share one, or an
-// address, and none joins the stack's own proxy networks this way.
-func TestProxyNetworksBelongToOneApp(t *testing.T) {
-	seen := map[string]string{}
-	for _, a := range Apps {
-		p := a.ProxyNet
-		if p == nil {
-			continue
-		}
-		for _, k := range []string{"network " + p.Network, "proxy " + p.Proxy} {
-			if other, ok := seen[k]; ok {
-				t.Errorf("%s and %s share %s", a.ID, other, k)
-			}
-			seen[k] = a.ID
+	for _, w := range []string{"Dozzle Cloud", "webhook", "agent"} {
+		if !strings.Contains(strings.Join(a.Risks, " "), w) {
+			t.Errorf("its risks must say anyone past its door can send logs out through %s", w)
 		}
 	}
-	if seen["network mediastack_dozzleproxy"] != "dozzle" {
-		t.Errorf("mediastack_dozzleproxy is Dozzle's: %v", seen)
+}
+
+// A Docker proxy's network belongs to one app: no two share one, a proxy
+// or an address, and no two subnets overlap.
+func TestProxyNetworksBelongToOneApp(t *testing.T) {
+	if bad := ProxyNetClashes(Apps); len(bad) > 0 {
+		t.Errorf("the catalog: %q", bad)
+	}
+	d, _ := Get("dozzle")
+	if d.ProxyNet == nil || d.ProxyNet.Network != "mediastack_dozzleproxy" {
+		t.Fatalf("mediastack_dozzleproxy is Dozzle's: %+v", d.ProxyNet)
+	}
+	other := func(change func(p *ProxyNet)) App {
+		p := ProxyNet{Network: "mediastack_otherproxy", Subnet: "10.42.45.0/29", Address: "10.42.45.3",
+			Proxy: "other-socket-proxy", ProxyAddress: "10.42.45.2", Deploy: "a step"}
+		change(&p)
+		return App{ID: "other", ProxyNet: &p}
+	}
+	if bad := ProxyNetClashes([]App{d, other(func(*ProxyNet) {})}); len(bad) > 0 {
+		t.Errorf("two apps apart: %q", bad)
+	}
+	for name, c := range map[string]struct {
+		change func(p *ProxyNet)
+		says   string
+	}{
+		"the same network":    {func(p *ProxyNet) { p.Network = "mediastack_dozzleproxy" }, "share network mediastack_dozzleproxy"},
+		"the same proxy":      {func(p *ProxyNet) { p.Proxy = "dozzle-socket-proxy" }, "share proxy dozzle-socket-proxy"},
+		"the same address":    {func(p *ProxyNet) { p.Address = "10.42.44.3" }, "share address 10.42.44.3"},
+		"the proxy's address": {func(p *ProxyNet) { p.ProxyAddress = "10.42.44.2" }, "share address 10.42.44.2"},
+		"the same subnet":     {func(p *ProxyNet) { p.Subnet = "10.42.44.0/29" }, "proxy networks overlap"},
+		"a subnet holding it": {func(p *ProxyNet) { p.Subnet = "10.42.44.0/24" }, "proxy networks overlap"},
+		"a subnet inside it":  {func(p *ProxyNet) { p.Subnet = "10.42.44.4/30" }, "proxy networks overlap"},
+	} {
+		if bad := ProxyNetClashes([]App{d, other(c.change)}); !strings.Contains(strings.Join(bad, "; "), c.says) {
+			t.Errorf("%s: %q", name, bad)
+		}
 	}
 }
 

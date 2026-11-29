@@ -17,13 +17,18 @@ package catalog
 // write): actions (start, stop, restart, remove, update) and the shell off,
 // no auth provider (Tinyauth is its door), no analytics, no MCP endpoint,
 // no registry checks for newer images (they'd need image inspect, which its
-// proxy refuses), and no setup wizard on first start. Its proxy refuses
-// anything but reading anyway.
+// proxy refuses), no scheduled updates or cleanups (both off, set rather
+// than left to its defaults), and no setup wizard on first start. Its proxy
+// refuses anything but reading anyway.
 //
-// /healthcheck answers without a login (200 and no body, while Dozzle has a
-// Docker host to ask, as it has once the proxy is there), for Uptime Kuma;
-// the route lets exactly that path through, as sent (render.Caddy), since
-// Dozzle answers any other path with its page.
+// /healthcheck answers without a login, for Uptime Kuma: 200 and no body
+// whenever Dozzle has a Docker host set (DOZZLE_REMOTE_HOST), whether or not
+// it reaches it: Dozzle pings only a local socket, and it has none. So it
+// says Dozzle is up, not that its proxy answers it; the review checks the
+// proxy is there and running, and nothing in the install can see Dozzle
+// reach it (its pages, which list the containers, need a login). The route
+// lets exactly that path through, as sent (render.Caddy), since Dozzle
+// answers any other path with its page.
 var dozzle = App{
 	ID:      "dozzle",
 	Name:    "Dozzle",
@@ -47,6 +52,8 @@ var dozzle = App{
 		{Name: "DOZZLE_ENABLE_MCP", Value: "false"},
 		{Name: "DOZZLE_IMAGE_CHECK_MODE", Value: "off"},
 		{Name: "DOZZLE_DISABLE_SETUP_WIZARD", Value: "true"},
+		{Name: "DOZZLE_AUTO_UPDATE", Value: "off"},
+		{Name: "DOZZLE_AUTO_CLEANUP", Value: "off"},
 	},
 	ProxyNet: &ProxyNet{
 		Network:      "mediastack_dozzleproxy",
@@ -68,6 +75,6 @@ var dozzle = App{
 	Risks: []string{
 		"Dozzle can read every container's logs and settings, their environment variables (API keys) included, and can change nothing: its proxy answers it reads only.",
 		"It has no login of its own: from outside the server, Tinyauth is the only thing in front of it, and anyone past Tinyauth sees all of that.",
-		"It can reach the internet (it checks for its own new releases). Its page offers to link it to Dozzle Cloud: that would send every container's logs there, so don't.",
+		"It can reach the internet (it checks for its own new releases). Anyone past its door can make it send logs out: link it to Dozzle Cloud (every container's logs go there), add a webhook destination (matching log lines go to any address), or add an agent (it connects out to that address). Don't, unless you mean to.",
 	},
 }

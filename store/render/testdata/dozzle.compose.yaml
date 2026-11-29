@@ -15,6 +15,8 @@ services:
       DOZZLE_ENABLE_MCP: "false"
       DOZZLE_IMAGE_CHECK_MODE: "off"
       DOZZLE_DISABLE_SETUP_WIZARD: "true"
+      DOZZLE_AUTO_UPDATE: "off"
+      DOZZLE_AUTO_CLEANUP: "off"
     volumes:
       - "/srv/appdata/dozzle:/data"
     ports:

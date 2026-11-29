@@ -101,3 +101,41 @@ func (a App) proxyNetProblems() []string {
 	}
 	return bad
 }
+
+// ProxyNetClashes says where apps' Docker proxy networks clash: a network,
+// a proxy or an address that two apps name, or subnets that overlap. Such a
+// network belongs to one app, the only one its proxy answers, so the
+// catalog has none (TestProxyNetworksBelongToOneApp).
+func ProxyNetClashes(apps []App) []string {
+	var bad []string
+	type seen struct {
+		id     string
+		subnet *net.IPNet
+	}
+	var all []seen
+	names := map[string]string{}
+	for _, a := range apps {
+		p := a.ProxyNet
+		if p == nil {
+			continue
+		}
+		for _, k := range []string{"network " + p.Network, "proxy " + p.Proxy, "address " + p.Address, "address " + p.ProxyAddress} {
+			if other, ok := names[k]; ok && other != a.ID {
+				bad = append(bad, fmt.Sprintf("%s and %s share %s", other, a.ID, k))
+			}
+			names[k] = a.ID
+		}
+		_, n, err := net.ParseCIDR(p.Subnet)
+		if err != nil {
+			bad = append(bad, a.ID+"'s proxy network has no subnet")
+			continue
+		}
+		for _, o := range all {
+			if o.subnet.Contains(n.IP) || n.Contains(o.subnet.IP) {
+				bad = append(bad, fmt.Sprintf("%s's and %s's proxy networks overlap (%s, %s)", o.id, a.ID, o.subnet, n))
+			}
+		}
+		all = append(all, seen{a.ID, n})
+	}
+	return bad
+}
