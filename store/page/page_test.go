@@ -483,6 +483,28 @@ func TestTheLogNamesNoOne(t *testing.T) {
 	if !strings.Contains(hs.logs[2], "refused: not-allowed") || !strings.Contains(hs.logs[4], "refused: token") {
 		t.Errorf("refusals don't say why: %v", hs.logs)
 	}
+	// A path can't write a line of its own: it's quoted, whoever sends it.
+	hs.logs = nil
+	hs.do("GET", "/x%0AGET%20%2F%20200%201ms", "", as("intruder-name"))
+	hs.do("GET", "/x%0D%0Afake", "", as(allowed))
+	for _, l := range hs.logs {
+		if strings.ContainsAny(l, "\r\n") || !strings.Contains(l, `"/x\n`) && !strings.Contains(l, `"/x\r\n`) {
+			t.Errorf("the log line %q", l)
+		}
+	}
+}
+
+// When the engine says the page is off (Tinyauth has an OAuth or LDAP
+// setting, or it can't tell), the page says so, with the setting's name.
+func TestWhenTheEngineSaysThePageIsOff(t *testing.T) {
+	msg := "Tinyauth has an OAuth or LDAP setting (TINYAUTH_LDAP_ADDRESS); the page takes local Tinyauth users only"
+	hs := newHarness(t, &fakeEngine{err: &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: msg}})
+	for _, path := range []string{"/", "/apps/bazarr"} {
+		w := hs.do("GET", path, "", as(allowed))
+		if w.Code != 503 || !strings.Contains(text(w), "The Store page is switched off") || !strings.Contains(text(w), "TINYAUTH_LDAP_ADDRESS") || !strings.Contains(text(w), "systemctl restart aurora-store") {
+			t.Fatalf("%s: %d\n%s", path, w.Code, text(w))
+		}
+	}
 }
 
 // The page can ask the engine only what the Store invariant lists: in 2.1,

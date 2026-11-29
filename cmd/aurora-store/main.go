@@ -32,6 +32,12 @@ const (
 	defaultState  = "/var/lib/aurora-store"
 	// defaultGroup may open the socket: the Store page's user is in it.
 	defaultGroup = "aurora-store"
+	// defaultPageUser is the Store page's user: the only caller but root
+	// the engine answers, on the page's routes only.
+	defaultPageUser = "aurora-store-page"
+	// defaultTinyauth is Tinyauth's container, whose settings the engine
+	// checks before it answers the page.
+	defaultTinyauth = "tinyauth"
 )
 
 func main() {
@@ -104,6 +110,8 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	sock := fs.String("socket", defaultSocket, "socket path")
 	group := fs.String("group", defaultGroup, "the group that may open the socket (the Store page's)")
+	pageUser := fs.String("page-user", defaultPageUser, "the Store page's user: the only caller but root it answers")
+	tinyauth := fs.String("tinyauth", defaultTinyauth, "Tinyauth's container, checked for OAuth and LDAP settings before the page is answered")
 	stackDir := fs.String("stack", defaultStack, "the stack folder")
 	stateDir := fs.String("state", defaultState, "the engine's state folder")
 	_ = fs.Parse(args)
@@ -154,7 +162,29 @@ func serve(args []string) error {
 		return err
 	}
 	fmt.Println(note)
-	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs}
+	pageUID, note := lookupPageUser(*pageUser)
+	fmt.Println(note)
+	// The page is answered only while Tinyauth has local users only: checked
+	// now, before the socket answers anyone, and then every hour.
+	gate := &api.Gate{}
+	check := api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check
+	first, cancelFirst := context.WithTimeout(ctx, time.Minute)
+	gate.Set(check(first))
+	cancelFirst()
+	if err := gate.Err(); err != nil {
+		fmt.Println("Store page: off:", err)
+	} else {
+		fmt.Println("Store page: on (Tinyauth has local users only)")
+	}
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Hour):
+		}
+		gate.Watch(ctx, time.Hour, check, func(l string) { fmt.Println(l) })
+	}()
+	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs, PageUID: pageUID, Gate: gate}
 	// Each connection's caller is read from the socket (SO_PEERCRED): root
 	// may call every route, the page's group only the page's.
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second}
@@ -207,6 +237,20 @@ func listen(sock, group string, lookup func(string) (int, error)) (net.Listener,
 		return nil, "", err
 	}
 	return ln, fmt.Sprintf("socket %s: root and the %s group (the Store page's routes only)", sock, group), nil
+}
+
+// lookupPageUser is the page user's uid, or -1 (nobody but root is
+// answered) when there's no such user, or it's root.
+func lookupPageUser(name string) (int, string) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return -1, fmt.Sprintf("no %s user (%v): nobody but root is answered", name, err)
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil || uid <= 0 {
+		return -1, fmt.Sprintf("%s isn't a user the engine can answer (uid %s): nobody but root is answered", name, u.Uid)
+	}
+	return uid, fmt.Sprintf("the Store page is %s (uid %d)", name, uid)
 }
 
 func lookupGroup(name string) (int, error) {

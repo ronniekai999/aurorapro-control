@@ -1,12 +1,12 @@
 {{define "content"}}
 {{with .Problem}}
 <section class="card problem" aria-labelledby="problem-title">
-<div class="empty-icon">{{if eq .Code 503}}{{template "icon-plug"}}{{else}}{{template "icon-compass"}}{{end}}</div>
+<div class="empty-icon">{{if eq .Kind "Switched off"}}{{template "icon-lock-large"}}{{else if eq .Code 503}}{{template "icon-plug"}}{{else}}{{template "icon-compass"}}{{end}}</div>
 <span class="eyebrow">{{.Code}} · {{.Kind}}</span>
 <h1 id="problem-title">{{.Title}}</h1>
 <p class="lede">{{.Message}}</p>
 {{if .Detail}}<pre class="term">{{.Detail}}</pre>{{end}}
-{{if .Hint}}<p class="note">To see why, on the server: <code>{{.Hint}}</code></p>{{end}}
+{{if .Hint}}<p class="note">{{.HintSays}}: <code>{{.Hint}}</code></p>{{end}}
 <p><a class="btn btn-secondary" href="/">Back to the catalog</a></p>
 </section>
 {{end}}

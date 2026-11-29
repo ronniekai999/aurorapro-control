@@ -72,6 +72,13 @@ type Server struct {
 	// nil reads what ConnContext stored for the connection (SO_PEERCRED),
 	// which is how the engine runs; tests set their own.
 	Peer func(r *http.Request) (uid int, err error)
+	// PageUID is the Store page's uid (aurora-store-page's): besides root,
+	// the only caller the engine answers, and only on the page's routes.
+	// 0 or less: there's no page, and every caller but root is refused.
+	PageUID int
+	// Gate is the last check of Tinyauth's settings: while it's closed (or
+	// nil), the page's routes answer the page 503 with ReasonPageOff.
+	Gate *Gate
 
 	wg      sync.WaitGroup
 	mu      sync.Mutex
@@ -90,9 +97,9 @@ type route struct {
 
 // routes are the API's routes. The socket is root:aurora-store 0660, so
 // root and the Store page (in the aurora-store group) can open it; root (uid
-// 0: the command line and the stack command) may call every route, any other
-// caller only the ones marked for the page: the Store invariant's list. A
-// route added here is root's until it's marked.
+// 0: the command line and the stack command) may call every route, the page
+// (PageUID) only the ones marked for it, the Store invariant's list, and any
+// other caller none. A route added here is root's until it's marked.
 func (s *Server) routes() []route {
 	return []route{
 		{"GET /v1/catalog", true, s.catalog},
@@ -119,19 +126,28 @@ func (s *Server) Handler() http.Handler {
 
 type callerKey struct{}
 
-// guard answers a route only to a caller allowed it: root, or for the
-// page's routes any caller the socket let in. A caller the engine can't
-// identify gets nothing.
+// guard answers a route only to a caller allowed it: root, or the page on
+// its routes while the Tinyauth gate is open. A caller the engine can't
+// identify, or any other, gets nothing.
 func (s *Server) guard(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		uid, err := s.peer(r)
-		if err != nil || uid < 0 {
+		switch {
+		case err != nil || uid < 0:
 			fail(w, 403, errors.New("the engine couldn't tell who is asking, so it doesn't answer"))
 			return
-		}
-		if uid != 0 && !rt.page {
+		case uid == 0:
+		case s.PageUID <= 0 || uid != s.PageUID:
+			fail(w, 403, errors.New("the engine answers root and the Store page only"))
+			return
+		case !rt.page:
 			fail(w, 403, errors.New("only root can do that (aurora-store, on the server)"))
 			return
+		default:
+			if err := s.Gate.Err(); err != nil {
+				reply(w, 503, apiError{Error: err.Error(), Reason: ReasonPageOff})
+				return
+			}
 		}
 		rt.h(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, uid)))
 	}
@@ -181,8 +197,18 @@ func who(r *http.Request, user string, need bool) (engine.Who, error) {
 }
 
 type apiError struct {
-	Error string `json:"error"`
+	Error  string `json:"error"`
+	Reason string `json:"reason,omitempty"` // for an answer a caller acts on (ReasonPageOff)
 }
+
+// Error is an error the engine answered with.
+type Error struct {
+	Status  int
+	Reason  string // ReasonPageOff, or ""
+	Message string
+}
+
+func (e *Error) Error() string { return e.Message }
 
 func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -190,7 +216,7 @@ func reply(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func fail(w http.ResponseWriter, code int, err error) { reply(w, code, apiError{err.Error()}) }
+func fail(w http.ResponseWriter, code int, err error) { reply(w, code, apiError{Error: err.Error()}) }
 
 func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
@@ -548,9 +574,9 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) error
 	if resp.StatusCode >= 300 {
 		var e apiError
 		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return errors.New(e.Error)
+			return &Error{Status: resp.StatusCode, Reason: e.Reason, Message: e.Error}
 		}
-		return fmt.Errorf("the engine answered %d", resp.StatusCode)
+		return &Error{Status: resp.StatusCode, Message: fmt.Sprintf("the engine answered %d", resp.StatusCode)}
 	}
 	if out != nil {
 		return json.Unmarshal(b, out)

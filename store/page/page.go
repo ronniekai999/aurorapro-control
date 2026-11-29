@@ -23,6 +23,7 @@ import (
 	"crypto/sha256"
 	"embed"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -153,8 +154,9 @@ func (p *Page) checks(next http.Handler) http.Handler {
 		w := &statusWriter{ResponseWriter: rw}
 		reason := ""
 		defer func() {
-			// The path only: no query, no name, no token.
-			line := fmt.Sprintf("%s %s %d %s", r.Method, r.URL.Path, w.code, time.Since(start).Round(time.Millisecond))
+			// The path only (quoted, so a request can't write a line of its
+			// own): no query, no name, no token.
+			line := fmt.Sprintf("%s %q %d %s", r.Method, r.URL.Path, w.code, time.Since(start).Round(time.Millisecond))
 			if reason != "" {
 				line += " refused: " + reason
 			}
@@ -263,12 +265,13 @@ type appView struct {
 }
 
 type problem struct {
-	Code    int
-	Kind    string // a word or two after the code
-	Title   string
-	Message string
-	Detail  string // the engine's own words, when it gave some
-	Hint    string // a command to run on the server
+	Code     int
+	Kind     string // a word or two after the code
+	Title    string
+	Message  string
+	Detail   string // the engine's own words, when it gave some
+	Hint     string // a command to run on the server
+	HintSays string // the words before it
 }
 
 // badges are the apps' initials and colours, as the mockups show them; an
@@ -389,11 +392,24 @@ func (p *Page) notFound(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
-	p.logf("engine: %v", err)
+	p.logf("engine: %q", err.Error())
+	var ae *api.Error
+	if errors.As(err, &ae) && ae.Reason == api.ReasonPageOff {
+		// The engine checks Tinyauth's settings at its start and every hour,
+		// and answers the page nothing while one is an OAuth or LDAP setting
+		// (or it can't tell).
+		v := p.base(r, "The Store page is off")
+		v.Problem = &problem{Code: 503, Kind: "Switched off", Title: "The Store page is switched off",
+			Message: "The engine checks Tinyauth's settings before it answers this page, and it takes local Tinyauth users only, since an OAuth or LDAP login could carry the same name. Until that's so, the page shows nothing. Nothing was changed.",
+			Detail:  ae.Message,
+			Hint:    "systemctl restart aurora-store", HintSays: "Once Tinyauth's settings are fixed, the engine sees it within the hour, or at once after"}
+		p.render(w, http.StatusServiceUnavailable, "problem", v)
+		return
+	}
 	v := p.base(r, "The engine isn't answering")
 	v.Problem = &problem{Code: 503, Kind: "Engine down", Title: "The Store's engine isn't answering",
 		Message: "The page asks the engine for the catalog, and it didn't answer. Nothing was changed.",
-		Detail:  err.Error(), Hint: "systemctl status aurora-store"}
+		Detail:  err.Error(), Hint: "systemctl status aurora-store", HintSays: "To see why, on the server"}
 	p.render(w, http.StatusServiceUnavailable, "problem", v)
 }
 

@@ -89,3 +89,14 @@ func TestListen(t *testing.T) {
 		t.Fatalf("without the group: %v %q", fi.Mode(), note)
 	}
 }
+
+func TestLookupPageUser(t *testing.T) {
+	if uid, _ := lookupPageUser("nobody"); uid <= 0 {
+		t.Errorf("nobody: %d", uid)
+	}
+	for _, name := range []string{"root", "no-such-user-here"} {
+		if uid, note := lookupPageUser(name); uid != -1 || note == "" {
+			t.Errorf("%s: %d %q", name, uid, note)
+		}
+	}
+}
