@@ -1,6 +1,7 @@
-// Package server holds the live server's stack files. This test pins what the two
-// Docker proxies in them may answer (Store step 2.0b): the path lists are the
-// only thing standing between a host process and every container's settings.
+// Package server holds the live server's stack files. This test pins what the three
+// Docker proxies in them may answer (Store steps 2.0b and 3.2a): the path lists,
+// and the addresses two of them answer, are the only thing standing between a
+// host process and every container's settings.
 package server
 
 import (
@@ -19,7 +20,17 @@ const proxyImage = "ghcr.io/wollomatic/socket-proxy:1.13.1@sha256:e78e68ba3ea4a6
 const (
 	homepageGET   = `(/v1\.[0-9]+)?/(_ping|version|containers/json|containers/[^/.][^/]*/(json|stats))`
 	monitoringGET = `(/v1\.[0-9]+)?/(_ping|version|info|containers/json|containers/[^/.][^/]*/stats|images/[^/.][^/]*(/[^/.][^/]*)*/json)`
+	dozzleGET     = `(/v1\.[0-9]+)?/(_ping|version|info|events|containers/json|containers/[^/.][^/]*/(json|logs|stats))`
 	pingHEAD      = `(/v1\.[0-9]+)?/_ping`
+)
+
+// Dozzle's proxy network (step 3.2a): its subnet, the proxy's own address on
+// it, and Dozzle's, the one address the proxy answers. Dozzle's catalog entry
+// (step 3.2) uses the same three.
+const (
+	dozzleSubnet    = "10.42.44.0/29"
+	dozzleProxyAddr = "10.42.44.2"
+	dozzleAddr      = "10.42.44.3"
 )
 
 // service returns the lines of one service's block in a compose file: from its
@@ -253,16 +264,17 @@ func has(lines []string, want string) bool {
 	return false
 }
 
-// Never answered by either proxy: a container's files, logs, exec, attach or
-// export, the image tarballs and history, the registry lookups, events, other
-// API sections, and anything reached through a dot segment or a stray slash.
+// Never answered by any of the proxies: a container's files, exec, attach or
+// export, the image tarballs and history, the registry lookups, other API
+// sections, and anything reached through a dot segment or a stray slash.
 var neither = []string{
 	"/containers/abc/archive", "/v1.47/containers/abc/archive",
-	"/containers/abc/logs", "/containers/abc/export", "/containers/abc/attach",
+	"/containers/abc/export", "/containers/abc/attach",
 	"/containers/abc/attach/ws", "/containers/abc/top", "/containers/abc/changes",
 	"/exec/abc/json", "/exec/abc/start", "/images/x/get", "/images/get", "/images/x/history",
-	"/distribution/x/json", "/events",
+	"/distribution/x/json",
 	"/containers/../containers/abc/archive", "/containers/./json",
+	"/containers/abc/logs/../archive", "/containers/../logs", "/containers/./logs", "/events/x",
 	"/images/../containers/abc/json", "/images/x/../../containers/abc/json",
 	"/images/x/./json", "/containers/abc/stats/../logs", "/containers/abc/stats/",
 	"//containers/json", "/containers//stats",
@@ -270,18 +282,22 @@ var neither = []string{
 	"/nodes", "/plugins", "/system/df", "/session", "/build",
 }
 
+// A container's logs and Docker's events: Dozzle's proxy answers them (to
+// Dozzle alone), and the other two never do.
+var logsAndEvents = []string{"/containers/abc/logs", "/v1.47/containers/abc/logs", "/events", "/v1.47/events"}
+
 func TestHomepageProxy(t *testing.T) {
 	f := checkProxy(t, proxy{
 		file: "docker-compose.yml", name: "socket-proxy", get: homepageGET, extra: []string{"networks"},
 		allow: []string{"/_ping", "/version", "/containers/json", "/v1.47/containers/json",
 			"/containers/abc123/json", "/containers/homepage/stats", "/v1.41/containers/sonarr/stats"},
-		refuse: []string{"/info", "/images/x/json", "/containers/a/b/json"},
+		refuse: append([]string{"/info", "/images/x/json", "/containers/a/b/json"}, logsAndEvents...),
 	})
 	lines := service(t, "docker-compose.yml", "socket-proxy")
 	if n := items(t, lines, "networks"); len(n) != 1 || n[0] != "dockerproxy" {
 		t.Errorf("socket-proxy: networks %q: its only network must be dockerproxy, which only Homepage shares", n)
 	}
-	onlyHomepageJoins(t, "docker-compose.yml")
+	onlyTheseJoin(t, "docker-compose.yml", "dockerproxy", "homepage", "socket-proxy")
 
 	// Homepage's side of the dockerproxy network, never its gateway (the host).
 	b, _ := os.ReadFile("docker-compose.yml")
@@ -315,12 +331,12 @@ func TestHomepageProxy(t *testing.T) {
 	}
 }
 
-// onlyHomepageJoins fails if anything but Homepage, socket-proxy and the network's
-// own definition mentions dockerproxy (a second network key naming
-// mediastack_dockerproxy included), or if those two services carry a YAML anchor
-// another service could reuse: socket-proxy hands container inspect, every
-// container's environment, to any address on that network but the gateway.
-func onlyHomepageJoins(t *testing.T, file string) {
+// onlyTheseJoin fails if anything but the given services and the network's own
+// definition mentions the network in the stack's compose file (a second
+// network key naming mediastack_<network> included), or if those services
+// carry a YAML anchor another service could reuse: each proxy hands every
+// container's settings to an address on its network.
+func onlyTheseJoin(t *testing.T, file, network string, services ...string) {
 	t.Helper()
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -342,17 +358,143 @@ func onlyHomepageJoins(t *testing.T, file string) {
 		case section == "services" && strings.HasPrefix(code, "  ") && !strings.HasPrefix(code, "   "):
 			svc = strings.TrimSuffix(strings.TrimSpace(code), ":")
 		}
-		ours := section == "services" && (svc == "homepage" || svc == "socket-proxy")
+		ours := false
+		for _, s := range services {
+			ours = ours || (section == "services" && svc == s)
+		}
 		if ours && anchor.MatchString(code) {
-			t.Errorf("%s: %q (in %s): no YAML anchors in Homepage or socket-proxy, which another service could reuse", file, strings.TrimSpace(l), svc)
+			t.Errorf("%s: %q (in %s): no YAML anchors in %s, which another service could reuse", file, strings.TrimSpace(l), svc, strings.Join(services, " or "))
 		}
-		if !strings.Contains(code, "dockerproxy") {
+		if !strings.Contains(code, network) {
 			continue
 		}
-		if ours || (section == "networks" && code == "  dockerproxy:") {
+		if ours || (section == "networks" && code == "  "+network+":") {
 			continue
 		}
-		t.Errorf("%s: %q (in %s %s): only Homepage and socket-proxy may join dockerproxy", file, strings.TrimSpace(l), section, svc)
+		t.Errorf("%s: %q (in %s %s): only %s may join %s", file, strings.TrimSpace(l), section, svc, strings.Join(services, " and "), network)
+	}
+}
+
+// Dozzle's proxy (step 3.2a) answers what Dozzle reads, logs and events
+// included, on a network of its own at a fixed address, to Dozzle's fixed
+// address alone: never the gateway (the host), nor anything else on any
+// network.
+func TestDozzleProxy(t *testing.T) {
+	f := checkProxy(t, proxy{
+		file: "docker-compose.yml", name: "dozzle-socket-proxy", get: dozzleGET, extra: []string{"networks"},
+		allow: append([]string{"/_ping", "/v1.47/_ping", "/version", "/v1.47/version", "/info", "/v1.47/info",
+			"/containers/json", "/v1.47/containers/json", "/containers/0123abcd/json", "/v1.47/containers/0123abcd/json",
+			"/containers/0123abcd/stats", "/v1.47/containers/0123abcd/stats"}, logsAndEvents...),
+		refuse: []string{"/images/x/json", "/images/json", "/containers/a/b/json", "/containers/a/b/logs",
+			"/containers/abc/logs/x", "/containers/abc/logs/", "/v1.47/events/x", "/info/x", "/version/x",
+			"/containers/.abc/logs", "/containers/abc/json/../logs"},
+	})
+	lines := service(t, "docker-compose.yml", "dozzle-socket-proxy")
+	// Its one network, at its fixed address, as compose's long form says it
+	// and nothing else under it.
+	var nets []string
+	in := false
+	for _, l := range lines {
+		if keyLine.MatchString(l) {
+			in = strings.HasPrefix(l, "    networks:")
+			continue
+		}
+		if v := strings.TrimSpace(l); in && v != "" && !strings.HasPrefix(v, "#") {
+			nets = append(nets, l)
+		}
+	}
+	if want := []string{"      dozzleproxy:", "        ipv4_address: " + dozzleProxyAddr}; strings.Join(nets, "\n") != strings.Join(want, "\n") {
+		t.Errorf("dozzle-socket-proxy: networks %q, want %q: its only network is dozzleproxy, at its fixed address", nets, want)
+	}
+	onlyTheseJoin(t, "docker-compose.yml", "dozzleproxy", "dozzle-socket-proxy")
+
+	// The network: internal, its subnet fixed, nothing else set.
+	var def []string
+	for _, l := range service(t, "docker-compose.yml", "dozzleproxy") {
+		if v := strings.TrimSpace(l); v != "" && !strings.HasPrefix(v, "#") {
+			def = append(def, l)
+		}
+	}
+	if want := []string{"    internal: true", "    ipam:", "      config:", "        - subnet: " + dozzleSubnet}; strings.Join(def, "\n") != strings.Join(want, "\n") {
+		t.Errorf("networks: dozzleproxy is %q, want %q", def, want)
+	}
+
+	// Who it answers: Dozzle's address alone.
+	if got := f["-allowfrom"]; len(got) != 1 || got[0] != dozzleAddr+"/32" {
+		t.Fatalf("dozzle-socket-proxy: -allowfrom = %q, want %s/32 (Dozzle's fixed address, and nothing else)", got, dozzleAddr)
+	}
+	_, subnet, err := net.ParseCIDR(dozzleSubnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, from, err := net.ParseCIDR(f["-allowfrom"][0])
+	if err != nil {
+		t.Fatalf("-allowfrom %q is not a CIDR (a hostname is looked up on every request)", f["-allowfrom"][0])
+	}
+	for i := 0; i < 8; i++ {
+		ip := net.IPv4(10, 42, 44, byte(i))
+		if !subnet.Contains(ip) {
+			t.Fatalf("%s isn't in %s", ip, dozzleSubnet)
+		}
+		if got, want := from.Contains(ip), ip.String() == dozzleAddr; got != want {
+			t.Errorf("-allowfrom %v: %s allowed = %v, want %v (.1 is the gateway: the host itself)", from, ip, got, want)
+		}
+	}
+	for _, ip := range []string{"127.0.0.1", "172.17.0.1", "10.42.43.2", "10.42.42.42", "10.42.44.11", "0.0.0.0"} {
+		if from.Contains(net.ParseIP(ip)) {
+			t.Errorf("-allowfrom %v reaches %s, past Dozzle's address", from, ip)
+		}
+	}
+	if ip := net.ParseIP(dozzleProxyAddr); !subnet.Contains(ip) || dozzleProxyAddr == dozzleAddr || ip.Equal(net.IPv4(10, 42, 44, 1)) {
+		t.Errorf("the proxy's address %s must be in %s, and be neither Dozzle's nor the gateway", dozzleProxyAddr, dozzleSubnet)
+	}
+}
+
+// The stack's fixed subnets don't overlap each other or the pools Docker
+// gives networks it makes itself (172.17.0.0/16 and up, 192.168.0.0/16), so
+// none can take another's addresses on a fresh setup.
+func TestTheSubnetsDontClash(t *testing.T) {
+	b, err := os.ReadFile("docker-compose.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nets []*net.IPNet
+	for _, m := range regexp.MustCompile(`(?m)^\s+- subnet: ([0-9.]+/[0-9]+)\s*$`).FindAllStringSubmatch(string(b), -1) {
+		_, n, err := net.ParseCIDR(m[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		nets = append(nets, n)
+	}
+	if len(nets) < 3 {
+		t.Fatalf("found %d IPv4 subnets, want dockerproxy's, dozzleproxy's and the VPN's", len(nets))
+	}
+	overlap := func(a, b *net.IPNet) bool { return a.Contains(b.IP) || b.Contains(a.IP) }
+	_, docker1, _ := net.ParseCIDR("172.16.0.0/12")
+	_, docker2, _ := net.ParseCIDR("192.168.0.0/16")
+	for i, a := range nets {
+		for _, b := range nets[i+1:] {
+			if overlap(a, b) {
+				t.Errorf("%s and %s overlap", a, b)
+			}
+		}
+		if overlap(a, docker1) || overlap(a, docker2) {
+			t.Errorf("%s is in Docker's own address pools", a)
+		}
+	}
+}
+
+// The monitoring project joins neither proxy network: its own proxy answers
+// by path only.
+func TestMonitoringJoinsNoProxyNetwork(t *testing.T) {
+	b, err := os.ReadFile("monitoring/compose.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"dockerproxy", "dozzleproxy"} {
+		if strings.Contains(string(b), n) {
+			t.Errorf("monitoring/compose.yaml mentions %s", n)
+		}
 	}
 }
 
@@ -362,7 +504,7 @@ func TestMonitoringProxy(t *testing.T) {
 		allow: []string{"/_ping", "/version", "/info", "/containers/json", "/v1.45/containers/json",
 			"/containers/abc/stats", "/images/ghcr.io/bigboot/autokuma:latest/json",
 			"/images/sha256:0123abcd/json", "/v1.45/images/localhost:5000/x@sha256:ab/json"},
-		refuse: []string{"/containers/abc/json", "/v1.47/containers/abc/json", "/images/json"},
+		refuse: append([]string{"/containers/abc/json", "/v1.47/containers/abc/json", "/images/json"}, logsAndEvents...),
 	})
 	if got := f["-allowfrom"]; len(got) != 1 || got[0] != "0.0.0.0/0" {
 		t.Errorf("mon-socket-proxy: -allowfrom = %v: every caller of a published port comes from the bridge gateway, so this is 0.0.0.0/0 and the path list is the control", got)

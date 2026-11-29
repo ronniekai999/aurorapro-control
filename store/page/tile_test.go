@@ -204,8 +204,8 @@ func TestInstallsTileLeavesAloneOrPutsBack(t *testing.T) {
 		"two cards":                    {added + card("    ", "example.org"), "", "0", "markers more than once"},
 		"an end before its begin":      {"    # aurora-store:tile end\n" + strings.Replace(added, "        # aurora-store:tile end\n", "", 1), "", "0", "out of order"},
 		"a begin with no end":          {strings.Replace(added, "        # aurora-store:tile end\n", "", 1), "", "0", "unpaired"},
-		"a write that fails halfway":   {dashboard, `tile_write() { head -c 20 "$1" > "$2"; return 1; }`, "0", "it was put back as it was"},
-		"a write that comes out wrong": {dashboard, `tile_write() { cat "$1" > "$2"; echo extra >> "$2"; }`, "0", "it was put back as it was"},
+		"a write that fails halfway":   {dashboard, `dash_write() { head -c 20 "$1" > "$2"; return 1; }`, "0", "it was put back as it was"},
+		"a write that comes out wrong": {dashboard, `dash_write() { cat "$1" > "$2"; echo extra >> "$2"; }`, "0", "it was put back as it was"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -229,7 +229,7 @@ func TestInstallsTileLeavesAloneOrPutsBack(t *testing.T) {
 			}
 			// Nothing of its work is left beside the backup.
 			for _, n := range backupsIn(t, filepath.Join(dir, "b")) {
-				if strings.HasPrefix(n, ".tile.") {
+				if strings.HasPrefix(n, ".dash.") || strings.HasSuffix(n, ".check") {
 					t.Errorf("left %s", n)
 				}
 			}
@@ -437,13 +437,13 @@ func TestInstallsTileThroughASwappedLink(t *testing.T) {
 	if err := os.Symlink(secret, link); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := tileShell(t, `tile_read "$1"`, link); err == nil || strings.Contains(out, "root's alone") {
+	if out, err := tileShell(t, `dash_read "$1"`, link); err == nil || strings.Contains(out, "root's alone") {
 		t.Errorf("read through the link: %v %q", err, out)
 	}
-	if out, err := tileShell(t, `tile_write "$1" "$2"`, src, link); err == nil {
+	if out, err := tileShell(t, `dash_write "$1" "$2"`, src, link); err == nil {
 		t.Errorf("wrote through the link: %q", out)
 	}
-	if out, err := tileShell(t, `tile_bak="$1" tile_file="$2"; tile_put_back`, src, link); err == nil {
+	if out, err := tileShell(t, `dash_bak="$1" dash_file="$2"; dash_put_back`, src, link); err == nil {
 		t.Errorf("put back through the link: %q", out)
 	}
 	if got, _ := os.ReadFile(secret); string(got) != "root's alone\n" {
@@ -484,7 +484,7 @@ func TestInstallsTileLeavesUnsafePlacesAlone(t *testing.T) {
 // swapped in for the file can't fill root's disk or hold install.sh up, and
 // a file bigger than any dashboard's is left alone.
 func TestInstallsTileReadsOnlyAPlainFileOfASaneSize(t *testing.T) {
-	if out, err := tileShell(t, `tile_read /dev/zero | wc -c`); strings.TrimSpace(out) != "0" {
+	if out, err := tileShell(t, `dash_read /dev/zero | wc -c`); strings.TrimSpace(out) != "0" {
 		t.Errorf("read a device: %v %q", err, out)
 	}
 	dir := t.TempDir()
@@ -492,7 +492,7 @@ func TestInstallsTileReadsOnlyAPlainFileOfASaneSize(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := tileShell(t, `tile_read "$1" | wc -c`, fifo); strings.TrimSpace(out) != "0" {
+	if out, err := tileShell(t, `dash_read "$1" | wc -c`, fifo); strings.TrimSpace(out) != "0" {
 		t.Errorf("read a pipe: %v %q", err, out)
 	}
 	file := filepath.Join(dir, "services.yaml")
@@ -514,6 +514,25 @@ func TestInstallsTileLeavesAFileOfAnotherOwnerAlone(t *testing.T) {
 	os.WriteFile(file, []byte(dashboard), 0o644) // root's, in nobody's folder
 	ok, said := runTile(t, file, "example.org", filepath.Join(filepath.Dir(dir), "b"), "")
 	if ok != "1" || !strings.Contains(said, "isn't owned by its folder's owner") {
+		t.Fatalf("ok=%s said=%q", ok, said)
+	}
+	if got, _ := os.ReadFile(file); string(got) != dashboard {
+		t.Fatal("the file changed")
+	}
+}
+
+// The file is read and written only with util-linux's setsid (a busybox one
+// has no --wait) and, in another user's folder, its setpriv: without them it
+// is left alone, with a word why, rather than written some other way.
+func TestInstallsTileNeedsUtilLinux(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	os.Mkdir(bin, 0o755)
+	os.WriteFile(filepath.Join(bin, "setsid"), []byte("#!/bin/sh\necho 'Usage: setsid [-c] PROG ARGS' >&2\nexit 1\n"), 0o755)
+	file := filepath.Join(dir, "services.yaml")
+	os.WriteFile(file, []byte(dashboard), 0o644)
+	ok, said := runTile(t, file, "example.org", filepath.Join(dir, "b"), `PATH="`+bin+`:$PATH"`)
+	if ok != "1" || !strings.Contains(said, "skipped: reading and writing "+file+" safely needs util-linux's setsid and setpriv") {
 		t.Fatalf("ok=%s said=%q", ok, said)
 	}
 	if got, _ := os.ReadFile(file); string(got) != dashboard {

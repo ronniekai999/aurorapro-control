@@ -93,7 +93,8 @@ ClickUp (AuroraPro › Lumi › Server).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the
-  container list, labels included, stays readable).
+  container list, labels included, stays readable). Dozzle's proxy (step 3.2a, below)
+  answers environments and logs, but to Dozzle's address alone.
 - Every Store app is behind Tinyauth, publishes its port on 127.0.0.1 only (Caddy runs
   on the host network and reaches it there), and never gets the raw Docker socket. The
   one exception to Tinyauth: an app's own health path, when the catalog marks it public
@@ -101,12 +102,14 @@ ClickUp (AuroraPro › Lumi › Server).
   Uptime Kuma checks the app and not Tinyauth's login page.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
-- The stack's two Docker proxies are allowlisting proxies (wollomatic/socket-proxy, step
-  2.0b): GET and HEAD only, for the paths their callers use, pinned by
+- The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
+  steps 2.0b and 3.2a): GET and HEAD only, for the paths their callers use, pinned by
   `server/proxies_test.go`, which also allows no service but Homepage and socket-proxy
-  on `dockerproxy`. Change a path list only with that test, and never let either
-  answer a container's `/archive`, `/export`, `/logs`, `/attach` or `/exec`, `/events`,
-  or any other method (an app that needs those, like Dozzle, gets a proxy of its own).
+  on `dockerproxy`, and none but dozzle-socket-proxy on `dozzleproxy`. Change a path
+  list only with that test. None of them may answer a container's `/archive`,
+  `/export`, `/attach` or `/exec`, or any other method; the first two never answer
+  `/logs` or `/events` either (an app that needs those gets a proxy of its own, as
+  Dozzle did).
   - The stack's (`socket-proxy:2375`) still answers container inspect, which carries each
     container's environment (Homepage's status dots need it), so it sits on a network
     only Homepage shares (`mediastack_dockerproxy`) and answers only that network's
@@ -118,6 +121,14 @@ ClickUp (AuroraPro › Lumi › Server).
     agent) answers every program on the server, so its path list is the only control:
     the container list, stats, image inspect, `/info`, `/version`, `/_ping`, never
     container inspect.
+  - Dozzle's (`dozzle-socket-proxy`, step 3.2a) answers the container list, container
+    inspect (each container's environment), logs and stats, `/events`, `/info`,
+    `/version` and `/_ping`, so whatever it answers reads every container's settings
+    and logs. It sits at 10.42.44.2:2375 on `mediastack_dozzleproxy` (10.42.44.0/29,
+    internal), a network no other service of the stack joins, and answers only
+    Dozzle's fixed address there (10.42.44.3), never the gateway (the host). Dozzle
+    joins it from its own Store compose (step 3.2); no other Store app may, and nothing
+    else may take that address.
 
 ## `server/`
 
@@ -148,6 +159,19 @@ ClickUp (AuroraPro › Lumi › Server).
   30 s), and leaves a link, a file its folder's owner doesn't own, or a folder of root's
   that others may write in, alone. `install-dashboard.sh` rewrites that file from its template and
   drops the card: run the Store's install.sh again after it.
+- `stack`'s dashboard cards (`card_add`, `card_remove`, since step 3.2a) and install.sh's
+  tile read and write that file through one block of functions, `dash_file`, the same
+  byte for byte in `server/stack` and `deploy/install.sh` (`TestTheDashboardBlockIsTheSameInBoth`;
+  change both, and add stack's new sha256). Its child runs as the folder's owner
+  (`setpriv`, no groups, `--no-new-privs`), with a clean environment (`env -i`, PATH
+  alone), in a session of its own (`setsid -w`), with no terminal, no other open files
+  and its errors to `/dev/null`. The file is backed up first to a root-only folder
+  (install.sh: `/var/backups/aurora-store/`; stack: `/var/backups/mediastack/`, or
+  `STACK_BACKUPS`), the copy checked whole, and put back if the write doesn't read back
+  as meant. Both need util-linux's `setsid` (busybox's has no `--wait`) and `setpriv`;
+  without them the file is left alone, with a warning. A card stack can't write leaves
+  the app installed, with a warning; one it can't even put back stops stack, naming the
+  backup to copy over it. `tests/stack-cards.sh` runs stack's.
 - `server/monitoring/compose.yaml` is `/opt/mediastack/monitoring/compose.yaml`
   (project `monitoring`: AutoKuma, the Beszel agent, Diun and their proxy), byte for
   byte (since step 2.0b): the Beszel agent reads the hub's key from
@@ -193,10 +217,12 @@ ClickUp (AuroraPro › Lumi › Server).
     paths resolve the same). Then `cp` over it and `docker compose up -d <the services
     that differ>`, which reads it. The hashes cover services only: a change to a network
     or volume alone, or a removed service, needs its own step (a full `up -d`,
-    `--remove-orphans`), which the deploy steps name. Never change the `default`
-    network's settings: other projects (Seerr, Lumi, Store apps) are attached to it, so
-    compose can't recreate it: trying either stops and disconnects the stack's
-    containers first or is skipped without a word, depending on the compose version.
+    `--remove-orphans`), which the deploy steps name (a new network that only a new
+    service joins, like 3.2a's `dozzleproxy`, is made by that service's `up -d`, which
+    its deploy steps check). Never change the `default` network's settings: other
+    projects (Seerr, Lumi, Store apps) are attached to it, so compose can't recreate it:
+    trying either stops and disconnects the stack's containers first or is skipped
+    without a word, depending on the compose version.
     Re-running `setup.sh` from an older source copy puts the old file back, so refresh
     that copy.
   - `monitoring/compose.yaml`: the same, in `/opt/mediastack/monitoring` (no `.env`, no

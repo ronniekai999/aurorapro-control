@@ -90,52 +90,211 @@ reload_caddy() {
 }
 
 # ---- Dashboard cards, between markers so "stack remove" can take them out ----
+# Homepage's services.yaml is in a folder the apps' user owns, so it's read
+# and written as that user, backed up first to STACK_BACKUPS (root's alone),
+# and put back if the write doesn't come out right: the dash_file block
+# below, the same as the Store's install.sh uses for its tile.
 
+STACK_BACKUPS="${STACK_BACKUPS:-/var/backups/mediastack}"
 services_yaml() { printf '%s/homepage/services.yaml\n' "$(env_get APPDATA)"; }
 
-card_add() {   # card_add <app> <group> [container]; card YAML on stdin
-  local app="$1" group="$2" container="${3:-}" file card tmp
-  file="$(services_yaml)"
-  card="$(cat)"
-  if [[ ! -f "$file" ]]; then
-    warn "No dashboard config at $file, so no card was added."
+# >>> dash_file: Homepage's services.yaml, read and written as its folder's
+# owner. The same block, byte for byte, is in deploy/install.sh (the Store's
+# tile) and server/stack (its cards); a test holds the two to it.
+#
+# The file's folder is the apps' user's (Homepage's container writes there),
+# and that user can swap a link, a pipe or a device in for the file at any
+# moment. So root never opens the file itself: a child does, as the folder's
+# owner (setpriv), with a clean environment (env -i, PATH alone), in a
+# session of its own (setsid) with no terminal (its input a file or
+# /dev/null, its output a file or a pipe, its errors nowhere), so it can
+# reach neither root's terminal nor root's settings. It reads a plain file
+# only, at most DASH_MAX+1 bytes, within 30 s, so nothing swapped in can fill
+# root's disk or hold the command up. Root's own copies (the file as read,
+# the backup) stay in a folder of root's, 0700.
+DASH_MAX=1048576
+DASH_PATH=/usr/sbin:/usr/bin:/sbin:/bin
+dash_file="" dash_bak="" dash_work="" dash_state="" dash_said=""
+# dash_owner <file>: the uid:gid that owns the file's folder.
+dash_owner() { stat -c '%u:%g' "${1%/*}"; }
+# dash_as_owner <file> <command...>: the command as the owner of the file's
+# folder (in a folder of root's, as root), as above. The caller gives it
+# its input and output, which may not be a terminal.
+dash_as_owner() {
+  local own priv=()
+  [[ ! -t 0 && ! -t 1 ]] || return 1
+  own="$(dash_owner "$1")"
+  [[ "$own" == 0:* ]] || priv=(setpriv --reuid="${own%%:*}" --regid="${own#*:}" --clear-groups --no-new-privs --)
+  setsid -w env -i PATH="$DASH_PATH" "${priv[@]}" "${@:2}" 2>/dev/null 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-
+}
+# dash_read <file>: the file, read as its folder's owner, to stdout: a plain
+# file only, at most DASH_MAX+1 bytes, within 30 s.
+dash_read() {
+  dash_as_owner "$1" timeout 30 sh -c '[ -f "$1" ] && [ ! -L "$1" ] && exec head -c "$2" "$1"' sh "$1" "$((DASH_MAX + 1))" </dev/null
+}
+# dash_copy_in <from> <file>: <from> (root's, read by this shell) written
+# through <file> as its folder's owner, within 30 s. dash_write is the
+# change's write (a test swaps it for one that fails), dash_put_back's is
+# dash_copy_in itself.
+dash_copy_in() { dash_as_owner "$2" timeout 30 sh -c 'cat > "$1"' sh "$2" <"$1" >/dev/null; }
+dash_write() { dash_copy_in "$1" "$2"; }
+# dash_put_back: the file as it was before dash_update wrote it, read back
+# to check. dash_bak is set only once the backup is whole, so a backup that
+# failed is never put back; with none, there's nothing to put back.
+dash_put_back() {
+  local ok=0
+  [[ -n "$dash_bak" && -f "$dash_bak" ]] || return 0
+  dash_copy_in "$dash_bak" "$dash_file" && dash_read "$dash_file" >"$dash_bak.check" && cmp -s "$dash_bak" "$dash_bak.check" || ok=1
+  rm -f "$dash_bak.check"
+  return "$ok"
+}
+# dash_end <state> <said>: how dash_update ended; its work folder goes.
+dash_end() {
+  dash_state="$1" dash_said="$2"
+  [[ -z "$dash_work" ]] || rm -rf "$dash_work"
+  dash_work=""
+}
+# dash_update <file> <backups folder> <change...>: rewrites <file> through
+# itself, as its folder's owner, so its owner and mode stay. The change runs
+# in this shell as `<change...> <orig> <new>`, on root's copies: it writes
+# <new> from <orig>, or sets dash_state (skip or fail) and dash_said to stop
+# there. The file is backed up first (root's own copy, 0600, checked whole
+# before it can ever be put back) and put back if the write doesn't come out
+# as meant. Sets dash_state: done (written; dash_bak is the old file), same
+# (nothing to change), skip (left alone) or fail; and, for skip and fail,
+# dash_said, a phrase the caller ends: skip's say why the file was left alone
+# ("…, so no card was added"), fail's what came of it.
+dash_update() {
+  local file="$1" backups="$2" own orig new base bk n
+  dash_file="$file" dash_bak="" dash_work="" dash_state="" dash_said=""
+  if [[ -L "$file" ]]; then
+    dash_end skip "$file is a link, and only a plain file is written"
     return 0
   fi
-  if grep -q "# stack:$app begin" "$file"; then
-    return 0      # added before
+  if [[ ! -f "$file" ]]; then
+    dash_end skip "no dashboard config at $file"
+    return 0
   fi
-  if [[ -n "$container" ]] && grep -qE "^[[:space:]]*container: ${container}[[:space:]]*$" "$file"; then
-    return 0      # already has a card for this container
+  own="$(dash_owner "$file")"
+  if [[ "$own" == 0:* ]] && (( 8#$(stat -c '%a' "${file%/*}") & 8#022 )); then
+    dash_end skip "${file%/*} is root's but others may write in it"
+    return 0
   fi
-  tmp="$(mktemp)"
-  if grep -qE "^- $group:[[:space:]]*$" "$file"; then
-    G="$group" A="$app" C="$card" awk '
+  if [[ "$own" != 0:* && "$(stat -c '%u' "$file")" != "${own%%:*}" ]]; then
+    dash_end skip "$file isn't owned by its folder's owner, as whom it's written"
+    return 0
+  fi
+  if [[ "$(setsid --help 2>&1)" != *--wait* ]] || { [[ "$own" != 0:* ]] && [[ "$(setpriv --help 2>&1)" != *--reuid* ]]; }; then
+    dash_end skip "reading and writing $file safely needs util-linux's setsid and setpriv"
+    return 0
+  fi
+  install -d -m 0700 "$backups"
+  dash_work="$(mktemp -d "$backups/.dash.XXXXXX")"
+  orig="$dash_work/orig" new="$dash_work/new"
+  if ! dash_read "$file" >"$orig"; then
+    dash_end fail "couldn't read $file as its folder's owner (a plain file, read within 30 s); nothing was changed"
+    return 0
+  fi
+  if (( $(stat -c '%s' "$orig") > DASH_MAX )); then
+    dash_end fail "$file is bigger than $((DASH_MAX / 1048576)) MiB, which no dashboard file is; nothing was changed"
+    return 0
+  fi
+  "${@:3}" "$orig" "$new"
+  if [[ -n "$dash_state" ]]; then
+    dash_end "$dash_state" "$dash_said"
+    return 0
+  fi
+  if cmp -s "$new" "$orig"; then
+    dash_end same ""
+    return 0
+  fi
+  # The backup: root's own copy, 0600, whole before it can ever be put back.
+  base="$backups/${file##*/}.$(date +%Y%m%d-%H%M%S)"
+  bk="$base" n=1
+  while [[ -e "$bk" || -L "$bk" ]]; do
+    n=$((n + 1)) bk="$base.$n"
+  done
+  if ! { cp "$orig" "$dash_work/backup" && chmod 0600 "$dash_work/backup" && cmp -s "$orig" "$dash_work/backup" &&
+    mv -f "$dash_work/backup" "$bk"; }; then
+    dash_end fail "couldn't back up $file in $backups; nothing was changed"
+    return 0
+  fi
+  dash_bak="$bk"
+  if ! dash_write "$new" "$file" || ! dash_read "$file" >"$dash_work/check" || ! cmp -s "$new" "$dash_work/check"; then
+    if dash_put_back; then
+      dash_end fail "couldn't write $file; it was put back as it was"
+    else
+      dash_end fail "couldn't write $file, nor put it back: copy $dash_bak over it"
+    fi
+    return 0
+  fi
+  dash_end "done" ""
+}
+# <<< dash_file
+
+# card_edit <what wasn't done> <change...>: dash_update on services.yaml,
+# then a word on how it went: a warning when the file was left alone ("…, so
+# <what wasn't done>.") or couldn't be changed, and a stop when it couldn't
+# even be put back. An error in the middle puts it back too.
+card_edit() {
+  local file
+  file="$(services_yaml)"
+  trap 'dash_put_back || true; [[ -z "$dash_work" ]] || rm -rf "$dash_work"; die "Stopped at line $LINENO: $BASH_COMMAND (the dashboard'"'"'s services.yaml was left as it was)"' ERR
+  dash_update "$file" "$STACK_BACKUPS" "${@:2}"
+  trap 'die "Stopped at line $LINENO: $BASH_COMMAND"' ERR
+  case "$dash_state" in
+    skip) warn "${dash_said^}, so $1." ;;
+    fail)
+      if [[ "$dash_said" == *"nor put it back"* ]]; then die "${dash_said^}."; fi
+      warn "${dash_said^}." ;;
+  esac
+  return 0
+}
+
+# card_add's change: the card between its markers, first in its group (a
+# top-level one), or in a new group at the end. Nothing changes when the
+# app's card, or one for its container, is there already.
+card_add_change() {   # <orig> <new>; CARD_APP, CARD_GROUP, CARD_CONTAINER, CARD_YAML
+  if grep -q "# stack:$CARD_APP begin" "$1" ||
+    { [[ -n "$CARD_CONTAINER" ]] && grep -qE "^[[:space:]]*container: ${CARD_CONTAINER}[[:space:]]*$" "$1"; }; then
+    cat "$1" > "$2"
+  elif grep -qE "^- $CARD_GROUP:[[:space:]]*$" "$1"; then
+    G="$CARD_GROUP" A="$CARD_APP" C="$CARD_YAML" awk '
       { print }
       !done && $0 ~ ("^- " ENVIRON["G"] ":[[:space:]]*$") {
         print "    # stack:" ENVIRON["A"] " begin"; print ENVIRON["C"]; print "    # stack:" ENVIRON["A"] " end"; done = 1
-      }' "$file" > "$tmp"
+      }' "$1" > "$2"
   else
-    { cat "$file"; printf '\n- %s:\n    # stack:%s begin\n%s\n    # stack:%s end\n' "$group" "$app" "$card" "$app"; } > "$tmp"
+    { cat "$1"; printf '\n- %s:\n    # stack:%s begin\n%s\n    # stack:%s end\n' "$CARD_GROUP" "$CARD_APP" "$CARD_YAML" "$CARD_APP"; } > "$2"
   fi
-  cat "$tmp" > "$file"
-  rm -f "$tmp"
-  log "Added $app to the dashboard"
+}
+
+# card_remove's change: the file without the app's card (nothing changes
+# when it has none).
+card_remove_change() {   # <orig> <new>; CARD_APP
+  if grep -q "# stack:$CARD_APP begin" "$1"; then
+    A="$CARD_APP" awk '
+      $0 ~ ("# stack:" ENVIRON["A"] " begin") { skip = 1 }
+      !skip { print }
+      $0 ~ ("# stack:" ENVIRON["A"] " end") { skip = 0 }' "$1" > "$2"
+  else
+    cat "$1" > "$2"
+  fi
+}
+
+card_add() {   # card_add <app> <group> [container]; card YAML on stdin
+  CARD_APP="$1" CARD_GROUP="$2" CARD_CONTAINER="${3:-}" CARD_YAML="$(cat)"
+  card_edit "no card was added" card_add_change
+  if [[ "$dash_state" == "done" ]]; then log "Added $1 to the dashboard (the old file is in $dash_bak)"; fi
 }
 
 card_remove() {   # card_remove <app>
-  local file tmp
+  local file
   file="$(services_yaml)"
-  if [[ ! -f "$file" ]] || ! grep -q "# stack:$1 begin" "$file"; then
-    return 0
-  fi
-  tmp="$(mktemp)"
-  A="$1" awk '
-    $0 ~ ("# stack:" ENVIRON["A"] " begin") { skip = 1 }
-    !skip { print }
-    $0 ~ ("# stack:" ENVIRON["A"] " end") { skip = 0 }' "$file" > "$tmp"
-  cat "$tmp" > "$file"
-  rm -f "$tmp"
-  log "Removed $1 from the dashboard"
+  [[ -e "$file" || -L "$file" ]] || return 0   # no dashboard: nothing to take out
+  CARD_APP="$1"
+  card_edit "its card wasn't taken out" card_remove_change
+  if [[ "$dash_state" == "done" ]]; then log "Removed $1 from the dashboard (the old file is in $dash_bak)"; fi
 }
 
 # ---- Aurora (runs natively, outside Docker) ---------------------------------
