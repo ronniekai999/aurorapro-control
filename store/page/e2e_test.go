@@ -1,0 +1,319 @@
+package page
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/api"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
+)
+
+// These tests run the page against the real engine, over its socket, as the
+// page's user: page → Client → the engine's API (its caller check, its
+// Tinyauth gate) → the engine, with Docker and the probes faked.
+
+type e2eRun struct{}
+
+func (e2eRun) Run(_ context.Context, _ string, args ...string) (string, error) {
+	cmd := strings.Join(args, " ")
+	switch {
+	case strings.HasPrefix(cmd, "ps --filter name=^caddy$"):
+		return "caddy\n", nil
+	case strings.HasPrefix(cmd, "network inspect"):
+		return "mediastack_default\n", nil
+	}
+	return "", nil
+}
+
+// e2eProbe holds the app's health check until released, or fails it.
+type e2eProbe struct {
+	mu      sync.Mutex
+	hold    chan struct{}
+	failing bool
+}
+
+func (p *e2eProbe) Health(ctx context.Context, _ int, _ string) error {
+	p.mu.Lock()
+	hold, failing := p.hold, p.failing
+	p.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if failing {
+		return errors.New("connection refused")
+	}
+	return nil
+}
+
+func (p *e2eProbe) Address(context.Context, string, string, bool) error { return nil }
+
+func (p *e2eProbe) set(hold chan struct{}, failing bool) {
+	p.mu.Lock()
+	p.hold, p.failing = hold, failing
+	p.mu.Unlock()
+}
+
+type e2e struct {
+	*harness
+	eng     *engine.Engine
+	srv     *api.Server
+	probe   *e2eProbe
+	appdata string
+	stack   string
+}
+
+const e2ePageUID = 990
+
+func newE2E(t *testing.T) *e2e { return newE2EAt(t, "example.org", "") }
+
+// newE2EAt is newE2E with the stack's DOMAIN and APPDATA ("": a folder of
+// the test's).
+func newE2EAt(t *testing.T, domain, appdata string) *e2e {
+	t.Helper()
+	root := t.TempDir()
+	stack := filepath.Join(root, "stack")
+	for _, d := range []string{"caddy-apps", "../appdata", "../proc"} {
+		if err := os.MkdirAll(filepath.Join(stack, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if appdata == "" {
+		appdata = filepath.Join(root, "appdata")
+	}
+	files := map[string]string{
+		filepath.Join(stack, ".env"):      "PUID=1\nPGID=1\nSTACK_TZ=UTC\nDOMAIN=" + domain + "\nAPPDATA=" + appdata + "\n",
+		filepath.Join(stack, "Caddyfile"): "import /etc/caddy/apps/*.caddy\n",
+		filepath.Join(root, "proc/tcp"):   "  sl  local_address rem_address   st\n",
+	}
+	for f, b := range files {
+		if err := os.WriteFile(f, []byte(b), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	probe := &e2eProbe{}
+	e := engine.New(stack, filepath.Join(root, "state"), e2eRun{}, probe)
+	e.ProcNet = filepath.Join(root, "proc")
+	e.Chown = func(string, int, int) error { return nil }
+	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond
+	logs := &api.LogBook{Dir: filepath.Join(root, "state/journal")}
+	e.Log = logs.Append
+	gate := &api.Gate{}
+	gate.Set(nil) // Tinyauth has local users only
+	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: logs, PageUID: e2ePageUID, Gate: gate,
+		Peer: func(*http.Request) (int, error) { return e2ePageUID, nil }} // every caller is the page's user
+
+	sock := filepath.Join(root, "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hsrv := &http.Server{Handler: srv.Handler()}
+	go hsrv.Serve(ln)
+	t.Cleanup(func() { hsrv.Close(); srv.Wait() })
+
+	return &e2e{harness: newPageHarness(t, Client{API: &api.Client{Socket: sock}}), eng: e, srv: srv, probe: probe, appdata: appdata, stack: stack}
+}
+
+var hashFieldRE = regexp.MustCompile(`name="hash" value="([0-9a-f]{64})"`)
+
+// review reviews Bazarr from the page and returns the page and its hash.
+func (x *e2e) review(form url.Values) (string, string) {
+	x.t.Helper()
+	r := x.post("/apps/bazarr/review", form)
+	page := body(r)
+	if r.StatusCode != 200 {
+		x.t.Fatalf("review: %d\n%s", r.StatusCode, page)
+	}
+	m := hashFieldRE.FindStringSubmatch(page)
+	if m == nil {
+		return page, ""
+	}
+	return page, m[1]
+}
+
+// start sends a form that starts an op, and returns the op's ID.
+func (x *e2e) start(path string, form url.Values) string {
+	x.t.Helper()
+	r := x.post(path, form)
+	loc := r.Header.Get("Location")
+	if r.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/bazarr/ops/") {
+		x.t.Fatalf("%s: %d %q\n%s", path, r.StatusCode, loc, body(r))
+	}
+	return strings.TrimPrefix(loc, "/apps/bazarr/ops/")
+}
+
+// status reads an op's status as the page's script does.
+func (x *e2e) status(id string) opStatus {
+	x.t.Helper()
+	w := x.do("GET", "/apps/bazarr/ops/"+id+"/status", "", as(allowed))
+	if w.Code != 200 {
+		x.t.Fatalf("status: %d %s", w.Code, w.Body.String())
+	}
+	var st opStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+		x.t.Fatal(err)
+	}
+	return st
+}
+
+// wait polls an op's status once every few milliseconds until it has ended.
+func (x *e2e) wait(id string) opStatus {
+	x.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := x.status(id); !st.Running {
+			return st
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	x.t.Fatalf("op %s didn't end", id)
+	return opStatus{}
+}
+
+func TestTheFlowThroughTheRealEngine(t *testing.T) {
+	x := newE2E(t)
+
+	// The app's page: the form, with the engine's groups.
+	page := x.do("GET", "/apps/bazarr", "", as(allowed)).Body.String()
+	mustHave(t, "the app's page", page, `action="/apps/bazarr/review"`, "<option>Run the server</option>", "Nothing has run yet")
+
+	// Review: the engine's own files and checks.
+	page, hash := x.review(formOf("bazarr", "Find and add", true))
+	if hash == "" {
+		t.Fatalf("no Install in the review:\n%s", page)
+	}
+	mustHave(t, "the review", page, "Every check passed", "apps/bazarr/compose.yaml", "caddy-apps/bazarr.caddy", "forward_auth",
+		"image: &#34;lscr.io/linuxserver/bazarr:latest&#34;", "Address free: bazarr.example.org", "Compose file valid", "Caddy config valid with the new route", "New settings folder")
+
+	// Install, with its health check held: the app's page shows it live.
+	hold := make(chan struct{})
+	x.probe.set(hold, false)
+	id := x.start("/apps/bazarr/install", url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}, "hash": {hash}})
+	if !opIDRE.MatchString(id) {
+		t.Fatalf("op ID %q isn't one the page takes", id)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		st := x.status(id)
+		if !st.Running {
+			t.Fatalf("the op ended while held: %+v", st)
+		}
+		if len(st.Steps) >= 3 && strings.Contains(st.Working, "Waiting for Bazarr") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the op never reached its health check: %+v", st)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	page = x.do("GET", "/apps/bazarr", "", as(allowed)).Body.String()
+	mustHave(t, "the app's page mid-install", page, "Installing Bazarr", "data-running", "Started container", "Waiting for Bazarr to answer")
+	// Its record is written mid-install, so another review goes back to
+	// the app's page (which shows the live steps), asking nothing.
+	if r := x.post("/apps/bazarr/review", formOf("bazarr", "Find and add", true)); r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != "/apps/bazarr" {
+		t.Fatalf("a review mid-install: %d", r.StatusCode)
+	}
+	// The undo waits for it.
+	page = x.do("GET", "/apps/bazarr/undo", "", as(allowed)).Body.String()
+	mustHave(t, "the undo mid-install", page, "Installing Bazarr now", "Undo waits until the operation above has ended")
+	close(hold)
+	if st := x.wait(id); st.State != "done" {
+		t.Fatalf("install: %+v", st)
+	}
+	page = x.do("GET", "/apps/bazarr/ops/"+id, "", as(allowed)).Body.String()
+	mustHave(t, "the installed screen", page, "Bazarr is running", "bazarr.example.org", "tile added to Find and add", "Open Bazarr", `href="/apps/bazarr/undo"`,
+		"Health check passed", "answers, behind Tinyauth")
+	page = x.do("GET", "/apps/bazarr", "", as(allowed)).Body.String()
+	mustHave(t, "the installed app's page", page, "Installed", "Undo install", filepath.Join(x.appdata, "bazarr"))
+
+	// Undo, from its confirm.
+	page = x.do("GET", "/apps/bazarr/undo", "", as(allowed)).Body.String()
+	mustHave(t, "the undo's confirm", page, "Take Bazarr out?", filepath.Join(x.appdata, "bazarr"), "Its Uptime Kuma check")
+	rid := x.start("/apps/bazarr/remove", url.Values{})
+	if st := x.wait(rid); st.State != "done" {
+		t.Fatalf("remove: %+v", st)
+	}
+	page = x.do("GET", "/apps/bazarr/ops/"+rid, "", as(allowed)).Body.String()
+	mustHave(t, "the undone screen", page, "Bazarr is removed", "Install it again")
+	for _, keep := range []string{filepath.Join(x.appdata, "bazarr"), filepath.Join(x.stack, "apps/bazarr/.env")} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("the undo didn't keep %s: %v", keep, err)
+		}
+	}
+
+	// Again: the review says what's kept, and the install takes it.
+	page, hash = x.review(formOf("bazarr", "Find and add", true))
+	mustHave(t, "the review after an undo", page, "Settings folder, kept from before", "Its keys, kept from before")
+	id2 := x.start("/apps/bazarr/install", url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}, "hash": {hash}})
+	if st := x.wait(id2); st.State != "done" {
+		t.Fatalf("reinstall: %+v", st)
+	}
+
+	// Each op records that the page started it, with the signed-in name.
+	ops, err := x.eng.Activity(10)
+	if err != nil || len(ops) != 3 {
+		t.Fatalf("activity: %v %d", err, len(ops))
+	}
+	for _, op := range ops {
+		if op.By != (engine.Who{Via: "page", UID: e2ePageUID, Name: allowed}) {
+			t.Errorf("%s %s was recorded as started by %+v", op.Kind, op.ID, op.By)
+		}
+	}
+	for _, l := range x.logs {
+		if strings.Contains(l, allowed) {
+			t.Errorf("the page's log line %q names who's signed in", l)
+		}
+	}
+}
+
+// A failed install is put back, and its page says what failed.
+func TestAFailedInstallThroughTheRealEngine(t *testing.T) {
+	x := newE2E(t)
+	x.probe.set(nil, true)
+	x.eng.HealthTimeout = 50 * time.Millisecond
+	_, hash := x.review(formOf("bazarr", "Find and add", true))
+	id := x.start("/apps/bazarr/install", url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}, "hash": {hash}})
+	if st := x.wait(id); st.State != "rolled_back" {
+		t.Fatalf("a failed install: %+v", st)
+	}
+	page := x.do("GET", "/apps/bazarr/ops/"+id, "", as(allowed)).Body.String()
+	mustHave(t, "the failed install", page, "The install didn't finish", "What failed", "putting things back", "Back to Bazarr")
+	page = x.do("GET", "/apps/bazarr", "", as(allowed)).Body.String()
+	mustHave(t, "the app's page after it", page, `action="/apps/bazarr/review"`)
+	mustNotHave(t, "the app's page after it", page, "notice-", "Undo install")
+}
+
+// The engine checks Tinyauth again right before the page's install: a
+// setting that came since the last check stops it, and the page says so.
+func TestTheEngineRechecksTinyauthBeforeThePagesInstall(t *testing.T) {
+	x := newE2E(t)
+	_, hash := x.review(formOf("bazarr", "Find and add", true))
+	x.srv.Gate.Probe = func(context.Context) error { return api.NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"} }
+	r := x.post("/apps/bazarr/install", url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}, "hash": {hash}})
+	page := body(r)
+	if r.StatusCode != 503 || !strings.Contains(page, "The Store page is switched off") || !strings.Contains(page, "TINYAUTH_LDAP_ADDRESS") {
+		t.Fatalf("%d\n%s", r.StatusCode, page)
+	}
+	if ops, _ := x.eng.Activity(10); len(ops) != 0 {
+		t.Fatalf("an op started: %+v", ops)
+	}
+	// And from then on the page is off, until the check says otherwise.
+	if w := x.do("GET", "/apps/bazarr", "", as(allowed)); w.Code != 503 {
+		t.Fatalf("the page after the check: %d", w.Code)
+	}
+}

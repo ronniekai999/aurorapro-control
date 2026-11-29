@@ -1,0 +1,15 @@
+{{define "notices"}}{{range .}}
+<section class="notice notice-{{.Tone}}" role="{{if eq .Tone "bad"}}alert{{else}}status{{end}}">
+<span class="notice-icon">{{if eq .Tone "bad"}}{{template "icon-x"}}{{else}}{{template "icon-clock"}}{{end}}</span>
+<div class="notice-text">
+<h2>{{.Title}}</h2>
+<p>{{.Message}}</p>
+{{if .Detail}}<pre class="term">{{sentence .Detail}}</pre>{{end}}
+{{if .Commands}}<pre class="term">{{range .Commands}}<span class="prompt" aria-hidden="true">$ </span>{{.}}
+{{end}}</pre>{{end}}
+{{if .Link}}<p><a class="notice-link" href="{{.Link}}">{{.LinkText}}{{template "icon-arrow"}}</a></p>{{end}}
+</div>
+</section>
+{{end}}{{end}}
+
+{{define "row-icon"}}{{if eq . "globe"}}{{template "icon-globe"}}{{else if eq . "key"}}{{template "icon-key"}}{{else if eq . "record"}}{{template "icon-record"}}{{else if eq . "grid"}}{{template "icon-grid"}}{{else if eq . "pulse"}}{{template "icon-pulse"}}{{else if eq . "folder"}}{{template "icon-folder"}}{{else}}{{template "icon-file"}}{{end}}{{end}}

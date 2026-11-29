@@ -34,7 +34,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
-	"github.com/ronniekai999/aurorapro-control/store/engine"
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 //go:embed templates/*.html
@@ -49,7 +49,7 @@ type Page struct {
 	Engine   Engine
 	Now      func() time.Time     // nil: time.Now
 	Log      func(string, ...any) // request lines: method, path, status; never a name or a token
-	extra    func(*http.ServeMux) // tests add routes here (the page itself has no POST route yet)
+	extra    func(*http.ServeMux) // tests add routes here
 	pages    map[string]*template.Template
 	static   map[string]staticFile
 	version  string // of the static files, for their URLs
@@ -111,6 +111,12 @@ func (p *Page) Handler() (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", p.catalog)
 	mux.HandleFunc("GET /apps/{id}", p.app)
+	mux.HandleFunc("POST /apps/{id}/review", p.review)
+	mux.HandleFunc("POST /apps/{id}/install", p.install)
+	mux.HandleFunc("GET /apps/{id}/undo", p.undoConfirm)
+	mux.HandleFunc("POST /apps/{id}/remove", p.remove)
+	mux.HandleFunc("GET /apps/{id}/ops/{op}", p.opPage)
+	mux.HandleFunc("GET /apps/{id}/ops/{op}/status", p.opStatusJSON)
 	mux.HandleFunc("GET /static/{file...}", p.staticFile)
 	mux.HandleFunc("/", p.notFound)
 	if p.extra != nil {
@@ -221,9 +227,9 @@ func (p *Page) formCheck(w http.ResponseWriter, r *http.Request, name string) st
 	if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" {
 		return "fetch-site"
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	tok := r.Header.Get("X-Store-Token")
 	if tok == "" {
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		tok = r.PostFormValue("token")
 	}
 	if !p.tokenOK(name, tok) {
@@ -243,10 +249,18 @@ type view struct {
 	Dashboard string // the dashboard's URL, or ""
 	Count     int    // the catalog's size, for the nav (-1: unknown)
 	Current   string // the nav entry this page is under
+	Domain    string // the stack's domain: an app's address is <subdomain>.<Domain>
 
 	Apps    []appView
 	App     *appView
 	Problem *problem
+
+	Form    *settingsForm // an app's settings, before an install
+	Review  *reviewView   // what an install would do
+	Notices []notice      // an op running, one that needs the server, a refusal
+	Locked  bool          // an op runs or needs the server: nothing new starts
+	Undo    *undoView     // what an undo takes out and keeps
+	Op      *opView       // an op's steps and log
 }
 
 // appView is one catalog app as the page shows it.
@@ -260,6 +274,8 @@ type appView struct {
 	Host                     string // the address without https://
 	Kuma                     bool
 	InstalledAt              time.Time
+	AppData                  string // its settings folder, once installed
+	Defaults                 catalog.Settings
 	Notes, Risks             []string
 	Search                   string // what the catalog's search matches
 }
@@ -310,7 +326,7 @@ func badge(a api.CatalogApp, i int) (string, string) {
 }
 
 func (p *Page) base(r *http.Request, title string) view {
-	v := view{Title: title, Name: signedIn(r), Static: p.version, Count: -1}
+	v := view{Title: title, Name: signedIn(r), Static: p.version, Count: -1, Domain: p.Settings.Domain}
 	v.Token = Token(p.Settings.TokenKey, v.Name, p.now())
 	if p.Settings.Dashboard != "" {
 		v.Dashboard = "https://" + p.Settings.Dashboard
@@ -328,19 +344,19 @@ func (p *Page) apps(ctx context.Context) ([]appView, error) {
 	if err != nil {
 		return nil, err
 	}
-	installed := map[string]engine.Record{}
+	installed := map[string]api.InstalledApp{}
 	for _, r := range recs {
 		installed[r.App] = r
 	}
 	out := make([]appView, 0, len(cat))
 	for i, a := range cat {
 		v := appView{ID: a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image, Login: a.Login,
-			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Notes: a.Notes, Risks: a.Risks}
+			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Defaults: a.Defaults, Notes: a.Notes, Risks: a.Risks}
 		v.Badge, v.Tone = badge(a, i)
 		sub := a.Defaults.Subdomain
 		if rec, ok := installed[a.ID]; ok && a.Installed {
 			v.Installed = true
-			v.Group, v.Kuma, v.InstalledAt = rec.Settings.Group, rec.Settings.Kuma, rec.Installed
+			v.Group, v.Kuma, v.InstalledAt, v.AppData = rec.Settings.Group, rec.Settings.Kuma, rec.Installed, rec.AppData
 			sub = rec.Settings.Subdomain
 		}
 		v.Host = sub + "." + p.Settings.Domain
@@ -363,31 +379,9 @@ func (p *Page) catalog(w http.ResponseWriter, r *http.Request) {
 	p.render(w, http.StatusOK, "catalog", v)
 }
 
-func (p *Page) app(w http.ResponseWriter, r *http.Request) {
-	apps, err := p.apps(r.Context())
-	if err != nil {
-		p.engineDown(w, r, err)
-		return
-	}
-	id := r.PathValue("id")
-	for i := range apps {
-		if apps[i].ID == id {
-			v := p.base(r, apps[i].Name)
-			v.Current, v.Count, v.App = "catalog", len(apps), &apps[i]
-			p.render(w, http.StatusOK, "app", v)
-			return
-		}
-	}
-	v := p.base(r, "Not in the catalog")
-	v.Current, v.Count = "catalog", len(apps)
-	v.Problem = &problem{Code: 404, Kind: "Not in the catalog", Title: "That app isn't in the catalog",
-		Message: "The Store installs the apps in its own catalog only. This one isn't there, or its name is spelled differently."}
-	p.render(w, http.StatusNotFound, "problem", v)
-}
-
 func (p *Page) notFound(w http.ResponseWriter, r *http.Request) {
 	v := p.base(r, "Not found")
-	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog and an app's own page; nothing else lives at this address."}
+	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog, each app's page and its installs and undos; nothing else lives at this address."}
 	p.render(w, http.StatusNotFound, "problem", v)
 }
 
@@ -472,6 +466,15 @@ func (p *Page) refuse(w http.ResponseWriter, why, name string) {
 	_, _ = w.Write([]byte(b.String()))
 }
 
+// sentence starts s with a capital letter: the engine's errors start with a
+// small one, to read well after a colon.
+func sentence(s string) string {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
 // ---- static files and templates --------------------------------------------
 
 var ctypes = map[string]string{
@@ -543,11 +546,14 @@ func (p *Page) load() error {
 			}
 			return many
 		},
-		"date": func(t time.Time) string { return t.Local().Format("2 Jan 2006, 15:04") },
+		"date":     func(t time.Time) string { return t.Local().Format("2 Jan 2006, 15:04") },
+		"clock":    func(t time.Time) string { return t.Local().Format("15:04") },
+		"sentence": sentence,
+		"args":     func(v ...any) []any { return v },
 	}
 	p.pages = map[string]*template.Template{}
-	for _, name := range []string{"catalog", "app", "problem"} {
-		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/"+name+".html")
+	for _, name := range []string{"catalog", "app", "undo", "op", "problem"} {
+		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/parts.html", "templates/"+name+".html")
 		if err != nil {
 			return err
 		}

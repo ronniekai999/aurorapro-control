@@ -1,8 +1,11 @@
 package page
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,7 +27,9 @@ import (
 //
 // Each screen is served by an httptest server that plays Caddy's part: it
 // removes any Remote-* header and sets Remote-User, as the route does with
-// Tinyauth's answer. Nothing here is in the page's binary.
+// Tinyauth's answer. The review is the real engine's (with Docker faked);
+// the ops are written as the engine logs them. Nothing here is in the page's
+// binary.
 func TestScreenshots(t *testing.T) {
 	dir := os.Getenv("STORE_PAGE_SHOTS")
 	if dir == "" {
@@ -38,13 +43,17 @@ func TestScreenshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	const name = "demo" // a stand-in name for the screenshots
-	installedAt := time.Date(2026, 11, 28, 9, 41, 0, 0, time.Local)
+	at := func(hms string) time.Time {
+		t, _ := time.ParseInLocation("2006-01-02 15:04:05", "2026-11-28 "+hms, time.Local)
+		return t
+	}
 
 	// serve plays Caddy for one screen. as is the Remote-User it sets ("" for
-	// none); a GET of /post-* is sent on as a POST (Chrome draws only GETs):
-	// /post-other-origin with another Origin, /post-stale with the page's
-	// Origin and no token.
-	serve := func(eng *fakeEngine, as string) string {
+	// none). Chrome draws only GETs, so a GET of /post/<path>?<form> is sent
+	// on as the page's own form would come: a POST of <form> to /<path>, with
+	// the page's Origin and token. /post-other-origin and /post-stale are the
+	// refused forms.
+	serve := func(eng Engine, as string) string {
 		p := &Page{
 			Settings: Settings{Domain: "aurorapro.app", Dashboard: "dash.aurorapro.app", Allow: []string{name}, TokenKey: testKey},
 			Engine:   eng,
@@ -62,15 +71,23 @@ func TestScreenshots(t *testing.T) {
 			if as != "" {
 				r.Header.Set("Remote-User", as)
 			}
-			switch r.URL.Path {
-			case "/post-other-origin":
+			switch {
+			case r.URL.Path == "/post-other-origin":
 				r.Method = "POST"
 				r.Header.Set("Origin", "https://elsewhere.example")
-			case "/post-stale":
-				// As the page's own form would come: same origin, here
-				// without a token. (Chrome's address-bar GET says
-				// Sec-Fetch-Site: none, which the page would refuse first.)
+			case r.URL.Path == "/post-stale":
 				r.Method = "POST"
+				r.Header.Set("Origin", "https://store.aurorapro.app")
+				r.Header.Set("Sec-Fetch-Site", "same-origin")
+			case strings.HasPrefix(r.URL.Path, "/post/"):
+				form := r.URL.Query()
+				form.Set("token", Token(testKey, name, time.Now()))
+				r.Method = "POST"
+				r.URL.Path = strings.TrimPrefix(r.URL.Path, "/post")
+				r.URL.RawQuery = ""
+				r.Body = io.NopCloser(strings.NewReader(form.Encode()))
+				r.ContentLength = int64(len(form.Encode()))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 				r.Header.Set("Origin", "https://store.aurorapro.app")
 				r.Header.Set("Sec-Fetch-Site", "same-origin")
 			}
@@ -79,41 +96,158 @@ func TestScreenshots(t *testing.T) {
 		t.Cleanup(srv.Close)
 		return srv.URL
 	}
-	installed := func() *fakeEngine {
+
+	// The review, as the real engine draws it for this server.
+	settings := catalog.Settings{Subdomain: "bazarr", Group: "Find and add", Kuma: true}
+	x := newE2EAt(t, "aurorapro.app", "/srv/appdata")
+	review, err := x.eng.Review(context.Background(), "bazarr", settings)
+	if err != nil || !review.OK {
+		t.Fatalf("the engine's review: %v %+v", err, review.Checks)
+	}
+	failing := review
+	failing.Checks = append([]engine.Check(nil), review.Checks...)
+	failing.Checks[0] = engine.Check{Name: "Not installed yet", Detail: "a container named bazarr exists already"}
+	failing.Checks[2] = engine.Check{Name: failing.Checks[2].Name, Detail: "something is listening on 127.0.0.1:6767 already"}
+	failing.OK = false
+
+	installedApp := func() *fakeEngine {
 		e := catalogEngine()
 		e.apps[0].Installed = true
-		e.recs = []engine.Record{{App: "bazarr", Settings: catalog.Settings{Subdomain: "bazarr", Group: "Find and add", Kuma: true}, Installed: installedAt}}
+		e.recs = []api.InstalledApp{{Record: engine.Record{App: "bazarr", Settings: settings, Installed: at("21:04:45")},
+			Address: "https://bazarr.aurorapro.app", AppData: "/srv/appdata/bazarr"}}
 		return e
 	}
+	withReview := func(e *fakeEngine, r engine.Review) *fakeEngine { e.review = &r; return e }
+
+	// The ops, as the engine logs them.
+	const (
+		installID = "20261128T210410482113907-install-bazarr"
+		removeID  = "20261128T211502113907482-remove-bazarr"
+		otherID   = "20261128T212001907482113-install-speedtest-tracker"
+	)
+	installLog := []string{
+		"21:04:10 → install Bazarr at https://bazarr.aurorapro.app (from the Store page)",
+		"21:04:10 ✓ Made /srv/appdata/bazarr",
+		"21:04:10 ✓ Wrote apps/bazarr/compose.yaml",
+		"21:04:11 → pulling lscr.io/linuxserver/bazarr:latest",
+		"21:04:29 ✓ Image ready: lscr.io/linuxserver/bazarr:latest",
+		"21:04:31 ✓ Started container bazarr",
+		"21:04:31 → waiting for Bazarr to answer on 127.0.0.1:6767/api/system/ping",
+	}
+	installDone := append(append([]string(nil), installLog...),
+		"21:04:39 ✓ Health check passed: 127.0.0.1:6767/api/system/ping",
+		"21:04:39 ✓ Caddy route added: caddy-apps/bazarr.caddy",
+		"21:04:40 → checking https://bazarr.aurorapro.app (Caddy gets its certificate on the first visit)",
+		"21:04:44 ✓ https://bazarr.aurorapro.app answers, behind Tinyauth",
+		"21:04:45 ✓ Tile numbers on: Find and add / Bazarr",
+		"21:04:45 done: Bazarr is running at https://bazarr.aurorapro.app",
+	)
+	installFailed := append(append([]string(nil), installLog...),
+		"21:07:31 ✗ Bazarr didn't answer its health check in 3m0s: connection refused",
+		"21:07:31 → putting things back",
+		"21:07:33 ✓ compose down bazarr",
+		"21:07:33 ✓ remove file /opt/mediastack/apps/bazarr/compose.yaml",
+		"21:07:33 ✓ remove file /opt/mediastack/apps/bazarr/.env",
+		"21:07:33 ✓ remove dir /opt/mediastack/apps/bazarr",
+	)
+	op := func(id, kind, state string, log []string, errText string) api.OpStatus {
+		o := engine.Op{ID: id, Kind: kind, App: "bazarr", Settings: settings, State: state, Started: at(log[0][:8]), Error: errText}
+		for _, l := range log {
+			if strings.HasPrefix(l[9:], "✓ ") && !strings.Contains(l, "putting") && (o.Error == "" || !strings.Contains(strings.Join(log, "\n"), "✗") || !afterFailure(log, l)) {
+				o.Steps = append(o.Steps, engine.Step{Name: l[9+len("✓ "):]})
+			}
+		}
+		return api.OpStatus{Op: o, Log: log}
+	}
+	running := op(installID, "install", "running", installLog, "")
+	opsEngine := func(e *fakeEngine, sts ...api.OpStatus) *fakeEngine {
+		e.ops = map[string]api.OpStatus{}
+		for _, st := range sts {
+			e.ops[st.ID] = st
+			if st.State == "running" || st.State == "interrupted" || st.State == "rollback_failed" {
+				e.activity = append(e.activity, st.Op)
+			}
+		}
+		return e
+	}
+	removeDone := op(removeID, "remove", "done", []string{
+		"21:15:02 → remove bazarr (from the Store page)",
+		"21:15:02 ✓ Caddy route removed: caddy-apps/bazarr.caddy",
+		"21:15:05 ✓ Stopped and removed container bazarr",
+		"21:15:05 ✓ Removed apps/bazarr/compose.yaml (kept its .env and settings)",
+		"21:15:05 done: bazarr is removed; its settings folder and .env are kept",
+	}, "")
+	removeFailed := op(removeID, "remove", "rolled_back", []string{
+		"21:15:02 → remove bazarr (from the Store page)",
+		"21:15:02 ✓ Caddy route removed: caddy-apps/bazarr.caddy",
+		"21:15:32 ✗ stopping bazarr: Error response from daemon: cannot stop container: bazarr: tried to kill container, but did not receive an exit event",
+		"21:15:32 → putting things back",
+		"21:15:32 ✓ compose up bazarr",
+		"21:15:33 ✓ restore file /opt/mediastack/caddy-apps/bazarr.caddy",
+		"21:15:33 ✓ caddy reload",
+	}, "stopping bazarr: Error response from daemon: cannot stop container: bazarr: tried to kill container, but did not receive an exit event")
+	rollbackFailed := op(installID, "install", "rollback_failed", installFailed[:len(installFailed)-1], "Bazarr didn't answer its health check in 3m0s: connection refused")
+	rollbackFailed.Left = []string{"remove_dir /opt/mediastack/apps/bazarr: directory not empty"}
+	rollbackFailed.Log = append(rollbackFailed.Log, "21:07:33 ✗ couldn't remove dir /opt/mediastack/apps/bazarr: directory not empty")
+
+	speedtest := api.CatalogApp{ID: "speedtest-tracker", Name: "Speedtest Tracker", Summary: "Runs speed tests on a schedule and keeps their history.",
+		Image: "lscr.io/linuxserver/speedtest-tracker:latest", Login: "own", Defaults: catalog.Settings{Subdomain: "speedtest", Group: "Run the server", Kuma: true}}
+	busy := opsEngine(catalogEngine(), api.OpStatus{Op: engine.Op{ID: otherID, Kind: "install", App: "speedtest-tracker", State: "running", Started: at("21:20:01")}})
+	busy.apps = append(busy.apps, speedtest)
+
 	fresh := serve(catalogEngine(), name)
-	done := serve(installed(), name)
-	empty := serve(&fakeEngine{apps: []api.CatalogApp{}}, name)
-	stranger := serve(catalogEngine(), "someone-else")
-	nobody := serve(catalogEngine(), "")
-	down := serve(&fakeEngine{err: errEngineDown}, name)
+	done := serve(installedApp(), name)
+	reviewed := serve(withReview(catalogEngine(), review), name)
+	reviewedFail := serve(withReview(catalogEngine(), failing), name)
+	live := serve(opsEngine(catalogEngine(), running), name)
+	finished := serve(opsEngine(installedApp(), op(installID, "install", "done", installDone, "")), name)
+	undone := serve(opsEngine(catalogEngine(), removeDone), name)
+	failed := serve(opsEngine(catalogEngine(), op(installID, "install", "rolled_back", installFailed, "Bazarr didn't answer its health check in 3m0s: connection refused")), name)
+	undoFailed := serve(opsEngine(installedApp(), removeFailed), name)
+	stuck := serve(opsEngine(catalogEngine(), rollbackFailed), name)
+	other := serve(busy, name)
+	refusing := func() string {
+		e := withReview(catalogEngine(), review)
+		e.stepErr = &api.Error{Status: 400, Message: "the server changed since this review was made; review it again"}
+		return serve(e, name)
+	}()
 	off := serve(&fakeEngine{err: &api.Error{Status: 503, Reason: api.ReasonPageOff,
 		Message: "Tinyauth has an OAuth or LDAP setting (TINYAUTH_LDAP_ADDRESS); the page takes local Tinyauth users only, since another kind of login could carry the same name"}}, name)
+	stranger := serve(catalogEngine(), "someone-else")
 
+	q := url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}}.Encode()
+	installQ := q + "&hash=" + review.Hash
 	for _, s := range []struct {
 		file, url string
 		w, h      int
 	}{
-		{"catalog.png", fresh + "/", 1440, 900},
-		{"catalog-installed.png", done + "/", 1440, 900},
-		{"catalog-empty.png", empty + "/", 1440, 760},
-		{"catalog-phone.png", fresh + "/", 390, 1100},
-		{"app-bazarr.png", fresh + "/apps/bazarr", 1440, 1000},
-		{"app-bazarr-installed.png", done + "/apps/bazarr", 1440, 1000},
-		{"app-bazarr-phone.png", fresh + "/apps/bazarr", 390, 1900},
-		{"refused-403.png", stranger + "/", 1440, 760},
-		{"refused-403-phone.png", stranger + "/", 390, 844},
-		{"refused-no-name-403.png", nobody + "/", 1440, 760},
-		{"refused-form-stale-403.png", fresh + "/post-stale", 1440, 760},
-		{"refused-form-origin-403.png", fresh + "/post-other-origin", 1440, 760},
-		{"not-found-404.png", fresh + "/nowhere", 1440, 760},
-		{"not-in-catalog-404.png", fresh + "/apps/portainer", 1440, 760},
-		{"engine-down-503.png", down + "/", 1440, 760},
-		{"page-off-503.png", off + "/", 1440, 820},
+		{"01-catalog.png", fresh + "/", 1440, 900},
+		{"02-settings.png", fresh + "/apps/bazarr", 1440, 1240},
+		{"03-settings-invalid.png", fresh + "/post/apps/bazarr/review?subdomain=Bazarr+App&group=Find+and+add&kuma=on", 1440, 1000},
+		{"04-review-passing.png", reviewed + "/post/apps/bazarr/review?" + q, 1440, 2350},
+		{"05-review-checks-fail.png", reviewedFail + "/post/apps/bazarr/review?" + q, 1440, 1500},
+		{"06-install-live-steps.png", live + "/apps/bazarr/ops/" + installID, 1440, 1000},
+		{"07-installed.png", finished + "/apps/bazarr/ops/" + installID, 1440, 1100},
+		{"08-app-installed.png", done + "/apps/bazarr", 1440, 1000},
+		{"09-undo-confirm.png", done + "/apps/bazarr/undo", 1440, 960},
+		{"10-undone.png", undone + "/apps/bazarr/ops/" + removeID, 1440, 900},
+		{"11-install-failed-put-back.png", failed + "/apps/bazarr/ops/" + installID, 1440, 1200},
+		{"12-undo-failed-put-back.png", undoFailed + "/apps/bazarr/ops/" + removeID, 1440, 1100},
+		{"13-putback-failed.png", stuck + "/apps/bazarr/ops/" + installID, 1440, 1300},
+		{"14-another-op-running.png", other + "/apps/bazarr", 1440, 1200},
+		{"15-back-while-it-runs.png", live + "/apps/bazarr", 1440, 1000},
+		{"16-engine-refused.png", refusing + "/post/apps/bazarr/install?" + installQ, 1440, 1240},
+		{"17-page-off-503.png", off + "/apps/bazarr", 1440, 820},
+		{"18-refused-403.png", stranger + "/", 1440, 760},
+		{"phone-01-catalog.png", fresh + "/", 390, 1100},
+		{"phone-02-settings.png", fresh + "/apps/bazarr", 390, 2000},
+		{"phone-03-review-passing.png", reviewed + "/post/apps/bazarr/review?" + q, 390, 4400},
+		{"phone-04-review-checks-fail.png", reviewedFail + "/post/apps/bazarr/review?" + q, 390, 3000},
+		{"phone-05-install-live-steps.png", live + "/apps/bazarr/ops/" + installID, 390, 1700},
+		{"phone-06-installed.png", finished + "/apps/bazarr/ops/" + installID, 390, 2000},
+		{"phone-07-undo-confirm.png", done + "/apps/bazarr/undo", 390, 1700},
+		{"phone-08-install-failed-put-back.png", failed + "/apps/bazarr/ops/" + installID, 390, 2200},
+		{"phone-09-another-op-running.png", other + "/apps/bazarr", 390, 2300},
 	} {
 		out := filepath.Join(dir, s.file)
 		cmd := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",
@@ -124,10 +258,33 @@ func TestScreenshots(t *testing.T) {
 		}
 		t.Logf("%s", out)
 	}
+
+	// The script follows a running op: its status says running twice, then
+	// done, and the page it ends on is the op's result.
+	follow := opsEngine(installedApp(), op(installID, "install", "done", installDone, ""))
+	follow.seq = map[string][]api.OpStatus{installID: {running, running, running, op(installID, "install", "done", installDone, "")}}
+	followURL := serve(follow, name)
+	dom, err := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--virtual-time-budget=8000", "--dump-dom", followURL+"/apps/bazarr/ops/"+installID).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dom), "Bazarr is running") || strings.Contains(string(dom), "data-running") {
+		t.Fatalf("the script didn't follow the op to its end:\n%s", dom)
+	}
+	t.Log("the script followed a running op to its result")
 }
 
-var errEngineDown = errorString("the Store's engine isn't answering (systemctl status aurora-store): dial unix /run/aurora-store/store.sock: connect: no such file or directory")
-
-type errorString string
-
-func (e errorString) Error() string { return string(e) }
+// afterFailure says whether line l comes after the log's first ✗ (a
+// put-back's lines, which aren't the op's steps).
+func afterFailure(log []string, l string) bool {
+	seen := false
+	for _, x := range log {
+		if strings.Contains(x, "✗") {
+			seen = true
+		}
+		if x == l {
+			return seen
+		}
+	}
+	return false
+}
