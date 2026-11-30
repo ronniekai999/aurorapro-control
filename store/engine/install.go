@@ -93,7 +93,7 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 		if ask {
 			op.Admin = "typed"
 			// Asked again over a database already there: if it holds its
-			// admin, the app keeps that account's password (the done screen
+			// admin, the app keeps that account and its password (the done screen
 			// says so).
 			op.AdminAgain = r.FirstAdmin.Again
 		}
@@ -335,7 +335,7 @@ func (e *Engine) adminMade(ctx context.Context, a catalog.App) error {
 // noDatabase is the error for a first start that answered without making
 // the database its first admin goes in.
 func (e *Engine) noDatabase(a catalog.App, st stack.Stack) error {
-	return fmt.Errorf("%s answers, but its database (%s) isn't there, so its first admin may not have been made", a.Name, filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
+	return fmt.Errorf("%s answers, but its database (%s) isn't there, or is still empty, so its first admin may not have been made", a.Name, filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
 }
 
 // firstOver starts the app again without its first admin's password (the

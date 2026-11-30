@@ -323,9 +323,11 @@ func TestTheDoneScreenSaysHowToSignIn(t *testing.T) {
 		"kept":        {"kept", false, false, []string{"It kept the admin account its settings folder already had"}, []string{"you just typed"}},
 		"the tile on": {"typed", false, true, []string{"you just typed"}, []string{"Its tile shows numbers once"}},
 		// The database may hold its admin already: it keeps that password.
-		"typed, asked again": {"typed", true, false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com. Its settings folder already had a database",
-			"kept that account's password, so use that one", "if not, it made the account with the password you just typed"},
-			[]string{"as admin@example.com with the password you just typed"}},
+		"typed, asked again": {"typed", true, false, []string{"Its settings folder already had a database",
+			"kept that account, with its login and password: sign in at https://speedtest-tracker.example.org with those (admin@example.com, unless you changed it)",
+			"If not, it made admin@example.com with the password you just typed", "If Speedtest Tracker kept its account, it never used it",
+			"if Speedtest Tracker's default one (password) signs in, change it now"},
+			[]string{"as admin@example.com with the password you just typed", "is used only for Speedtest Tracker's first start"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := st

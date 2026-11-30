@@ -44,10 +44,12 @@ type Review struct {
 // FirstAdmin is what an install does about an app's first admin account.
 type FirstAdmin struct {
 	// Ask says the install must carry the account's password, typed at
-	// install: the app's settings folder holds no database yet, so the app
-	// makes the account at its first start. Without Ask the account is
-	// there already (the folder and its database are kept from before) and
-	// an install carries no password.
+	// install: the app's settings folder holds no database yet, or one the
+	// journal doesn't show the app confirmed its admin in (Again), so the
+	// app makes the account at its first start if it has none. Without Ask
+	// the account is there already (the folder and its database are kept
+	// from before, and the app confirmed it) and an install carries no
+	// password.
 	Ask  bool   `json:"ask"`
 	User string `json:"user"` // the login it makes (or made)
 	// File, for a users-file login (catalog FirstLogin.Users: Dozzle's), is
@@ -119,7 +121,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 			ask = !made
 			again = unrecorded
 			if unrecorded {
-				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account's password and doesn't use this one.")
+				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account, with its login and password, and doesn't use this one.")
 			}
 		}
 		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars(), Again: again}

@@ -477,6 +477,19 @@ func TestTheFirstAdminIsCheckedInItsContainerBeforeThePasswordGoes(t *testing.T)
 	if len(checks) != 1 || len(starts) != 2 || !(starts[0] < answered && answered <= checks[0] && checks[0] < starts[1]) {
 		t.Fatalf("the check must run once, after the first start answers and before the start without the password: checks at %v, starts at %v, answered after %d commands", checks, starts, answered)
 	}
+	// And before its route goes live: the address only answers for an app
+	// that said its admin is made.
+	route := -1
+	w.run.mu.Lock()
+	for i, c := range w.run.calls {
+		if route < 0 && strings.Contains(c, "caddy reload") {
+			route = i
+		}
+	}
+	w.run.mu.Unlock()
+	if route < 0 || route < checks[0] {
+		t.Fatalf("the route went live (command %d) before the check (command %d)", route, checks[0])
+	}
 	stepped := false
 	for _, st := range op.Steps {
 		stepped = stepped || st.Name == "Its first admin is made (checked in its container)"
