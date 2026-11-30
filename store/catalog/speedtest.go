@@ -14,10 +14,9 @@ package catalog
 // would exit 0 either way). It runs through LinuxServer's with-contenv, for
 // the container's environment (the start-up step's, APP_KEY included), as
 // the app's user (abc), so artisan writes nothing in its folders as root.
-// Its APP_KEY and that password
-// reach it through LinuxServer's FILE__ variables (render.KeyFile and
-// render.PasswordFile, the password's for its first start only), so its
-// container's settings name files, never values. Its database is SQLite, at
+// Its APP_KEY and that password reach it through LinuxServer's FILE__
+// variables (render.KeyFile and render.PasswordFile, the password's for its
+// first start only), so its container's settings name files, never values. Its database is SQLite, at
 // /config/database.sqlite. /api/healthcheck answers without a login. It
 // reads SPEEDTEST_SCHEDULE in the zone DISPLAY_TIMEZONE names
 // (CheckForScheduledSpeedtests), and keeps results forever with

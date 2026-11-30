@@ -460,13 +460,22 @@ func (w *world) madeChecks() (checks, starts []int) {
 // reinstall that finds the admin there gave no password, so checks nothing.
 func TestTheFirstAdminIsCheckedInItsContainerBeforeThePasswordGoes(t *testing.T) {
 	w := newWorld(t)
+	answered := -1 // how many commands had run when the first start first answered
+	w.probe.onHealth = func(int) error {
+		if answered < 0 {
+			w.run.mu.Lock()
+			answered = len(w.run.calls)
+			w.run.mu.Unlock()
+		}
+		return nil
+	}
 	op, err := w.installSpeedtest(fakePassword)
 	if err != nil || op.State != "done" || !op.AdminMade {
 		t.Fatalf("install: %v %+v", err, op)
 	}
 	checks, starts := w.madeChecks()
-	if len(checks) != 1 || len(starts) != 2 || !(starts[0] < checks[0] && checks[0] < starts[1]) {
-		t.Fatalf("the check must run once, between the first start and the start without the password: checks at %v, starts at %v", checks, starts)
+	if len(checks) != 1 || len(starts) != 2 || !(starts[0] < answered && answered <= checks[0] && checks[0] < starts[1]) {
+		t.Fatalf("the check must run once, after the first start answers and before the start without the password: checks at %v, starts at %v, answered after %d commands", checks, starts, answered)
 	}
 	stepped := false
 	for _, st := range op.Steps {
@@ -515,6 +524,46 @@ func TestAFirstStartWhoseAppDoesntSayItsAdminIsMadeIsPutBack(t *testing.T) {
 		t.Fatalf("the next install: %v %+v", err, op)
 	}
 	w.secretsLeft(nil, fakePassword, "fake pass")
+}
+
+// A first start that answers with its database still empty is put back
+// there and then, before its check and before anything starts it without
+// the password, even when the database fills in later (by the address
+// check, here): the database was checked again only after the route and the
+// address, and the check skipped, so the app was started without the
+// password and the install finished with no word from it.
+func TestAFirstStartThatAnswersWithAnEmptyDatabaseIsPutBackAtOnce(t *testing.T) {
+	w := newWorld(t)
+	db := filepath.Join(w.appdata, "speedtest-tracker", "database.sqlite")
+	w.run.onUp = func() {
+		_ = os.MkdirAll(filepath.Dir(db), 0o755)
+		_ = os.WriteFile(db, nil, 0o644) // LinuxServer's start-up step touches it empty
+	}
+	w.probe.onAddress = func() { _ = os.WriteFile(db, []byte("SQLite format 3\x00 (late)"), 0o644) }
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !strings.Contains(op.Error, "its database") {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if checks, starts := w.madeChecks(); len(checks) != 0 || len(starts) != 1 || len(w.probe.addrHosts) != 0 {
+		t.Fatalf("checks %v, starts %v, address checks %v: it must stop after the one start, before the route", checks, starts, w.probe.addrHosts)
+	}
+}
+
+// A put-back install the 3.3 engine recorded with "admin_made" (set on its
+// health check alone) doesn't vouch for its database: the next review asks
+// for the password again. A finished one still does, as any finished
+// install that typed the password.
+func TestAnAdminMadeFromThe33EngineDoesntVouchForAPutBackInstall(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.appdata, "speedtest-tracker")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "database.sqlite"), []byte("SQLite format 3\x00"), 0o644))
+	op := filepath.Join(w.e.journalDir(), "20261129T220000000000000-install-speedtest-tracker")
+	must(t, os.MkdirAll(op, 0o700))
+	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte(`{"id":"20261129T220000000000000-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"rolled_back","admin":"typed","admin_made":true,"steps":[],"undo":[]}`), 0o600))
+	if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("a put-back install with the 3.3 engine's admin_made: %+v", r.FirstAdmin)
+	}
 }
 
 // Each copy an op backs up has a name of its own, so a file two steps back

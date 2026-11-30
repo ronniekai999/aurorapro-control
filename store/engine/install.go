@@ -225,13 +225,15 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	}
 	// It answers, but that alone doesn't show its first admin is made:
 	// LinuxServer's start-up step starts the web server even when a
-	// migration failed. The app's own check (FirstLogin.Made) says so, or
-	// the install is put back here, before anything starts it without the
-	// password (which would make the admin with the app's default one), and
-	// the next review asks for the password again. Recorded, so a later
-	// review knows the database holds the admin. (Without a database at all
-	// it fails below, as before.)
-	if ask && !users && e.hasDatabase(a, st) {
+	// migration failed. Its database must be there and the app's own check
+	// (FirstLogin.Made) must say so, or the install is put back here, before
+	// anything starts it without the password (which would make the admin
+	// with the app's default one), and the next review asks for the password
+	// again. Recorded, so a later review knows the database holds the admin.
+	if ask && !users {
+		if !e.hasDatabase(a, st) {
+			return e.noDatabase(a, st)
+		}
 		if err := e.adminMade(ctx, a); err != nil {
 			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so the install is put back and the next one asks for the password again: %v", a.Name, err)
 		}
@@ -278,8 +280,9 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	// password's file is mounted no longer (below, or with the tile's
 	// restart).
 	if ask && !e.hasDatabase(a, st) {
-		// (A users-file login's file is the engine's own, written above.)
-		return fmt.Errorf("%s answers, but its database (%s) isn't there, so its first admin may not have been made", a.Name, filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
+		// (A users-file login's file is the engine's own, written above; an
+		// app that makes its admin was checked after its health check.)
+		return e.noDatabase(a, st)
 	}
 	if w := a.Widget; w != nil {
 		var key string
@@ -308,10 +311,6 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	return nil
 }
 
-// firstOver starts the app again without its first admin's password (the
-// file and its FILE__ variable), once its first start has made its database
-// with it: from then on its container has no copy of it. The file stays in
-// the app's secrets folder.
 // madeTimeout bounds the app's check that its first admin is made.
 const madeTimeout = 2 * time.Minute
 
@@ -328,6 +327,16 @@ func (e *Engine) adminMade(ctx context.Context, a catalog.App) error {
 	return nil
 }
 
+// noDatabase is the error for a first start that answered without making
+// the database its first admin goes in.
+func (e *Engine) noDatabase(a catalog.App, st stack.Stack) error {
+	return fmt.Errorf("%s answers, but its database (%s) isn't there, so its first admin may not have been made", a.Name, filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
+}
+
+// firstOver starts the app again without its first admin's password (the
+// file and its FILE__ variable), once it has said its first admin is made
+// (FirstLogin.Made): from then on its container has no copy of it. The file
+// stays in the app's secrets folder.
 func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack) error {
 	if err := writeAtomic(e.composePath(a.ID), []byte(render.ComposeParts(a, s, st, render.Parts{})), 0o644); err != nil {
 		return err

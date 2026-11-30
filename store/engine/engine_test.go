@@ -100,6 +100,7 @@ type fakeProbe struct {
 	healthCalls        int
 	addrHosts          []string
 	onHealth           func(n int) error // when set, answers the nth health check
+	onAddress          func()            // when set, runs on every address check
 	keyCalls           int
 	keyOK              string                        // the key the app takes ("": fakeTileKey)
 	onKey              func(n int, key string) error // when set, answers the nth key check
@@ -132,6 +133,9 @@ func (p *fakeProbe) Health(context.Context, int, string) error {
 }
 func (p *fakeProbe) Address(_ context.Context, host, _ string, _ bool) error {
 	p.addrHosts = append(p.addrHosts, host)
+	if p.onAddress != nil {
+		p.onAddress()
+	}
 	return p.addrErr
 }
 

@@ -124,7 +124,9 @@ type Op struct {
 	// answered its health check with its database made and then said its
 	// first admin is made (catalog FirstLogin.Made, run in its container), so
 	// the admin is in it (firstAdminMade reads it, from a put-back op too).
-	AdminMade bool `json:"admin_made,omitempty"`
+	// Its key isn't "admin_made", which the 3.3 engine wrote on the health
+	// check alone: an op it put back so counts as no record (asked again).
+	AdminMade bool `json:"admin_confirmed,omitempty"`
 }
 
 // Step is one finished step.

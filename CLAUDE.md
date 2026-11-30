@@ -55,8 +55,10 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   starts the web server even after a failed migration. So once the first start
   answers, the engine runs the catalog's `FirstLogin.Made` in its container
   (`docker exec`; Speedtest Tracker's asks Laravel whether a migration is still to
-  run, `migrate:status --pending=1`, as its user `abc`), and unless it exits 0 the
-  install is put back before anything starts the app without the password. A journal
+  run, `migrate:status --pending=1`, as its user `abc`), and unless the database is
+  there and it exits 0 the install is put back before anything starts the app without
+  the password. An op records it as `admin_confirmed`: the 3.3 engine's
+  `admin_made`, set on the health check alone, counts as no record. A journal
   deleted or not restored with a backup asks again (the safe side: the app keeps an
   admin it has). Or, for an app whose
   login file the engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login

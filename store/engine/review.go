@@ -143,7 +143,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 		}
 	}
 	if ask && !a.FirstLogin.Users {
-		notes = append(notes, "Its first start also has FILE__"+a.FirstLogin.PasswordVar+" and the mount of its password's file, for its first admin; once "+a.Name+" has made its database, it's started again without them.")
+		notes = append(notes, "Its first start also has FILE__"+a.FirstLogin.PasswordVar+" and the mount of its password's file, for its first admin; once "+a.Name+" says its first admin is made, it's started again without them.")
 	}
 	composeNote := strings.Join(notes, " ")
 	r.Files = append(r.Files,
@@ -525,9 +525,10 @@ func stackNetworkRisk(a catalog.App) string {
 // Store knows) finished, or had the app say its admin was made
 // (Op.AdminMade, a put-back op's included). Only the newest counts: an
 // older install's admin was in an older database, which a settings folder
-// moved away since no longer holds. A database alone isn't enough: a first start stopped
-// between its migrations leaves one without the admin, which a start
-// without the password would then make with the app's default password.
+// moved away since no longer holds. A database alone isn't enough: a first
+// start stopped between its migrations leaves one without the admin, which
+// a start without the password would then make with the app's default
+// password.
 // unrecorded is a database with no such install (asked again; the review
 // says why). The journal unread counts as no record.
 func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded bool) {
