@@ -343,7 +343,7 @@ func TestScreenshots(t *testing.T) {
 		"21:30:53 → checking https://speedtest-tracker.aurorapro.app (Caddy gets its certificate on the first visit)",
 		"21:31:01 ✓ https://speedtest-tracker.aurorapro.app answers, behind Tinyauth",
 		"21:31:01 → the tile waits for its key, typed on Speedtest Tracker's Store page",
-		"21:31:02 ✓ Started container speedtest-tracker again without its first admin's password (its database is made)",
+		"21:31:02 ✓ Started container speedtest-tracker again without its first admin's password (it said its admin is made)",
 		"21:31:02 done: Speedtest Tracker is running at https://speedtest-tracker.aurorapro.app",
 	}, "")
 	stInstallDone.Admin = "typed"

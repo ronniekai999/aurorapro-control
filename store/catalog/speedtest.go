@@ -1,28 +1,29 @@
 package catalog
 
 // speedtestTracker: Ookla speed tests on a schedule, with their history
-// (alexjustesen/speedtest-tracker, LinuxServer's image). It has its own login
-// on top of Tinyauth: its first admin is made from ADMIN_NAME, ADMIN_EMAIL
-// and ADMIN_PASSWORD when it first makes its database (the users table's
-// migration; later starts ignore them), so the password is typed at install
-// rather than left at its default ("password"). LinuxServer's start-up step
-// runs the migrations but carries on past one that fails and starts the web
-// server, so after its first start answers, the engine asks Laravel whether
-// any migration is still to run (FirstLogin.Made): `migrate:status
-// --pending=1` exits 1 while one is pending, or when there's no migrations
-// table yet, and 0 once every one has run (Laravel 13; a bare --pending
-// would exit 0 either way). It runs through LinuxServer's with-contenv, for
-// the container's environment (the start-up step's, APP_KEY included), as
-// the app's user (abc), so artisan writes nothing in its folders as root.
-// Its APP_KEY and that password reach it through LinuxServer's FILE__
-// variables (render.KeyFile and render.PasswordFile, the password's for its
-// first start only), so its container's settings name files, never values. Its database is SQLite, at
-// /config/database.sqlite. /api/healthcheck answers without a login. It
-// reads SPEEDTEST_SCHEDULE in the zone DISPLAY_TIMEZONE names
-// (CheckForScheduledSpeedtests), and keeps results forever with
-// PRUNE_RESULTS_OLDER_THAN=0. Its API takes a token made in its own pages
-// (/admin/api-tokens), with the "Read Results" ability for /api/v1/results;
-// Homepage's speedtest widget, version 2, reads /api/v1/results/latest.
+// (alexjustesen/speedtest-tracker, LinuxServer's image). It has its own
+// login on top of Tinyauth: its first admin is made from ADMIN_NAME,
+// ADMIN_EMAIL and ADMIN_PASSWORD when it first makes its database (the users
+// table's migration; later starts ignore them), so the password is typed at
+// install rather than left at its default ("password"). LinuxServer's
+// start-up step runs the migrations but carries on past one that fails and
+// starts the web server, so after its first start answers, the engine asks
+// Laravel whether any migration is still to run (FirstLogin.Made):
+// `migrate:status --pending=1` exits 1 while one is pending, or when there's
+// no migrations table yet, and 0 once every one has run (Laravel 13; a bare
+// --pending would exit 0 either way). It runs through LinuxServer's
+// with-contenv, for the container's environment (the start-up step's,
+// APP_KEY included), as the app's user (abc), so artisan writes nothing in
+// its folders as root. Its APP_KEY and that password reach it through
+// LinuxServer's FILE__ variables (render.KeyFile and render.PasswordFile,
+// the password's for its first start only), so its container's settings name
+// files, never values. Its database is SQLite, at /config/database.sqlite.
+// /api/healthcheck answers without a login. It reads SPEEDTEST_SCHEDULE in
+// the zone DISPLAY_TIMEZONE names (CheckForScheduledSpeedtests), and keeps
+// results forever with PRUNE_RESULTS_OLDER_THAN=0. Its API takes a token
+// made in its own pages (/admin/api-tokens), with the "Read Results" ability
+// for /api/v1/results; Homepage's speedtest widget, version 2, reads
+// /api/v1/results/latest.
 var speedtestTracker = App{
 	ID:      "speedtest-tracker",
 	Name:    "Speedtest Tracker",

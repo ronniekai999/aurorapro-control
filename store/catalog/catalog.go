@@ -110,9 +110,11 @@ type FirstLogin struct {
 	PasswordVar string // the variable it reads the password from (through FILE__<it>, never a value in the compose file)
 	User        string // the login name it makes (set by Env), shown on the done screen
 	// Database is the file, under APPDATA/<id>, that the app makes with the
-	// account. While it's there the account exists, so an install asks for
-	// no password; a settings folder without it (a new one, or one a first
-	// install left before the app had made it) gets its password typed.
+	// account. A settings folder without it (a new one, or one a first
+	// install left before the app had made it) gets its password typed; one
+	// with it gets no password asked only while the journal shows the app
+	// confirmed its admin there (engine firstAdminMade). A users file is the
+	// engine's own: there, the file is the account.
 	Database string
 	// Users says the engine writes Database itself, before the app's first
 	// start, instead of the app making the account from PasswordVar (which

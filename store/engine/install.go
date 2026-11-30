@@ -235,7 +235,7 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 			return e.noDatabase(a, st)
 		}
 		if err := e.adminMade(ctx, a); err != nil {
-			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so the install is put back and the next one asks for the password again: %v", a.Name, err)
+			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so this install doesn't go on and the next one asks for the password again: %v", a.Name, err)
 		}
 		op.AdminMade = true
 		if err := e.save(op); err != nil {
@@ -347,7 +347,7 @@ func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog
 	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.Probe.Health(c, a.HostPort, a.Health.Path) }); err != nil {
 		return fmt.Errorf("%s didn't answer after it started again without its first admin's password: %v", a.Name, err)
 	}
-	return e.step(op, "Started container "+a.ID+" again without its first admin's password (its database is made)")
+	return e.step(op, "Started container "+a.ID+" again without its first admin's password (it said its admin is made)")
 }
 
 // writeSecrets writes the app's secret files, in its secrets folder
@@ -534,7 +534,7 @@ func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Se
 		return err
 	}
 	if first {
-		if err := e.step(op, "Started container "+a.ID+" again without its first admin's password (its database is made)"); err != nil {
+		if err := e.step(op, "Started container "+a.ID+" again without its first admin's password (it said its admin is made)"); err != nil {
 			return err
 		}
 	}

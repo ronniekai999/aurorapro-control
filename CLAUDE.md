@@ -48,21 +48,22 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   (`FirstLogin`), and only when the engine's review asks for it: its settings folder
   is new, or holds no database yet (step 3.1), or holds one the journal doesn't vouch
   for (`firstAdminMade`, step 3.3): the newest install that typed the password must
-  have finished, or had the app say its admin was made (`AdminMade`), else it's asked
-  again. A first start stopped between its migrations leaves a database without the
-  admin, which a start without the password would make with the app's default one.
-  `AdminMade` is the app's word, not its health check's (step 3.4): LinuxServer's init
-  starts the web server even after a failed migration. So once the first start
-  answers, the engine runs the catalog's `FirstLogin.Made` in its container
-  (`docker exec`; Speedtest Tracker's asks Laravel whether a migration is still to
-  run, `migrate:status --pending=1`, as its user `abc`), and unless the database is
-  there and it exits 0 the install is put back before anything starts the app without
-  the password. An op records it as `admin_confirmed`: the 3.3 engine's
-  `admin_made`, set on the health check alone, counts as no record. A journal
-  deleted or not restored with a backup asks again (the safe side: the app keeps an
-  admin it has). Or, for an app whose
-  login file the engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login
-  file yet. The page never shows, logs or keeps the
+  have had the app say its admin was made (`AdminMade`), else it's asked again. A
+  first start stopped before the migration that makes its admin (Speedtest Tracker's
+  first) leaves a database without it, which a start without the password would make
+  with the app's default one. `AdminMade` is the app's word, not its health check's
+  (step 3.4): LinuxServer's init starts the web server even after a failed migration.
+  So once the first start answers, the engine runs the catalog's `FirstLogin.Made` in
+  its container (`docker exec`; Speedtest Tracker's asks Laravel whether a migration
+  is still to run, `migrate:status --pending=1`, as its user `abc`), and unless the
+  database is there and it exits 0 the install is put back before anything starts the
+  app without the password. An op records it as `admin_confirmed`; older engines'
+  installs vouch for nothing, finished or not (the 3.3 engine's `admin_made` was set
+  on the health check alone), so after 3.4's deploy the live Speedtest Tracker's next
+  reinstall asks for the password again, and keeps the admin it has, with its
+  password. A journal deleted or not restored with a backup asks again too (the safe
+  side). Or, for an app whose login file the engine writes (`FirstLogin.Users`:
+  Dozzle's, step 3.2), no login file yet. The page never shows, logs or keeps the
   password or a tile key (a refused one is drawn again with its field empty), and a
   review names them, never their values. Where each secret is, and nowhere else (never
   in a log line, an op's record or log, an error, or a compose file, which names them
