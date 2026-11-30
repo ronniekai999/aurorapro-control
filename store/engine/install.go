@@ -240,7 +240,7 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		}
 		e.logf(op.ID, "→ asking %s, in its container, whether its first admin is made", a.Name)
 		if err := e.adminMade(ctx, a); err != nil {
-			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so this install doesn't go on and the next one asks for the password again: %v", a.Name, err)
+			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so this install doesn't go on and the next one asks for the password again (if its first migrations ran, its admin was made with the password typed now, and keeps it): %v", a.Name, err)
 		}
 		op.AdminMade = true
 		if err := e.save(op); err != nil {

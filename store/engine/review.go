@@ -59,7 +59,8 @@ type FirstAdmin struct {
 	File string `json:"file,omitempty"`
 	Max  int    `json:"max,omitempty"`
 	// Again: Ask, though the kept settings folder holds a database, because
-	// no install the journal records made the admin in it (firstAdminMade).
+	// no install the journal records had the app confirm its admin in it
+	// (firstAdminMade): the admin may be there, or not.
 	Again bool `json:"again,omitempty"`
 }
 
@@ -121,7 +122,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 			ask = !made
 			again = unrecorded
 			if unrecorded {
-				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account, with its login and password, and doesn't use this one.")
+				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account, with its login and password, and doesn't use this one: after an install that was put back, most likely the password typed then.")
 			}
 		}
 		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars(), Again: again}
@@ -634,7 +635,7 @@ func (e *Engine) secretFileChanges(a catalog.App, st stack.Stack, ask bool, rel 
 		switch {
 		case ask:
 			fc := FileChange{Path: rel(filepath.Join(dir, render.PasswordFile)), Action: "new",
-				Note: fl.PasswordVar + ": the first admin's password (" + fl.User + "), typed at install, not shown. Root's alone (0600), mounted into its container (FILE__" + fl.PasswordVar + ") for its first start only: " + a.Name + " reads it only when it makes its first admin, in a database without one."}
+				Note: fl.PasswordVar + ": the first admin's password (" + fl.User + "), typed at install, not shown. Root's alone (0600), mounted into its container (FILE__" + fl.PasswordVar + ") for its first start only: " + a.Name + " uses it only when it makes its first admin, in a database without one."}
 			if there(render.PasswordFile) {
 				fc.Note += " It replaces the one an earlier install left."
 			}

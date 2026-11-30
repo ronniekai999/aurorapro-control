@@ -531,10 +531,25 @@ func TestAFirstStartWhoseAppDoesntSayItsAdminIsMadeIsPutBack(t *testing.T) {
 	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
 		t.Fatalf("the next review must ask for the password again: %+v", r.FirstAdmin)
 	}
+	// Asked again, over the database already there: the check still decides,
+	// once, and a failing one puts this install back after its one start too.
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !op.AdminAgain || !strings.Contains(op.Error, "doesn't say its first admin is made") {
+		t.Fatalf("an install asked again whose check fails: %v %+v", err, op)
+	}
+	if checks, starts := w.madeChecks(); len(checks) != 2 || len(starts) != 2 {
+		t.Fatalf("checked %d times, started %d times over both installs: once each per install", len(checks), len(starts))
+	}
+	if r = w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("the review after it must still ask again: %+v", r.FirstAdmin)
+	}
 	delete(w.run.fail, "migrate:status")
 	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
-	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminMade {
+	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminMade || !op.AdminAgain {
 		t.Fatalf("the next install: %v %+v", err, op)
+	}
+	if checks, _ := w.madeChecks(); len(checks) != 3 {
+		t.Fatalf("the install asked again that passed checked %d times in all, want once more", len(checks))
 	}
 	w.secretsLeft(nil, fakePassword, "fake pass")
 }
