@@ -534,8 +534,9 @@ func TestAFirstStartWhoseAppDoesntSayItsAdminIsMadeIsPutBack(t *testing.T) {
 	// Asked again, over the database already there: the check still decides,
 	// once, and a failing one puts this install back after its one start too.
 	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
-	if err == nil || op.State != "rolled_back" || op.AdminMade || !op.AdminAgain || !strings.Contains(op.Error, "doesn't say its first admin is made") {
-		t.Fatalf("an install asked again whose check fails: %v %+v", err, op)
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !op.AdminAgain || !strings.Contains(op.Error, "doesn't say its first admin is made") ||
+		strings.Contains(op.Error, "password typed") {
+		t.Fatalf("an install asked again whose check fails (its error can't say which password an admin there has): %v %+v", err, op)
 	}
 	if checks, starts := w.madeChecks(); len(checks) != 2 || len(starts) != 2 {
 		t.Fatalf("checked %d times, started %d times over both installs: once each per install", len(checks), len(starts))

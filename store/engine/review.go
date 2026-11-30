@@ -48,8 +48,8 @@ type FirstAdmin struct {
 	// journal doesn't show the app confirmed its admin in (Again), so the
 	// app makes the account at its first start if it has none. Without Ask
 	// the account is there already (the folder and its database are kept
-	// from before, and the app confirmed it) and an install carries no
-	// password.
+	// from before: for an app that makes its admin, one it confirmed; for a
+	// users file, the engine's own file) and an install carries no password.
 	Ask  bool   `json:"ask"`
 	User string `json:"user"` // the login it makes (or made)
 	// File, for a users-file login (catalog FirstLogin.Users: Dozzle's), is
@@ -122,7 +122,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 			ask = !made
 			again = unrecorded
 			if unrecorded {
-				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account, with its login and password, and doesn't use this one: after an install that was put back, most likely the password typed then.")
+				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account, with its login and password, and doesn't use this one.")
 			}
 		}
 		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars(), Again: again}
