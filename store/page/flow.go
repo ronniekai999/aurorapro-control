@@ -521,11 +521,15 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 		case fa.Ask && fa.File != "":
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its login", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. Only its bcrypt hash is kept, in " + fa.File + " (root's alone), which " + a.Name + " reads; the password itself goes nowhere."})
 		case fa.Ask:
-			note := "Typed at install, not shown. It goes into apps/" + a.ID + "/secrets/admin_password only (root's), and its container gets it for its first start only, when " + a.Name + " makes its database with it."
+			note := "Typed at install, not shown. It goes into apps/" + a.ID + "/secrets/admin_password only (root's), and its container gets it for its first start only, so " + a.Name + " can make its first admin with it."
 			if fa.Again {
-				note += " Its kept settings folder already holds a database, but the Store's records don't show its admin was made in it (a first start stopped in the middle, or a folder from elsewhere), so it's asked again. If that database already holds its admin account, " + a.Name + " keeps that account's password and doesn't use this one."
+				note += " Its kept settings folder already holds a database, but the Store's records don't show its admin was made in it (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so it's asked again. If that database already holds its admin account, " + a.Name + " keeps that account, with its login and password, and doesn't use this one."
 			}
-			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: fa.User + ", with the password you type below", Note: note})
+			detail := fa.User + ", with the password you type below"
+			if fa.Again {
+				detail = fa.User + ", with the password you type below, unless its database already holds its admin account"
+			}
+			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: detail, Note: note})
 		case fa.File != "":
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its login, there already", Detail: fa.User + ", in " + fa.File + ", kept from before", Note: "No password is asked: it keeps the login and the password it has."})
 		default:
@@ -1000,8 +1004,14 @@ func installNext(st api.OpStatus, a *appView, address string) (next []string, ti
 	} else if a.Admin != "" {
 		switch st.Admin {
 		case "typed":
-			next = append(next, "Sign in at "+address+" as "+a.Admin+" with the password you just typed. You can change both in "+a.Name+", on its profile page.",
-				"The Store's copy of that password, in apps/"+a.ID+"/secrets/admin_password (root's alone), is used only for "+a.Name+"'s first start: its container had it then, and was started again without it. Changing the password in "+a.Name+" doesn't change that copy, and doesn't need to. Its key is beside it, in apps/"+a.ID+"/secrets/app_key: its container reads that one at every start.")
+			signIn := "Sign in at " + address + " as " + a.Admin + " with the password you just typed. You can change both in " + a.Name + ", on its profile page."
+			copyOf := "The Store's copy of that password, in apps/" + a.ID + "/secrets/admin_password (root's alone), is used only for " + a.Name + "'s first start: its container had it then, and was started again without it. Changing the password in " + a.Name + " doesn't change that copy, and doesn't need to."
+			if st.AdminAgain {
+				signIn = "Its settings folder already had a database. If that held its admin account, " + a.Name + " kept that account, with its login and password: sign in at " + address + " with those (" + a.Admin + " if the Store made it, unless you changed it). If not, it made " + a.Admin + " with the password you just typed. You can change both in " + a.Name + ", on its profile page."
+				copyOf = "The Store's copy of the password you typed, in apps/" + a.ID + "/secrets/admin_password (root's alone), was for " + a.Name + "'s first start only: its container had it then, and was started again without it. If " + a.Name + " kept its account, it never used it. The Store can't tell which password a kept account has: if " + a.Name + "'s default one (password) signs in, change it now."
+			}
+			next = append(next, signIn,
+				copyOf+" Its key is beside it, in apps/"+a.ID+"/secrets/app_key: its container reads that one at every start.")
 		case "kept":
 			next = append(next, "It kept the admin account its settings folder already had: sign in at "+address+" as that one ("+a.Admin+", unless you changed it).")
 		}

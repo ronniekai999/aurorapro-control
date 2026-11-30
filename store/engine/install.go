@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/render"
@@ -91,6 +92,10 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 		op.Admin = "kept"
 		if ask {
 			op.Admin = "typed"
+			// Asked again over a database already there: if it holds its
+			// admin, the app keeps that account and its password (the done screen
+			// says so).
+			op.AdminAgain = r.FirstAdmin.Again
 		}
 	}
 	if started != nil {
@@ -222,16 +227,26 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	if err := e.step(op, fmt.Sprintf("Health check passed: 127.0.0.1:%d%s", a.HostPort, a.Health.Path)); err != nil {
 		return err
 	}
-	// It answers with its database there: the image runs the migrations that
-	// make the database and its first admin before it answers (LinuxServer's
-	// init holds its web server back until they've run; an assumption the
-	// repo can't test, checked on the server at 3.3's deploy). Recorded, so a
-	// later review knows the database isn't one a first start stopped in the
-	// middle of making (whose admin, made later without the password, would
-	// get the app's default one).
-	if ask && !users && e.hasDatabase(a, st) {
+	// It answers, but that alone doesn't show its first admin is made:
+	// LinuxServer's start-up step starts the web server even when a
+	// migration failed. Its database must be there and the app's own check
+	// (FirstLogin.Made) must say so, or the install is put back here, before
+	// anything starts it without the password (which would make the admin
+	// with the app's default one), and the next review asks for the password
+	// again. Recorded, so a later review knows the database holds the admin.
+	if ask && !users {
+		if !e.hasDatabase(a, st) {
+			return e.noDatabase(a, st)
+		}
+		e.logf(op.ID, "→ asking %s, in its container, whether its first admin is made", a.Name)
+		if err := e.adminMade(ctx, a); err != nil {
+			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so this install doesn't go on and the next one asks for the password again: %v", a.Name, err)
+		}
 		op.AdminMade = true
 		if err := e.save(op); err != nil {
+			return err
+		}
+		if err := e.step(op, "Its first admin is made (checked in its container)"); err != nil {
 			return err
 		}
 	}
@@ -270,8 +285,9 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	// password's file is mounted no longer (below, or with the tile's
 	// restart).
 	if ask && !e.hasDatabase(a, st) {
-		// (A users-file login's file is the engine's own, written above.)
-		return fmt.Errorf("%s answers, but its database (%s) isn't there, so its first admin may not have been made", a.Name, filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
+		// (A users-file login's file is the engine's own, written above; an
+		// app that makes its admin was checked after its health check.)
+		return e.noDatabase(a, st)
 	}
 	if w := a.Widget; w != nil {
 		var key string
@@ -300,10 +316,32 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	return nil
 }
 
+// madeTimeout bounds the app's check that its first admin is made.
+const madeTimeout = 2 * time.Minute
+
+// adminMade runs the app's FirstLogin.Made in its container (named for the
+// app): nil only when it exits 0. Its output is the app's own words about
+// its migrations, nothing secret; only its last line is kept, in the error.
+func (e *Engine) adminMade(ctx context.Context, a catalog.App) error {
+	c, cancel := context.WithTimeout(ctx, madeTimeout)
+	defer cancel()
+	out, err := e.Run.Run(c, "docker", append([]string{"exec", a.ID}, a.FirstLogin.Made...)...)
+	if err != nil {
+		return fmt.Errorf("its check (%s) said: %s", strings.Join(a.FirstLogin.Made, " "), lastLine(out, err))
+	}
+	return nil
+}
+
+// noDatabase is the error for a first start that answered without making
+// the database its first admin goes in.
+func (e *Engine) noDatabase(a catalog.App, st stack.Stack) error {
+	return fmt.Errorf("%s answers, but its database (%s) isn't there, or is still empty, so its first admin may not have been made", a.Name, filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database))
+}
+
 // firstOver starts the app again without its first admin's password (the
-// file and its FILE__ variable), once its first start has made its database
-// with it: from then on its container has no copy of it. The file stays in
-// the app's secrets folder.
+// file and its FILE__ variable), once it has said its first admin is made
+// (FirstLogin.Made): from then on its container has no copy of it. The file
+// stays in the app's secrets folder.
 func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack) error {
 	if err := writeAtomic(e.composePath(a.ID), []byte(render.ComposeParts(a, s, st, render.Parts{})), 0o644); err != nil {
 		return err
@@ -314,7 +352,7 @@ func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog
 	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.Probe.Health(c, a.HostPort, a.Health.Path) }); err != nil {
 		return fmt.Errorf("%s didn't answer after it started again without its first admin's password: %v", a.Name, err)
 	}
-	return e.step(op, "Started container "+a.ID+" again without its first admin's password (its database is made)")
+	return e.step(op, "Started container "+a.ID+" again without its first admin's password (it said its admin is made)")
 }
 
 // writeSecrets writes the app's secret files, in its secrets folder
@@ -501,7 +539,7 @@ func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Se
 		return err
 	}
 	if first {
-		if err := e.step(op, "Started container "+a.ID+" again without its first admin's password (its database is made)"); err != nil {
+		if err := e.step(op, "Started container "+a.ID+" again without its first admin's password (it said its admin is made)"); err != nil {
 			return err
 		}
 	}

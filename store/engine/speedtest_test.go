@@ -179,7 +179,7 @@ func TestSpeedtestsInstallWritesItsKeyAndPasswordIntoItsSecretsFolderOnly(t *tes
 	}
 	all := strings.Join(names, "\n")
 	if !strings.Contains(all, "Wrote apps/speedtest-tracker/secrets/: app_key generated, admin_password as typed (not shown)") ||
-		!strings.HasSuffix(all, "Started container speedtest-tracker again without its first admin's password (its database is made)") {
+		!strings.HasSuffix(all, "Started container speedtest-tracker again without its first admin's password (it said its admin is made)") {
 		t.Errorf("steps:\n%s", all)
 	}
 	// Its first start had the password's file; the container it runs now
@@ -396,11 +396,11 @@ func TestOnlyARealDatabaseKeepsThePasswordOut(t *testing.T) {
 }
 
 // A first start stopped before it answers can leave a database without its
-// admin (the image makes the admin in a later migration). The next review
-// asks for the password again: started without it, the app would make its
-// admin with its default password. One that answered with its database made
-// has its admin, and the next review doesn't ask (the failed first install
-// test above).
+// admin (stopped before the migration that makes it). The next review asks
+// for the password again: started without it, the app would make its admin
+// with its default password. One whose app said its admin is made, after it
+// answered, has it, and the next review doesn't ask (the failed first
+// install test above).
 func TestAFirstStartThatNeverAnsweredIsAskedAgain(t *testing.T) {
 	w := newWorld(t)
 	w.probe.healthErr = errors.New("still migrating")
@@ -431,6 +431,221 @@ func TestAnInstallWhoseFirstStartMadeNoDatabaseIsPutBack(t *testing.T) {
 	op, err := w.installSpeedtest(fakePassword)
 	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "its database") || op.AdminMade {
 		t.Fatalf("%v %+v", err, op)
+	}
+}
+
+// speedtestMadeCheck is the command the engine runs in Speedtest Tracker's
+// container to learn that its first admin is made.
+const speedtestMadeCheck = "docker exec speedtest-tracker /usr/bin/with-contenv s6-setuidgid abc php /app/www/artisan migrate:status --pending=1 --no-ansi"
+
+// madeChecks says where the runner saw the first-admin check, and where it
+// saw starts ("up -d"), by their place among its commands.
+func (w *world) madeChecks() (checks, starts []int) {
+	w.run.mu.Lock()
+	defer w.run.mu.Unlock()
+	for i, c := range w.run.calls {
+		switch {
+		case c == speedtestMadeCheck:
+			checks = append(checks, i)
+		case strings.HasSuffix(c, " up -d"):
+			starts = append(starts, i)
+		}
+	}
+	return checks, starts
+}
+
+// The first admin is made only once the app says so: checked once, in its
+// container, after its first start (with the password) answers and before
+// the start without the password; the install records it (AdminMade). A
+// reinstall that finds the admin there gave no password, so checks nothing.
+func TestTheFirstAdminIsCheckedInItsContainerBeforeThePasswordGoes(t *testing.T) {
+	w := newWorld(t)
+	answered := -1 // how many commands had run when the first start first answered
+	w.probe.onHealth = func(int) error {
+		if answered < 0 {
+			w.run.mu.Lock()
+			answered = len(w.run.calls)
+			w.run.mu.Unlock()
+		}
+		return nil
+	}
+	op, err := w.installSpeedtest(fakePassword)
+	if err != nil || op.State != "done" || !op.AdminMade {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	checks, starts := w.madeChecks()
+	if len(checks) != 1 || len(starts) != 2 || !(starts[0] < answered && answered <= checks[0] && checks[0] < starts[1]) {
+		t.Fatalf("the check must run once, after the first start answers and before the start without the password: checks at %v, starts at %v, answered after %d commands", checks, starts, answered)
+	}
+	// And before its route goes live: the address only answers for an app
+	// that said its admin is made.
+	route := -1
+	w.run.mu.Lock()
+	for i, c := range w.run.calls {
+		if route < 0 && strings.Contains(c, "caddy reload") {
+			route = i
+		}
+	}
+	w.run.mu.Unlock()
+	if route < 0 || route < checks[0] {
+		t.Fatalf("the route went live (command %d) before the check (command %d)", route, checks[0])
+	}
+	stepped := false
+	for _, st := range op.Steps {
+		stepped = stepped || st.Name == "Its first admin is made (checked in its container)"
+	}
+	if !stepped {
+		t.Errorf("no step says the admin is made: %+v", op.Steps)
+	}
+	if _, err := w.e.Remove(context.Background(), "speedtest-tracker", Root, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := w.speedtestReview()
+	if op, err := w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, "", Root, nil); err != nil || op.Admin != "kept" {
+		t.Fatalf("reinstall: %v %+v", err, op)
+	}
+	if checks, _ := w.madeChecks(); len(checks) != 1 {
+		t.Errorf("a reinstall that kept the admin checked again: %v", checks)
+	}
+}
+
+// A first start that answers while the app doesn't say its admin is made (a
+// migration failed, and LinuxServer's start-up step started the web server
+// anyway) is put back before anything starts it without the password, which
+// would make the admin with the app's default one. The next review asks for
+// the password again, and an install whose check passes is done.
+func TestAFirstStartWhoseAppDoesntSayItsAdminIsMadeIsPutBack(t *testing.T) {
+	w := newWorld(t)
+	w.run.fail = map[string]error{"migrate:status": errors.New("exit status 1")}
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !strings.Contains(op.Error, "doesn't say its first admin is made") {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if checks, starts := w.madeChecks(); len(checks) != 1 || len(starts) != 1 {
+		t.Fatalf("checked %d times, started %d times: once each, never without the password", len(checks), len(starts))
+	}
+	if _, err := os.Lstat(filepath.Join(w.appdata, "speedtest-tracker", "database.sqlite")); err != nil {
+		t.Fatalf("the test needs the first start's database left behind: %v", err)
+	}
+	r := w.speedtestReview()
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("the next review must ask for the password again: %+v", r.FirstAdmin)
+	}
+	// Asked again, over the database already there: the check still decides,
+	// once, and a failing one puts this install back after its one start too.
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !op.AdminAgain || !strings.Contains(op.Error, "doesn't say its first admin is made") ||
+		strings.Contains(op.Error, "password typed") {
+		t.Fatalf("an install asked again whose check fails (its error can't say which password an admin there has): %v %+v", err, op)
+	}
+	if checks, starts := w.madeChecks(); len(checks) != 2 || len(starts) != 2 {
+		t.Fatalf("checked %d times, started %d times over both installs: once each per install", len(checks), len(starts))
+	}
+	if r = w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("the review after it must still ask again: %+v", r.FirstAdmin)
+	}
+	delete(w.run.fail, "migrate:status")
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminMade || !op.AdminAgain {
+		t.Fatalf("the next install: %v %+v", err, op)
+	}
+	if checks, _ := w.madeChecks(); len(checks) != 3 {
+		t.Fatalf("the install asked again that passed checked %d times in all, want once more", len(checks))
+	}
+	w.secretsLeft(nil, fakePassword, "fake pass")
+}
+
+// A first start that answers with its database still empty is put back
+// there and then, before its check and before anything starts it without
+// the password, even when the database fills in later (by the address
+// check, here): the database was checked again only after the route and the
+// address, and the check skipped, so the app was started without the
+// password and the install finished with no word from it.
+func TestAFirstStartThatAnswersWithAnEmptyDatabaseIsPutBackAtOnce(t *testing.T) {
+	w := newWorld(t)
+	db := filepath.Join(w.appdata, "speedtest-tracker", "database.sqlite")
+	w.run.onUp = func() {
+		_ = os.MkdirAll(filepath.Dir(db), 0o755)
+		_ = os.WriteFile(db, nil, 0o644) // LinuxServer's start-up step touches it empty
+	}
+	w.probe.onAddress = func() { _ = os.WriteFile(db, []byte("SQLite format 3\x00 (late)"), 0o644) }
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !strings.Contains(op.Error, "its database") {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if checks, starts := w.madeChecks(); len(checks) != 0 || len(starts) != 1 || len(w.probe.addrHosts) != 0 {
+		t.Fatalf("checks %v, starts %v, address checks %v: it must stop after the one start, before the route", checks, starts, w.probe.addrHosts)
+	}
+}
+
+// An install the 3.3 engine recorded with "admin_made" (set on its health
+// check alone) doesn't vouch for its database, put back or finished: the
+// next review asks for the password again.
+func TestAnAdminMadeFromThe33EngineDoesntVouch(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.appdata, "speedtest-tracker")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "database.sqlite"), []byte("SQLite format 3\x00"), 0o644))
+	op := filepath.Join(w.e.journalDir(), "20261129T220000000000000-install-speedtest-tracker")
+	must(t, os.MkdirAll(op, 0o700))
+	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte(`{"id":"20261129T220000000000000-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"rolled_back","admin":"typed","admin_made":true,"steps":[],"undo":[]}`), 0o600))
+	if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("a put-back install with the 3.3 engine's admin_made: %+v", r.FirstAdmin)
+	}
+	done := filepath.Join(w.e.journalDir(), "20261129T230000000000000-install-speedtest-tracker")
+	must(t, os.MkdirAll(done, 0o700))
+	must(t, os.WriteFile(filepath.Join(done, "op.json"), []byte(`{"id":"20261129T230000000000000-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"done","admin":"typed","admin_made":true,"steps":[],"undo":[]}`), 0o600))
+	if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("a finished install with the 3.3 engine's admin_made: %+v", r.FirstAdmin)
+	}
+}
+
+// An install that asked again over a database already there says so on its
+// op (AdminAgain, for the done screen); one over a new folder doesn't.
+func TestAnInstallThatAskedAgainSaysSo(t *testing.T) {
+	w := newWorld(t)
+	w.run.fail = map[string]error{"migrate:status": errors.New("exit status 1")}
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.AdminAgain {
+		t.Fatalf("a first install over a new folder: %v %+v", err, op)
+	}
+	delete(w.run.fail, "migrate:status")
+	op, err = w.installSpeedtest(fakePassword)
+	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminAgain {
+		t.Fatalf("the install asked again: %v %+v", err, op)
+	}
+}
+
+// A crash after the first start answers but before the app's check is put
+// back by the restarted engine, and the next review asks for the password
+// again; one after the app's word was saved (but before its step) is put
+// back too, and that op still vouches: the next review asks for none.
+func TestACrashAroundTheFirstAdminsCheck(t *testing.T) {
+	for at, ask := range map[string]bool{
+		"Health check passed":     true,
+		"Its first admin is made": false,
+	} {
+		t.Run(at, func(t *testing.T) {
+			w := newWorld(t)
+			w.e.crash = func(step string) bool { return strings.HasPrefix(step, at) }
+			if _, err := w.installSpeedtest(fakePassword); !errors.Is(err, errCrash) {
+				t.Fatalf("no crash: %v", err)
+			}
+			w.e.crash = nil
+			if errs := w.e.Recover(context.Background()); len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			if w.exists(w.path("apps/speedtest-tracker/compose.yaml")) || w.exists(w.path("caddy-apps/speedtest-tracker.caddy")) {
+				t.Fatalf("not put back: %v", w.tree())
+			}
+			if _, starts := w.madeChecks(); len(starts) != 1 {
+				t.Fatalf("started %d times: never without the password", len(starts))
+			}
+			r := w.speedtestReview()
+			if r.FirstAdmin == nil || r.FirstAdmin.Ask != ask || r.FirstAdmin.Again != ask {
+				t.Fatalf("the next review: %+v, want asked %v", r.FirstAdmin, ask)
+			}
+		})
 	}
 }
 
@@ -789,15 +1004,20 @@ func TestAFirstStartWithAKeptTileKeyDropsThePasswordWithTheTilesRestart(t *testi
 	must(t, os.MkdirAll(w.path("apps/speedtest-tracker"), 0o755))
 	must(t, os.WriteFile(w.path("apps/speedtest-tracker/.env"), []byte("STORE_TILE_KEY="+fakeTileKey+"\n"), 0o600))
 	op, err := w.installSpeedtest(fakePassword)
-	if err != nil || op.State != "done" || !w.record("speedtest-tracker").Tile {
+	if err != nil || op.State != "done" || !op.AdminMade || !w.record("speedtest-tracker").Tile {
 		t.Fatalf("install: %v %+v", err, op)
+	}
+	// The tile's restart is the start without the password here: the app
+	// said its admin is made before it.
+	if checks, starts := w.madeChecks(); len(checks) != 1 || len(starts) != 2 || !(starts[0] < checks[0] && checks[0] < starts[1]) {
+		t.Fatalf("the check must run once, before the tile's restart: checks at %v, starts at %v", checks, starts)
 	}
 	if len(w.composesUp) != 2 || !strings.Contains(w.composesUp[0], "admin_password") || strings.Contains(w.composesUp[1], "admin_password") ||
 		!strings.Contains(w.composesUp[1], "homepage.widget.key") {
 		t.Fatalf("the starts:\n%v", w.composesUp)
 	}
 	n := len(op.Steps)
-	if n < 2 || op.Steps[n-2].Name != "Started container speedtest-tracker again without its first admin's password (its database is made)" ||
+	if n < 2 || op.Steps[n-2].Name != "Started container speedtest-tracker again without its first admin's password (it said its admin is made)" ||
 		!strings.HasPrefix(op.Steps[n-1].Name, "Tile numbers on:") {
 		t.Fatalf("steps: %+v", op.Steps)
 	}
@@ -829,10 +1049,13 @@ func TestAnOlderInstallDoesntVouchForANewDatabase(t *testing.T) {
 	}
 }
 
-// An install recorded before AdminMade existed (the live server's, from 3.1
-// and 3.2) that finished with the password typed vouches for its database:
-// no password asked. A journal that can't be read vouches for nothing.
-func TestAnOldStyleFinishedInstallVouchesAndAnUnreadableJournalDoesnt(t *testing.T) {
+// An install recorded before the app's word counted (the live server's,
+// from 3.1 and 3.2) that finished with the password typed doesn't vouch for
+// its database: those engines finished on its health check or its database
+// being there, which an app whose migration failed can pass. The password
+// is asked for again (the app keeps an admin it has, with its password). A
+// journal that can't be read vouches for nothing either.
+func TestAnOldStyleFinishedInstallAndAnUnreadableJournalDontVouch(t *testing.T) {
 	w := newWorld(t)
 	dir := filepath.Join(w.appdata, "speedtest-tracker")
 	must(t, os.MkdirAll(dir, 0o755))
@@ -840,7 +1063,7 @@ func TestAnOldStyleFinishedInstallVouchesAndAnUnreadableJournalDoesnt(t *testing
 	op := filepath.Join(w.e.journalDir(), "20261129T164547740081060-install-speedtest-tracker")
 	must(t, os.MkdirAll(op, 0o700))
 	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte(`{"id":"20261129T164547740081060-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"done","admin":"typed","steps":[],"undo":[]}`), 0o600))
-	if r := w.speedtestReview(); r.FirstAdmin == nil || r.FirstAdmin.Ask || r.FirstAdmin.Again {
+	if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
 		t.Fatalf("an old-style finished install: %+v", r.FirstAdmin)
 	}
 	bad := filepath.Join(w.e.journalDir(), "20261129T170000000000000-install-speedtest-tracker")

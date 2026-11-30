@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -56,7 +57,7 @@ func TestDozzlesEntry(t *testing.T) {
 	if len(a.Risks) == 0 || a.Risks[0] != "Dozzle can read every container's logs and settings, their environment variables (API keys) included, and can change nothing: its proxy answers it reads only." {
 		t.Errorf("its first risk must say what it reads, plainly: %q", a.Risks)
 	}
-	if fl := a.FirstLogin; fl == nil || *fl != (FirstLogin{Users: true, User: "admin", Database: "users.yml"}) {
+	if fl := a.FirstLogin; fl == nil || !reflect.DeepEqual(*fl, FirstLogin{Users: true, User: "admin", Database: "users.yml"}) {
 		t.Errorf("its login: %+v", a.FirstLogin)
 	}
 	risks := strings.Join(a.Risks, " ")

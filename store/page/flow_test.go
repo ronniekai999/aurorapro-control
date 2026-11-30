@@ -713,7 +713,7 @@ func TestTheFirstAdminRowSaysWhyThePasswordIsAskedAgain(t *testing.T) {
 		t.Errorf("a first install says it's asked again: %q", n)
 	}
 	rv.FirstAdmin.Again = true
-	if n := note(rv); !strings.Contains(n, "so it's asked again") || !strings.Contains(n, "keeps that account's password") {
+	if n := note(rv); !strings.Contains(n, "so it's asked again") || !strings.Contains(n, "keeps that account, with its login and password") {
 		t.Errorf("asked again over a kept database: %q", n)
 	}
 }

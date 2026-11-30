@@ -48,14 +48,23 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   (`FirstLogin`), and only when the engine's review asks for it: its settings folder
   is new, or holds no database yet (step 3.1), or holds one the journal doesn't vouch
   for (`firstAdminMade`, step 3.3): the newest install that typed the password must
-  have finished, or answered with its database made (`AdminMade`), else it's asked
-  again. A first start stopped between its migrations leaves a database without the
-  admin, which a start without the password would make with the app's default one.
-  `AdminMade` assumes the image runs its migrations before it answers its health
-  check (LinuxServer's init); a journal deleted or not restored with a backup asks
-  again (the safe side: the app keeps an admin it has). Or, for an app whose
-  login file the engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login
-  file yet. The page never shows, logs or keeps the
+  have had the app say its admin was made (`AdminMade`), else it's asked again. A
+  first start stopped before the migration that makes its admin (Speedtest Tracker's
+  first) leaves a database without it, which a start without the password would make
+  with the app's default one. `AdminMade` is the app's word, not its health check's
+  (step 3.4): LinuxServer's init starts the web server even after a failed migration.
+  So once the first start answers, the engine runs the catalog's `FirstLogin.Made` in
+  its container (`docker exec`; Speedtest Tracker's asks Laravel whether a migration
+  is still to run, `migrate:status --pending=1`, as its user `abc`), and unless the
+  database is there and it exits 0 the install is put back before anything starts the
+  app without the password. An op records it as `admin_confirmed`; older engines'
+  installs vouch for nothing, finished or not (the 3.3 engine's `admin_made` was set
+  on its health check with the database there), so after 3.4's deploy the live
+  Speedtest Tracker's next reinstall asks for the password again, and keeps the admin
+  it has, with its password (the op's `admin_again`; its done screen says so). A
+  journal deleted or not restored with a backup asks again too (the safe side). Or,
+  for an app whose login file the engine writes (`FirstLogin.Users`: Dozzle's, step
+  3.2), no login file yet. The page never shows, logs or keeps the
   password or a tile key (a refused one is drawn again with its field empty), and a
   review names them, never their values. Where each secret is, and nowhere else (never
   in a log line, an op's record or log, an error, or a compose file, which names them
@@ -71,7 +80,7 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     it). `docker inspect` shows the path only.
   - The first admin's password: `apps/<app>/secrets/admin_password` (0600), mounted
     and named by `FILE__ADMIN_PASSWORD` for the app's first start only: once the app
-    has made its database, the engine starts it again without them, so no running
+    says it has made its admin, the engine starts it again without them, so no running
     container has it. The file is kept, like the folder.
   - Dozzle's login (step 3.2; Ronnie, Nov 29): no copy of the password at all, only its
     bcrypt hash (`golang.org/x/crypto/bcrypt`, cost 11; the module's one outside
@@ -223,7 +232,7 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
-  Nov 29, 2026: every step through 3.2 is deployed. The live Caddyfile is also edited in
+  Nov 29, 2026: every step through 3.3 is deployed. The live Caddyfile is also edited in
   place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`

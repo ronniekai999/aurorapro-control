@@ -44,10 +44,12 @@ type Review struct {
 // FirstAdmin is what an install does about an app's first admin account.
 type FirstAdmin struct {
 	// Ask says the install must carry the account's password, typed at
-	// install: the app's settings folder holds no database yet, so the app
-	// makes the account at its first start. Without Ask the account is
-	// there already (the folder and its database are kept from before) and
-	// an install carries no password.
+	// install: the app's settings folder holds no database yet, or one the
+	// journal doesn't show the app confirmed its admin in (Again), so the
+	// app makes the account at its first start if it has none. Without Ask
+	// the account is there already (the folder and its database are kept
+	// from before: for an app that makes its admin, one it confirmed; for a
+	// users file, the engine's own file) and an install carries no password.
 	Ask  bool   `json:"ask"`
 	User string `json:"user"` // the login it makes (or made)
 	// File, for a users-file login (catalog FirstLogin.Users: Dozzle's), is
@@ -57,7 +59,8 @@ type FirstAdmin struct {
 	File string `json:"file,omitempty"`
 	Max  int    `json:"max,omitempty"`
 	// Again: Ask, though the kept settings folder holds a database, because
-	// no install the journal records made the admin in it (firstAdminMade).
+	// no install the journal records had the app confirm its admin in it
+	// (firstAdminMade): the admin may be there, or not.
 	Again bool `json:"again,omitempty"`
 }
 
@@ -119,7 +122,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 			ask = !made
 			again = unrecorded
 			if unrecorded {
-				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account's password and doesn't use this one.")
+				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account, with its login and password, and doesn't use this one.")
 			}
 		}
 		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars(), Again: again}
@@ -143,7 +146,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 		}
 	}
 	if ask && !a.FirstLogin.Users {
-		notes = append(notes, "Its first start also has FILE__"+a.FirstLogin.PasswordVar+" and the mount of its password's file, for its first admin; once "+a.Name+" has made its database, it's started again without them.")
+		notes = append(notes, "Its first start also has FILE__"+a.FirstLogin.PasswordVar+" and the mount of its password's file, for its first admin; once "+a.Name+" says its first admin is made, it's started again without them.")
 	}
 	composeNote := strings.Join(notes, " ")
 	r.Files = append(r.Files,
@@ -522,12 +525,16 @@ func stackNetworkRisk(a catalog.App) string {
 // an app that makes it from its settings at its first start: the database
 // is there, and the newest install that gave it the password (Op.Admin
 // "typed": the one whose first start made this database, as far as the
-// Store knows) finished, or answered with the database made (Op.AdminMade,
-// a put-back op's included). Only the newest counts: an older install's
-// admin was in an older database, which a settings folder moved away since
-// no longer holds. A database alone isn't enough: a first start stopped
-// between its migrations leaves one without the admin, which a start
+// Store knows) had the app say its admin was made (Op.AdminMade, a put-back
+// op's included). Only the newest counts: an older install's admin was in
+// an older database, which a settings folder moved away since no longer
+// holds. A database alone isn't enough: a first start stopped before the
+// migration that makes the admin leaves one without it, which a start
 // without the password would then make with the app's default password.
+// Nor is an install that finished: the engines before 3.4 finished on the
+// health check or the database being there, which an app whose migration
+// failed can pass, so their installs vouch for nothing (asked again; the
+// app keeps an admin it has, with its password).
 // unrecorded is a database with no such install (asked again; the review
 // says why). The journal unread counts as no record.
 func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded bool) {
@@ -544,7 +551,7 @@ func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded
 			newest = op
 		}
 	}
-	if newest != nil && (newest.State == "done" || newest.AdminMade) {
+	if newest != nil && newest.AdminMade {
 		return true, false
 	}
 	return false, true
@@ -628,7 +635,7 @@ func (e *Engine) secretFileChanges(a catalog.App, st stack.Stack, ask bool, rel 
 		switch {
 		case ask:
 			fc := FileChange{Path: rel(filepath.Join(dir, render.PasswordFile)), Action: "new",
-				Note: fl.PasswordVar + ": the first admin's password (" + fl.User + "), typed at install, not shown. Root's alone (0600), mounted into its container (FILE__" + fl.PasswordVar + ") for its first start only: " + a.Name + " reads it only when it first makes its database."}
+				Note: fl.PasswordVar + ": the first admin's password (" + fl.User + "), typed at install, not shown. Root's alone (0600), mounted into its container (FILE__" + fl.PasswordVar + ") for its first start only: " + a.Name + " uses it only when it makes its first admin, in a database without one."}
 			if there(render.PasswordFile) {
 				fc.Note += " It replaces the one an earlier install left."
 			}

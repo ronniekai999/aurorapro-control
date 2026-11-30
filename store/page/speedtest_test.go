@@ -107,6 +107,16 @@ func TestTheReviewAsksForTheFirstAdminsPassword(t *testing.T) {
 	settings = settings[:strings.Index(settings, "</form>")]
 	mustNotHave(t, "the settings form", settings, "password")
 
+	mustNotHave(t, "a first install's review", page, "unless its database already holds", "Its settings folder already holds a database")
+
+	// Asked again over a database already there: the row and the form say
+	// the app keeps an account it has.
+	eng.review = speedtestReview(true)
+	eng.review.FirstAdmin.Again = true
+	page = body(hs.post("/apps/speedtest-tracker/review", speedtestForm()))
+	mustHave(t, "the review asked again", page, "admin@example.com, with the password you type below, unless its database already holds its admin account",
+		"Its settings folder already holds a database: if that holds its admin account, Speedtest Tracker keeps that account, with its login and password, and doesn't use this one")
+
 	// A kept settings folder: no field, and the install sends none.
 	eng.review = speedtestReview(false)
 	page = body(hs.post("/apps/speedtest-tracker/review", speedtestForm()))
@@ -311,20 +321,28 @@ func TestTheDoneScreenSaysHowToSignIn(t *testing.T) {
 	st.Settings = speedtestApp().Defaults
 	for name, c := range map[string]struct {
 		admin string
+		again bool // asked again over a database already there
 		tile  bool
 		wants []string
 		never []string
 	}{
-		"typed": {"typed", false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
+		"typed": {"typed", false, false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
 			"You can change both in Speedtest Tracker", "apps/speedtest-tracker/secrets/admin_password (root's alone), is used only for Speedtest Tracker's first start",
 			"was started again without it", "apps/speedtest-tracker/secrets/app_key",
 			"Its tile shows numbers once you save its Tile key", `href="/apps/speedtest-tracker#tile-key">Save it on Speedtest Tracker's page`}, nil},
-		"kept":        {"kept", false, []string{"It kept the admin account its settings folder already had"}, []string{"you just typed"}},
-		"the tile on": {"typed", true, []string{"you just typed"}, []string{"Its tile shows numbers once"}},
+		"kept":        {"kept", false, false, []string{"It kept the admin account its settings folder already had"}, []string{"you just typed"}},
+		"the tile on": {"typed", false, true, []string{"you just typed"}, []string{"Its tile shows numbers once"}},
+		// The database may hold its admin already: it keeps that password.
+		"typed, asked again": {"typed", true, false, []string{"Its settings folder already had a database",
+			"kept that account, with its login and password: sign in at https://speedtest-tracker.example.org with those (admin@example.com if the Store made it, unless you changed it).",
+			"If not, it made admin@example.com with the password you just typed", "If Speedtest Tracker kept its account, it never used it",
+			"if Speedtest Tracker's default one (password) signs in, change it now"},
+			[]string{"as admin@example.com with the password you just typed", "is used only for Speedtest Tracker's first start", "most likely"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := st
 			s.Admin = c.admin
+			s.AdminAgain = c.again
 			eng := speedtestInstalled(c.tile)
 			eng.ops = map[string]api.OpStatus{stInstall: s}
 			hs := newHarness(t, eng)
