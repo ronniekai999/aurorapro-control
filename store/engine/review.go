@@ -632,7 +632,7 @@ func (e *Engine) secretFileChanges(a catalog.App, st stack.Stack, ask bool, rel 
 		switch {
 		case ask:
 			fc := FileChange{Path: rel(filepath.Join(dir, render.PasswordFile)), Action: "new",
-				Note: fl.PasswordVar + ": the first admin's password (" + fl.User + "), typed at install, not shown. Root's alone (0600), mounted into its container (FILE__" + fl.PasswordVar + ") for its first start only: " + a.Name + " reads it only when it first makes its database."}
+				Note: fl.PasswordVar + ": the first admin's password (" + fl.User + "), typed at install, not shown. Root's alone (0600), mounted into its container (FILE__" + fl.PasswordVar + ") for its first start only: " + a.Name + " reads it only when it makes its first admin, in a database without one."}
 			if there(render.PasswordFile) {
 				fc.Note += " It replaces the one an earlier install left."
 			}

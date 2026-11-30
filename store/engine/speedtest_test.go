@@ -571,6 +571,55 @@ func TestAnAdminMadeFromThe33EngineDoesntVouch(t *testing.T) {
 	}
 }
 
+// An install that asked again over a database already there says so on its
+// op (AdminAgain, for the done screen); one over a new folder doesn't.
+func TestAnInstallThatAskedAgainSaysSo(t *testing.T) {
+	w := newWorld(t)
+	w.run.fail = map[string]error{"migrate:status": errors.New("exit status 1")}
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.AdminAgain {
+		t.Fatalf("a first install over a new folder: %v %+v", err, op)
+	}
+	delete(w.run.fail, "migrate:status")
+	op, err = w.installSpeedtest(fakePassword)
+	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminAgain {
+		t.Fatalf("the install asked again: %v %+v", err, op)
+	}
+}
+
+// A crash after the first start answers but before the app's check is put
+// back by the restarted engine, and the next review asks for the password
+// again; one after the app's word was saved (but before its step) is put
+// back too, and that op still vouches: the next review asks for none.
+func TestACrashAroundTheFirstAdminsCheck(t *testing.T) {
+	for at, ask := range map[string]bool{
+		"Health check passed":     true,
+		"Its first admin is made": false,
+	} {
+		t.Run(at, func(t *testing.T) {
+			w := newWorld(t)
+			w.e.crash = func(step string) bool { return strings.HasPrefix(step, at) }
+			if _, err := w.installSpeedtest(fakePassword); !errors.Is(err, errCrash) {
+				t.Fatalf("no crash: %v", err)
+			}
+			w.e.crash = nil
+			if errs := w.e.Recover(context.Background()); len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			if w.exists(w.path("apps/speedtest-tracker/compose.yaml")) || w.exists(w.path("caddy-apps/speedtest-tracker.caddy")) {
+				t.Fatalf("not put back: %v", w.tree())
+			}
+			if _, starts := w.madeChecks(); len(starts) != 1 {
+				t.Fatalf("started %d times: never without the password", len(starts))
+			}
+			r := w.speedtestReview()
+			if r.FirstAdmin == nil || r.FirstAdmin.Ask != ask || r.FirstAdmin.Again != ask {
+				t.Fatalf("the next review: %+v, want asked %v", r.FirstAdmin, ask)
+			}
+		})
+	}
+}
+
 // Each copy an op backs up has a name of its own, so a file two steps back
 // up is put back as it was before the first; and an app's .env and its
 // secret files come back root's alone (0600), whatever mode they had then.

@@ -92,6 +92,10 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 		op.Admin = "kept"
 		if ask {
 			op.Admin = "typed"
+			// Asked again over a database already there: if it holds its
+			// admin, the app keeps that account's password (the done screen
+			// says so).
+			op.AdminAgain = r.FirstAdmin.Again
 		}
 	}
 	if started != nil {
@@ -234,6 +238,7 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		if !e.hasDatabase(a, st) {
 			return e.noDatabase(a, st)
 		}
+		e.logf(op.ID, "→ asking %s, in its container, whether its first admin is made", a.Name)
 		if err := e.adminMade(ctx, a); err != nil {
 			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so this install doesn't go on and the next one asks for the password again: %v", a.Name, err)
 		}

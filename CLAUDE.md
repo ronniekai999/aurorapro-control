@@ -59,11 +59,12 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   database is there and it exits 0 the install is put back before anything starts the
   app without the password. An op records it as `admin_confirmed`; older engines'
   installs vouch for nothing, finished or not (the 3.3 engine's `admin_made` was set
-  on the health check alone), so after 3.4's deploy the live Speedtest Tracker's next
-  reinstall asks for the password again, and keeps the admin it has, with its
-  password. A journal deleted or not restored with a backup asks again too (the safe
-  side). Or, for an app whose login file the engine writes (`FirstLogin.Users`:
-  Dozzle's, step 3.2), no login file yet. The page never shows, logs or keeps the
+  on its health check with the database there), so after 3.4's deploy the live
+  Speedtest Tracker's next reinstall asks for the password again, and keeps the admin
+  it has, with its password (the op's `admin_again`; its done screen says so). A
+  journal deleted or not restored with a backup asks again too (the safe side). Or,
+  for an app whose login file the engine writes (`FirstLogin.Users`: Dozzle's, step
+  3.2), no login file yet. The page never shows, logs or keeps the
   password or a tile key (a refused one is drawn again with its field empty), and a
   review names them, never their values. Where each secret is, and nowhere else (never
   in a log line, an op's record or log, an error, or a compose file, which names them
@@ -231,7 +232,7 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
-  Nov 29, 2026: every step through 3.2 is deployed. The live Caddyfile is also edited in
+  Nov 29, 2026: every step through 3.3 is deployed. The live Caddyfile is also edited in
   place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`

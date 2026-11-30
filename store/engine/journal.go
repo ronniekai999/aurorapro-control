@@ -124,9 +124,14 @@ type Op struct {
 	// answered its health check with its database made and then said its
 	// first admin is made (catalog FirstLogin.Made, run in its container), so
 	// the admin is in it (firstAdminMade reads it, from a put-back op too).
-	// Its key isn't "admin_made", which the 3.3 engine wrote on the health
-	// check alone: an op it put back so counts as no record (asked again).
+	// Its key isn't "admin_made", which the 3.3 engine wrote on its health
+	// check with the database there: so that engine's ops, put back or
+	// finished, count as no record (asked again), as older engines' do.
 	AdminMade bool `json:"admin_confirmed,omitempty"`
+	// AdminAgain is, for an install that typed the password, that its review
+	// asked again over a database already there (FirstAdmin.Again): if that
+	// database held its admin, the app kept that account's password.
+	AdminAgain bool `json:"admin_again,omitempty"`
 }
 
 // Step is one finished step.

@@ -182,7 +182,7 @@
 {{if $r.FirstAdmin.File}}<legend>{{$a.Name}}'s login</legend>
 <p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. Only its bcrypt hash is kept, in <span class="mono">{{$r.FirstAdmin.File}}</span> (root's alone), which {{$a.Name}} reads; the password is never shown again, nor kept anywhere else.</p>
 {{else}}<legend>{{$a.Name}}'s first admin</legend>
-<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into <span class="mono">apps/{{$a.ID}}/secrets/admin_password</span> only (root's), is never shown again, and its container gets it for its first start only, when {{$a.Name}} makes its database with it. You can change both in {{$a.Name}} later.</p>{{end}}
+<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into <span class="mono">apps/{{$a.ID}}/secrets/admin_password</span> only (root's), is never shown again, and its container gets it for its first start only, so {{$a.Name}} can make its first admin with it. You can change both in {{$a.Name}} later.</p>{{end}}
 <div class="fields">
 <div class="field">
 <label for="admin-password">Password</label>

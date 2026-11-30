@@ -311,20 +311,26 @@ func TestTheDoneScreenSaysHowToSignIn(t *testing.T) {
 	st.Settings = speedtestApp().Defaults
 	for name, c := range map[string]struct {
 		admin string
+		again bool // asked again over a database already there
 		tile  bool
 		wants []string
 		never []string
 	}{
-		"typed": {"typed", false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
+		"typed": {"typed", false, false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
 			"You can change both in Speedtest Tracker", "apps/speedtest-tracker/secrets/admin_password (root's alone), is used only for Speedtest Tracker's first start",
 			"was started again without it", "apps/speedtest-tracker/secrets/app_key",
 			"Its tile shows numbers once you save its Tile key", `href="/apps/speedtest-tracker#tile-key">Save it on Speedtest Tracker's page`}, nil},
-		"kept":        {"kept", false, []string{"It kept the admin account its settings folder already had"}, []string{"you just typed"}},
-		"the tile on": {"typed", true, []string{"you just typed"}, []string{"Its tile shows numbers once"}},
+		"kept":        {"kept", false, false, []string{"It kept the admin account its settings folder already had"}, []string{"you just typed"}},
+		"the tile on": {"typed", false, true, []string{"you just typed"}, []string{"Its tile shows numbers once"}},
+		// The database may hold its admin already: it keeps that password.
+		"typed, asked again": {"typed", true, false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com. Its settings folder already had a database",
+			"kept that account's password, so use that one", "if not, it made the account with the password you just typed"},
+			[]string{"as admin@example.com with the password you just typed"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := st
 			s.Admin = c.admin
+			s.AdminAgain = c.again
 			eng := speedtestInstalled(c.tile)
 			eng.ops = map[string]api.OpStatus{stInstall: s}
 			hs := newHarness(t, eng)
