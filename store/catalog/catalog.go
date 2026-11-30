@@ -122,6 +122,16 @@ type FirstLogin struct {
 	// folder the engine makes for it (0700). bcrypt reads at most BcryptMax
 	// bytes of a password, so that's its longest (CheckPassword).
 	Users bool
+	// Made is a command the engine runs in the app's container (docker exec,
+	// an argument list, no shell) once its first start with the password
+	// answers its health check: it exits 0 only when the app has made its
+	// first admin (for a Laravel app, no migration still to run). A health
+	// check alone doesn't show it: LinuxServer's start-up step starts the
+	// web server even when a migration failed. Until it exits 0 the install
+	// isn't done, and the app is never started without the password, which
+	// would make the admin with the app's default one. Required for an app
+	// that reads the password from PasswordVar; none for a users file.
+	Made []string
 }
 
 // BcryptMax is the longest password a bcrypt hash takes, in bytes.
@@ -221,6 +231,7 @@ var (
 	userRE      = regexp.MustCompile(`^[A-Za-z0-9._@+-]{1,64}$`)
 	usersUserRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 	usersFileRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}\.ya?ml$`)
+	madeArgRE   = regexp.MustCompile(`^[A-Za-z0-9._:/=@+-]{1,128}$`)
 	tileKeyRE   = regexp.MustCompile(`^[A-Za-z0-9|._~+/=-]{16,256}$`)
 )
 
@@ -361,7 +372,18 @@ func (a App) Check() error {
 			if a.LinuxServer {
 				bad = append(bad, "a users-file login is for an app whose container runs as root (its file and folder are root's): not a LinuxServer image")
 			}
+			if len(fl.Made) > 0 {
+				bad = append(bad, "a users-file login's account is the engine's own file: it takes no check that the app made it")
+			}
 		} else {
+			if len(fl.Made) == 0 || !path.IsAbs(fl.Made[0]) {
+				bad = append(bad, "first login needs a check the app has made it, run in its container (Made), starting with a program's absolute path")
+			}
+			for _, arg := range fl.Made {
+				if !madeArgRE.MatchString(arg) {
+					bad = append(bad, fmt.Sprintf("first login's check has an argument that isn't plain text: %q", arg))
+				}
+			}
 			name(fl.PasswordVar, "first login's password variable")
 			name("FILE__"+fl.PasswordVar, "first login's password file variable")
 			if !userRE.MatchString(fl.User) {

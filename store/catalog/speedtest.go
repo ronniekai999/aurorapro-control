@@ -5,7 +5,16 @@ package catalog
 // on top of Tinyauth: its first admin is made from ADMIN_NAME, ADMIN_EMAIL
 // and ADMIN_PASSWORD when it first makes its database (the users table's
 // migration; later starts ignore them), so the password is typed at install
-// rather than left at its default ("password"). Its APP_KEY and that password
+// rather than left at its default ("password"). LinuxServer's start-up step
+// runs the migrations but carries on past one that fails and starts the web
+// server, so after its first start answers, the engine asks Laravel whether
+// any migration is still to run (FirstLogin.Made): `migrate:status
+// --pending=1` exits 1 while one is pending, or when there's no migrations
+// table yet, and 0 once every one has run (Laravel 13; a bare --pending
+// would exit 0 either way). It runs through LinuxServer's with-contenv, for
+// the container's environment (the start-up step's, APP_KEY included), as
+// the app's user (abc), so artisan writes nothing in its folders as root.
+// Its APP_KEY and that password
 // reach it through LinuxServer's FILE__ variables (render.KeyFile and
 // render.PasswordFile, the password's for its first start only), so its
 // container's settings name files, never values. Its database is SQLite, at
@@ -46,8 +55,13 @@ var speedtestTracker = App{
 		ZoneVar: "DISPLAY_TIMEZONE",
 		Says:    "once a day at 4:30 AM, Indianapolis time",
 	},
-	KeyVar:     "APP_KEY",
-	FirstLogin: &FirstLogin{PasswordVar: "ADMIN_PASSWORD", User: "admin@example.com", Database: "database.sqlite"},
+	KeyVar: "APP_KEY",
+	FirstLogin: &FirstLogin{
+		PasswordVar: "ADMIN_PASSWORD",
+		User:        "admin@example.com",
+		Database:    "database.sqlite",
+		Made:        []string{"/usr/bin/with-contenv", "s6-setuidgid", "abc", "php", "/app/www/artisan", "migrate:status", "--pending=1", "--no-ansi"},
+	},
 
 	Health: Health{Path: "/api/healthcheck", Public: true},
 	Widget: &Widget{Type: "speedtest", Version: "2", Typed: &TypedKey{

@@ -211,6 +211,9 @@ func TestDozzleInstallsAndUndoes(t *testing.T) {
 	if len(op.Warnings) != 0 || w.run.upCount != 1 {
 		t.Fatalf("warnings %v, %d starts", op.Warnings, w.run.upCount)
 	}
+	if w.run.saw("docker exec dozzle") {
+		t.Fatal("a users-file login is the engine's own file: nothing to check in the container")
+	}
 	if env, _ := os.ReadFile(w.path("apps/dozzle/.env")); strings.Contains(string(env), render.TileKeyVar) {
 		t.Fatal("a tile key for an app with no widget")
 	}

@@ -396,11 +396,11 @@ func TestOnlyARealDatabaseKeepsThePasswordOut(t *testing.T) {
 }
 
 // A first start stopped before it answers can leave a database without its
-// admin (the image makes the admin in a later migration). The next review
-// asks for the password again: started without it, the app would make its
-// admin with its default password. One that answered with its database made
-// has its admin, and the next review doesn't ask (the failed first install
-// test above).
+// admin (stopped before the migration that makes it). The next review asks
+// for the password again: started without it, the app would make its admin
+// with its default password. One whose app said its admin is made, after it
+// answered, has it, and the next review doesn't ask (the failed first
+// install test above).
 func TestAFirstStartThatNeverAnsweredIsAskedAgain(t *testing.T) {
 	w := newWorld(t)
 	w.probe.healthErr = errors.New("still migrating")
@@ -432,6 +432,89 @@ func TestAnInstallWhoseFirstStartMadeNoDatabaseIsPutBack(t *testing.T) {
 	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "its database") || op.AdminMade {
 		t.Fatalf("%v %+v", err, op)
 	}
+}
+
+// speedtestMadeCheck is the command the engine runs in Speedtest Tracker's
+// container to learn that its first admin is made.
+const speedtestMadeCheck = "docker exec speedtest-tracker /usr/bin/with-contenv s6-setuidgid abc php /app/www/artisan migrate:status --pending=1 --no-ansi"
+
+// madeChecks says where the runner saw the first-admin check, and where it
+// saw starts ("up -d"), by their place among its commands.
+func (w *world) madeChecks() (checks, starts []int) {
+	w.run.mu.Lock()
+	defer w.run.mu.Unlock()
+	for i, c := range w.run.calls {
+		switch {
+		case c == speedtestMadeCheck:
+			checks = append(checks, i)
+		case strings.HasSuffix(c, " up -d"):
+			starts = append(starts, i)
+		}
+	}
+	return checks, starts
+}
+
+// The first admin is made only once the app says so: checked once, in its
+// container, after its first start (with the password) answers and before
+// the start without the password; the install records it (AdminMade). A
+// reinstall that finds the admin there gave no password, so checks nothing.
+func TestTheFirstAdminIsCheckedInItsContainerBeforeThePasswordGoes(t *testing.T) {
+	w := newWorld(t)
+	op, err := w.installSpeedtest(fakePassword)
+	if err != nil || op.State != "done" || !op.AdminMade {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	checks, starts := w.madeChecks()
+	if len(checks) != 1 || len(starts) != 2 || !(starts[0] < checks[0] && checks[0] < starts[1]) {
+		t.Fatalf("the check must run once, between the first start and the start without the password: checks at %v, starts at %v", checks, starts)
+	}
+	stepped := false
+	for _, st := range op.Steps {
+		stepped = stepped || st.Name == "Its first admin is made (checked in its container)"
+	}
+	if !stepped {
+		t.Errorf("no step says the admin is made: %+v", op.Steps)
+	}
+	if _, err := w.e.Remove(context.Background(), "speedtest-tracker", Root, nil); err != nil {
+		t.Fatal(err)
+	}
+	r := w.speedtestReview()
+	if op, err := w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, "", Root, nil); err != nil || op.Admin != "kept" {
+		t.Fatalf("reinstall: %v %+v", err, op)
+	}
+	if checks, _ := w.madeChecks(); len(checks) != 1 {
+		t.Errorf("a reinstall that kept the admin checked again: %v", checks)
+	}
+}
+
+// A first start that answers while the app doesn't say its admin is made (a
+// migration failed, and LinuxServer's start-up step started the web server
+// anyway) is put back before anything starts it without the password, which
+// would make the admin with the app's default one. The next review asks for
+// the password again, and an install whose check passes is done.
+func TestAFirstStartWhoseAppDoesntSayItsAdminIsMadeIsPutBack(t *testing.T) {
+	w := newWorld(t)
+	w.run.fail = map[string]error{"migrate:status": errors.New("exit status 1")}
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !strings.Contains(op.Error, "doesn't say its first admin is made") {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if checks, starts := w.madeChecks(); len(checks) != 1 || len(starts) != 1 {
+		t.Fatalf("checked %d times, started %d times: once each, never without the password", len(checks), len(starts))
+	}
+	if _, err := os.Lstat(filepath.Join(w.appdata, "speedtest-tracker", "database.sqlite")); err != nil {
+		t.Fatalf("the test needs the first start's database left behind: %v", err)
+	}
+	r := w.speedtestReview()
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("the next review must ask for the password again: %+v", r.FirstAdmin)
+	}
+	delete(w.run.fail, "migrate:status")
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminMade {
+		t.Fatalf("the next install: %v %+v", err, op)
+	}
+	w.secretsLeft(nil, fakePassword, "fake pass")
 }
 
 // Each copy an op backs up has a name of its own, so a file two steps back

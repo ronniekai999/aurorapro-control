@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,9 @@ func TestNoAppTakesAStackPort(t *testing.T) {
 		}
 	}
 }
+
+// madeOK is a first login's check that passes Check.
+var madeOK = []string{"/usr/bin/true"}
 
 func TestCheckRefusesBadEntries(t *testing.T) {
 	good := bazarr
@@ -97,14 +101,14 @@ func TestCheckRefusesBadEntries(t *testing.T) {
 			a.Schedule = &Schedule{Var: "S", Cron: "30 4 * * *", Zone: "UTC", ZoneVar: "S", Says: "daily"}
 		},
 		"a first login with a path that escapes": func(a *App) {
-			a.FirstLogin = &FirstLogin{PasswordVar: "P", User: "admin@example.org", Database: "../db.sqlite"}
+			a.FirstLogin = &FirstLogin{PasswordVar: "P", User: "admin@example.org", Database: "../db.sqlite", Made: madeOK}
 		},
 		"a first login with a user that has a space": func(a *App) {
-			a.FirstLogin = &FirstLogin{PasswordVar: "P", User: "the admin", Database: "db.sqlite"}
+			a.FirstLogin = &FirstLogin{PasswordVar: "P", User: "the admin", Database: "db.sqlite", Made: madeOK}
 		},
 		"a first login without a settings folder": func(a *App) {
 			a.Volumes = []Volume{{Kind: "data", Target: "/data"}}
-			a.FirstLogin = &FirstLogin{PasswordVar: "P", User: "admin@example.org", Database: "db.sqlite"}
+			a.FirstLogin = &FirstLogin{PasswordVar: "P", User: "admin@example.org", Database: "db.sqlite", Made: madeOK}
 		},
 		"a network reason without the network": func(a *App) { a.Widget = nil; a.StackNetwork = false; a.StackNetworkFor = "why" },
 	}
@@ -125,7 +129,7 @@ func TestCheckRefusesBadEntries(t *testing.T) {
 func TestCheckKeepsTheSecretFilesWayIn(t *testing.T) {
 	good := bazarr
 	good.KeyVar = "APP_KEY"
-	good.FirstLogin = &FirstLogin{PasswordVar: "ADMIN_PASSWORD", User: "admin@example.org", Database: "db.sqlite"}
+	good.FirstLogin = &FirstLogin{PasswordVar: "ADMIN_PASSWORD", User: "admin@example.org", Database: "db.sqlite", Made: madeOK}
 	if err := good.Check(); err != nil {
 		t.Fatalf("the entry to break: %v", err)
 	}
@@ -147,6 +151,42 @@ func TestCheckKeepsTheSecretFilesWayIn(t *testing.T) {
 		a.Volumes = append([]Volume(nil), good.Volumes...)
 		a.Env = append([]EnvVar(nil), good.Env...)
 		c.breakIt(&a)
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: %v, want it to say %q", name, err, c.says)
+		}
+	}
+}
+
+// A first login the app makes from its settings needs a check, run in its
+// container, that it made it; a users-file login (the engine's own file)
+// takes none.
+func TestCheckWantsAFirstLoginsMadeCheck(t *testing.T) {
+	withPassword := bazarr
+	withPassword.FirstLogin = &FirstLogin{PasswordVar: "ADMIN_PASSWORD", User: "admin@example.org", Database: "db.sqlite", Made: madeOK}
+	usersFile := bazarr
+	usersFile.LinuxServer = false
+	usersFile.FirstLogin = &FirstLogin{Users: true, User: "admin", Database: "users.yml"}
+	for _, a := range []App{withPassword, usersFile} {
+		if err := a.Check(); err != nil {
+			t.Fatalf("the entries to break: %v", err)
+		}
+	}
+	cases := map[string]struct {
+		base App
+		made []string
+		says string
+	}{
+		"no check":                  {withPassword, nil, "needs a check the app has made it"},
+		"a program by name":         {withPassword, []string{"php", "artisan"}, "a program's absolute path"},
+		"a shell character":         {withPassword, []string{"/bin/sh", "-c", "true;rm"}, "isn't plain text"},
+		"an empty argument":         {withPassword, []string{"/usr/bin/true", ""}, "isn't plain text"},
+		"a users file with a check": {usersFile, madeOK, "takes no check"},
+	}
+	for name, c := range cases {
+		a := c.base
+		fl := *c.base.FirstLogin
+		fl.Made = c.made
+		a.FirstLogin = &fl
 		if err := a.Check(); err == nil || !strings.Contains(err.Error(), c.says) {
 			t.Errorf("%s: %v, want it to say %q", name, err, c.says)
 		}
@@ -214,6 +254,11 @@ func TestSpeedtestTrackersEntry(t *testing.T) {
 		t.Errorf("key or address: %q %q", a.KeyVar, a.AddressVar)
 	case a.FirstLogin == nil || a.FirstLogin.PasswordVar != "ADMIN_PASSWORD" || a.FirstLogin.User != "admin@example.com":
 		t.Errorf("first login: %+v", a.FirstLogin)
+	// Its admin is made once Laravel has no migration still to run: with
+	// --pending=1 (a bare --pending exits 0 either way), in the container's
+	// environment (with-contenv), as its user abc, never root.
+	case !slices.Equal(a.FirstLogin.Made, []string{"/usr/bin/with-contenv", "s6-setuidgid", "abc", "php", "/app/www/artisan", "migrate:status", "--pending=1", "--no-ansi"}):
+		t.Errorf("first login's check: %q", a.FirstLogin.Made)
 	case a.Widget == nil || a.Widget.Type != "speedtest" || a.Widget.Version != "2" || a.Widget.Typed == nil || a.Widget.Key != nil:
 		t.Errorf("widget: %+v", a.Widget)
 	case !a.Health.Public || a.Health.Path != "/api/healthcheck":

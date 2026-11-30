@@ -121,8 +121,9 @@ type Op struct {
 	// password.
 	Admin string `json:"admin,omitempty"`
 	// AdminMade is, for such an install that typed the password, that the app
-	// answered its health check with its database made, so its first admin is
-	// in it (firstAdminMade reads it, from a put-back op too).
+	// answered its health check with its database made and then said its
+	// first admin is made (catalog FirstLogin.Made, run in its container), so
+	// the admin is in it (firstAdminMade reads it, from a put-back op too).
 	AdminMade bool `json:"admin_made,omitempty"`
 }
 

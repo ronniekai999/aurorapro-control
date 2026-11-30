@@ -48,12 +48,17 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   (`FirstLogin`), and only when the engine's review asks for it: its settings folder
   is new, or holds no database yet (step 3.1), or holds one the journal doesn't vouch
   for (`firstAdminMade`, step 3.3): the newest install that typed the password must
-  have finished, or answered with its database made (`AdminMade`), else it's asked
+  have finished, or had the app say its admin was made (`AdminMade`), else it's asked
   again. A first start stopped between its migrations leaves a database without the
   admin, which a start without the password would make with the app's default one.
-  `AdminMade` assumes the image runs its migrations before it answers its health
-  check (LinuxServer's init); a journal deleted or not restored with a backup asks
-  again (the safe side: the app keeps an admin it has). Or, for an app whose
+  `AdminMade` is the app's word, not its health check's (step 3.4): LinuxServer's init
+  starts the web server even after a failed migration. So once the first start
+  answers, the engine runs the catalog's `FirstLogin.Made` in its container
+  (`docker exec`; Speedtest Tracker's asks Laravel whether a migration is still to
+  run, `migrate:status --pending=1`, as its user `abc`), and unless it exits 0 the
+  install is put back before anything starts the app without the password. A journal
+  deleted or not restored with a backup asks again (the safe side: the app keeps an
+  admin it has). Or, for an app whose
   login file the engine writes (`FirstLogin.Users`: Dozzle's, step 3.2), no login
   file yet. The page never shows, logs or keeps the
   password or a tile key (a refused one is drawn again with its field empty), and a
@@ -71,7 +76,7 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     it). `docker inspect` shows the path only.
   - The first admin's password: `apps/<app>/secrets/admin_password` (0600), mounted
     and named by `FILE__ADMIN_PASSWORD` for the app's first start only: once the app
-    has made its database, the engine starts it again without them, so no running
+    says it has made its admin, the engine starts it again without them, so no running
     container has it. The file is kept, like the folder.
   - Dozzle's login (step 3.2; Ronnie, Nov 29): no copy of the password at all, only its
     bcrypt hash (`golang.org/x/crypto/bcrypt`, cost 11; the module's one outside

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/render"
@@ -222,16 +223,23 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	if err := e.step(op, fmt.Sprintf("Health check passed: 127.0.0.1:%d%s", a.HostPort, a.Health.Path)); err != nil {
 		return err
 	}
-	// It answers with its database there: the image runs the migrations that
-	// make the database and its first admin before it answers (LinuxServer's
-	// init holds its web server back until they've run; an assumption the
-	// repo can't test, checked on the server at 3.3's deploy). Recorded, so a
-	// later review knows the database isn't one a first start stopped in the
-	// middle of making (whose admin, made later without the password, would
-	// get the app's default one).
+	// It answers, but that alone doesn't show its first admin is made:
+	// LinuxServer's start-up step starts the web server even when a
+	// migration failed. The app's own check (FirstLogin.Made) says so, or
+	// the install is put back here, before anything starts it without the
+	// password (which would make the admin with the app's default one), and
+	// the next review asks for the password again. Recorded, so a later
+	// review knows the database holds the admin. (Without a database at all
+	// it fails below, as before.)
 	if ask && !users && e.hasDatabase(a, st) {
+		if err := e.adminMade(ctx, a); err != nil {
+			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so the install is put back and the next one asks for the password again: %v", a.Name, err)
+		}
 		op.AdminMade = true
 		if err := e.save(op); err != nil {
+			return err
+		}
+		if err := e.step(op, "Its first admin is made (checked in its container)"); err != nil {
 			return err
 		}
 	}
@@ -304,6 +312,22 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 // file and its FILE__ variable), once its first start has made its database
 // with it: from then on its container has no copy of it. The file stays in
 // the app's secrets folder.
+// madeTimeout bounds the app's check that its first admin is made.
+const madeTimeout = 2 * time.Minute
+
+// adminMade runs the app's FirstLogin.Made in its container (named for the
+// app): nil only when it exits 0. Its output is the app's own words about
+// its migrations, nothing secret; only its last line is kept, in the error.
+func (e *Engine) adminMade(ctx context.Context, a catalog.App) error {
+	c, cancel := context.WithTimeout(ctx, madeTimeout)
+	defer cancel()
+	out, err := e.Run.Run(c, "docker", append([]string{"exec", a.ID}, a.FirstLogin.Made...)...)
+	if err != nil {
+		return fmt.Errorf("its check (%s) said: %s", strings.Join(a.FirstLogin.Made, " "), lastLine(out, err))
+	}
+	return nil
+}
+
 func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack) error {
 	if err := writeAtomic(e.composePath(a.ID), []byte(render.ComposeParts(a, s, st, render.Parts{})), 0o644); err != nil {
 		return err

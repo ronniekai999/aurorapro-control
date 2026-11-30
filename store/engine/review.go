@@ -522,10 +522,10 @@ func stackNetworkRisk(a catalog.App) string {
 // an app that makes it from its settings at its first start: the database
 // is there, and the newest install that gave it the password (Op.Admin
 // "typed": the one whose first start made this database, as far as the
-// Store knows) finished, or answered with the database made (Op.AdminMade,
-// a put-back op's included). Only the newest counts: an older install's
-// admin was in an older database, which a settings folder moved away since
-// no longer holds. A database alone isn't enough: a first start stopped
+// Store knows) finished, or had the app say its admin was made
+// (Op.AdminMade, a put-back op's included). Only the newest counts: an
+// older install's admin was in an older database, which a settings folder
+// moved away since no longer holds. A database alone isn't enough: a first start stopped
 // between its migrations leaves one without the admin, which a start
 // without the password would then make with the app's default password.
 // unrecorded is a database with no such install (asked again; the review
