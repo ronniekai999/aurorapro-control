@@ -11,8 +11,16 @@ import (
 
 // PeerUID is the uid of the process on the other end of a Unix socket
 // connection, as the kernel recorded it when that process connected
-// (SO_PEERCRED): the caller can't choose what it says.
+// (SO_PEERCRED): the caller can't choose what it says. A connection a
+// listener wrapped (LimitListener's) is read through its NetConn.
 func PeerUID(c net.Conn) (int, error) {
+	for {
+		w, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			break
+		}
+		c = w.NetConn()
+	}
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
 		return -1, errors.New("not a Unix socket connection")

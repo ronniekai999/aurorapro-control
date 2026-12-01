@@ -71,6 +71,15 @@ func TestTheProposersSocketAnswersTheProposerOnly(t *testing.T) {
 	}
 }
 
+// The positive list is these four, written out: a route added to it is a
+// change to this test, never a slip.
+func TestTheProposersRoutesAreTheFour(t *testing.T) {
+	want := []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts"}
+	if strings.Join(ProposeRoutes, "|") != strings.Join(want, "|") {
+		t.Errorf("ProposeRoutes: %q", ProposeRoutes)
+	}
+}
+
 // As the proposer, every route of the main socket but the four is refused,
 // read from the main socket's own list, so a route added there later is
 // refused here too; so is any other path or method.
@@ -110,12 +119,12 @@ func TestTheProposersAnswers(t *testing.T) {
 	h, e, _ := proposeHandler(t)
 	w := call(h, "GET", "/v1/catalog", nil)
 	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(w.Body.Bytes(), &keys); err != nil || len(keys) != 2 || keys["ids"] == nil || keys["taken"] == nil {
+	if err := json.Unmarshal(w.Body.Bytes(), &keys); err != nil || len(keys) != 3 || keys["ids"] == nil || keys["taken"] == nil || keys["reserved"] == nil {
 		t.Fatalf("catalog: %v %s", err, w.Body)
 	}
 	var cat ProposeCatalog
 	_ = json.Unmarshal(w.Body.Bytes(), &cat)
-	if len(cat.IDs) != len(catalog.Apps) || !contains(cat.Taken, "sonarr") || !contains(cat.Taken, catalog.Reserved[0]) {
+	if len(cat.IDs) != len(catalog.Apps) || len(cat.Taken) != len(catalog.Taken) || len(cat.Reserved) != len(catalog.Reserved) || !contains(cat.Taken, "sonarr") || !contains(cat.Reserved, "store") {
 		t.Errorf("catalog: %+v", cat)
 	}
 	for _, a := range catalog.Apps {
@@ -272,3 +281,29 @@ func TestTheAPIUndoesAnInstalledDraft(t *testing.T) {
 
 func mkdirAll(d string) error            { return os.MkdirAll(d, 0o700) }
 func writeFile(p string, b []byte) error { return os.WriteFile(p, b, 0o600) }
+
+// A connection LimitListener accepted still says who is on the other end.
+func TestPeerUIDThroughTheCap(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	raw, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := LimitListener(raw, 2)
+	defer ln.Close()
+	go func() {
+		c, err := net.Dial("unix", sock)
+		if err == nil {
+			defer c.Close()
+			time.Sleep(time.Second)
+		}
+	}()
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if uid, err := PeerUID(c); err != nil || uid != os.Getuid() {
+		t.Errorf("PeerUID through the cap: %d %v", uid, err)
+	}
+}

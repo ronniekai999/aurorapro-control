@@ -34,13 +34,15 @@ const nobodyUID = 65532
 // answers.
 var ProposeRoutes = []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts"}
 
-// ProposeCatalog is the proposer's catalog: the catalog's App IDs and the
-// names a draft can't take (catalog.Taken and catalog.Reserved), each
-// sorted. None of the catalog's text: no names, logins, hints, notes or
-// risks.
+// ProposeCatalog is the proposer's catalog: the catalog's App IDs, the
+// names the stack and its neighbours use (catalog.Taken) and the
+// subdomains kept for the server's own pages (catalog.Reserved), each
+// sorted. A draft may take none of them. None of the catalog's text: no
+// names, logins, hints, notes or risks.
 type ProposeCatalog struct {
-	IDs   []string `json:"ids"`
-	Taken []string `json:"taken"`
+	IDs      []string `json:"ids"`
+	Taken    []string `json:"taken"`
+	Reserved []string `json:"reserved"`
 }
 
 // ProposeInstalled is an installed App ID, as the proposer's socket lists
@@ -102,19 +104,13 @@ func (p *ProposeServer) guard(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func (p *ProposeServer) catalog(w http.ResponseWriter, _ *http.Request) {
-	out := ProposeCatalog{IDs: []string{}, Taken: []string{}}
+	out := ProposeCatalog{IDs: []string{}, Taken: append([]string{}, catalog.Taken...), Reserved: append([]string{}, catalog.Reserved...)}
 	for _, a := range catalog.Apps {
 		out.IDs = append(out.IDs, a.ID)
 	}
-	seen := map[string]bool{}
-	for _, n := range append(append([]string{}, catalog.Taken...), catalog.Reserved...) {
-		if !seen[n] {
-			seen[n] = true
-			out.Taken = append(out.Taken, n)
-		}
-	}
 	sort.Strings(out.IDs)
 	sort.Strings(out.Taken)
+	sort.Strings(out.Reserved)
 	reply(w, 200, out)
 }
 
@@ -132,8 +128,7 @@ func (p *ProposeServer) installed(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (p *ProposeServer) propose(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, catalog.MaxDraftBytes+1)
-	p.Main.proposeAs(catalog.ProposerLumi, w, r)
+	p.Main.proposeAs(catalog.ProposerLumi, w, r) // DecodeDraft reads at most MaxDraftBytes+1
 }
 
 // LimitListener accepts at most n connections at once; more wait in the
@@ -173,6 +168,9 @@ type limitConn struct {
 	once    sync.Once
 	release func()
 }
+
+// NetConn is the connection it wraps, which PeerUID reads the caller from.
+func (c *limitConn) NetConn() net.Conn { return c.Conn }
 
 func (c *limitConn) Close() error {
 	err := c.Conn.Close()

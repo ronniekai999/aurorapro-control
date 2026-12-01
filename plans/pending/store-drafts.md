@@ -420,8 +420,8 @@ a draft on the Store page.
     - Every `store.` result carries, as structured content, each name it mentions with its kind (Store
       app, draft, draftable, taken: the engine's `Taken` only) and state. 2.6 reads these.
     - mcp-store marks catalog IDs not draftable ("already a Store app"), so no card goes up for Bazarr.
-  - **Server checks.** If the server's Docker remaps user namespaces (checked at 1.3 and 1.5), mcp-store
-    gets `userns_mode: host`.
+  - **Server checks.** The server's Docker doesn't remap user namespaces (checked at 1.5, Dec 1), so
+    mcp-store needs no `userns_mode: host`; a later change to that would need it.
   - **`mcp-store check`** says whether the socket answers and LinuxServer's API is reachable.
 - Verification command: `go vet ./... && go test -count=1 ./...` and `bash -n deploy/install.sh`
 - Files likely touched: `cmd/mcp-store/`, `internal/config/config.go`, `Dockerfile`, `README.md`, `deploy/{compose.yaml,install.sh,lumi.yaml}`
@@ -621,8 +621,9 @@ Assumptions (they stand unless Ronnie changes them):
 ## Not yet specified
 
 - Phase 2: the exact prompt wording, settled at its pickup against the try suite.
-- Checked on the server at 1.5's pickup, with its fallback already chosen: whether Docker remaps user
-  namespaces. If so, mcp-store gets `userns_mode: host` (2.2), so its uid stays the proposer's.
+- (Settled at 1.5's pickup, Ronnie, Dec 1: Docker on the server doesn't remap user namespaces; its
+  security options are apparmor, seccomp and cgroupns only. So mcp-store needs no `userns_mode: host`
+  (2.2): its uid in its container is the proposer's on the host.)
 - (Settled at 1.3's pickup, Dec 1: the free-port check reads every container's port bindings (`docker
   inspect`, from 1.4) whether or not the userland proxy is off, so that needs no check on the server.)
 - Later, out of v1:

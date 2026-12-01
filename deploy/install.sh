@@ -63,6 +63,9 @@ say "checks"
 [[ $EUID -eq 0 ]] || die "run it as root: sudo bash install.sh"
 [[ -f "$SRC/go.mod" && -f "$SRC/Dockerfile" ]] || die "no source in $SRC: unpack the tarball here first (tar -xzf /root/aurorapro-control-src.tar.gz)"
 command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 || die "Docker with the compose plugin is needed"
+for c in curl runuser systemd-tmpfiles; do
+  command -v "$c" >/dev/null 2>&1 || die "$c is needed (it checks the proposer's socket and makes its folder)"
+done
 [[ -f "$STACK_DIR/.env" && -f "$STACK_DIR/Caddyfile" ]] || die "no stack in $STACK_DIR"
 grep -q '^import /etc/caddy/apps/\*\.caddy$' "$STACK_DIR/Caddyfile" || die "the Caddyfile doesn't import caddy-apps/*.caddy on a line of its own, so the Store can't add routes"
 if [[ "$(docker ps --filter name=^caddy$ --filter status=running --format '{{.Names}}')" == caddy ]]; then
@@ -337,6 +340,14 @@ make_proposer() {
 
 say "the proposer's user and group"
 make_proposer
+# Its socket's folder: systemd-tmpfiles makes it at every boot, before
+# Docker (so mcp-store's mount never holds a stale one), and now, before the
+# new engine goes in; the engine only makes the socket inside it.
+install -m 0644 "$SRC/deploy/aurora-store-propose.conf" "$TMPFILES_CONF"
+systemd-tmpfiles --create "$TMPFILES_CONF"
+dir_mode="$(stat -c '%a %U:%G %F' "$PROPOSE_DIR")"
+[[ "$dir_mode" == "750 root:$PROPOSER directory" ]] || die "$PROPOSE_DIR is $dir_mode, not 750 root:$PROPOSER"
+ok "$PROPOSE_DIR (750 root:$PROPOSER, from $TMPFILES_CONF)"
 
 say "the engine"
 mv -f "$BIN.new" "$BIN"
@@ -348,14 +359,6 @@ if ! cmp -s "$SRC/deploy/aurora-store.service" "$UNIT" 2>/dev/null; then
 else
   ok "$UNIT unchanged"
 fi
-# The proposer's socket's folder: systemd-tmpfiles makes it at every boot,
-# before Docker (so mcp-store's mount never holds a stale one), and now; the
-# engine only makes the socket inside it.
-install -m 0644 "$SRC/deploy/aurora-store-propose.conf" "$TMPFILES_CONF"
-systemd-tmpfiles --create "$TMPFILES_CONF"
-dir_mode="$(stat -c '%a %U:%G %F' "$PROPOSE_DIR")"
-[[ "$dir_mode" == "750 root:$PROPOSER directory" ]] || die "$PROPOSE_DIR is $dir_mode, not 750 root:$PROPOSER"
-ok "$PROPOSE_DIR (750 root:$PROPOSER, from $TMPFILES_CONF)"
 systemctl reset-failed aurora-store >/dev/null 2>&1 || true
 systemctl enable aurora-store >/dev/null 2>&1
 # A restart waits for an install that's running to finish, and the engine
@@ -382,6 +385,15 @@ done
 sock_mode="$(stat -c '%a %U:%G' "$PROPOSE_SOCKET")"
 [[ "$sock_mode" == "660 root:$PROPOSER" ]] || die "the proposer's socket is $sock_mode, not 660 root:$PROPOSER"
 ok "the proposer's socket is 660 root:$PROPOSER"
+# It answers the proposer, and nobody else (root has the main socket).
+# (runuser -u runs curl as the proposer directly, with its own group alone;
+# its nologin shell isn't used.)
+code="$(runuser -u "$PROPOSER" -- \
+  curl -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$PROPOSE_SOCKET" http://store/v1/catalog || true)"
+[[ "$code" == 200 ]] || die "the proposer's socket answered the proposer $code (200 expected; journalctl -u aurora-store -n 20)"
+code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$PROPOSE_SOCKET" http://store/v1/catalog || true)"
+[[ "$code" == 403 ]] || die "the proposer's socket answered root $code (403 expected)"
+ok "the proposer's socket answers the proposer only"
 
 say "the page"
 # The socket folder Docker made for Caddy's mount stays root's, 0755: systemd

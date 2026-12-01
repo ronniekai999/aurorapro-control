@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -194,15 +195,13 @@ func serve(args []string) error {
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second}
 	// The proposer's socket, when its user, group and folder are there.
 	var ps *http.Server
-	if pln, puid, note, err := listenPropose(*proposeSock, *proposer); err != nil {
+	if pln, puid, note, err := listenPropose(*proposeSock, *proposer, lookupUser, lookupGroup, pageUID); err != nil {
 		fmt.Println(err)
 	} else {
 		fmt.Println(note)
-		ps = &http.Server{Handler: (&api.ProposeServer{Main: srv, ProposerUID: puid}).Handler(), ConnContext: api.ConnContext,
-			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
-			MaxHeaderBytes: 16 << 10}
+		ps = proposeHTTP(srv, puid)
 		go func() {
-			if err := ps.Serve(api.LimitListener(pln, 4)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := ps.Serve(api.LimitListener(pln, proposeConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				fmt.Fprintln(os.Stderr, "the proposer's socket:", err)
 			}
 		}()
@@ -214,10 +213,15 @@ func serve(args []string) error {
 		fmt.Println("stopping: finishing any running operation first")
 		shut, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		// Both at once, so a proposer's request can't spend the main
+		// socket's time to finish what it's starting.
+		var wg sync.WaitGroup
 		if ps != nil {
-			_ = ps.Shutdown(shut)
+			wg.Add(1)
+			go func() { defer wg.Done(); _ = ps.Shutdown(shut) }()
 		}
 		_ = hs.Shutdown(shut)
+		wg.Wait()
 	}()
 	fmt.Printf("aurora-store serving on %s (%d catalog apps)\n", *sock, len(catalog.Apps))
 	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -261,20 +265,32 @@ func listen(sock, group string, lookup func(string) (int, error)) (net.Listener,
 	return ln, fmt.Sprintf("socket %s: root and the %s group (the Store page's routes only)", sock, group), nil
 }
 
+// proposeConns is how many connections the proposer's socket takes at once.
+const proposeConns = 4
+
+// proposeHTTP is the proposer's socket's server: its four routes for uid,
+// each connection's caller read from the socket (SO_PEERCRED), with read,
+// write and idle timeouts and a small header limit, so a slow or stuck
+// caller can't hold it.
+func proposeHTTP(srv *api.Server, uid int) *http.Server {
+	return &http.Server{Handler: (&api.ProposeServer{Main: srv, ProposerUID: uid}).Handler(), ConnContext: api.ConnContext,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
+		MaxHeaderBytes: 16 << 10}
+}
+
 // listenPropose opens the proposer's socket, root:<proposer> 0660, in its
 // folder, when the proposer's user and group are there (install.sh makes
-// them), the user is neither root nor nobody (65532), and the folder is the
-// one systemd-tmpfiles makes: root's and the proposer group's, 0750, not a
-// link. The engine never makes the folder; it only makes the socket again
-// inside it. Otherwise it says why it doesn't open it.
-func listenPropose(sock, proposer string) (net.Listener, int, string, error) {
-	u, err := user.Lookup(proposer)
+// them), the user is neither root, nobody (65532) nor the page's user, and
+// the folder is the one systemd-tmpfiles makes: root's and the proposer
+// group's, 0750, not a link. The engine never makes the folder; it only
+// makes the socket again inside it. Otherwise it says why it doesn't open it.
+func listenPropose(sock, proposer string, lookupUser, lookupGroup func(string) (int, error), pageUID int) (net.Listener, int, string, error) {
+	uid, err := lookupUser(proposer)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("no %s user (%v): the proposer's socket isn't opened", proposer, err)
 	}
-	uid, err := strconv.Atoi(u.Uid)
-	if err != nil || uid <= 0 || uid == 65532 {
-		return nil, 0, "", fmt.Errorf("%s isn't a user the engine can answer (uid %s): the proposer's socket isn't opened", proposer, u.Uid)
+	if uid <= 0 || uid == 65532 || uid == pageUID {
+		return nil, 0, "", fmt.Errorf("%s isn't a user the engine can answer there (uid %d): the proposer's socket isn't opened", proposer, uid)
 	}
 	gid, err := lookupGroup(proposer)
 	if err != nil {
@@ -317,6 +333,14 @@ func lookupPageUser(name string) (int, string) {
 		return -1, fmt.Sprintf("%s isn't a user the engine can answer (uid %s): nobody but root is answered", name, u.Uid)
 	}
 	return uid, fmt.Sprintf("the Store page is %s (uid %d)", name, uid)
+}
+
+func lookupUser(name string) (int, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(u.Uid)
 }
 
 func lookupGroup(name string) (int, error) {

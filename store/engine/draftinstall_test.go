@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
@@ -499,5 +500,52 @@ func TestThePortPickReadsOnlyContainers(t *testing.T) {
 	}
 	if r := review(); r.Draft.HostPort != 9101 || n != 2 {
 		t.Errorf("a container gone meanwhile: port %d, %d inspects", r.Draft.HostPort, n)
+	}
+}
+
+// The engine hands a folder over with Lchown: a link put in its place is
+// changed itself, never what it points to.
+func TestTheEngineChownsNoLinksTarget(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to chown")
+	}
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "link")
+	must(t, os.WriteFile(target, nil, 0o600))
+	must(t, os.Symlink(target, link))
+	e := New(dir, dir, nil, nil)
+	must(t, e.Chown(link, 4321, 4321))
+	fi, err := os.Stat(target)
+	must(t, err)
+	if st := fi.Sys().(*syscall.Stat_t); st.Uid != 0 {
+		t.Errorf("the link's target was handed over (uid %d)", st.Uid)
+	}
+}
+
+// An install op of the App ID that is running holds it too, and a draft id
+// with its "-N" suffix is still its App's.
+func TestARunningInstallHoldsItsID(t *testing.T) {
+	w := newWorld(t)
+	o, err := w.e.newOp("install", "grocy", catalog.Settings{Subdomain: "grocy", Group: "Run the server"}, ronnie)
+	must(t, err)
+	o.Draft = "20261128T090000000000000-grocy"
+	must(t, w.e.save(o)) // state: running
+	if _, err := w.e.Propose(draftOf("grocy"), ProposerRoot); reasonOf(err) != ReasonDraftLive {
+		t.Errorf("a running install: %v", err)
+	}
+	for _, c := range []struct {
+		id, app string
+		want    bool
+	}{
+		{"20261128T090000000000000-freshrss", "freshrss", true},
+		{"20261128T090000000000000-freshrss-2", "freshrss", true},
+		{"20261128T090000000000000-freshrss-x", "freshrss", false},
+		{"20261128T090000000000000-freshrss", "fresh", false},
+		{"20261128T090000000000000-grocy", "freshrss", false},
+		{"../x", "x", false},
+	} {
+		if got := draftIsFor(c.id, c.app); got != c.want {
+			t.Errorf("draftIsFor(%q, %q) = %v", c.id, c.app, got)
+		}
 	}
 }
