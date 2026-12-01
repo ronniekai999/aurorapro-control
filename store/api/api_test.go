@@ -51,6 +51,7 @@ func (p slowProbe) Health(ctx context.Context, _ int, _ string) error {
 	return nil
 }
 func (slowProbe) Address(context.Context, string, string, bool) error { return nil }
+func (p slowProbe) FrontPage(ctx context.Context, port int) error     { return p.Health(ctx, port, "/") }
 
 // Key takes fakeTileKey only, as the app's API would a token it made.
 func (slowProbe) Key(_ context.Context, _ int, _, key string) error {

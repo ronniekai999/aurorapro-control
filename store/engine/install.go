@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,14 +55,8 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 	if err != nil {
 		return Op{}, err
 	}
-	if !r.OK {
-		var bad []string
-		for _, c := range r.Checks {
-			if !c.OK {
-				bad = append(bad, c.Name+": "+c.Detail)
-			}
-		}
-		return Op{}, fmt.Errorf("the review's checks don't pass: %s", strings.Join(bad, "; "))
+	if err := checksPass(r); err != nil {
+		return Op{}, err
 	}
 	if hash != r.Hash {
 		return Op{}, errors.New("the server changed since this review was made; review it again")
@@ -112,6 +107,78 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 	return *op, e.finish(op)
 }
 
+// health is the app's health check: a draft's front page (D9), or its
+// catalog health path's exact 200.
+func (e *Engine) health(ctx context.Context, a catalog.App) error {
+	if a.Health.FrontPage {
+		return e.Probe.FrontPage(ctx, a.HostPort)
+	}
+	return e.Probe.Health(ctx, a.HostPort, a.Health.Path)
+}
+
+// makeDraftData makes a draft's settings folder (the media user's, 0755)
+// when it isn't there, then records that this install made it. One that is
+// there must still be one a draft install of this App ID made (the review's
+// check, again: it may have turned up since the review).
+func (e *Engine) makeDraftData(op *Op, a catalog.App, st stack.Stack, uid, gid int) error {
+	data := render.AppDataDir(a, st)
+	if _, err := os.Lstat(data); err == nil {
+		return e.checkDraftFolder(a, st)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(data), 0o755); err != nil {
+		return fmt.Errorf("making %s: %v", data, err)
+	}
+	if err := os.Mkdir(data, 0o755); err != nil {
+		return fmt.Errorf("making %s: %v", data, err)
+	}
+	op.MadeAppData = true
+	if err := e.save(op); err != nil {
+		return err
+	}
+	if err := e.Chown(data, uid, gid); err != nil {
+		return fmt.Errorf("handing %s to the media user: %v", data, err)
+	}
+	return e.step(op, "Made "+data)
+}
+
+// imageDigestRE is a pulled image's digest as the op records it.
+var imageDigestRE = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// recordImage records in the op the digest of the image just pulled for a
+// draft (from its repository digest under LinuxServer's name) and its
+// org.opencontainers.image.version label. Either one that can't be read, or
+// fails its rule, is recorded as absent, with a warning: never a failed
+// install.
+func (e *Engine) recordImage(ctx context.Context, op *Op, a catalog.App) {
+	out, err := e.Run.Run(ctx, "docker", "image", "inspect", "--format", `{{json .RepoDigests}}{{"\n"}}{{json .Config.Labels}}`, a.Image)
+	var digests []string
+	var labels map[string]string
+	if err == nil {
+		dec := json.NewDecoder(strings.NewReader(out))
+		if dec.Decode(&digests) != nil || dec.Decode(&labels) != nil {
+			digests, labels = nil, nil
+		}
+	}
+	repo, _, _ := strings.Cut(a.Image, ":")
+	for _, d := range digests {
+		if name, digest, ok := strings.Cut(d, "@"); ok && name == repo && imageDigestRE.MatchString(digest) {
+			op.ImageDigest = digest
+			break
+		}
+	}
+	if v := labels["org.opencontainers.image.version"]; catalog.ValidDraftVersion(v) {
+		op.ImageVersion = v
+	}
+	if op.ImageDigest == "" {
+		op.Warnings = append(op.Warnings, "The pulled image's digest couldn't be read, so it isn't recorded.")
+	}
+	if op.ImageVersion == "" {
+		op.Warnings = append(op.Warnings, "The pulled image has no version label the Store takes, so none is recorded.")
+	}
+}
+
 func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.Settings, st stack.Stack, ask bool, password string) error {
 	uid, _ := strconv.Atoi(st.PUID)
 	gid, _ := strconv.Atoi(st.PGID)
@@ -122,7 +189,17 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	// login: the folder stays root's alone (0700).
 	data := render.AppDataDir(a, st)
 	users := a.FirstLogin != nil && a.FirstLogin.Users
-	if _, err := os.Stat(data); os.IsNotExist(err) {
+	if op.Draft != "" {
+		// A draft's: its review let it be there only as a folder a draft
+		// install of this App ID made (checkDraftFolder), so it's made with a
+		// Mkdir that refuses one that turned up since, and only once it's made
+		// does the journal say so (MadeAppData). A crash in between leaves a
+		// folder the journal doesn't vouch for, which the next review
+		// refuses: the safe side.
+		if err := e.makeDraftData(op, a, st, uid, gid); err != nil {
+			return err
+		}
+	} else if _, err := os.Stat(data); os.IsNotExist(err) {
 		if users {
 			if err := os.MkdirAll(filepath.Dir(data), 0o755); err != nil {
 				return fmt.Errorf("making %s: %v", data, err)
@@ -192,7 +269,8 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	if err := e.writeNew(op, e.composePath(a.ID), []byte(render.ComposeParts(a, s, st, render.Parts{First: ask})), 0o644); err != nil {
 		return err
 	}
-	rec := Record{App: a.ID, Settings: s, Image: a.Image, Installed: e.Now().UTC(), Op: op.ID}
+	rec := Record{App: a.ID, Settings: s, Image: a.Image, Installed: e.Now().UTC(), Op: op.ID,
+		Draft: op.Draft, HostPort: op.HostPort, Choices: op.Choices}
 	if err := e.writeRecord(op, rec, true); err != nil {
 		return err
 	}
@@ -205,6 +283,10 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	e.logf(op.ID, "→ pulling %s", a.Image)
 	if out, err := e.compose(ctx, a.ID, "pull", "--quiet"); err != nil {
 		return fmt.Errorf("pulling %s: %s", a.Image, lastLine(out, err))
+	}
+	if op.Draft != "" {
+		// What :latest was when it was installed (D8), for the record.
+		e.recordImage(ctx, op, a)
 	}
 	if err := e.step(op, "Image ready: "+a.Image); err != nil {
 		return err
@@ -221,7 +303,7 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 
 	// 6. It answers on its own port.
 	e.logf(op.ID, "→ waiting for %s to answer on 127.0.0.1:%d%s", a.Name, a.HostPort, a.Health.Path)
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.Probe.Health(c, a.HostPort, a.Health.Path) }); err != nil {
+	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
 		return fmt.Errorf("%s didn't answer its health check in %s: %v", a.Name, e.HealthTimeout, err)
 	}
 	if err := e.step(op, fmt.Sprintf("Health check passed: 127.0.0.1:%d%s", a.HostPort, a.Health.Path)); err != nil {
@@ -349,7 +431,7 @@ func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
 		return fmt.Errorf("starting %s again without its first admin's password: %s", a.ID, lastLine(out, err))
 	}
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.Probe.Health(c, a.HostPort, a.Health.Path) }); err != nil {
+	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
 		return fmt.Errorf("%s didn't answer after it started again without its first admin's password: %v", a.Name, err)
 	}
 	return e.step(op, "Started container "+a.ID+" again without its first admin's password (it said its admin is made)")
@@ -531,7 +613,7 @@ func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Se
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
 		return fmt.Errorf("restarting %s with the tile's widget: %s", a.ID, lastLine(out, err))
 	}
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.Probe.Health(c, a.HostPort, a.Health.Path) }); err != nil {
+	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
 		return fmt.Errorf("%s didn't answer after the restart with the tile's widget: %v", a.Name, err)
 	}
 	rec.Tile = true

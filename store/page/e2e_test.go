@@ -53,6 +53,8 @@ type e2eProbe struct {
 	failing bool
 }
 
+func (p *e2eProbe) FrontPage(ctx context.Context, port int) error { return p.Health(ctx, port, "/") }
+
 func (p *e2eProbe) Health(ctx context.Context, _ int, _ string) error {
 	p.mu.Lock()
 	hold, failing := p.hold, p.failing
@@ -502,4 +504,31 @@ func TestSpeedtestThroughTheRealEngine(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// An installed draft counts in the tile's installed count, not in its
+// catalog count, and the Installed tab lists it (as an app outside the
+// catalog, until Store drafts 1.7 gives it its page).
+func TestAnInstalledDraftOnTheTileAndTheInstalledTab(t *testing.T) {
+	x := newE2E(t)
+	sd, err := x.eng.Propose(catalog.Draft{Image: "freshrss", Summary: "A free, self-hostable aggregator for RSS feeds.",
+		Category: "RSS", Version: "1.30.4-ls331", Built: "2026-11-15", Port: 80, Volumes: []string{"/config"}}, engine.ProposerRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv, err := x.eng.ReviewDraft(context.Background(), sd.ID, catalog.Choices{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if op, err := x.eng.InstallDraft(context.Background(), sd.ID, catalog.Choices{}, nil, rv.Hash, engine.Who{Via: "page", UID: e2ePageUID, Name: allowed}, nil); err != nil || op.State != "done" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if w := x.do("GET", "/api/summary", ""); w.Body.String() != fmt.Sprintf(`{"installed":1,"catalog":%d}`, len(catalog.Apps)) {
+		t.Fatalf("the tile: %s", w.Body.String())
+	}
+	w := x.do("GET", "/installed", "", as(allowed))
+	if w.Code != 200 {
+		t.Fatalf("the Installed tab: %d", w.Code)
+	}
+	mustHave(t, "the Installed tab", w.Body.String(), "freshrss", `href="https://freshrss.example.org"`, `>Installed<span class="count">1</span>`)
 }

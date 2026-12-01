@@ -31,6 +31,11 @@ type Runner interface {
 type Prober interface {
 	// Health asks the app itself: GET http://127.0.0.1:<port><path> answers 200.
 	Health(ctx context.Context, port int, path string) error
+	// FrontPage asks a draft's app (catalog Health.FrontPage, D9): GET
+	// http://127.0.0.1:<port>/ answers 2xx, 3xx (not followed), 401 or 403,
+	// as an app that sends its front page to its login does. Anything else,
+	// or no answer, fails.
+	FrontPage(ctx context.Context, port int) error
 	// Key asks the app's API with a key: GET http://127.0.0.1:<port><path>
 	// with "Authorization: Bearer <key>" answers 200. An answer that refuses
 	// the key (401 or 403) is a *KeyRefused, which waiting won't change.
@@ -65,9 +70,14 @@ type Engine struct {
 	Poll           time.Duration // between health, address and key checks
 
 	mu sync.Mutex // one operation at a time
-	// dmu guards the drafts folder: propose's checks and write, a discard,
-	// and (Store drafts 1.4) an install's waiting check with its newOp.
-	// Taken after mu wherever both are held, so the two never deadlock.
+	// dmu guards the drafts folder: every read and write of it (propose's
+	// checks and write, a discard, a lookup or review's read). Taken after
+	// mu wherever both are held, so the two never deadlock, and held only
+	// around the folder's own reads and writes: Lookup, waitingDraft,
+	// installedDraft, draftForReview, Drafts, Propose and Discard each take
+	// it themselves, and a sync.Mutex can't be taken twice, so nothing calls
+	// them with it held. An install needs none: it holds mu from its review
+	// to its op, and only Discard (which needs mu) changes a draft's file.
 	dmu sync.Mutex
 
 	// broken is set when the journal couldn't record how an op ended: until

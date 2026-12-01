@@ -350,6 +350,17 @@ func list(args []string) error {
 		}
 		fmt.Printf("%-8s %-5s %s\n", a.ID, state, a.Summary)
 	}
+	// Installed drafts too, so "stack list" shows them and "stack undo"
+	// reaches them (a draft is installed on the Store page only).
+	var recs []api.InstalledApp
+	if err := client().Do(context.Background(), "GET", "/v1/installed", nil, &recs); err != nil {
+		return err
+	}
+	for _, r := range recs {
+		if r.Draft != "" {
+			fmt.Printf("%-8s %-5s %s\n", r.App, "on", "Installed from a draft on the Store page ("+r.Image+")")
+		}
+	}
 	return nil
 }
 

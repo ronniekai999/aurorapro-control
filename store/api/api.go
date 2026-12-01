@@ -1,8 +1,10 @@
 // Package api is the engine's socket API, for the stack command and the
 // Store page: JSON over HTTP on a Unix socket. What a caller can send is an
-// app ID from the catalog and its Settings, or, root only, a draft
-// (catalog.Draft, which the engine checks and builds the app from itself);
-// everything else is the engine's.
+// app ID from the catalog and its Settings; a waiting draft's id with its
+// Settings and two Choices, to review it; an installed draft's App ID, to
+// undo it; or, root only, a draft to propose (catalog.Draft, which the
+// engine checks and builds the app from itself). Everything else is the
+// engine's.
 package api
 
 import (
