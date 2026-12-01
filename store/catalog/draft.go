@@ -323,7 +323,9 @@ func DecodeDraft(r io.Reader) (Draft, error) {
 	dec.DisallowUnknownFields()
 	var d Draft
 	if err := dec.Decode(&d); err != nil {
-		return Draft{}, fmt.Errorf("a draft is one JSON object of a draft's fields: %w", err)
+		// JSON's own errors quote what was sent (a field's name, a number):
+		// cut, so an error never carries the proposer's input back whole.
+		return Draft{}, fmt.Errorf("a draft is one JSON object of a draft's fields: %s", cut(err.Error(), 160))
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Draft{}, errors.New("a draft is one JSON object, with nothing after it")
@@ -340,6 +342,14 @@ const (
 	DraftPortMax     = 9199
 	DraftPortExample = DraftPortMin
 )
+
+// cut is s at most n runes long, with "…" where it was cut.
+func cut(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
+}
 
 // clip quotes a value the proposer sent, for an error: at most 64 runes,
 // then "…", so an error stays small however big the draft, and quoted, so it

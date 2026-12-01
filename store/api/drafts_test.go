@@ -48,8 +48,9 @@ func TestRootProposesListsAndDiscardsDrafts(t *testing.T) {
 	if err := c.Do(ctx, "GET", "/v1/drafts", nil, &ds); err != nil || len(ds) != 1 || ds[0].ID != p.ID || ds[0].By != engine.ProposerRoot {
 		t.Fatalf("drafts: %v %+v", err, ds)
 	}
-	// The command line's review of a draft is refused: drafts are reviewed
-	// on the Store page.
+	// A review of a draft from root (the command line) is refused: drafts
+	// are reviewed on the Store page. cmd/aurora-store's
+	// TestTheCommandLineSendsADraftToTheStorePage runs the command line.
 	var rv engine.Review
 	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "freshrss"}, &rv); err == nil || !strings.Contains(err.Error(), "Store page") {
 		t.Errorf("review of a draft: %v", err)

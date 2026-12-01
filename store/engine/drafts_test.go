@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -333,5 +334,68 @@ func TestAMisnamedDraftFileIsAnError(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(w.e.draftsDir(), "20260101T000000000000000-grocy.json"), b, 0o600))
 	if _, err := w.e.Drafts(); err == nil {
 		t.Error("a misnamed file was read")
+	}
+}
+
+// Discard marks the draft it was asked for, never the one a file holds under
+// another id's name (one moved or restored by hand).
+func TestADiscardMarksOnlyTheDraftItNames(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	b0, _ := os.ReadFile(w.e.draftPath(sd.ID))
+	other := strings.Replace(sd.ID, "freshrss", "grocy", 1)
+	must(t, os.WriteFile(w.e.draftPath(other), b0, 0o600))
+	if err := w.e.Discard(other, Root); err == nil {
+		t.Error("a file holding another id's draft was discarded")
+	}
+	if b1, _ := os.ReadFile(w.e.draftPath(sd.ID)); string(b1) != string(b0) {
+		t.Error("discarding one id marked another's draft")
+	}
+}
+
+// A draft's file appears whole or not at all: writeNew never writes over a
+// file that's there, and what a crash in the middle leaves (a temporary
+// file) is read by nothing.
+func TestADraftIsWrittenWhole(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	b0, _ := os.ReadFile(w.e.draftPath(sd.ID))
+	if err := writeNew(w.e.draftPath(sd.ID), []byte("{}"), 0o600); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("over a kept draft: %v", err)
+	}
+	if b1, _ := os.ReadFile(w.e.draftPath(sd.ID)); string(b1) != string(b0) {
+		t.Error("writeNew wrote over a kept draft")
+	}
+	tmps, _ := filepath.Glob(filepath.Join(w.e.draftsDir(), ".*"))
+	if len(tmps) != 0 {
+		t.Errorf("temporary files left: %v", tmps)
+	}
+	// What a crash between the write and the link leaves.
+	must(t, os.WriteFile(filepath.Join(w.e.draftsDir(), "."+filepath.Base(w.e.draftPath(sd.ID))+".tmp-1"), []byte(`{"id":`), 0o600))
+	if ds, err := w.e.Drafts(); err != nil || len(ds) != 1 {
+		t.Fatalf("drafts: %v %+v", err, ds)
+	}
+	if _, err := w.e.Propose(draftOf("grocy"), ProposerRoot); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// keyInUse keeps an app's key when it can't tell (the drafts can't be
+// read), and a draft has none in use.
+func TestKeyInUseKeepsTheKeyWhenItCantTell(t *testing.T) {
+	w := newWorld(t)
+	if w.e.keyInUse("nope") {
+		t.Error("a name nothing knows has a key in use")
+	}
+	_, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	if w.e.keyInUse("freshrss") {
+		t.Error("a draft has a key in use")
+	}
+	must(t, os.WriteFile(filepath.Join(w.e.draftsDir(), "20260101T000000000000000-grocy.json"), []byte("{"), 0o600))
+	if !w.e.keyInUse("nope") {
+		t.Error("with the drafts unreadable, the key isn't kept")
 	}
 }

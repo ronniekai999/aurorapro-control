@@ -548,6 +548,24 @@ func TestADraftsErrorStaysSmall(t *testing.T) {
 	}
 }
 
+// JSON's own errors (an unknown field's name, a number too big for its
+// field) are cut too: what was sent never comes back whole.
+func TestADecodingErrorStaysSmall(t *testing.T) {
+	for name, body := range map[string]string{
+		"an unknown field": `{"` + strings.Repeat("x", 60000) + `":1}`,
+		"a long number":    `{"port":` + strings.Repeat("9", 60000) + `}`,
+		"bad JSON":         `{"image":"freshrss",` + strings.Repeat(" ", 60000) + `x}`,
+	} {
+		_, err := DecodeDraft(strings.NewReader(body))
+		if err == nil {
+			t.Fatalf("%s passed", name)
+		}
+		if len(err.Error()) > 1<<10 {
+			t.Errorf("%s: error of %d bytes", name, len(err.Error()))
+		}
+	}
+}
+
 // An image name that isn't one is quoted in the error, so it can't add a
 // line or a terminal escape to a log.
 func TestCheckDraftQuotesABadName(t *testing.T) {

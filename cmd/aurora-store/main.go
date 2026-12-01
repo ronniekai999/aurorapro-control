@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
@@ -300,11 +301,19 @@ func parseSettings(name string, args []string) (string, *settingsFlags, error) {
 	return app, f, nil
 }
 
+// settings is the settings the command line sends for app: nil for an app
+// outside its catalog (a draft, or a name it doesn't know), so the engine
+// answers for it, its defaults or its refusal.
 func (f *settingsFlags) settings(app string) *catalog.Settings {
 	a, ok := catalog.Get(app)
 	if !ok {
 		return nil
 	}
+	return f.settingsFor(a)
+}
+
+// settingsFor is app a's defaults with the flags laid over them.
+func (f *settingsFlags) settingsFor(a catalog.App) *catalog.Settings {
 	s := a.Defaults()
 	if *f.subdomain != "" {
 		s.Subdomain = *f.subdomain
@@ -346,11 +355,10 @@ func list(args []string) error {
 
 func getReview(app string, f *settingsFlags) (engine.Review, error) {
 	var rv engine.Review
-	s := f.settings(app)
-	if s == nil {
-		return rv, fmt.Errorf("%q isn't in the Store's catalog (aurora-store list)", app)
-	}
-	err := client().Do(context.Background(), "POST", "/v1/review", api.Request{App: app, Settings: s}, &rv)
+	// An app outside the command line's catalog still goes to the engine,
+	// with no settings, so its answer is the one shown: a draft is reviewed
+	// and installed on the Store page, any other name isn't in the catalog.
+	err := client().Do(context.Background(), "POST", "/v1/review", api.Request{App: app, Settings: f.settings(app)}, &rv)
 	return rv, err
 }
 
@@ -622,10 +630,11 @@ func draftsCmd(args []string) error {
 		fmt.Println("No drafts.")
 		return nil
 	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	for _, d := range ds {
-		fmt.Printf("%-40s %-20s %-10s %s (%s)\n", d.ID, d.App, d.State, d.Proposed.Local().Format("2006-01-02 15:04"), d.By)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s (%s)\n", d.ID, d.App, d.State, d.Proposed.Local().Format("2006-01-02 15:04"), d.By)
 	}
-	return nil
+	return w.Flush()
 }
 
 func discardCmd(args []string) error {

@@ -163,8 +163,7 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   `APPDATA/<app>` (created, never deleted), its own state in `/var/lib/aurora-store/`
   (journal, backups, review scratch, and `drafts/`: each a proposed draft, root's 0600,
   never changed once kept but for a discard mark) and its socket in `/run/aurora-store/`.
-  Never the
-  main Caddyfile, `docker-compose.yml` or `.env`.
+  Never the main Caddyfile, `docker-compose.yml` or `.env`.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

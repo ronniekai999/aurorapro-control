@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -164,30 +165,59 @@ func (e *Engine) Propose(d catalog.Draft, by string) (StoredDraft, error) {
 	}
 	sd := StoredDraft{Draft: d, Proposed: now, By: by}
 	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + d.Image
-	// The file is made with O_EXCL, so an id is never reused, even after the
-	// draft is discarded.
+	// Each id's file appears whole or not at all (writeNew), and never over
+	// one that's there, so an id is never reused, even after the draft is
+	// discarded, and a crash leaves no empty or partial draft behind.
 	for i := 1; ; i++ {
 		sd.ID = base
 		if i > 1 {
 			sd.ID = fmt.Sprintf("%s-%d", base, i)
 		}
-		f, err := os.OpenFile(e.draftPath(sd.ID), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err == nil {
-			f.Close()
-			break
+		b, err := json.MarshalIndent(sd, "", "  ")
+		if err != nil {
+			return StoredDraft{}, err
 		}
-		if !os.IsExist(err) || i > 1000 {
+		err = writeNew(e.draftPath(sd.ID), b, 0o600)
+		if err == nil {
+			return sd, nil
+		}
+		if !errors.Is(err, fs.ErrExist) || i > 1000 {
 			return StoredDraft{}, err
 		}
 	}
-	if err := e.saveDraft(sd); err != nil {
-		os.Remove(e.draftPath(sd.ID))
-		return StoredDraft{}, err
-	}
-	return sd, nil
 }
 
-// saveDraft writes a draft's file, re-encoded from what DecodeDraft read:
+// writeNew writes a new file whole: written and synced under a temporary
+// name, then linked to path, which fails (fs.ErrExist) when path is there.
+// A crash leaves either the whole file or none at path (and perhaps the
+// temporary file, which no glob of *.json reads).
+func writeNew(path string, b []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Link(name, path)
+}
+
+// saveDraft rewrites a kept draft's file (Discard's mark), re-encoded from
+// what DecodeDraft read, as Propose writes it:
 // never the proposer's bytes, which Go's JSON reads case-insensitively and
 // last-key-wins, so nothing that reads the file reads another draft.
 func (e *Engine) saveDraft(sd StoredDraft) error {
@@ -233,7 +263,7 @@ func (e *Engine) waitingDraft(id string) (StoredDraft, bool, error) {
 
 // Discard marks a draft discarded, by who. It takes the op lock with
 // TryLock, as Abandon does, so it never lands inside an install (ErrBusy
-// while one runs). A discarded or expired draft can be discarded (nothing
+// while one runs). A waiting or expired draft can be discarded (nothing
 // changes but the mark); one already discarded is refused.
 func (e *Engine) Discard(id string, by Who) error {
 	if err := by.Check(); err != nil {
@@ -257,7 +287,12 @@ func (e *Engine) Discard(id string, by Who) error {
 	}
 	var sd StoredDraft
 	if err := json.Unmarshal(b, &sd); err != nil {
-		return err
+		return fmt.Errorf("%s: %v", e.draftPath(id), err)
+	}
+	if sd.ID != id {
+		// A file moved or restored by hand: saving it would mark another
+		// id's draft. readDrafts refuses it too.
+		return fmt.Errorf("%s holds draft %q", e.draftPath(id), sd.ID)
 	}
 	if !sd.Discarded.IsZero() {
 		return &DraftError{Reason: ReasonDraftDiscarded, Msg: fmt.Sprintf("draft %s is discarded already", id)}
