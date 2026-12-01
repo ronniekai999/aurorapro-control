@@ -219,8 +219,8 @@ func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
 	}
 }
 
-// LinuxServer's Nov 17 list gives 36 drafts, with their optional folders
-// that the table holds (built from its data as
+// LinuxServer's Nov 17 list gives 36 drafts, with the optional folders
+// the engine accepts (built from its data as
 // mcp-store will, step 2.1, which regenerates this file): each decodes,
 // passes and builds an App that passes.
 func TestLinuxServersDraftsPass(t *testing.T) {
