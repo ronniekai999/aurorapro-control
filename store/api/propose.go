@@ -68,8 +68,8 @@ func (p *ProposeServer) Handler() http.Handler {
 	handlers := map[string]http.HandlerFunc{
 		"GET /v1/catalog":   p.catalog,
 		"GET /v1/installed": p.installed,
-		"POST /v1/propose":  p.propose,
-		"GET /v1/drafts":    p.Main.drafts,
+		"POST /v1/propose":  quiet500(p.propose, "the engine failed on its side, so the draft may or may not be kept (aurora-store drafts, on the server, says)"),
+		"GET /v1/drafts":    quiet500(p.Main.drafts, "the engine couldn't read the drafts"),
 	}
 	for _, pat := range ProposeRoutes {
 		mux.HandleFunc(pat, p.guard(handlers[pat]))
@@ -78,6 +78,47 @@ func (p *ProposeServer) Handler() http.Handler {
 		fail(w, 403, errors.New("the proposer's socket answers the catalog, installed, propose and drafts only"))
 	})
 	return mux
+}
+
+// quiet500 answers h's failures on its side (5xx) with msg instead of the
+// engine's own words, which can name the server's paths and draft files: the
+// proposer gets a fixed sentence, as installed's failure is, and root reads
+// the rest on the server. Refusals (4xx, with their reasons) go out as they
+// are.
+func quiet500(h http.HandlerFunc, msg string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h(&quietWriter{ResponseWriter: w, msg: msg}, r)
+	}
+}
+
+type quietWriter struct {
+	http.ResponseWriter
+	msg      string
+	wrote    bool
+	replaced bool
+}
+
+func (q *quietWriter) WriteHeader(code int) {
+	if q.wrote {
+		return
+	}
+	q.wrote = true
+	if code >= 500 {
+		q.replaced = true
+		fail(q.ResponseWriter, code, errors.New(q.msg))
+		return
+	}
+	q.ResponseWriter.WriteHeader(code)
+}
+
+func (q *quietWriter) Write(b []byte) (int, error) {
+	if !q.wrote {
+		q.WriteHeader(http.StatusOK)
+	}
+	if q.replaced {
+		return len(b), nil // the engine's own words: dropped
+	}
+	return q.ResponseWriter.Write(b)
 }
 
 func (p *ProposeServer) guard(h http.HandlerFunc) http.HandlerFunc {

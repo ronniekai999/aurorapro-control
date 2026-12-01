@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"text/template"
+
+	"github.com/ronniekai999/aurorapro-control/store/api"
 )
 
 // install.sh reads an existing settings file to keep its names and key
@@ -172,14 +174,14 @@ esac`,
 				t.Fatal(err)
 			}
 		}
-		script := "set -Eeuo pipefail\nPROPOSER=aurora-store-propose\nok() { :; }\ndie() { echo \"DIE: $*\"; exit 3; }\n" + block + "\nmake_proposer\n"
+		script := "set -Eeuo pipefail\nPROPOSER=" + api.ProposerUser + "\nok() { :; }\ndie() { echo \"DIE: $*\"; exit 3; }\n" + block + "\nmake_proposer\n"
 		cmd := exec.Command(bash, "-c", script)
 		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_DIR="+dir)
 		out, err := cmd.CombinedOutput()
 		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 		return string(out), string(calls), err
 	}
-	const me = "aurora-store-propose"
+	const me = api.ProposerUser
 	good := me + ":x:990:\n"
 	goodUser := me + ":x:991:990::/nonexistent:/usr/sbin/nologin\n"
 
@@ -211,14 +213,51 @@ esac`,
 	}
 }
 
-// The tmpfiles entry makes the proposer's folder root's and its group's,
-// 0750, at every boot, and nothing else.
+// The tmpfiles entry makes the proposer's folder (the engine's socket's
+// folder) root's and its group's, 0750, at every boot, and nothing else.
 func TestTheProposersTmpfilesEntry(t *testing.T) {
 	b, err := os.ReadFile("../../deploy/aurora-store-propose.conf")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(b) != "d /run/aurora-store-propose 0750 root aurora-store-propose -\n" {
-		t.Errorf("tmpfiles entry: %q", b)
+	if want := "d " + filepath.Dir(api.ProposeSocket) + " 0750 root " + api.ProposerUser + " -\n"; string(b) != want {
+		t.Errorf("tmpfiles entry: %q, want %q", b, want)
+	}
+}
+
+// install.sh's names for the proposer are the engine's: its user and group
+// (api.ProposerUser), its socket (api.ProposeSocket, in the folder the
+// tmpfiles entry makes), and the entry it installs and creates before the
+// new engine goes in. A drift would leave the engine's socket unopened, and
+// show only at deploy's last check.
+func TestInstallsProposerNamesAreTheEngines(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(b)
+	value := func(name string) string {
+		t.Helper()
+		m := regexp.MustCompile(`(?m)^` + name + `=(\S+)`).FindStringSubmatch(script)
+		if m == nil {
+			t.Fatalf("install.sh sets no %s", name)
+		}
+		return m[1]
+	}
+	dir := value("PROPOSE_DIR")
+	if got := value("PROPOSER"); got != api.ProposerUser {
+		t.Errorf("PROPOSER=%s, the engine's is %s", got, api.ProposerUser)
+	}
+	if got := strings.ReplaceAll(value("PROPOSE_SOCKET"), "$PROPOSE_DIR", dir); got != api.ProposeSocket {
+		t.Errorf("PROPOSE_SOCKET=%s, the engine's is %s", got, api.ProposeSocket)
+	}
+	if got := value("TMPFILES_CONF"); got != "/etc/tmpfiles.d/aurora-store-propose.conf" {
+		t.Errorf("TMPFILES_CONF=%s", got)
+	}
+	installEntry := strings.Index(script, "\ninstall -m 0644 \"$SRC/deploy/aurora-store-propose.conf\" \"$TMPFILES_CONF\"\n")
+	create := strings.Index(script, "\nsystemd-tmpfiles --create \"$TMPFILES_CONF\"\n")
+	engine := strings.Index(script, "\nmv -f \"$BIN.new\" \"$BIN\"\n")
+	if installEntry < 0 || create < installEntry || engine < create {
+		t.Errorf("install.sh doesn't install the entry, then create its folder, before the new engine goes in (%d, %d, %d)", installEntry, create, engine)
 	}
 }

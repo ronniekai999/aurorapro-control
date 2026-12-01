@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -298,6 +301,59 @@ func TestTheAPIUndoesAnInstalledDraft(t *testing.T) {
 func mkdirAll(d string) error            { return os.MkdirAll(d, 0o700) }
 func writeFile(p string, b []byte) error { return os.WriteFile(p, b, 0o600) }
 
+// failingListener's Accept fails its first fails calls (as a full file table
+// does, EMFILE), then hands out one end of a pipe each time.
+type failingListener struct {
+	mu    sync.Mutex
+	fails int
+}
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.fails > 0 {
+		l.fails--
+		return nil, errors.New("accept: too many open files")
+	}
+	a, b := net.Pipe()
+	go func() { _, _ = io.Copy(io.Discard, b) }()
+	return a, nil
+}
+func (l *failingListener) Close() error   { return nil }
+func (l *failingListener) Addr() net.Addr { return &net.UnixAddr{Name: "fake", Net: "unix"} }
+
+// A failed Accept gives its slot back: after more failures than the cap,
+// the listener still takes as many connections as the cap. (Accepts run
+// apart, so a leaked slot shows as a wait, not a hung test.)
+func TestAFailedAcceptGivesItsSlotBack(t *testing.T) {
+	ln := LimitListener(&failingListener{fails: 5}, 2)
+	type accepted struct {
+		c   net.Conn
+		err error
+	}
+	got := make(chan accepted, 7)
+	go func() {
+		for i := 0; i < 7; i++ {
+			c, err := ln.Accept()
+			got <- accepted{c, err}
+		}
+	}()
+	for i := 0; i < 7; i++ {
+		select {
+		case a := <-got:
+			if (i < 5) != (a.err != nil) {
+				t.Fatalf("accept %d: %v", i+1, a.err)
+			}
+			if a.c != nil {
+				defer a.c.Close()
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("accept %d never came back: the failed accepts' slots weren't given back", i+1)
+		}
+	}
+	ln.Close() // the goroutine has returned; nothing waits on it
+}
+
 // A connection LimitListener accepted still says who is on the other end.
 func TestPeerUIDThroughTheCap(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "s.sock")
@@ -321,5 +377,35 @@ func TestPeerUIDThroughTheCap(t *testing.T) {
 	defer c.Close()
 	if uid, err := PeerUID(c); err != nil || uid != os.Getuid() {
 		t.Errorf("PeerUID through the cap: %d %v", uid, err)
+	}
+}
+
+// A failure on the engine's side reaches the proposer as a fixed sentence,
+// never the engine's own words (which name the state folder's files);
+// refusals keep theirs.
+func TestTheProposerGetsNoEnginePaths(t *testing.T) {
+	h, e, _ := proposeHandler(t)
+	if w := call(h, "POST", "/v1/propose", catalog.Draft{Image: "nope"}); w.Code != 400 || !strings.Contains(w.Body.String(), engine.ReasonDraftInvalid) {
+		t.Fatalf("a refusal: %d %s", w.Code, w.Body.String())
+	}
+	dir := filepath.Join(e.StateDir, "drafts")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "20261128T090000000000000-broken.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, rq := range []struct {
+		method, path string
+		body         any
+	}{{"GET", "/v1/drafts", nil}, {"POST", "/v1/propose", freshRSS()}} {
+		w := call(h, rq.method, rq.path, rq.body)
+		if w.Code != 500 || strings.Contains(w.Body.String(), e.StateDir) || strings.Contains(w.Body.String(), "broken") {
+			t.Errorf("%s %s: %d %s", rq.method, rq.path, w.Code, w.Body.String())
+		}
+		var got apiError
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Error == "" || w.Header().Get("Content-Type") != "application/json" {
+			t.Errorf("%s %s: not one JSON error: %v %q", rq.method, rq.path, err, w.Body.String())
+		}
 	}
 }

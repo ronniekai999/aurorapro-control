@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -431,10 +432,13 @@ func TestListenProposeRefusesWhatItCantAnswer(t *testing.T) {
 	}
 }
 
-// Through the connection cap, as the engine serves both sockets, the
-// caller is read from the socket: root is answered by the main socket, and
-// the proposer's socket answers its own uid (run as anyone but root) and
-// refuses root. The proposer's server has its timeouts.
+// Through the connection cap, as the engine serves the proposer's socket
+// (the main socket has no cap; it's put through one here too, to show any
+// socket read through it still names its caller), the caller is read from
+// the socket: root is answered by the main socket, and the proposer's socket
+// answers its own uid (run as anyone but root) and refuses root. The
+// proposer's server has its timeouts, and leaves OPTIONS * to its routes,
+// which refuse it.
 func TestTheSocketsReadTheirCallerThroughTheCap(t *testing.T) {
 	root := t.TempDir()
 	stackDir := filepath.Join(root, "stack")
@@ -450,7 +454,7 @@ func TestTheSocketsReadTheirCallerThroughTheCap(t *testing.T) {
 	me := os.Getuid()
 	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: &api.LogBook{Dir: filepath.Join(root, "state/journal")}, Gate: gate, PageUID: me}
 	ps := proposeHTTP(srv, me)
-	if ps.ReadHeaderTimeout == 0 || ps.ReadTimeout == 0 || ps.WriteTimeout == 0 || ps.IdleTimeout == 0 || ps.ConnContext == nil || ps.MaxHeaderBytes == 0 {
+	if ps.ReadHeaderTimeout == 0 || ps.ReadTimeout == 0 || ps.WriteTimeout == 0 || ps.IdleTimeout == 0 || ps.ConnContext == nil || ps.MaxHeaderBytes == 0 || !ps.DisableGeneralOptionsHandler {
 		t.Errorf("the proposer's server: %+v", ps)
 	}
 	serve := func(h *http.Server, name string) string {
@@ -485,6 +489,20 @@ func TestTheSocketsReadTheirCallerThroughTheCap(t *testing.T) {
 	}
 	if code := get(proposeSock); code != want {
 		t.Errorf("the proposer's socket through the cap, as uid %d: %d", me, code)
+	}
+	// OPTIONS * isn't answered for it: Go's own handler would say 200.
+	c, err := net.Dial("unix", proposeSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Write([]byte("OPTIONS * HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	line, _ := bufio.NewReader(c).ReadString('\n')
+	if !strings.HasPrefix(line, "HTTP/1.1 4") {
+		t.Errorf("OPTIONS * on the proposer's socket: %q", line)
 	}
 }
 
@@ -543,7 +561,7 @@ func TestTheProposerIsAnsweredOverARealSocket(t *testing.T) {
 	sock := filepath.Join(d, "propose.sock")
 	uids := func(u int) func(string) (int, error) { return func(string) (int, error) { return u, nil } }
 	gids := func(string) (int, error) { return pgid, nil }
-	stop, _, err := startPropose(sock, "p", uids(puid), gids, srv, 990)
+	stop, _, err := startPropose(sock, "p", uids(puid), gids, srv)
 	must(err)
 	stopped := false
 	defer func() {
@@ -618,7 +636,61 @@ func TestTheProposerIsAnsweredOverARealSocket(t *testing.T) {
 	if _, err := os.Stat(sock); err == nil {
 		t.Error("the socket is still there after the stop")
 	}
-	if _, _, err := startPropose(sock, "p", uids(990), gids, srv, 990); err == nil {
-		t.Error("started for the page's uid")
+	if _, _, err := startPropose(sock, "p", uids(990), gids, srv); err == nil {
+		t.Error("started for the page's uid (the main socket's srv.PageUID)")
 	}
+}
+
+// shutdownBoth shuts the two servers down at once: each side here waits for
+// the other's shutdown to have begun (the main socket's request until the
+// proposer's stop starts, the stop until the main socket's shutdown starts),
+// so only a shutdown of both, together, ends before shut's deadline. A
+// shutdown that skipped the proposer's stop, or ran the two in turn, waits
+// it out.
+func TestShutdownStopsBothSocketsAtOnce(t *testing.T) {
+	stopping := make(chan struct{}) // the proposer's stop has started
+	mainShutting := make(chan struct{})
+	served := make(chan struct{})
+	main := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(served)
+		<-stopping
+	})}
+	main.RegisterOnShutdown(func() { close(mainShutting) })
+	ln, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go main.Serve(ln)
+	c := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", ln.Addr().String())
+	}}}
+	go func() {
+		if r, err := c.Get("http://engine/v1/catalog"); err == nil {
+			r.Body.Close()
+		}
+	}()
+	<-served
+	called := false
+	stop := func(ctx context.Context) error {
+		called = true
+		close(stopping)
+		select {
+		case <-mainShutting:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	shut, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	shutdownBoth(shut, main, stop)
+	if !called {
+		t.Fatal("the proposer's socket wasn't stopped")
+	}
+	if took := time.Since(start); took > 5*time.Second || shut.Err() != nil {
+		t.Errorf("the two weren't shut down together: %v", took)
+	}
+	// No proposer's socket (it wasn't opened): the main one alone.
+	shutdownBoth(context.Background(), &http.Server{}, nil)
 }

@@ -47,10 +47,10 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   step 1.4), and, for an app that needs it, its first admin's
   password, typed at install; to read status, activity and the drafts (their list, with
   each one's proposer: Lumi or the command line, never a Tinyauth name; step 1.6); and to
-  save a key an app's tile needs. With each review, install, remove or tile key it passes the signed-in
-  Tinyauth name, for the record only. It never sends an image, a path or compose text.
-  The password is one secret, sent only for an app whose catalog entry asks for it
-  (`FirstLogin`), and only when the engine's review asks for it: its settings folder
+  save a key an app's tile needs. With each review, install, remove or tile key it passes
+  the signed-in Tinyauth name, for the record only. It never sends an image, a path or
+  compose text. The password is one secret, sent only for an app whose catalog entry
+  asks for it (`FirstLogin`), and only when the engine's review asks for it: its settings folder
   is new, or holds no database yet (step 3.1), or holds one the journal doesn't vouch
   for (`firstAdminMade`, step 3.3): the newest install that typed the password must
   have had the app say its admin was made (`AdminMade`), else it's asked again. A
@@ -142,8 +142,10 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   a positive list: the catalog (its App IDs and the names a draft can't take, none of
   its text), what's installed (App IDs only), propose (recorded as Lumi's) and the
   drafts list. Every other route of the main socket, and any other path or method, is
-  refused there (`OPTIONS *` too). It has read and write timeouts and takes at most 4 connections at once (each
-  connection's caller is still read with `SO_PEERCRED` through that cap). install.sh
+  refused there (`OPTIONS *` too); a HEAD of its three GET routes is answered as the GET,
+  without the body. It has read and write timeouts and takes at most 4 connections at
+  once (each connection's caller is still read with `SO_PEERCRED` through that cap; a
+  failed accept gives its place back). install.sh
   checks, last, that it answers the proposer (`runuser -u`) and refuses root; CI calls
   it as another uid over a real socket (`TestTheProposerIsAnsweredOverARealSocket`).
 - The page (`aurora-store-page.service`) runs as its own system user, in its own group

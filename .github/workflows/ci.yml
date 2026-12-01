@@ -36,6 +36,17 @@ jobs:
           # One module at the repo root (go.mod); every package under it.
           go vet ./...
           go test -count=1 ./...
+      - name: the proposer's socket, called as the proposer
+        run: |
+          # cmd/aurora-store's TestTheProposerIsAnsweredOverARealSocket serves
+          # the proposer's socket and calls it as other uids, which only root
+          # can set up (this job's container runs as root); anywhere else it
+          # skips. So the step needs its PASS line, not a SKIP.
+          status=0
+          go test -count=1 -v -run 'TestTheProposerIsAnsweredOverARealSocket$' ./cmd/aurora-store/ > /tmp/propose-test.log 2>&1 || status=$?
+          cat /tmp/propose-test.log
+          [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
+          grep -q -- '--- PASS: TestTheProposerIsAnsweredOverARealSocket' /tmp/propose-test.log || { echo "TestTheProposerIsAnsweredOverARealSocket didn't run and pass (it skips unless the job runs as root)"; exit 1; }
       - name: the secrets' mounts through the real compose
         run: |
           # store/engine's compose test reads Speedtest Tracker's compose file
