@@ -218,8 +218,9 @@ Verified when, at step 1.8 on the server:
       `com.docker.compose.project=<id>` (`docker ps -a`);
     - has a network `<id>_default`.
   - **Port and hash.** The review picks the lowest free host port in 9100–9199. It avoids every app's port,
-    installed drafts' included (from their records). If the userland proxy is off, it also reads published
-    ports from `docker ps`. The review hash covers the draft id, the port and the choices.
+    installed drafts' included (from their records). It also reads the ports every container is set to
+    publish, running or stopped (`docker inspect`), whether or not the userland proxy is off. The review
+    hash covers the draft id, the port and the choices.
   - **CLAUDE.md.** "The Store page can ask the engine only to review, install or remove (undo) a catalog
     app…" gains drafts, with the draft id and the two choices, since review is a page route.
 - Verification command: `go vet ./... && go test -count=1 ./...`
@@ -247,6 +248,9 @@ Verified when, at step 1.8 on the server:
   - **Command line and tile.** `aurora-store list` adds installed drafts to its own output, so `stack list`
     and `stack undo` reach them. `/v1/catalog` and the tile's catalog count stay hand-made only, while the
     tile's installed count includes drafts. `aurora-store install` refuses a draft (D2); undo works.
+  - **Where it's called from.** The engine's `InstallDraft` takes the page's caller only (D2); the API's
+    install route keeps refusing a draft until 1.7 wires the page to it. The install picks the port again,
+    so a lower one freed since the review changes the hash, and the page asks for a new review.
 - Verification command: `go vet ./... && go test -count=1 ./...` and `bash tests/stack-store.sh` (as CI runs it)
 - Files likely touched: `store/engine/{engine,install,remove,journal}.go`, `store/system/system.go`, `store/page/summary.go`, `cmd/aurora-store/main.go`, `tests/stack-store.sh`
 - Test seams:
@@ -649,8 +653,8 @@ Assumptions (they stand unless Ronnie changes them):
 | --- | --- |
 | 1.1 The draft type and its rules | merged (#20, Dec 1) |
 | 1.2 Drafts kept, proposed, discarded | merged (#21, Dec 1) |
-| 1.3 A draft's review | written, in review |
-| 1.4 Installing and undoing a draft | planned |
+| 1.3 A draft's review | merged (#22, Dec 1) |
+| 1.4 Installing and undoing a draft | written, in review |
 | 1.5 The proposer's socket | planned |
 | 1.6 Drafts listed and reviewed on the page | planned |
 | 1.7 Installing, discarding and undoing on the page | planned |

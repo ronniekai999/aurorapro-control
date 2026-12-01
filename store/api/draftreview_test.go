@@ -146,7 +146,16 @@ func TestAnInstalledDraftsRecordIsEnoughForItsUndo(t *testing.T) {
 	}
 	// The page's undo gets past the first check (to who asked, here).
 	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "grocy"}, nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
-		t.Errorf("a draft never installed: %v", err)
+		t.Errorf("an app never installed: %v", err)
+	}
+	// A draft proposed and never installed: the same, never "use the Store page".
+	g := freshRSS()
+	g.Image = "grocy"
+	if err := c.Do(ctx, "POST", "/v1/propose", g, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "grocy"}, nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+		t.Errorf("a waiting draft's undo: %v", err)
 	}
 	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "freshrss", Draft: id}, nil); apiStatus(err) != 400 || !strings.Contains(err.Error(), "names the app only") {
 		t.Errorf("an undo naming a draft: %v", err)

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -139,24 +140,49 @@ func TestADraftsReviewPicksTheLowestFreePort(t *testing.T) {
 	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
 	must(t, err)
 	w.listen(9100)
-	w.run.ports = "127.0.0.1:9101->80/tcp\n0.0.0.0:9102-9103->9102-9103/tcp, [::]:9102-9103->9102-9103/tcp\n"
+	// Containers' bindings, running or stopped: a port, a range, an unset
+	// port (Docker's pick), a container with none.
+	w.run.bindings = `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"9101"}]}
+{"9102/tcp":[{"HostIp":"0.0.0.0","HostPort":"9102-9103"}],"9200/tcp":[{"HostIp":"","HostPort":""}]}
+null
+{}
+`
 	w.installedDraftRecord("grocy", "20261128T090000000000000-grocy", 9104, catalog.Choices{})
 	r, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil)
 	must(t, err)
 	if r.Draft.HostPort != 9105 || !mustCheck(t, r, "Port 127.0.0.1:9105 free").OK {
 		t.Fatalf("port %d, checks %+v", r.Draft.HostPort, r.Checks)
 	}
-	w.run.ports = "0.0.0.0:9100-9199->9100-9199/tcp\n"
+	w.run.bindings = `{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"9100-9199"}]}` + "\n"
 	if _, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil); err == nil || !strings.Contains(err.Error(), "no host port is free") {
 		t.Errorf("a full range: %v", err)
 	}
-	// Docker's list unread is no free port (the safe side).
-	w.run.ports = ""
-	w.run.fail["docker ps --format"] = errors.New("exit 1")
-	if _, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil); err == nil {
-		t.Error("reviewed without Docker's published ports")
+	// Docker's lists unread, or a binding that isn't JSON, is no free port
+	// (the safe side).
+	w.run.bindings = ""
+	for _, fail := range []string{"docker ps -aq", "HostConfig.PortBindings"} {
+		w.run.fail[fail] = errors.New("exit 1")
+		if _, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil); err == nil {
+			t.Errorf("reviewed with %q failing", fail)
+		}
+		delete(w.run.fail, fail)
 	}
-	delete(w.run.fail, "docker ps --format")
+	w.run.bindings = "{not json\n"
+	if _, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil); err == nil {
+		t.Error("reviewed with a binding that isn't JSON")
+	}
+	w.run.bindings = ""
+	// An IPv6 listener counts too; /proc unread is no free port.
+	must(t, os.WriteFile(filepath.Join(w.root, "proc/net/tcp6"), []byte("  sl  local_address rem_address   st\n   0: 00000000000000000000000001000000:238D 00000000000000000000000000000000:0000 0A 0\n"), 0o644))
+	r, err = w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil)
+	must(t, err)
+	if r.Draft.HostPort != 9102 {
+		t.Errorf("with 9100 listening on IPv4 and 9101 on IPv6: port %d", r.Draft.HostPort)
+	}
+	must(t, os.Remove(filepath.Join(w.root, "proc/net/tcp")))
+	if _, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil); err == nil {
+		t.Error("reviewed with /proc/net/tcp unread")
+	}
 	// A catalog app's port check sees an installed draft's port.
 	if err := w.e.checkPort(catalog.App{ID: "x", HostPort: 9104}); err == nil || !strings.Contains(err.Error(), "grocy uses that port") {
 		t.Errorf("an installed draft's port: %v", err)
@@ -216,8 +242,13 @@ func TestADraftsSettingsFolder(t *testing.T) {
 	broken := filepath.Join(w.e.journalDir(), "20261128T090000000000000-install-broken")
 	must(t, os.MkdirAll(broken, 0o700))
 	must(t, os.WriteFile(filepath.Join(broken, "op.json"), []byte("{"), 0o600))
-	if c := mustCheck(t, review(), "Settings folder new"); c.OK {
-		t.Errorf("with the journal unread: %+v", c)
+	if _, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil); err == nil {
+		t.Error("reviewed with the journal unread")
+	}
+	st, err := w.e.stack()
+	must(t, err)
+	if err := w.e.checkDraftFolder(catalog.App{ID: "freshrss"}, st); err == nil || !strings.Contains(err.Error(), "couldn't read the journal") {
+		t.Errorf("the folder check with the journal unread: %v", err)
 	}
 }
 
@@ -454,6 +485,14 @@ func TestTheCatalogWinsOverADraft(t *testing.T) {
 	if err != nil || !ok || f.IsDraft() || f.App.HostPort != 6767 {
 		t.Errorf("%+v %v %v", f, ok, err)
 	}
+	// Its port is the catalog's too: the record's 9100 is free for a draft.
+	other, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	r, err := w.e.ReviewDraft(t.Context(), other.ID, catalog.Choices{}, nil)
+	must(t, err)
+	if r.Draft.HostPort != 9100 {
+		t.Errorf("a catalog app's record held the draft port %d", r.Draft.HostPort)
+	}
 }
 
 // A drafts folder that can't be read is an error, never "no drafts", so no
@@ -470,5 +509,113 @@ func TestAnUnreadableDraftsFolderIsAnError(t *testing.T) {
 	}
 	if _, _, err := w.e.Lookup("freshrss"); err == nil {
 		t.Error("Lookup read a folder that isn't one")
+	}
+}
+
+// Ids that are paths, or records and files that disagree with what names
+// them, are never followed: Lookup's id rule, installedDraft's app check,
+// the review's draft id rule, each with a file waiting where the path would
+// land.
+func TestOddIDsAndRecordsAreNeverFollowed(t *testing.T) {
+	w := newWorld(t)
+	// A record where Lookup("../x") would read one, naming that id.
+	must(t, os.MkdirAll(w.path("x"), 0o700))
+	b, _ := json.Marshal(Record{App: "../x", Draft: "20261128T090000000000000-x", HostPort: 9100})
+	must(t, os.WriteFile(w.path("x/store.json"), b, 0o600))
+	if f, ok, err := w.e.Lookup("../x"); ok || err != nil {
+		t.Errorf("Lookup(../x): %+v %v %v", f, ok, err)
+	}
+	// A record under one app's name that names another.
+	w.installedDraftRecord("grocy", "20261128T090000000000000-grocy", 9101, catalog.Choices{})
+	b, _ = os.ReadFile(w.path("apps/grocy/store.json"))
+	must(t, os.MkdirAll(w.path("apps/lidarr"), 0o700))
+	must(t, os.WriteFile(w.path("apps/lidarr/store.json"), b, 0o600))
+	if _, _, err := w.e.Lookup("lidarr"); err == nil {
+		t.Error("a record naming another app was taken")
+	}
+	// A draft's file where draftPath("../x") lands, holding that id.
+	must(t, w.e.makeDraftsDir())
+	odd := StoredDraft{ID: "../x", Draft: freshRSSDraft(), Proposed: w.e.Now(), By: ProposerRoot}
+	b, _ = json.Marshal(odd)
+	must(t, os.WriteFile(filepath.Join(w.e.StateDir, "x.json"), b, 0o600))
+	if _, err := w.e.ReviewDraft(t.Context(), "../x", catalog.Choices{}, nil); reasonOf(err) != ReasonDraftUnknown {
+		t.Errorf("a review of ../x: %v", err)
+	}
+	if err := w.e.Discard("../x", Root); reasonOf(err) != ReasonDraftUnknown {
+		t.Errorf("a discard of ../x: %v", err)
+	}
+}
+
+// Only an install op vouches for a draft's settings folder: another kind
+// of op naming the draft, with the flag set, doesn't.
+func TestOnlyAnInstallVouchesForAFolder(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	must(t, os.MkdirAll(filepath.Join(w.appdata, "freshrss"), 0o755))
+	o, err := w.e.newOp("remove", "freshrss", catalog.Settings{Subdomain: "freshrss", Group: "Run the server"}, Root)
+	must(t, err)
+	o.State, o.Draft, o.MadeAppData = "done", "20261101T090000000000000-freshrss", true
+	must(t, w.e.save(o))
+	r, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil)
+	must(t, err)
+	if mustCheck(t, r, "Settings folder new").OK {
+		t.Error("a remove op vouched for the folder")
+	}
+}
+
+// The compose project check reads stopped containers too, and Docker's
+// answer unread fails it.
+func TestTheProjectCheckReadsStoppedContainers(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	w.run.projects = "freshrss\n" // the fake lists it only with -a (a stopped container)
+	r, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil)
+	must(t, err)
+	if mustCheck(t, r, "No compose project").OK {
+		t.Error("a stopped container's project wasn't seen")
+	}
+	w.run.projects = ""
+	w.run.fail["com.docker.compose.project"] = errors.New("exit 1")
+	r, err = w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil)
+	must(t, err)
+	if mustCheck(t, r, "No compose project").OK {
+		t.Error("passed without Docker's answer")
+	}
+}
+
+// A draft that was proposed and never installed isn't installed by the
+// Store: its undo says so, not "use the Store page".
+func TestAWaitingDraftIsNotRemovable(t *testing.T) {
+	w := newWorld(t)
+	_, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	if _, err := w.e.Removable("freshrss"); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+		t.Errorf("removable: %v", err)
+	}
+	if _, err := w.e.Remove(context.Background(), "freshrss", Root, nil); err == nil || !strings.Contains(err.Error(), "isn't installed by the Store") {
+		t.Errorf("remove: %v", err)
+	}
+}
+
+// An id a caller sent is quoted in an error at most 64 runes long, and a
+// discard cleans up what a crash left in the drafts folder.
+func TestALongIDIsClippedAndADiscardCleansUp(t *testing.T) {
+	w := newWorld(t)
+	long := strings.Repeat("a", 500)
+	if err := w.e.Discard(long, Root); err == nil || len(err.Error()) > 120 || !strings.Contains(err.Error(), "…") {
+		t.Errorf("discard of a long id: %v", err)
+	}
+	if _, err := w.e.App(long); err == nil || len(err.Error()) > 140 {
+		t.Errorf("App of a long id: %v", err)
+	}
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	leftover := filepath.Join(w.e.draftsDir(), "."+sd.ID+".json.tmp-7")
+	must(t, os.WriteFile(leftover, []byte("{"), 0o600))
+	must(t, w.e.Discard(sd.ID, Root))
+	if w.exists(leftover) {
+		t.Error("a discard left a crash's temporary file")
 	}
 }

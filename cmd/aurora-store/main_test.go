@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -241,5 +242,49 @@ func TestTheCommandLineSendsADraftToTheStorePage(t *testing.T) {
 	}
 	if reviews != 4 || installs != 0 {
 		t.Errorf("%d reviews and %d installs sent", reviews, installs)
+	}
+}
+
+// list shows the catalog and, after it, the drafts installed from the Store
+// page, so "stack list" shows them and "stack undo" reaches them.
+func TestListShowsInstalledDrafts(t *testing.T) {
+	root := t.TempDir()
+	stackDir := filepath.Join(root, "stack")
+	if err := os.MkdirAll(filepath.Join(stackDir, "apps", "freshrss"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stackDir, ".env"), []byte("PUID=1\nPGID=1\nSTACK_TZ=UTC\nDOMAIN=example.org\nAPPDATA="+filepath.Join(root, "appdata")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := `{"app":"freshrss","settings":{"subdomain":"freshrss","group":"Run the server","kuma":false},"image":"lscr.io/linuxserver/freshrss:latest","op":"x","draft":"20261128T090000000000000-freshrss","host_port":9100}`
+	if err := os.WriteFile(filepath.Join(stackDir, "apps", "freshrss", "store.json"), []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := engine.New(stackDir, filepath.Join(root, "state"), nil, nil)
+	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: &api.LogBook{Dir: filepath.Join(root, "state/journal")},
+		Gate: &api.Gate{}, Peer: func(*http.Request) (int, error) { return 0, nil }}
+	sock := filepath.Join(root, "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: srv.Handler()}
+	go hs.Serve(ln)
+	defer hs.Close()
+	t.Setenv("AURORA_STORE_SOCKET", sock)
+	r, w, _ := os.Pipe()
+	stdout := os.Stdout
+	os.Stdout = w
+	err = list(nil)
+	os.Stdout = stdout
+	w.Close()
+	out, _ := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	last := lines[len(lines)-1]
+	if !strings.HasPrefix(last, "freshrss on    Installed from a draft") || !strings.HasPrefix(lines[0], "bazarr ") {
+		t.Errorf("list:\n%s", out)
 	}
 }

@@ -45,6 +45,44 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+// A draft's front page passes on 2xx, 3xx (not followed), 401 and 403, and
+// fails on anything else; a hand-made app's health check stays exact-200.
+func TestFrontPage(t *testing.T) {
+	code := 200
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			w.WriteHeader(418)
+			return
+		}
+		if code == 302 {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		w.WriteHeader(code)
+	}))
+	defer srv.Close()
+	h := HTTP{}
+	p := port(t, srv.URL)
+	for _, c := range []struct {
+		code int
+		ok   bool
+	}{{200, true}, {204, true}, {302, true}, {307, true}, {401, true}, {403, true}, {400, false}, {404, false}, {405, false}, {500, false}, {503, false}} {
+		code = c.code
+		if err := h.FrontPage(context.Background(), p); (err == nil) != c.ok {
+			t.Errorf("%d: %v", c.code, err)
+		}
+		if c.code != 200 {
+			if err := h.Health(context.Background(), p, "/"); err == nil {
+				t.Errorf("%d passed a hand-made app's health check", c.code)
+			}
+		}
+	}
+	srv.Close()
+	if err := h.FrontPage(context.Background(), p); err == nil {
+		t.Error("no answer passed")
+	}
+}
+
 // Address must see Tinyauth's answer at the root (a redirect to auth.* or a
 // 401), never the app's, and the app's 200 at the public health path.
 func TestAddress(t *testing.T) {

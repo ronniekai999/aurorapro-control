@@ -124,27 +124,35 @@ func (e *Engine) ReviewDraft(ctx context.Context, draftID string, c catalog.Choi
 }
 
 func (e *Engine) reviewDraft(ctx context.Context, draftID string, c catalog.Choices, s *catalog.Settings) (Review, error) {
+	r, _, err := e.reviewDraftApp(ctx, draftID, c, s)
+	return r, err
+}
+
+// reviewDraftApp is reviewDraft with the App it reviewed, which an install
+// of the draft then installs.
+func (e *Engine) reviewDraftApp(ctx context.Context, draftID string, c catalog.Choices, s *catalog.Settings) (Review, catalog.App, error) {
 	sd, err := e.draftForReview(draftID)
 	if err != nil {
-		return Review{}, err
+		return Review{}, catalog.App{}, err
 	}
 	port, err := e.draftPort(ctx)
 	if err != nil {
-		return Review{}, err
+		return Review{}, catalog.App{}, err
 	}
 	a := sd.Draft.App(port, c, sd.By)
 	if err := a.Check(); err != nil {
-		return Review{}, &DraftError{Reason: ReasonDraftInvalid, Msg: err.Error()}
+		return Review{}, catalog.App{}, &DraftError{Reason: ReasonDraftInvalid, Msg: err.Error()}
 	}
 	set := a.Defaults()
 	if s != nil {
 		set = *s
 	}
-	return e.reviewApp(ctx, a, set, &DraftInfo{ID: sd.ID, HostPort: port, Choices: c, Proposed: *a.Proposed})
+	r, err := e.reviewApp(ctx, a, set, &DraftInfo{ID: sd.ID, HostPort: port, Choices: c, Proposed: *a.Proposed})
+	return r, a, err
 }
 
 // draftForReview reads a draft to review: there, waiting (not discarded,
-// not expired) and still passing CheckDraft.
+// expired, installing, installed or undone) and still passing CheckDraft.
 func (e *Engine) draftForReview(id string) (StoredDraft, error) {
 	if !draftIDRE.MatchString(id) {
 		return StoredDraft{}, &DraftError{Reason: ReasonDraftUnknown, Msg: fmt.Sprintf("no draft %s", clipID(id))}
@@ -165,7 +173,15 @@ func (e *Engine) draftForReview(id string) (StoredDraft, error) {
 	if sd.ID != id {
 		return StoredDraft{}, fmt.Errorf("%s holds draft %q", e.draftPath(id), sd.ID)
 	}
-	switch sd.state(e.Now().UTC()) {
+	js, err := e.journalStates()
+	if err != nil {
+		return StoredDraft{}, err
+	}
+	switch st := sd.stateWith(e.Now().UTC(), js); st {
+	case DraftInstalling, DraftInstalled:
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftInstalled, Msg: fmt.Sprintf("draft %s is %s", id, st)}
+	case DraftUndone:
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftUndone, Msg: fmt.Sprintf("draft %s was installed and undone since; propose it again", id)}
 	case DraftDiscarded:
 		return StoredDraft{}, &DraftError{Reason: ReasonDraftDiscarded, Msg: fmt.Sprintf("draft %s is discarded", id)}
 	case DraftExpired:
@@ -432,22 +448,24 @@ func (e *Engine) checkPort(a catalog.App) error {
 	return nil
 }
 
-// recordPort is the host port an installed app holds: a draft's, from its
-// record; a catalog app's, from the catalog; 0 when neither says.
+// recordPort is the host port an installed app holds: a catalog app's,
+// from the catalog (which always wins); a draft's, from its record; 0 when
+// neither says.
 func recordPort(r Record) int {
-	if r.Draft != "" {
-		return r.HostPort
-	}
 	if a, ok := catalog.Get(r.App); ok {
 		return a.HostPort
+	}
+	if r.Draft != "" {
+		return r.HostPort
 	}
 	return 0
 }
 
 // draftPort is the lowest host port from catalog.DraftPortMin to
 // DraftPortMax that no catalog app and no installed app holds, nothing
-// listens on, and no running container publishes (Docker publishes without
-// a listener when its userland proxy is off, so its list is read too).
+// listens on, and no container, running or stopped, is set to publish
+// (Docker publishes without a listener when its userland proxy is off, so
+// its containers are read either way).
 func (e *Engine) draftPort(ctx context.Context) (int, error) {
 	used := map[int]bool{}
 	for _, a := range catalog.Apps {
@@ -481,25 +499,41 @@ func (e *Engine) draftPort(ctx context.Context) (int, error) {
 	return 0, fmt.Errorf("no host port is free from %d to %d, where drafts are given theirs", catalog.DraftPortMin, catalog.DraftPortMax)
 }
 
-// publishedRE is a host port (or range) a container publishes, as docker
-// ps shows it: "127.0.0.1:9988->8080/tcp", "[::]:8000-8010->8000-8010/tcp".
-var publishedRE = regexp.MustCompile(`:([0-9]{1,5})(?:-([0-9]{1,5}))?->`)
-
-// publishedPorts says which host ports the running containers publish.
+// publishedPorts says which host ports any container, running or stopped,
+// is set to publish (its HostConfig.PortBindings; a stopped one's would
+// clash when it starts again). docker ps shows a running one's only.
 func (e *Engine) publishedPorts(ctx context.Context) (func(int) bool, error) {
-	out, err := e.Run.Run(ctx, "docker", "ps", "--format", "{{.Ports}}")
+	out, err := e.Run.Run(ctx, "docker", "ps", "-aq")
 	if err != nil {
-		return nil, fmt.Errorf("couldn't list the ports containers publish: %s", firstLine(out, err))
+		return nil, fmt.Errorf("couldn't list the containers: %s", firstLine(out, err))
 	}
 	type span struct{ lo, hi int }
 	var spans []span
-	for _, m := range publishedRE.FindAllStringSubmatch(out, -1) {
-		lo, _ := strconv.Atoi(m[1])
-		hi := lo
-		if m[2] != "" {
-			hi, _ = strconv.Atoi(m[2])
+	if ids := strings.Fields(out); len(ids) > 0 {
+		args := append([]string{"inspect", "--type", "container", "--format", "{{json .HostConfig.PortBindings}}"}, ids...)
+		out, err := e.Run.Run(ctx, "docker", args...)
+		if err != nil {
+			return nil, fmt.Errorf("couldn't read the ports containers publish: %s", firstLine(out, err))
 		}
-		spans = append(spans, span{lo, hi})
+		for _, l := range strings.Split(out, "\n") {
+			if l = strings.TrimSpace(l); l == "" || l == "null" {
+				continue
+			}
+			var bindings map[string][]struct {
+				HostPort string `json:"HostPort"`
+			}
+			if err := json.Unmarshal([]byte(l), &bindings); err != nil {
+				return nil, fmt.Errorf("couldn't read a container's published ports: %v", err)
+			}
+			for _, bs := range bindings {
+				for _, b := range bs {
+					lo, hi, ok := portSpan(b.HostPort)
+					if ok {
+						spans = append(spans, span{lo, hi})
+					}
+				}
+			}
+		}
 	}
 	return func(p int) bool {
 		for _, s := range spans {
@@ -509,6 +543,23 @@ func (e *Engine) publishedPorts(ctx context.Context) (func(int) bool, error) {
 		}
 		return false
 	}, nil
+}
+
+// portSpan reads a binding's host port, "9100" or "9100-9105"; "" (a port
+// Docker picks) is none.
+func portSpan(hp string) (lo, hi int, ok bool) {
+	a, b, isRange := strings.Cut(hp, "-")
+	lo, err := strconv.Atoi(a)
+	if err != nil || lo < 1 {
+		return 0, 0, false
+	}
+	hi = lo
+	if isRange {
+		if hi, err = strconv.Atoi(b); err != nil || hi < lo {
+			return 0, 0, false
+		}
+	}
+	return lo, hi, true
 }
 
 // listening reads a /proc/net/tcp[6] table for a socket in LISTEN (state 0A)
@@ -604,7 +655,7 @@ func (e *Engine) checkNetworkFree(ctx context.Context, id string) error {
 	}
 	for _, n := range strings.Fields(out) {
 		if n == id+"_default" {
-			return fmt.Errorf("a network %s_default is there already: the app's compose project would join it", id)
+			return fmt.Errorf("a network %s_default is there already: the app's compose project would join it. If nothing uses it, remove it first (docker network rm %s_default)", id, id)
 		}
 	}
 	return nil

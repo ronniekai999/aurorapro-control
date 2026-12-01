@@ -35,16 +35,22 @@ const (
 	DraftLife        = 7 * 24 * time.Hour
 )
 
-// Draft states. Installing, installed and undone come from the journal
-// (Store drafts 1.4); waiting, discarded and expired from the draft's file.
+// Draft states. Waiting, discarded and expired come from the draft's
+// file; installing, installed and undone from the journal's install ops that
+// name it and the records (journalStates), never written anywhere, so a
+// crash leaves nothing to reconcile (D14). A failed or abandoned install
+// leaves the draft waiting.
 const (
-	DraftWaiting   = "waiting"
-	DraftDiscarded = "discarded"
-	DraftExpired   = "expired"
+	DraftWaiting    = "waiting"
+	DraftDiscarded  = "discarded"
+	DraftExpired    = "expired"
+	DraftInstalling = "installing" // an install of it is running, or its put-back failed
+	DraftInstalled  = "installed"  // a record names it
+	DraftUndone     = "undone"     // an install of it finished, and no record names it now
 )
 
-// Reasons a proposal or a discard is refused, for a caller that acts on
-// them (DraftError).
+// Reasons a draft's proposal, review, install or discard is refused, for a
+// caller that acts on them (DraftError).
 const (
 	ReasonDraftLive      = "draft_live"      // the app already has a live draft
 	ReasonDraftsFull     = "drafts_full"     // MaxWaitingDrafts are waiting
@@ -52,6 +58,8 @@ const (
 	ReasonDraftUnknown   = "draft_unknown"   // no draft has that id
 	ReasonDraftDiscarded = "draft_discarded" // discarded already
 	ReasonDraftExpired   = "draft_expired"   // proposed more than DraftLife ago
+	ReasonDraftInstalled = "draft_installed" // installing or installed: undo it first
+	ReasonDraftUndone    = "draft_undone"    // installed and undone since: propose it again
 )
 
 // DraftError is a refusal with a reason a caller can act on.
@@ -103,8 +111,67 @@ func (d StoredDraft) state(now time.Time) string {
 	return DraftWaiting
 }
 
-// live says whether a draft holds its App ID: waiting and not expired.
-func (d StoredDraft) live(now time.Time) bool { return d.state(now) == DraftWaiting }
+// journalStates is each draft's state from the journal and the records,
+// for the drafts that have one: installing while an install op of it runs
+// or its put-back failed, installed while a record names it, undone once an
+// install of it finished and no record names it.
+func (e *Engine) journalStates() (map[string]string, error) {
+	ops, err := e.ops()
+	if err != nil {
+		return nil, err
+	}
+	recs, err := e.records()
+	if err != nil {
+		return nil, err
+	}
+	installing, finished := map[string]bool{}, map[string]bool{}
+	for _, op := range ops {
+		if op.Kind != "install" || op.Draft == "" {
+			continue
+		}
+		switch op.State {
+		case "running", "rollback_failed":
+			installing[op.Draft] = true
+		case "done":
+			finished[op.Draft] = true
+		}
+	}
+	out := map[string]string{}
+	for id := range finished {
+		out[id] = DraftUndone
+	}
+	for _, r := range recs {
+		if r.Draft != "" {
+			out[r.Draft] = DraftInstalled
+		}
+	}
+	for id := range installing {
+		out[id] = DraftInstalling
+	}
+	return out, nil
+}
+
+// stateWith is a draft's state now: the journal's installing or installed
+// first, then discarded, then undone, then the file's expired or waiting.
+func (d StoredDraft) stateWith(now time.Time, js map[string]string) string {
+	j := js[d.ID]
+	if j == DraftInstalling || j == DraftInstalled {
+		return j
+	}
+	if !d.Discarded.IsZero() {
+		return DraftDiscarded
+	}
+	if j == DraftUndone {
+		return DraftUndone
+	}
+	return d.state(now)
+}
+
+// holdsID says whether a draft in state st holds its App ID, so another
+// draft for it can't be proposed: waiting, installing or installed.
+func holdsID(st string) bool {
+	return st == DraftWaiting || st == DraftInstalling || st == DraftInstalled
+}
 
 // readDrafts reads every stored draft, oldest first. Called with dmu held.
 // Only a drafts folder that isn't there is "no drafts": one that can't be
@@ -158,15 +225,22 @@ func (e *Engine) Propose(d catalog.Draft, by string) (StoredDraft, error) {
 	if err != nil {
 		return StoredDraft{}, err
 	}
+	js, err := e.journalStates()
+	if err != nil {
+		return StoredDraft{}, err
+	}
 	now := e.Now().UTC()
 	waiting := 0
 	for _, o := range all {
-		if !o.live(now) {
+		st := o.stateWith(now, js)
+		if !holdsID(st) {
 			continue
 		}
-		waiting++
+		if st == DraftWaiting {
+			waiting++
+		}
 		if o.Draft.Image == d.Image {
-			return StoredDraft{}, &DraftError{Reason: ReasonDraftLive, Msg: fmt.Sprintf("%s already has a draft waiting (%s)", d.Image, o.ID)}
+			return StoredDraft{}, &DraftError{Reason: ReasonDraftLive, Msg: fmt.Sprintf("%s already has a draft %s (%s)", d.Image, st, o.ID)}
 		}
 	}
 	if waiting >= MaxWaitingDrafts {
@@ -242,7 +316,11 @@ func (e *Engine) makeDraftsDir() error {
 	if err := os.MkdirAll(e.draftsDir(), 0o700); err != nil {
 		return err
 	}
-	return syncDir(e.StateDir)
+	// The state folder may be new too (the first draft on a fresh engine).
+	if err := syncDir(e.StateDir); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(e.StateDir))
 }
 
 // syncDir flushes a folder's entries (a file linked or renamed into it), so
@@ -294,10 +372,14 @@ func (e *Engine) Drafts() ([]DraftView, error) {
 	if err != nil {
 		return nil, err
 	}
+	js, err := e.journalStates()
+	if err != nil {
+		return nil, err
+	}
 	now := e.Now().UTC()
 	out := []DraftView{}
 	for _, d := range all {
-		out = append(out, DraftView{ID: d.ID, App: d.Draft.Image, State: d.state(now), Proposed: d.Proposed, By: d.By, Draft: d.Draft})
+		out = append(out, DraftView{ID: d.ID, App: d.Draft.Image, State: d.stateWith(now, js), Proposed: d.Proposed, By: d.By, Draft: d.Draft})
 	}
 	return out, nil
 }
@@ -310,9 +392,13 @@ func (e *Engine) waitingDraft(id string) (StoredDraft, bool, error) {
 	if err != nil {
 		return StoredDraft{}, false, err
 	}
+	js, err := e.journalStates()
+	if err != nil {
+		return StoredDraft{}, false, err
+	}
 	now := e.Now().UTC()
 	for _, d := range all {
-		if d.Draft.Image == id && d.live(now) {
+		if d.Draft.Image == id && d.stateWith(now, js) == DraftWaiting {
 			return d, true, nil
 		}
 	}
@@ -321,8 +407,9 @@ func (e *Engine) waitingDraft(id string) (StoredDraft, bool, error) {
 
 // Discard marks a draft discarded, by who. It takes the op lock with
 // TryLock, as Abandon does, so it never lands inside an install (ErrBusy
-// while one runs). A waiting or expired draft can be discarded (nothing
-// changes but the mark); one already discarded is refused.
+// while one runs). A waiting, expired or undone draft can be discarded
+// (nothing changes but the mark); one already discarded is refused, and so
+// is one installing or installed (undo it first).
 func (e *Engine) Discard(id string, by Who) error {
 	if err := by.Check(); err != nil {
 		return err
@@ -355,6 +442,13 @@ func (e *Engine) Discard(id string, by Who) error {
 	}
 	if !sd.Discarded.IsZero() {
 		return &DraftError{Reason: ReasonDraftDiscarded, Msg: fmt.Sprintf("draft %s is discarded already", id)}
+	}
+	js, err := e.journalStates()
+	if err != nil {
+		return err
+	}
+	if st := js[id]; st == DraftInstalling || st == DraftInstalled {
+		return &DraftError{Reason: ReasonDraftInstalled, Msg: fmt.Sprintf("draft %s is %s: undo it first", id, st)}
 	}
 	sd.Discarded, sd.DiscardedBy = e.Now().UTC(), by
 	return e.saveDraft(sd)

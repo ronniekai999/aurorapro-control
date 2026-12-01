@@ -46,8 +46,13 @@ func ProposerLabel(by string) string {
 	case ProposerRoot:
 		return "Proposed from the command line"
 	}
-	return "Proposed (who proposed it isn't recorded)"
+	return "Proposed by an unrecorded proposer"
 }
+
+// ValidDraftVersion says whether v is a version as a draft may give one
+// (and an image's version label is recorded): 1 to 64 letters, digits and
+// ._+~-.
+func ValidDraftVersion(v string) bool { return draftVersionRE.MatchString(v) }
 
 // ValidID says whether id is an App ID as the catalog takes one: lowercase
 // letters, digits and dashes, 2 to 31, starting with a letter. Nothing that

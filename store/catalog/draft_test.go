@@ -355,7 +355,7 @@ func TestADraftsWordsAreSetApartAndLabelled(t *testing.T) {
 	for by, label := range map[string]string{
 		ProposerLumi: "Suggested by Lumi",
 		ProposerRoot: "Proposed from the command line",
-		"":           "Proposed (who proposed it isn't recorded)",
+		"":           "Proposed by an unrecorded proposer",
 	} {
 		a := d.App(9100, Choices{}, by)
 		if a.Proposed == nil || a.Proposed.By != by || a.Proposed.Label != label {

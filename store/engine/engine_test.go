@@ -32,9 +32,10 @@ type fakeRunner struct {
 	onUp      func()                 // runs on every "up -d"
 	onRun     func(cmd string) error // when it returns an error, the command fails
 	proxyNets string                 // the networks socket-proxy is set to join; "" means there's none
-	projects  string                 // docker ps -a's compose project labels, one a line
+	projects  string                 // docker ps -a's compose project labels, one a line (none without -a)
 	networks  string                 // docker network ls's names
-	ports     string                 // docker ps's published ports, one container a line
+	bindings  string                 // docker inspect's HostConfig.PortBindings, one container a line
+	image     string                 // docker image inspect's digests and labels (a draft's install)
 	upCount   int
 	reloads   int
 	downCount int
@@ -63,11 +64,16 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 	}
 	switch {
 	case strings.Contains(cmd, "com.docker.compose.project"):
-		return f.projects, nil
+		if strings.HasPrefix(cmd, "docker ps -a ") {
+			return f.projects, nil // stopped containers are only listed with -a
+		}
+		return "", nil
 	case strings.HasPrefix(cmd, "docker network ls"):
 		return f.networks, nil
-	case strings.HasPrefix(cmd, "docker ps --format {{.Ports}}"):
-		return f.ports, nil
+	case strings.Contains(cmd, "HostConfig.PortBindings"):
+		return f.bindings, nil
+	case strings.HasPrefix(cmd, "docker image inspect"):
+		return f.image, nil
 	case strings.HasPrefix(cmd, "docker ps -a"):
 		return f.names, nil
 	case strings.HasPrefix(cmd, "docker ps --filter name=^caddy$"):
@@ -107,6 +113,7 @@ func (f *fakeRunner) saw(sub string) bool {
 type fakeProbe struct {
 	healthErr, addrErr error
 	healthCalls        int
+	frontCalls         int // FrontPage's (each also counted in healthCalls)
 	addrHosts          []string
 	onHealth           func(n int) error // when set, answers the nth health check
 	onAddress          func()            // when set, runs on every address check
@@ -139,6 +146,12 @@ func (p *fakeProbe) Health(context.Context, int, string) error {
 		return p.onHealth(p.healthCalls)
 	}
 	return p.healthErr
+}
+
+// FrontPage answers as Health does, and counts its calls apart.
+func (p *fakeProbe) FrontPage(ctx context.Context, port int) error {
+	p.frontCalls++
+	return p.Health(ctx, port, "/")
 }
 func (p *fakeProbe) Address(_ context.Context, host, _ string, _ bool) error {
 	p.addrHosts = append(p.addrHosts, host)

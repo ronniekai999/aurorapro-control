@@ -165,6 +165,12 @@ type Op struct {
 	HostPort    int             `json:"host_port,omitempty"`
 	Choices     catalog.Choices `json:"choices,omitzero"`
 	MadeAppData bool            `json:"made_appdata,omitempty"`
+	// ImageDigest and ImageVersion are, for a draft's install, what its
+	// :latest was when it was pulled (D8): the image's digest (sha256:<hex>)
+	// and its org.opencontainers.image.version label, each "" when it
+	// couldn't be read or failed its rule.
+	ImageDigest  string `json:"image_digest,omitempty"`
+	ImageVersion string `json:"image_version,omitempty"`
 }
 
 // Step is one finished step.

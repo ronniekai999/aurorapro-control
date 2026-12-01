@@ -42,7 +42,8 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
 - The Store page can ask the engine only to review, install or remove (undo) a catalog
   app with validated settings, or to review a waiting draft, named by its draft id, with
   validated settings and its two choices (library writes, the stack network; Store
-  drafts, step 1.3), and, for an app that needs it, its first admin's
+  drafts, step 1.3), or to undo an installed draft by its App ID (from its record alone;
+  step 1.4), and, for an app that needs it, its first admin's
   password, typed at install; to read status and activity; and to save a key an app's
   tile needs. With each review, install, remove or tile key it passes the signed-in
   Tinyauth name, for the record only. It never sends an image, a path or compose text.

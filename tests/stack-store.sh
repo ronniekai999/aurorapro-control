@@ -11,12 +11,15 @@ trap 'rm -rf -- "$tmp"' EXIT
 mkdir -p "$tmp/stack" "$tmp/bin"
 printf 'COMPOSE_PROFILES=proxy\nAPPDATA=%s/appdata\nPUID=1\nPGID=1\n' "$tmp" > "$tmp/stack/.env"
 
-# The fake engine: lists one app, and records every call.
+# The fake engine: lists one catalog app and one installed draft (as
+# aurora-store list does, after the catalog), and records every call.
 cat > "$tmp/bin/aurora-store" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_LOG"
 case "$1" in
-  list) echo "bazarr   off   Finds and downloads subtitles." ;;
+  list)
+    echo "bazarr   off   Finds and downloads subtitles."
+    echo "freshrss on    Installed from a draft on the Store page (lscr.io/linuxserver/freshrss:latest)" ;;
 esac
 EOF
 chmod +x "$tmp/bin/aurora-store"
@@ -33,6 +36,7 @@ last_call() { tail -n 1 "$FAKE_LOG" 2>/dev/null; }
 out="$(run list 2>&1)"
 check "list shows the Store's apps" grep -q "bazarr   off" <<<"$out"
 check "list keeps the built-ins" grep -q "^plex " <<<"$out"
+check "list shows an installed draft" grep -q "^freshrss on " <<<"$out"
 
 : > "$FAKE_LOG"
 run install bazarr --subdomain subs --yes >/dev/null 2>&1
@@ -57,6 +61,15 @@ check "and never reaches the engine's install" bash -c "! grep -q '^install' '$F
 
 if run review plex >/dev/null 2>&1; then r=passed; else r=refused; fi
 check "review is for Store apps only" test "$r" = refused
+
+# An installed draft: undo reaches the engine's remove; an install or a
+# review goes to the engine, which says drafts are installed on the page.
+: > "$FAKE_LOG"
+run undo freshrss --yes >/dev/null 2>&1
+check "undo reaches an installed draft" test "$(last_call)" = "remove freshrss --yes"
+: > "$FAKE_LOG"
+run install freshrss >/dev/null 2>&1 || true
+check "an install of a draft is the engine's to refuse" test "$(last_call)" = "install freshrss"
 
 # Without the Store: Store apps are unknown, and list still works.
 rm "$tmp/bin/aurora-store"

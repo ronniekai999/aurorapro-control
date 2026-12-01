@@ -63,14 +63,15 @@ func (e *Engine) Removable(id string) (Record, error) {
 		return Record{}, fmt.Errorf("%s isn't installed by the Store", id)
 	case rec.App != id:
 		return Record{}, fmt.Errorf("%s names app %q", e.recordPath(id), rec.App)
-	case rec.Draft != "":
-		if !draftIDRE.MatchString(rec.Draft) {
-			return Record{}, fmt.Errorf("%s names draft %q", e.recordPath(id), rec.Draft)
-		}
-		return rec, nil
 	}
-	if _, ok := catalog.Get(id); !ok {
+	if _, ok := catalog.Get(id); ok {
+		return rec, nil // the catalog always wins, as in Lookup
+	}
+	if rec.Draft == "" {
 		return Record{}, fmt.Errorf("%s isn't in the Store's catalog", id)
+	}
+	if !draftIDRE.MatchString(rec.Draft) {
+		return Record{}, fmt.Errorf("%s names draft %q", e.recordPath(id), rec.Draft)
 	}
 	return rec, nil
 }

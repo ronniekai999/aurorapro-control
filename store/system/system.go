@@ -69,6 +69,31 @@ func (h HTTP) Health(ctx context.Context, port int, path string) error {
 	return nil
 }
 
+// FrontPage checks http://127.0.0.1:<port>/ answers as a draft's app's
+// front page may (frontPageOK); a redirect isn't followed.
+func (h HTTP) FrontPage(ctx context.Context, port int) error {
+	c := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if !frontPageOK(resp.StatusCode) {
+		return fmt.Errorf("answered %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// frontPageOK says whether a front page's status shows the app is up: 2xx,
+// 3xx, 401 or 403 (D9). A 400 (an HTTPS-only port), a 404, a 5xx fail.
+func frontPageOK(code int) bool {
+	return (code >= 200 && code < 400) || code == http.StatusUnauthorized || code == http.StatusForbidden
+}
+
 // Key checks http://127.0.0.1:<port><path> answers 200 to a request with
 // "Authorization: Bearer <key>" (and "Accept: application/json", which
 // Laravel apps want of an API client). A 401 or 403 is an
