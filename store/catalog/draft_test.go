@@ -1,7 +1,9 @@
 package catalog
 
 import (
+	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -10,7 +12,6 @@ import (
 func freshRSS() Draft {
 	return Draft{
 		Image:    "freshrss",
-		Name:     "FreshRSS",
 		Summary:  "A free, self-hostable aggregator for RSS feeds.",
 		Category: "RSS",
 		Version:  "1.30.4-ls331",
@@ -25,7 +26,7 @@ func TestADraftPasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := freshRSS()
-	d.Image, d.Name, d.Category, d.Port = "sonarr-draft.test_x", "Library app", "Media Management", 8989
+	d.Image, d.Category, d.Port = "sickgear", "Media Management", 8081
 	d.Volumes = []string{"/config", "/tv", "/downloads", "/data/movies"}
 	d.LeftOut = []string{"port 9898 (optional): metrics", "/music (optional)"}
 	if err := CheckDraft(d); err != nil {
@@ -39,7 +40,7 @@ func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 	got := freshRSS().App(9105, Choices{})
 	want := App{
 		ID:          "freshrss",
-		Name:        "FreshRSS",
+		Name:        "freshrss",
 		Summary:     "A free, self-hostable aggregator for RSS feeds.",
 		Icon:        "mdi-package-variant",
 		Image:       "lscr.io/linuxserver/freshrss:latest",
@@ -48,7 +49,7 @@ func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 		Group:       "Run the server",
 		LinuxServer: true,
 		Volumes:     []Volume{{Kind: "appdata", Target: "/config"}},
-		Health:      Health{Path: "/", AnyAnswer: true},
+		Health:      Health{Path: "/", FrontPage: true},
 		Login:       "none",
 		Notes:       got.Notes,
 		Risks:       got.Risks,
@@ -66,6 +67,7 @@ func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 
 func TestADraftsLibraryIsReadOnlyUnlessChosen(t *testing.T) {
 	d := freshRSS()
+	d.Category = "Downloaders"
 	d.Volumes = []string{"/config", "/tv", "/downloads"}
 	for _, c := range []Choices{{}, {LibraryWrite: true}} {
 		a := d.App(9100, c)
@@ -114,10 +116,40 @@ func TestADraftsGroupFollowsItsCategory(t *testing.T) {
 	}
 }
 
-func TestDraftID(t *testing.T) {
-	for in, want := range map[string]string{"freshrss": "freshrss", "changedetection.io": "changedetection-io", "doplarr_rs": "doplarr-rs"} {
-		if got := DraftID(in); got != want {
-			t.Errorf("DraftID(%q) = %q, want %q", in, got, want)
+// The volume table never hands a draft the Docker socket, LinuxServer's
+// start-up hooks or a system folder, whatever an image asks for.
+func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
+	for p, kind := range draftVolumes {
+		switch {
+		case kind != "appdata" && kind != "data" && kind != "media":
+			t.Errorf("%s: kind %q", p, kind)
+		case (kind == "appdata") != (p == "/config"):
+			t.Errorf("%s: kind %q; only /config is the app's own folder", p, kind)
+		}
+	}
+	for _, p := range []string{"/var/run/docker.sock", "/run/docker.sock", "/custom-cont-init.d", "/custom-services.d", "/etc", "/run/store-secrets", "/"} {
+		if _, ok := draftVolumes[p]; ok {
+			t.Errorf("the table maps %s", p)
+		}
+	}
+}
+
+// Taken holds every container the stack and the monitoring project run.
+func TestTakenHoldsTheStacksContainers(t *testing.T) {
+	re := regexp.MustCompile(`(?m)^\s+container_name:\s*(\S+)\s*$`)
+	for _, f := range []string{"../../server/docker-compose.yml", "../../server/monitoring/compose.yaml"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := re.FindAllStringSubmatch(string(b), -1)
+		if len(m) == 0 {
+			t.Fatalf("%s: no container names found", f)
+		}
+		for _, x := range m {
+			if !contains(Taken, x[1]) {
+				t.Errorf("%s runs %s, which Taken lacks", f, x[1])
+			}
 		}
 	}
 }
@@ -133,11 +165,13 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"another registry", func(d *Draft) { d.Image = "ghcr.io/someone/freshrss" }, "LinuxServer's names"},
 		{"a tag", func(d *Draft) { d.Image = "freshrss:1.0" }, "LinuxServer's names"},
 		{"a digest", func(d *Draft) { d.Image = "freshrss@sha256:abc" }, "LinuxServer's names"},
+		{"a dot", func(d *Draft) { d.Image = "changedetection.io" }, "LinuxServer's names"},
+		{"an underscore", func(d *Draft) { d.Image = "your_spotify" }, "LinuxServer's names"},
+		{"a climb", func(d *Draft) { d.Image = ".." }, "LinuxServer's names"},
+		{"a double dash", func(d *Draft) { d.Image = "fresh--rss" }, "LinuxServer's names"},
+		{"a leading digit", func(d *Draft) { d.Image = "2fa" }, "LinuxServer's names"},
 		{"capitals", func(d *Draft) { d.Image = "FreshRSS" }, "LinuxServer's names"},
 		{"no image", func(d *Draft) { d.Image = "" }, "LinuxServer's names"},
-		{"a name with a quote", func(d *Draft) { d.Name = `Fresh"RSS` }, "name must be"},
-		{"a name on two lines", func(d *Draft) { d.Name = "Fresh\nRSS" }, "name must be"},
-		{"a long name", func(d *Draft) { d.Name = strings.Repeat("a", 41) }, "name must be"},
 		{"a summary with $", func(d *Draft) { d.Summary = "costs $0" }, "summary must be"},
 		{"a summary with a control character", func(d *Draft) { d.Summary = "a\x1b[31m" }, "summary must be"},
 		{"no summary", func(d *Draft) { d.Summary = " " }, "summary must be"},
@@ -155,7 +189,11 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"too many left-out items", func(d *Draft) { d.LeftOut = make([]string, 21) }, "left-out"},
 		{"a left-out item on two lines", func(d *Draft) { d.LeftOut = []string{"a\nb"} }, "left-out"},
 		{"a built-in app's name", func(d *Draft) { d.Image = "bazarr" }, "in the Store already"},
-		{"a reserved address", func(d *Draft) { d.Image = "plex" }, "default subdomain"},
+		{"a stack app's name", func(d *Draft) { d.Image = "sonarr" }, "already runs"},
+		{"a stack command's app", func(d *Draft) { d.Image = "dockge" }, "already runs"},
+		{"the library as an app's own /data", func(d *Draft) { d.Volumes = []string{"/config", "/data"} }, "own storage"},
+		{"the downloads outside the library apps", func(d *Draft) { d.Category = "Books"; d.Volumes = []string{"/config", "/downloads"} }, "own storage"},
+		{"a reserved address", func(d *Draft) { d.Image = "mail" }, "default subdomain"},
 		{"an ID too long for an address", func(d *Draft) { d.Image = strings.Repeat("a", 32) }, "id must be"},
 		{"no port", func(d *Draft) { d.Port = 0 }, "port out of range"},
 		{"a port past the end", func(d *Draft) { d.Port = 70000 }, "port out of range"},
@@ -175,7 +213,7 @@ func TestCheckDraftRefuses(t *testing.T) {
 // secret, a health path or anything else a Draft lacks is refused whole, as
 // is anything after the draft or a draft past the size limit.
 func TestDecodeDraft(t *testing.T) {
-	good := `{"image":"freshrss","name":"FreshRSS","summary":"An RSS reader.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"]}`
+	good := `{"image":"freshrss","summary":"An RSS reader.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"]}`
 	if d, err := DecodeDraft(strings.NewReader(good)); err != nil || d.Image != "freshrss" {
 		t.Fatalf("good draft: %+v, %v", d, err)
 	}
@@ -186,6 +224,7 @@ func TestDecodeDraft(t *testing.T) {
 		"a setting by name":   strings.TrimSuffix(good, "}") + `,"DOCKER_MODS":"x"}`,
 		"a health path":       strings.TrimSuffix(good, "}") + `,"health":{"path":"/x","public":true}}`,
 		"a host port":         strings.TrimSuffix(good, "}") + `,"host_port":8080}`,
+		"a name":              strings.TrimSuffix(good, "}") + `,"name":"FreshRSS"}`,
 		"a full image":        strings.Replace(good, `"freshrss"`, `"ghcr.io/x/freshrss:latest"`, 1),
 		"two drafts":          good + good,
 		"a draft and garbage": good + ` x`,
@@ -198,11 +237,11 @@ func TestDecodeDraft(t *testing.T) {
 	}
 }
 
-func TestCheckRefusesAnAnyAnswerCheckOfAPathOrInPublic(t *testing.T) {
-	for _, h := range []Health{{Path: "/api", AnyAnswer: true}, {Path: "/", Public: true, AnyAnswer: true}} {
+func TestCheckRefusesAFrontPageCheckOfAPathOrInPublic(t *testing.T) {
+	for _, h := range []Health{{Path: "/api", FrontPage: true}, {Path: "/", Public: true, FrontPage: true}} {
 		a := freshRSS().App(9100, Choices{})
 		a.Health = h
-		if err := a.Check(); err == nil || !strings.Contains(err.Error(), "any answer") {
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), "front-page check") {
 			t.Errorf("health %+v: got %v", h, err)
 		}
 	}

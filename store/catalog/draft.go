@@ -20,8 +20,7 @@ import (
 // no settings it needs) is the proposer's reading of LinuxServer's list;
 // what keeps the server safe is only what the engine builds from a draft.
 type Draft struct {
-	Image    string   `json:"image"`    // LinuxServer's name for it: freshrss, for lscr.io/linuxserver/freshrss:latest
-	Name     string   `json:"name"`     // shown in the Store and on the tile
+	Image    string   `json:"image"`    // LinuxServer's name for it: freshrss, for lscr.io/linuxserver/freshrss:latest; also its ID and name
 	Summary  string   `json:"summary"`  // one sentence, from LinuxServer's description
 	Category string   `json:"category"` // LinuxServer's category; picks the default group
 	Version  string   `json:"version"`  // LinuxServer's version when it was proposed
@@ -48,14 +47,15 @@ func DraftImage(name string) string { return DraftImagePrefix + name + ":latest"
 
 // Draft limits.
 const (
-	maxDraftName    = 40
 	maxDraftSummary = 200
 	maxDraftLeftOut = 20
 	maxLeftOutItem  = 120
 )
 
 var (
-	draftImageRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	// A LinuxServer name that works as an app ID: changedetection.io,
+	// doplarr_rs and your_spotify don't, and get no draft.
+	draftImageRE    = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 	draftCategoryRE = regexp.MustCompile(`^[A-Za-z0-9 &/-]{1,40}$`)
 	draftVersionRE  = regexp.MustCompile(`^[A-Za-z0-9._+~-]{1,64}$`)
 	draftBuiltRE    = regexp.MustCompile(`^20[0-9]{2}-[01][0-9]-[0-3][0-9]$`)
@@ -63,7 +63,10 @@ var (
 
 // draftVolumes maps the container paths a draft may mount to the volume
 // kind that backs them: /config is the app's own folder; the rest are the
-// downloads and the library, read-only unless Ronnie turns writes on.
+// library (the "media" kind, DATA_ROOT/media) and, for the apps that fetch
+// and sort it, downloads and library together (the "data" kind, DATA_ROOT,
+// as the stack's arrs see it). All but /config are read-only unless Ronnie
+// turns writes on. No other path, whatever an image's settings ask for.
 var draftVolumes = map[string]string{
 	"/config":       "appdata",
 	"/data":         "data",
@@ -79,6 +82,37 @@ var draftVolumes = map[string]string{
 	"/pictures":     "media",
 	"/data/tvshows": "media",
 	"/data/movies":  "media",
+}
+
+// libraryCategories are the LinuxServer categories whose /data and
+// /downloads are the downloads and library. Elsewhere /data is an app's own
+// storage (Nextcloud's, Wiki.js's), which a draft can't give it yet: handed
+// the library root instead, the app would fail, or with writes on, write
+// into it.
+var libraryCategories = map[string]bool{
+	"Media Management": true,
+	"Downloaders":      true,
+	"Indexers":         true,
+	"Media Requesters": true,
+}
+
+// Taken are names a draft's ID may not have: the stack's, the monitoring
+// project's and Lumi's containers, the apps the stack command installs
+// itself, and the server's other services. Each has its container, its
+// settings folder (APPDATA/<name>) or its stack command already; a draft
+// with the name would collide with them (the engine also refuses a draft
+// whose settings folder it didn't make).
+var Taken = []string{
+	// server/docker-compose.yml (a test holds this to it)
+	"sabnzbd", "prowlarr", "sonarr", "sonarr4k", "radarr", "radarr4k", "emby", "plex",
+	"homepage", "socket-proxy", "dozzle-socket-proxy", "wg-easy", "caddy",
+	// server/monitoring/compose.yaml (a test holds this to it)
+	"mon-socket-proxy", "autokuma", "beszel-agent", "diun",
+	// Lumi's deploy/compose.yaml, and the tool server Store drafts add
+	"lumi", "mcp-seerr", "mcp-accounts", "mcp-github", "mcp-merge", "mcp-review", "mcp-arr",
+	"mcp-ops", "mcp-sab", "mcp-store", "ollama-lumi",
+	// stack install's own apps, and the server's other services
+	"aurora", "dockge", "vpn", "seerr", "tinyauth", "uptime-kuma", "beszel", "ntfy", "aurora-store",
 }
 
 // draftGroups picks a draft's default dashboard group from LinuxServer's
@@ -97,23 +131,18 @@ var draftGroups = map[string]string{
 	"File Sharing":     "Download",
 }
 
-// DraftID is the app ID a LinuxServer name becomes: dots and underscores
-// turn into dashes (changedetection.io is changedetection-io).
-func DraftID(image string) string {
-	return strings.NewReplacer(".", "-", "_", "-").Replace(image)
-}
-
 // App builds the catalog entry a draft installs as, at hostPort (the
 // engine's choice) and with Ronnie's choices. Everything not taken from the
 // draft is fixed here: LinuxServer's image path and tag, the Store's own
 // PUID, PGID, TZ and UMASK and no other setting, the read-only library, no
 // stack network unless chosen, a health check of the app's front page, and
-// no login assumed. It assumes a draft CheckDraft passed: the engine never
+// no login assumed. Its ID and name are LinuxServer's name for the image
+// (LinuxServer has no display name). It assumes a draft CheckDraft passed: the engine never
 // builds one it hasn't checked.
 func (d Draft) App(hostPort int, c Choices) App {
 	a := App{
-		ID:          DraftID(d.Image),
-		Name:        d.Name,
+		ID:          d.Image,
+		Name:        d.Image,
 		Summary:     d.Summary,
 		Icon:        "mdi-package-variant",
 		Image:       DraftImage(d.Image),
@@ -121,7 +150,7 @@ func (d Draft) App(hostPort int, c Choices) App {
 		HostPort:    hostPort,
 		Group:       "Run the server",
 		LinuxServer: true,
-		Health:      Health{Path: "/", AnyAnswer: true},
+		Health:      Health{Path: "/", FrontPage: true},
 		Login:       "none",
 		Notes: []string{
 			fmt.Sprintf("Suggested by Lumi from LinuxServer's list: %s, version %s, built %s. Nobody has written a Store entry for it, so check its own setup steps once it's running.", DraftImage(d.Image), d.Version, d.Built),
@@ -170,10 +199,7 @@ func kindWords(kind string) string {
 func CheckDraft(d Draft) error {
 	var bad []string
 	if !draftImageRE.MatchString(d.Image) {
-		bad = append(bad, "image must be one of LinuxServer's names (lowercase letters, digits, dots, dashes and underscores), with no registry or tag")
-	}
-	if !oneLine(d.Name, maxDraftName) {
-		bad = append(bad, fmt.Sprintf("name must be set, on one line, at most %d characters, with no quotes, backslashes or $", maxDraftName))
+		bad = append(bad, "image must be one of LinuxServer's names that works as an app ID (lowercase letters, digits and single dashes, starting with a letter), with no registry or tag")
 	}
 	if !oneLine(d.Summary, maxDraftSummary) {
 		bad = append(bad, fmt.Sprintf("summary must be set, on one line, at most %d characters, with no quotes, backslashes or $", maxDraftSummary))
@@ -190,8 +216,10 @@ func CheckDraft(d Draft) error {
 	seen := map[string]bool{}
 	config := false
 	for _, p := range d.Volumes {
-		if _, ok := draftVolumes[p]; !ok {
+		if kind, ok := draftVolumes[p]; !ok {
 			bad = append(bad, fmt.Sprintf("volume %q isn't one a draft may mount", p))
+		} else if kind == "data" && !libraryCategories[d.Category] {
+			bad = append(bad, fmt.Sprintf("volume %q is the app's own storage outside the library apps, which a draft can't give it", p))
 		}
 		if seen[p] {
 			bad = append(bad, fmt.Sprintf("volume %q twice", p))
@@ -211,9 +239,11 @@ func CheckDraft(d Draft) error {
 			break
 		}
 	}
-	id := DraftID(d.Image)
-	if _, ok := Get(id); ok {
-		bad = append(bad, fmt.Sprintf("%s is in the Store already", id))
+	if _, ok := Get(d.Image); ok {
+		bad = append(bad, fmt.Sprintf("%s is in the Store already", d.Image))
+	}
+	if contains(Taken, d.Image) {
+		bad = append(bad, fmt.Sprintf("%s is the name of something the server already runs", d.Image))
 	}
 	if len(bad) == 0 {
 		if err := d.App(DraftPortExample, Choices{LibraryWrite: true, StackNetwork: true}).Check(); err != nil {

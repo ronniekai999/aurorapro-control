@@ -174,11 +174,12 @@ func (fl FirstLogin) MaxChars() int {
 type Health struct {
 	Path   string
 	Public bool
-	// AnyAnswer is a draft's check, which knows no health path: Path ("/")
-	// answering anything below 500 counts as up, as an app that sends its
-	// front page to its login does. Hand-made entries name a path that
-	// answers 200.
-	AnyAnswer bool
+	// FrontPage is a draft's check, which knows no health path: Path ("/")
+	// answering 2xx, 3xx, 401 or 403 counts as up, as an app that sends its
+	// front page to its login does. A 400 (plain HTTP to an HTTPS-only
+	// port), a 404 (something else listening) or a 5xx doesn't. Hand-made
+	// entries name a path that answers 200.
+	FrontPage bool
 }
 
 // Widget is the Homepage widget for the tile. Its key comes from one place:
@@ -404,8 +405,8 @@ func (a App) Check() error {
 	if !strings.HasPrefix(a.Health.Path, "/") || strings.ContainsAny(a.Health.Path, " \n\"{}*") || path.Clean(a.Health.Path) != a.Health.Path {
 		bad = append(bad, "health path must be a clean absolute path")
 	}
-	if a.Health.AnyAnswer && (a.Health.Path != "/" || a.Health.Public) {
-		bad = append(bad, "a check that takes any answer is of / and never public")
+	if a.Health.FrontPage && (a.Health.Path != "/" || a.Health.Public) {
+		bad = append(bad, "a front-page check is of / and never public")
 	}
 	if w := a.Widget; w != nil {
 		if !a.StackNetwork {
