@@ -22,7 +22,7 @@ import (
 type Draft struct {
 	Image    string   `json:"image"`    // LinuxServer's name for it: freshrss, for lscr.io/linuxserver/freshrss:latest; also its ID and name
 	Summary  string   `json:"summary"`  // one sentence, from LinuxServer's description
-	Category string   `json:"category"` // LinuxServer's category; picks the default group
+	Category string   `json:"category"` // LinuxServer's categories, comma-separated; the first the group table knows picks the default group
 	Version  string   `json:"version"`  // LinuxServer's version when it was proposed
 	Built    string   `json:"built"`    // that version's build date, YYYY-MM-DD
 	Port     int      `json:"port"`     // its web port inside the container
@@ -47,16 +47,17 @@ func DraftImage(name string) string { return DraftImagePrefix + name + ":latest"
 
 // Draft limits.
 const (
-	maxDraftSummary = 200
-	maxDraftLeftOut = 20
-	maxLeftOutItem  = 120
+	maxDraftSummary  = 200
+	maxDraftCategory = 80
+	maxDraftLeftOut  = 20
+	maxLeftOutItem   = 120
 )
 
 var (
 	// A LinuxServer name that works as an app ID: changedetection.io,
 	// doplarr_rs and your_spotify don't, and get no draft.
 	draftImageRE    = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-	draftCategoryRE = regexp.MustCompile(`^[A-Za-z0-9 &/-]{1,40}$`)
+	draftCategoryRE = regexp.MustCompile(`^[A-Za-z0-9 ]+(,[A-Za-z0-9 ]+)*$`)
 	draftVersionRE  = regexp.MustCompile(`^[A-Za-z0-9._+~-]{1,64}$`)
 	draftBuiltRE    = regexp.MustCompile(`^20[0-9]{2}-[01][0-9]-[0-3][0-9]$`)
 )
@@ -84,11 +85,11 @@ var draftVolumes = map[string]string{
 	"/data/movies":  "media",
 }
 
-// libraryCategories are the LinuxServer categories whose /data and
-// /downloads are the downloads and library. Elsewhere /data is an app's own
-// storage (Nextcloud's, Wiki.js's), which a draft can't give it yet: handed
-// the library root instead, the app would fail, or with writes on, write
-// into it.
+// libraryCategories are the LinuxServer categories whose /data is the
+// downloads and library, as the stack's arrs see it. Elsewhere /data is an
+// app's own storage (Nextcloud's, Wiki.js's), which a draft can't give it
+// yet: handed the library root instead, the app would fail, or with writes
+// on, write into it. /downloads is the downloads wherever it's asked for.
 var libraryCategories = map[string]bool{
 	"Media Management": true,
 	"Downloaders":      true,
@@ -159,8 +160,11 @@ func (d Draft) App(hostPort int, c Choices) App {
 			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
 		},
 	}
-	if g, ok := draftGroups[d.Category]; ok {
-		a.Group = g
+	for _, c := range categories(d.Category) {
+		if g, ok := draftGroups[c]; ok {
+			a.Group = g
+			break
+		}
 	}
 	for _, p := range d.Volumes {
 		kind := draftVolumes[p]
@@ -185,6 +189,26 @@ func (d Draft) App(hostPort int, c Choices) App {
 	return a
 }
 
+// categories splits LinuxServer's comma-separated categories.
+func categories(s string) []string {
+	var out []string
+	for _, c := range strings.Split(s, ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func isLibraryApp(category string) bool {
+	for _, c := range categories(category) {
+		if libraryCategories[c] {
+			return true
+		}
+	}
+	return false
+}
+
 func kindWords(kind string) string {
 	if kind == "media" {
 		return "library"
@@ -204,8 +228,8 @@ func CheckDraft(d Draft) error {
 	if !oneLine(d.Summary, maxDraftSummary) {
 		bad = append(bad, fmt.Sprintf("summary must be set, on one line, at most %d characters, with no quotes, backslashes or $", maxDraftSummary))
 	}
-	if !draftCategoryRE.MatchString(d.Category) {
-		bad = append(bad, "category must be a plain name")
+	if !draftCategoryRE.MatchString(d.Category) || len(d.Category) > maxDraftCategory {
+		bad = append(bad, fmt.Sprintf("category must be plain names, comma-separated, at most %d characters", maxDraftCategory))
 	}
 	if !draftVersionRE.MatchString(d.Version) {
 		bad = append(bad, "version must be a plain version")
@@ -216,9 +240,9 @@ func CheckDraft(d Draft) error {
 	seen := map[string]bool{}
 	config := false
 	for _, p := range d.Volumes {
-		if kind, ok := draftVolumes[p]; !ok {
+		if _, ok := draftVolumes[p]; !ok {
 			bad = append(bad, fmt.Sprintf("volume %q isn't one a draft may mount", p))
-		} else if kind == "data" && !libraryCategories[d.Category] {
+		} else if p == "/data" && !isLibraryApp(d.Category) {
 			bad = append(bad, fmt.Sprintf("volume %q is the app's own storage outside the library apps, which a draft can't give it", p))
 		}
 		if seen[p] {

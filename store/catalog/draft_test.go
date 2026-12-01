@@ -32,6 +32,15 @@ func TestADraftPasses(t *testing.T) {
 	if err := CheckDraft(d); err != nil {
 		t.Fatal(err)
 	}
+	d = freshRSS()
+	d.Image, d.Category, d.Volumes = "lazylibrarian", "Books", []string{"/config", "/downloads", "/books"}
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+	d.Category, d.Volumes = "Storage,Media Management", []string{"/config", "/data"}
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The App a draft builds is pinned whole: a new App field a draft could set
@@ -107,6 +116,7 @@ func TestADraftsGroupFollowsItsCategory(t *testing.T) {
 	for cat, want := range map[string]string{
 		"Media Servers": "Watch", "Media Management": "Find and add", "Downloaders": "Download",
 		"RSS": "Run the server", "Games": "Run the server",
+		"Storage,Downloaders": "Download", "Media Servers,Music": "Watch", "Cloud,Documents": "Run the server",
 	} {
 		d := freshRSS()
 		d.Category = cat
@@ -192,7 +202,9 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"a stack app's name", func(d *Draft) { d.Image = "sonarr" }, "already runs"},
 		{"a stack command's app", func(d *Draft) { d.Image = "dockge" }, "already runs"},
 		{"the library as an app's own /data", func(d *Draft) { d.Volumes = []string{"/config", "/data"} }, "own storage"},
-		{"the downloads outside the library apps", func(d *Draft) { d.Category = "Books"; d.Volumes = []string{"/config", "/downloads"} }, "own storage"},
+		{"the library as /data beside a non-library category", func(d *Draft) { d.Category = "Cloud,Documents"; d.Volumes = []string{"/config", "/data"} }, "own storage"},
+		{"an empty category in a list", func(d *Draft) { d.Category = "RSS,,Books" }, "category"},
+		{"a long category", func(d *Draft) { d.Category = strings.Repeat("a", 81) }, "category"},
 		{"a reserved address", func(d *Draft) { d.Image = "mail" }, "default subdomain"},
 		{"an ID too long for an address", func(d *Draft) { d.Image = strings.Repeat("a", 32) }, "id must be"},
 		{"no port", func(d *Draft) { d.Port = 0 }, "port out of range"},
