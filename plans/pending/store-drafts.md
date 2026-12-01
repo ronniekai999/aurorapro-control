@@ -152,7 +152,8 @@ Verified when, at step 1.8 on the server:
     - when it was proposed, and by whom (the proposer's socket, or root at the command line);
     - once discarded, by whom.
 
-    "Expired" is worked out when the file is read: a draft not yet installed, proposed more than 7 days ago.
+    "Expired" is worked out when the file is read: a waiting draft (no install op running or done, not
+    discarded) proposed more than 7 days ago.
     An expired draft isn't live: it counts for neither the live-draft refusal nor the cap.
 
     The engine assigns draft ids and never reuses them. The draft itself never changes once proposed; only
@@ -407,8 +408,13 @@ a draft on the Store page.
       read-tier, as `AdminReadTools` are (config.go 789).
     - mcp-store compares the card's `bind` with the bind (2.1's function) of the draft it would send now,
       and refuses a mismatch with the reason code `draft_changed`.
-    - When the engine answers `draft_live`, mcp-store says whether the live draft's bind (read from the
-      drafts route) equals the card's: `draft_live_same` or `draft_live_other`.
+    - When the engine answers `draft_live`, mcp-store says whether the live draft's bind equals the card's:
+      `draft_live_same` or `draft_live_other`. It reads the live draft from the drafts route, which returns
+      installing and installed drafts with their content too, and compares binds over the decoded fields,
+      never bytes. A live draft it can't find is `draft_live_other` (fail closed).
+    - Every `store.` result carries, as structured content, each name it mentions with its kind (Store
+      app, draft, draftable, taken: the engine's `Taken` only) and state. 2.6 reads these.
+    - mcp-store marks catalog IDs not draftable ("already a Store app"), so no card goes up for Bazarr.
   - **Server checks.** If the server's Docker remaps user namespaces (checked at 1.3 and 1.5), mcp-store
     gets `userns_mode: host`.
   - **`mcp-store check`** says whether the socket answers and LinuxServer's API is reachable.
@@ -465,16 +471,18 @@ a draft on the Store page.
       `Bind` returns a `Reason`, so the card ends. When mcp-store can't be reached, it returns a plain
       error, so the card stays up;
     - the card shows everything Run acts on: the image, summary, categories, version, port, volumes and what
-      was left out, with the summary and each left-out item passed through `inertLine`. Those facts come
-      from the same `store.inspect` answer `Bind` read at raise. `lumi.approvals`' read-back, which has the
-      arguments only, shows the image and version, as merge's does when it hasn't read;
+      was left out, with every LinuxServer field (summary, categories, version, left-out items) passed
+      through `inertLine`. Those facts come from the same `store.inspect` answer `Bind` read at raise.
+      `lumi.approvals`' read-back, which has the arguments only, shows the image and version, as merge's
+      does when it hasn't read. The version in the arguments is the one `lumi.suggest_app` read from
+      `store.inspect` before raising the card; the card shows the version `Bind` read;
     - a new `PressOwner` policy (the owner only), checked in `mayPress` before its admin shortcut, and named
       in the policy words;
     - 24 h, as tool approvals.
   - **Placement.** The card goes in the DM it was asked in, through a new branch in `proposeAction`, which
     tries the desk first today. It pings no one else, and its expiry and recovery lines go to the same DM,
-    not the desk's approvals thread. `tellThread` is skipped when the thread is the card's own DM, so a
-    press's outcome is said once. `lumi.approvals` and the nightly digest list it like any card.
+    not the desk's approvals thread. `tellThread` itself skips a thread that is the card's own DM, which
+    covers the press, a decline, the expiry sweep and recovery, so each outcome is said once. `lumi.approvals` and the nightly digest list it like any card.
   - **Raising and running.** The builtin `lumi.suggest_app {image}` only raises the card. It is a read-tier
     tool, exempt from `readOthers` (it may run after a Store look-up), since it changes nothing and the card
     is the owner's to press. It is refused by name on the local fallback model (`ru.backup`), which raises no
@@ -508,7 +516,9 @@ a draft on the Store page.
   - `store.inspect` answering differently on two calls at raise (the card shows what `Bind` read);
   - an image deprecated before the press (the card ends), and mcp-store down at the press (the card stays);
   - another draft of the app already live (`draft_live_other`, failed with its line);
-  - the outcome said once in the DM.
+  - the outcome said once in the DM, for a press and for an unpressed card's expiry;
+  - each of the 36 fixture drafts' cards fitting Discord's limit (`proposeAction` ends a card over 1,990
+    characters).
 
   Replies tested in the turn that raises a card, with no media results in it (a requested title would
   back the waiting claims without the flag):
@@ -521,26 +531,41 @@ a draft on the Store page.
 #### Step 2.6: the claim check (Size: S)
 - Acceptance criteria:
   - **What it checks.** Lumi never says a Store app is installed or set up unless the Store says so
-    (`store.status`, or `store.installed`'s state). The names checked are:
+    (`store.status`, or `store.installed`'s state). The claim words are `claims.json`'s `store_claims`,
+    with a `not_store_claims` list that must not match. The names checked are:
     - those a store result gives as a Store app, a draft or a draftable image;
     - the images of the owner's `storedraft` cards, read from the approval store, so a later turn with no
       store call is covered too.
 
-    A name any store result marks as taken (the stack's own: Sonarr) is never checked.
+    A name any store result marks as taken (the engine's `Taken`, the stack's own: Sonarr) is never
+    checked. A catalog app (Bazarr), marked not draftable, is still checked. The carded images are read
+    through a new `ApprovalSink` method, backed by a query of the approval store by kind and requester at
+    any status (a done card is the case after a press).
   - **Where it runs.** Where 2.4 offers the tools: the owner, in a DM, on the admin lane. It never reads
     `ru.otherAction` or `ru.storeCard`, so it runs in the turn that raises a card. It reads the whole reply,
     never `checkedText` or `withoutAdmin`, whose admin-topic filter drops "deployed" and "card" sentences.
-  - **What it does.** As the admin lane's other checks do, it adds one note to the reply, never a
-    replacement. A second offence in the turn, and a reply at the step cap (`answerAtCap`, where no
-    admin-lane check runs today), get a line written by code from the store results instead.
-  - **Both copies.** It is in the Go code and the try suite's Python copy, both reading `claims.json`.
+  - **What it does.** It runs before the admin lane's chain of reply checks, with its own flag
+    (`storeNoted`), so a status claim in the same reply can't take its turn. The first offence gets one
+    note, a correction the model answers. A second offence, and an offending reply at the step cap
+    (`answerAtCap`, where no admin-lane check runs today), are replaced by a line written by code from the
+    store results. With no store results in the turn, the line is: "I haven't checked the Store this turn,
+    so I can't say whether FreshRSS is installed."
+  - **Both copies.** The claim words are in the Go code and the try suite's Python copy, both reading
+    `claims.json`. The approval-store and cap behaviour are Go only: the try suite runs as a member on the
+    public lane, where 2.4 hides the store tools.
 - Verification command: `go vet ./... && go test -count=1 ./...` and `python3 -m unittest deploy/test/try/test_try_suite.py`
-- Files likely touched: `internal/agent/{agent,slips}.go`, `deploy/test/claims.json`, `deploy/try-suite.py`
+- Files likely touched: `internal/agent/{agent,slips}.go`, `internal/bot/actions.go`, `internal/state/approvals.go`, `deploy/test/claims.json`, `deploy/try-suite.py`
 - Test seams: the claim tests in both languages, including:
   - a turn that raises a card and replies "FreshRSS is installed": corrected;
   - "FreshRSS is deployed": corrected;
   - "Sonarr's already set up" after `store.installed` listed it as taken: not corrected;
-  - "Bazarr is installed", backed by `store.installed`: not corrected;
+  - "Bazarr is installed", backed by `store.installed`: not corrected; while `store.installed` says it
+    isn't: corrected;
+  - a reply with both "Dune is on its way" (unbacked) and "FreshRSS is installed", said twice: ends with
+    the store line;
+  - every `not_store_claims` sentence ("Once you press Install, FreshRSS will be set up", "FreshRSS isn't
+    installed yet", "Want me to check whether FreshRSS is installed?", "FreshRSS is easy to set up", "I've
+    put up a card for FreshRSS"): no match;
   - a follow-up turn with no store call, on a carded image: corrected;
   - the step cap: the code's line.
 - Blocked by: 2.5
@@ -578,7 +603,7 @@ a draft on the Store page.
 | D11. Look-up limits | 3 searches a look-up, 10 look-ups a day, Sonnet, in lumi.yaml (Ronnie, Nov 30) | At most 30 searches a day, about $0.30 plus tokens. |
 | D12. Settings | None in v1 (Ronnie, Nov 30) | Closes every route through a setting, at the cost of about three apps. |
 | D13. Names and storage | The ID is LinuxServer's name. It is refused when taken; its settings folder must be new or the draft's own; at most one live draft per ID | `sonarr` and friends are draftable on LinuxServer, and their live settings folders would be mounted and re-owned. |
-| D14. Draft state | Waiting and discarded live in the draft's file, and expired is worked out from it. Installing, installed and undone come from the journal; a failed or abandoned install leaves the draft waiting | One source per state, so a crash leaves nothing to reconcile. |
+| D14. Draft state | Waiting and discarded live in the draft's file; expired is worked out from it and the journal. Installing, installed and undone come from the journal; a failed or abandoned install leaves the draft waiting | One source per state, so a crash leaves nothing to reconcile. |
 | D15. What the model sees | LinuxServer names and code-cut LinuxServer text, under `readOthers` for every `store.` tool and `lumi.find_app` (only read tools afterwards; `lumi.suggest_app` and `lumi.find_app` may still run); other projects' names and links go to the reply by code, never to the model | `find_title`'s rule: nothing from the web reaches the conversation as written. The admin lane has write tools that need no card. |
 | D16. Re-installing a draft | A settings folder that a draft install of the same App ID made is admitted | Undo keeps the folder, as for any app; a new draft for that ID must be able to use it. |
 | D17. Optional folders | A draft mounts the optional folders the engine would accept, read-only unless chosen (Nov 30, Claude's call while Ronnie was away; reversible) | Otherwise the library apps' drafts (Lidarr, NZBGet, NZBHydra2, LazyLibrarian) see no library; the engine's rules are unchanged. |
