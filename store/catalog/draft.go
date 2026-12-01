@@ -28,7 +28,7 @@ type Draft struct {
 	Version  string   `json:"version"`  // LinuxServer's version when it was proposed
 	Built    string   `json:"built"`    // that version's build date, YYYY-MM-DD
 	Port     int      `json:"port"`     // its web port inside the container
-	Volumes  []string `json:"volumes"`  // the container paths LinuxServer lists as required
+	Volumes  []string `json:"volumes"`  // the container paths it mounts: LinuxServer's required ones, plus its optional ones the engine accepts
 	LeftOut  []string `json:"left_out"` // what LinuxServer lists as optional that the draft leaves out, for the review
 }
 
