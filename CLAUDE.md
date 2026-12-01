@@ -22,8 +22,9 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   other are merged together, `main` may have no commit for an earlier step alone (#15
   carried #14's commits): those steps then share one tarball from the later merge. The
   earlier step deploys only what `deploy/install.sh` doesn't touch, and install.sh
-  (which installs the Store's engine, page, units, page route and tile, and `stack`;
-  never the compose files, the Caddyfile or `setup.sh`) runs once, in the later step,
+  (which installs the Store's engine, page, units, page route and tile, `stack`, and
+  the proposer's user and group with its tmpfiles entry; never the compose files, the
+  Caddyfile or `setup.sh`) runs once, in the later step,
   after that step backs up what it replaces.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
@@ -108,7 +109,7 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   back the new key too, unless the app had made its database with it, when it's kept. (The
   socket also answers `recover` and `abandon`, and the drafts' `propose`, `drafts` and
   `discard` (Store drafts, step 1.2), to root only, for the command line; the page never
-  offers them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must
+  offers them. Lumi proposes and lists drafts over the proposer's socket, below.) Only Ronnie's Tinyauth name may use the page (Tinyauth must
   have local users only: an OAuth or LDAP login can carry the same name), but for the
   dashboard tile's two counts (below), and it listens only on a socket that Caddy
   alone can open.
@@ -127,6 +128,22 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   refused otherwise), for the record only. No log line carries that name, and no page
   shows it (the Activity tab says only "Store page" or "Command line"); `aurora-store
   status <op>` on the server is the one place it's shown.
+- The proposer's socket (Store drafts, step 1.5; D3), for Lumi's mcp-store:
+  `/run/aurora-store-propose/propose.sock`, root:aurora-store-propose 0660, in a folder
+  systemd-tmpfiles makes at every boot, before Docker, so mcp-store's mount never holds a
+  stale one (`/etc/tmpfiles.d/aurora-store-propose.conf`: `/run/aurora-store-propose`,
+  root:aurora-store-propose 0750). The engine only makes the socket inside it, and opens
+  it only when the `aurora-store-propose` user and group are there (install.sh makes
+  them: a system user in its own group alone, and nobody else in that group) and the
+  folder is tmpfiles' own (not a link, root's and that group's, 0750). It answers that
+  user's uid alone, never root (which has the main socket) or 65532, and four routes on
+  a positive list: the catalog (its App IDs and the names a draft can't take, none of
+  its text), what's installed (App IDs only), propose (recorded as Lumi's) and the
+  drafts list. Every other route of the main socket, and any other path or method, is
+  refused there (`OPTIONS *` too). It has read and write timeouts and takes at most 4 connections at once (each
+  connection's caller is still read with `SO_PEERCRED` through that cap). install.sh
+  checks, last, that it answers the proposer (`runuser -u`) and refuses root; CI calls
+  it as another uid over a real socket (`TestTheProposerIsAnsweredOverARealSocket`).
 - The page (`aurora-store-page.service`) runs as its own system user, in its own group
   and aurora-store only, sandboxed (no network, no capabilities, writes nowhere). Its
   socket is systemd's (`aurora-store-page.socket`): `/var/lib/aurora-store-page/sock/
@@ -165,7 +182,9 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),
   `APPDATA/<app>` (created, never deleted), its own state in `/var/lib/aurora-store/`
   (journal, backups, review scratch, and `drafts/`: each a proposed draft, root's 0600,
-  never changed once kept but for a discard mark) and its socket in `/run/aurora-store/`.
+  never changed once kept but for a discard mark), its socket in `/run/aurora-store/`, and
+  the proposer's socket in `/run/aurora-store-propose/` (the socket only: tmpfiles makes
+  the folder).
   Never the main Caddyfile, `docker-compose.yml` or `.env`.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and

@@ -121,3 +121,104 @@ func TestInstallsTinyauthUsersTemplate(t *testing.T) {
 		}
 	}
 }
+
+// install.sh's proposer block (cut out between its markers), against fake
+// getent, groupadd, useradd and id on PATH: it makes the proposer's system
+// user and group when they aren't there, leaves them when they are, and
+// stops on a proposer that isn't one the engine may answer, or that shares
+// its group.
+func TestInstallMakesTheProposerAlone(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("no bash here")
+	}
+	b, err := os.ReadFile("../../deploy/install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	start, end := strings.Index(src, "# >>> proposer"), strings.Index(src, "# <<< proposer")
+	if start < 0 || end < start {
+		t.Fatal("install.sh has no proposer block between its markers")
+	}
+	block := src[start:end]
+	fakes := map[string]string{
+		"getent":   `f="$FAKE_DIR/$1"; touch "$f"; if [[ -z "${2:-}" ]]; then cat "$f"; exit 0; fi; grep -E "^$2:" "$f" || exit 2`,
+		"groupadd": `echo "groupadd $*" >> "$FAKE_DIR/calls"; echo "${@: -1}:x:${FAKE_GID:-990}:" >> "$FAKE_DIR/group"`,
+		"useradd":  `echo "useradd $*" >> "$FAKE_DIR/calls"; n="${@: -1}"; g="$(grep -E "^$n:" "$FAKE_DIR/group" | cut -d: -f3)"; echo "$n:x:${FAKE_UID:-991}:$g::/nonexistent:/usr/sbin/nologin" >> "$FAKE_DIR/passwd"`,
+		"id": `line="$(grep -E "^$2:" "$FAKE_DIR/passwd")" || exit 1
+case "$1" in
+  -u) cut -d: -f3 <<<"$line" ;;
+  -g) cut -d: -f4 <<<"$line" ;;
+  -nG) g="$(cut -d: -f4 <<<"$line")"; out="$(awk -F: -v g="$g" '$3 == g {print $1}' "$FAKE_DIR/group")"
+       for x in $(awk -F: -v u="$2" '{n=split($4, m, ","); for (i=1;i<=n;i++) if (m[i]==u) print $1}' "$FAKE_DIR/group"); do out="$out $x"; done
+       echo $out ;;
+esac`,
+	}
+	run := func(t *testing.T, group, passwd string) (string, string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "bin")
+		if err := os.Mkdir(bin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range fakes {
+			if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/usr/bin/env bash\n"+body+"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for f, c := range map[string]string{"group": group, "passwd": passwd, "calls": ""} {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(c), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script := "set -Eeuo pipefail\nPROPOSER=aurora-store-propose\nok() { :; }\ndie() { echo \"DIE: $*\"; exit 3; }\n" + block + "\nmake_proposer\n"
+		cmd := exec.Command(bash, "-c", script)
+		cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "FAKE_DIR="+dir)
+		out, err := cmd.CombinedOutput()
+		calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+		return string(out), string(calls), err
+	}
+	const me = "aurora-store-propose"
+	good := me + ":x:990:\n"
+	goodUser := me + ":x:991:990::/nonexistent:/usr/sbin/nologin\n"
+
+	out, calls, err := run(t, "media:x:986:\n", "root:x:0:0::/root:/bin/bash\n")
+	if err != nil {
+		t.Fatalf("from nothing: %v %s", err, out)
+	}
+	want := "groupadd --system " + me + "\nuseradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --comment AuroraPro Store proposer (Lumi's mcp-store) --gid " + me + " " + me + "\n"
+	if calls != want {
+		t.Errorf("from nothing, calls:\n%s\nwant:\n%s", calls, want)
+	}
+	if out, calls, err := run(t, good, goodUser); err != nil || calls != "" {
+		t.Errorf("already there: %v %q %s", err, calls, out)
+	}
+	for name, c := range map[string][2]string{
+		"in another group":          {good + "docker:x:999:" + me + "\n", goodUser},
+		"a member in its group":     {me + ":x:990:alice\n", goodUser},
+		"another user's own group":  {good, goodUser + "alice:x:1001:990::/home/alice:/bin/bash\n"},
+		"root's uid":                {good, me + ":x:0:990::/nonexistent:/usr/sbin/nologin\n"},
+		"nobody's uid":              {good, me + ":x:65532:990::/nonexistent:/usr/sbin/nologin\n"},
+		"a login's uid":             {good, me + ":x:1000:990::/nonexistent:/usr/sbin/nologin\n"},
+		"another own group":         {good + "media:x:986:\n", me + ":x:991:986::/nonexistent:/usr/sbin/nologin\n"},
+		"a group that isn't system": {me + ":x:1000:\n", me + ":x:991:1000::/nonexistent:/usr/sbin/nologin\n"},
+	} {
+		out, _, err := run(t, c[0], c[1])
+		if err == nil || !strings.Contains(out, "DIE:") {
+			t.Errorf("%s: passed (%v) %s", name, err, out)
+		}
+	}
+}
+
+// The tmpfiles entry makes the proposer's folder root's and its group's,
+// 0750, at every boot, and nothing else.
+func TestTheProposersTmpfilesEntry(t *testing.T) {
+	b, err := os.ReadFile("../../deploy/aurora-store-propose.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "d /run/aurora-store-propose 0750 root aurora-store-propose -\n" {
+		t.Errorf("tmpfiles entry: %q", b)
+	}
+}

@@ -35,6 +35,7 @@ type fakeRunner struct {
 	projects  string                 // docker ps -a's compose project labels, one a line (none without -a)
 	networks  string                 // docker network ls's names
 	bindings  string                 // docker inspect's HostConfig.PortBindings, one container a line
+	ids       string                 // docker ps -aq's container ids ("" in newWorld: two fake ids)
 	image     string                 // docker image inspect's digests and labels (a draft's install)
 	upCount   int
 	reloads   int
@@ -70,6 +71,11 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		return "", nil
 	case strings.HasPrefix(cmd, "docker network ls"):
 		return f.networks, nil
+	case strings.HasPrefix(cmd, "docker ps -aq"):
+		if f.ids == "" {
+			return "0123456789ab\nabcdef012345\n", nil
+		}
+		return f.ids, nil
 	case strings.Contains(cmd, "HostConfig.PortBindings"):
 		return f.bindings, nil
 	case strings.HasPrefix(cmd, "docker image inspect"):

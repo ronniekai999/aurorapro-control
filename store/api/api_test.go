@@ -776,10 +776,13 @@ func TestTheGateChecks(t *testing.T) {
 	calls := make(chan time.Time, 10)
 	answer := errors.New("Docker didn't answer")
 	w := &Gate{Probe: func(context.Context) error {
-		calls <- time.Now()
+		// The answer is read before the call is told, so the test's change
+		// after a call is the next call's answer, never this one's.
 		mu.Lock()
-		defer mu.Unlock()
-		return answer
+		a := answer
+		mu.Unlock()
+		calls <- time.Now()
+		return a
 	}}
 	w.Set(answer) // the first check, before the engine serves: can't tell
 	ctx, cancel := context.WithCancel(context.Background())

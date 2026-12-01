@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
@@ -260,6 +263,14 @@ func TestListShowsInstalledDrafts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stackDir, "apps", "freshrss", "store.json"), []byte(rec), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A catalog app's record naming a draft (edited by hand) is listed once,
+	// as the catalog's.
+	if err := os.MkdirAll(filepath.Join(stackDir, "apps", "bazarr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stackDir, "apps", "bazarr", "store.json"), []byte(`{"app":"bazarr","settings":{"subdomain":"bazarr","group":"Download","kuma":true},"image":"x","op":"x","draft":"20261128T090000000000000-bazarr"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	e := engine.New(stackDir, filepath.Join(root, "state"), nil, nil)
 	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: &api.LogBook{Dir: filepath.Join(root, "state/journal")},
 		Gate: &api.Gate{}, Peer: func(*http.Request) (int, error) { return 0, nil }}
@@ -284,7 +295,330 @@ func TestListShowsInstalledDrafts(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	last := lines[len(lines)-1]
-	if !strings.HasPrefix(last, "freshrss on    Installed from a draft") || !strings.HasPrefix(lines[0], "bazarr ") {
+	if !strings.HasPrefix(last, "freshrss on    Installed from a draft") || !strings.HasPrefix(lines[0], "bazarr ") || strings.Count(string(out), "bazarr ") != 1 {
 		t.Errorf("list:\n%s", out)
+	}
+}
+
+// The proposer's socket is opened only in the folder systemd-tmpfiles
+// makes: root's and the proposer group's, 0750, not a link; and only for a
+// proposer user and group that are there.
+func TestTheProposersSocketNeedsItsFolderAndUser(t *testing.T) {
+	dir := t.TempDir()
+	d := filepath.Join(dir, "p")
+	if err := os.Mkdir(d, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	gid := os.Getgid()
+	if os.Geteuid() == 0 {
+		if err := os.Chown(d, 0, gid); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkProposeDir(d, gid); err != nil {
+			t.Errorf("tmpfiles' folder: %v", err)
+		}
+	}
+	if err := checkProposeDir(d, gid+1); err == nil {
+		t.Error("another group's folder")
+	}
+	// A link to a good folder isn't the folder.
+	if err := os.Symlink(d, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		if err := checkProposeDir(filepath.Join(dir, "link"), gid); err == nil {
+			t.Error("a link to tmpfiles' folder passed")
+		}
+	}
+	if err := os.Chmod(d, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkProposeDir(d, gid); err == nil {
+		t.Error("a folder the group may write in")
+	}
+	for _, p := range []string{filepath.Join(dir, "link"), filepath.Join(dir, "missing")} {
+		if err := checkProposeDir(p, gid); err == nil {
+			t.Errorf("%s passed", p)
+		}
+	}
+	if _, _, _, err := listenPropose(filepath.Join(d, "propose.sock"), "no-such-proposer-user", lookupUser, lookupGroup, -1); err == nil || !strings.Contains(err.Error(), "isn't opened") {
+		t.Errorf("no proposer user: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(d, "propose.sock")); err == nil {
+		t.Error("a socket was made without its user")
+	}
+	// A regular file where the folder should be, even with its mode and
+	// owners right, isn't the folder.
+	f := filepath.Join(dir, "file")
+	if err := os.WriteFile(f, nil, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(f, 0o750)
+	if err := checkProposeDir(f, gid); err == nil {
+		t.Error("a file passed")
+	}
+}
+
+// listenPropose opens the socket only for a proposer the engine may answer
+// (not root, nobody or the page's user), with its group, in tmpfiles'
+// folder; then it's 0660, root's and the proposer group's.
+func TestListenProposeRefusesWhatItCantAnswer(t *testing.T) {
+	dir := t.TempDir()
+	d := filepath.Join(dir, "p")
+	if err := os.Mkdir(d, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(d, 0o750)
+	gid := os.Getgid()
+	sock := filepath.Join(d, "propose.sock")
+	users := func(uid int) func(string) (int, error) { return func(string) (int, error) { return uid, nil } }
+	groups := func(string) (int, error) { return gid, nil }
+	for name, c := range map[string]struct {
+		user  func(string) (int, error)
+		group func(string) (int, error)
+		page  int
+	}{
+		"root":           {users(0), groups, 990},
+		"nobody":         {users(65532), groups, 990},
+		"the page's uid": {users(990), groups, 990},
+		"no group":       {users(991), func(string) (int, error) { return 0, errors.New("no such group") }, 990},
+	} {
+		if ln, _, _, err := listenPropose(sock, "p", c.user, c.group, c.page); err == nil {
+			ln.Close()
+			t.Errorf("%s: opened", name)
+		}
+	}
+	if os.Geteuid() != 0 {
+		// Not root: the folder isn't root's, so it's refused too.
+		if ln, _, _, err := listenPropose(sock, "p", users(991), groups, 990); err == nil {
+			ln.Close()
+			t.Error("opened in a folder that isn't root's")
+		}
+		return
+	}
+	// A folder that isn't tmpfiles' (another owner, another mode) is refused.
+	if err := os.Chown(d, 1234, gid); err != nil {
+		t.Fatal(err)
+	}
+	if ln, _, _, err := listenPropose(sock, "p", users(991), groups, 990); err == nil {
+		ln.Close()
+		t.Error("opened in a folder of another owner's")
+	}
+	if err := os.Chown(d, 0, gid); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(d, 0o770)
+	if ln, _, _, err := listenPropose(sock, "p", users(991), groups, 990); err == nil {
+		ln.Close()
+		t.Error("opened in a folder the group may write in")
+	}
+	_ = os.Chmod(d, 0o750)
+	ln, uid, _, err := listenPropose(sock, "p", users(991), groups, 990)
+	if err != nil || uid != 991 {
+		t.Fatalf("opened: %v %d", err, uid)
+	}
+	defer ln.Close()
+	fi, err := os.Stat(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	if fi.Mode().Perm() != 0o660 || st.Uid != 0 || int(st.Gid) != gid {
+		t.Errorf("socket %v %d:%d", fi.Mode().Perm(), st.Uid, st.Gid)
+	}
+}
+
+// Through the connection cap, as the engine serves both sockets, the
+// caller is read from the socket: root is answered by the main socket, and
+// the proposer's socket answers its own uid (run as anyone but root) and
+// refuses root. The proposer's server has its timeouts.
+func TestTheSocketsReadTheirCallerThroughTheCap(t *testing.T) {
+	root := t.TempDir()
+	stackDir := filepath.Join(root, "stack")
+	if err := os.MkdirAll(stackDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stackDir, ".env"), []byte("PUID=1\nPGID=1\nSTACK_TZ=UTC\nDOMAIN=example.org\nAPPDATA="+filepath.Join(root, "appdata")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := engine.New(stackDir, filepath.Join(root, "state"), nil, nil)
+	gate := &api.Gate{}
+	gate.Set(nil)
+	me := os.Getuid()
+	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: &api.LogBook{Dir: filepath.Join(root, "state/journal")}, Gate: gate, PageUID: me}
+	ps := proposeHTTP(srv, me)
+	if ps.ReadHeaderTimeout == 0 || ps.ReadTimeout == 0 || ps.WriteTimeout == 0 || ps.IdleTimeout == 0 || ps.ConnContext == nil || ps.MaxHeaderBytes == 0 {
+		t.Errorf("the proposer's server: %+v", ps)
+	}
+	serve := func(h *http.Server, name string) string {
+		sock := filepath.Join(root, name)
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go h.Serve(api.LimitListener(ln, proposeConns))
+		t.Cleanup(func() { h.Close() })
+		return sock
+	}
+	get := func(sock string) int {
+		c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}}}
+		resp, err := c.Get("http://x/v1/catalog")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	mainSock := serve(&http.Server{Handler: srv.Handler(), ConnContext: api.ConnContext}, "main.sock")
+	if code := get(mainSock); code != 200 {
+		t.Errorf("the main socket through the cap: %d", code)
+	}
+	proposeSock := serve(ps, "propose.sock")
+	want := 200
+	if me == 0 {
+		want = 403 // root is never the proposer
+	}
+	if code := get(proposeSock); code != want {
+		t.Errorf("the proposer's socket through the cap, as uid %d: %d", me, code)
+	}
+}
+
+// TestProposerDialHelper is the child half of
+// TestTheProposerIsAnsweredOverARealSocket: with AURORA_TEST_DIAL set, it
+// asks that socket for the catalog and prints the answer's status.
+func TestProposerDialHelper(t *testing.T) {
+	sock := os.Getenv("AURORA_TEST_DIAL")
+	if sock == "" {
+		t.Skip("the child half of TestTheProposerIsAnsweredOverARealSocket")
+	}
+	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}}
+	resp, err := c.Get("http://x/v1/catalog")
+	if err != nil {
+		fmt.Println("CODE=error", err)
+		return
+	}
+	resp.Body.Close()
+	fmt.Printf("CODE=%d\n", resp.StatusCode)
+}
+
+// The proposer's socket as the engine starts it (startPropose: its folder
+// check, the cap, the real caller check), called by a process running as
+// the proposer's uid: answered. As another uid with the proposer's group,
+// and as root: refused. Four idle connections hold a fifth back. Stopping it
+// removes the socket. Needs root, to run a caller as another uid; CI runs
+// as root.
+func TestTheProposerIsAnsweredOverARealSocket(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root, to run a caller as another uid (CI runs as root)")
+	}
+	const puid, pgid = 4242, 4242
+	base, err := os.MkdirTemp("", "propose-e2e-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(base)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.Chmod(base, 0o755))
+	d := filepath.Join(base, "p")
+	must(os.Mkdir(d, 0o750))
+	must(os.Chmod(d, 0o750))
+	must(os.Chown(d, 0, pgid))
+	stackDir := filepath.Join(base, "stack")
+	must(os.MkdirAll(stackDir, 0o700))
+	must(os.WriteFile(filepath.Join(stackDir, ".env"), []byte("PUID=1\nPGID=1\nSTACK_TZ=UTC\nDOMAIN=example.org\nAPPDATA="+filepath.Join(base, "appdata")+"\n"), 0o600))
+	e := engine.New(stackDir, filepath.Join(base, "state"), nil, nil)
+	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: &api.LogBook{Dir: filepath.Join(base, "state/journal")}, Gate: &api.Gate{}, PageUID: 990}
+	sock := filepath.Join(d, "propose.sock")
+	uids := func(u int) func(string) (int, error) { return func(string) (int, error) { return u, nil } }
+	gids := func(string) (int, error) { return pgid, nil }
+	stop, _, err := startPropose(sock, "p", uids(puid), gids, srv, 990)
+	must(err)
+	stopped := false
+	defer func() {
+		if !stopped {
+			_ = stop(context.Background())
+		}
+	}()
+
+	// The test binary, where the proposer's uid can run it.
+	bin := filepath.Join(base, "test.bin")
+	b, err := os.ReadFile(os.Args[0])
+	must(err)
+	must(os.WriteFile(bin, b, 0o755))
+	as := func(uid, gid int) string {
+		t.Helper()
+		cmd := exec.Command(bin, "-test.run=^TestProposerDialHelper$", "-test.v")
+		cmd.Dir = base
+		cmd.Env = []string{"AURORA_TEST_DIAL=" + sock, "PATH=/usr/bin:/bin"}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid), Groups: []uint32{}}}
+		out, _ := cmd.CombinedOutput()
+		for _, l := range strings.Split(string(out), "\n") {
+			if c, ok := strings.CutPrefix(l, "CODE="); ok {
+				return c
+			}
+		}
+		t.Fatalf("no answer from the child as %d:%d:\n%s", uid, gid, out)
+		return ""
+	}
+	if c := as(puid, pgid); c != "200" {
+		t.Errorf("as the proposer: %s", c)
+	}
+	if c := as(4243, pgid); c != "403" {
+		t.Errorf("as another uid in the proposer's group: %s", c)
+	}
+	client := func(timeout time.Duration) *http.Client {
+		return &http.Client{Timeout: timeout, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		}}}
+	}
+	resp, err := client(5 * time.Second).Get("http://x/v1/catalog")
+	must(err)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Errorf("as root: %d", resp.StatusCode)
+	}
+
+	// The cap: four idle connections hold a fifth back until one closes.
+	var idle []net.Conn
+	for i := 0; i < proposeConns; i++ {
+		c, err := net.Dial("unix", sock)
+		must(err)
+		idle = append(idle, c)
+	}
+	if _, err := client(time.Second).Get("http://x/v1/catalog"); err == nil {
+		t.Error("a fifth connection was answered past the cap")
+	}
+	idle[0].Close()
+	if resp, err := client(5 * time.Second).Get("http://x/v1/catalog"); err != nil {
+		t.Errorf("once one closed: %v", err)
+	} else {
+		resp.Body.Close()
+	}
+	for _, c := range idle[1:] {
+		c.Close()
+	}
+
+	// Stopped, the socket is gone; the page's uid is never the proposer.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	must(stop(ctx))
+	stopped = true
+	if _, err := os.Stat(sock); err == nil {
+		t.Error("the socket is still there after the stop")
+	}
+	if _, _, err := startPropose(sock, "p", uids(990), gids, srv, 990); err == nil {
+		t.Error("started for the page's uid")
 	}
 }

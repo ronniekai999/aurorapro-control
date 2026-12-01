@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
@@ -284,17 +285,21 @@ func TestJournalStates(t *testing.T) {
 		o.Draft, o.State = draft, state
 		must(t, w.e.save(o))
 	}
-	op("install", "d-running", "running")
-	op("install", "d-failed", "rollback_failed")
-	op("install", "d-done", "done")
-	op("install", "d-back", "rolled_back")
-	op("install", "d-abandoned", "abandoned")
-	op("remove", "d-remove", "running")
-	op("install", "d-installed", "done")
-	w.installedDraftRecord("freshrss", "d-installed", 9100, catalog.Choices{})
+	d := func(n string) string { return "20261128T09000000000000" + n + "-freshrss" }
+	op("install", d("1"), "running")
+	op("install", d("2"), "rollback_failed")
+	op("install", d("3"), "done")
+	op("install", d("4"), "rolled_back")
+	op("install", d("5"), "abandoned")
+	op("remove", d("6"), "running")
+	op("install", d("7"), "done")
+	w.installedDraftRecord("freshrss", d("7"), 9100, catalog.Choices{})
+	// A record naming another app's draft (edited by hand) makes nothing
+	// installed.
+	w.installedDraftRecord("grocy", d("8"), 9101, catalog.Choices{})
 	js, err := w.e.journalStates()
 	must(t, err)
-	want := map[string]string{"d-running": DraftInstalling, "d-failed": DraftInstalling, "d-done": DraftUndone, "d-installed": DraftInstalled}
+	want := map[string]string{d("1"): DraftInstalling, d("2"): DraftInstalling, d("3"): DraftUndone, d("7"): DraftInstalled}
 	if !reflect.DeepEqual(js, want) {
 		t.Errorf("got %v\nwant %v", js, want)
 	}
@@ -340,5 +345,207 @@ func TestAnInstalledDraftTakesNoWaitingSlot(t *testing.T) {
 	}
 	if _, err := w.e.Propose(draftOf("one-more"), ProposerRoot); reasonOf(err) != ReasonDraftsFull {
 		t.Errorf("past the cap: %v", err)
+	}
+}
+
+// An App ID held with no draft file to show it (an installed draft whose
+// file is gone; an install whose put-back failed) takes no new draft, and
+// an installing draft counts toward the cap (it's waiting again if its
+// install fails).
+func TestAnIDHeldWithoutADraftFileTakesNoDraft(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	if op, _, err := w.installDraft(sd.ID, catalog.Choices{}); err != nil || op.State != "done" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	must(t, os.Remove(w.e.draftPath(sd.ID)))
+	if _, err := w.e.Propose(freshRSSDraft(), ProposerRoot); reasonOf(err) != ReasonDraftLive {
+		t.Errorf("installed, its file gone: %v", err)
+	}
+	// An install of grocy whose put-back failed, its draft file gone too.
+	o, err := w.e.newOp("install", "grocy", catalog.Settings{Subdomain: "grocy", Group: "Run the server"}, ronnie)
+	must(t, err)
+	o.State, o.Draft = "rollback_failed", "20261128T090000000000000-grocy"
+	must(t, w.e.save(o))
+	if _, err := w.e.Propose(draftOf("grocy"), ProposerRoot); reasonOf(err) != ReasonDraftLive {
+		t.Errorf("a failed put-back: %v", err)
+	}
+}
+
+func TestAnInstallingDraftCountsTowardTheCap(t *testing.T) {
+	w := newWorld(t)
+	var first StoredDraft
+	for i := 0; i < MaxWaitingDrafts; i++ {
+		sd, err := w.e.Propose(draftOf(fmt.Sprintf("app-%d", i)), ProposerRoot)
+		must(t, err)
+		if i == 0 {
+			first = sd
+		}
+	}
+	// The first is installing (its put-back failed): still one of the ten.
+	o, err := w.e.newOp("install", first.Draft.Image, catalog.Settings{Subdomain: first.Draft.Image, Group: "Run the server"}, ronnie)
+	must(t, err)
+	o.State, o.Draft = "rollback_failed", first.ID
+	must(t, w.e.save(o))
+	if _, err := w.e.Propose(draftOf("one-more"), ProposerRoot); reasonOf(err) != ReasonDraftsFull {
+		t.Errorf("past the cap with one installing: %v", err)
+	}
+	// It can be neither discarded nor reviewed: recover or abandon it first.
+	if err := w.e.Discard(first.ID, ronnie); reasonOf(err) != ReasonDraftInstalled || !strings.Contains(err.Error(), "recover or abandon") {
+		t.Errorf("discard of a failed put-back: %v", err)
+	}
+	if _, err := w.e.ReviewDraft(t.Context(), first.ID, catalog.Choices{}, nil); reasonOf(err) != ReasonDraftInstalled {
+		t.Errorf("review of a failed put-back: %v", err)
+	}
+}
+
+// A propose for the same App ID during its draft's install is refused, and
+// the install's checks must pass whatever the hash says; the folder it makes
+// goes to the media user.
+func TestADraftsInstallHoldsItsID(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	var proposeErr error
+	w.probe.onHealth = func(n int) error {
+		if n == 1 {
+			_, proposeErr = w.e.Propose(freshRSSDraft(), ProposerLumi)
+		}
+		return nil
+	}
+	if op, _, err := w.installDraft(sd.ID, catalog.Choices{}); err != nil || op.State != "done" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if reasonOf(proposeErr) != ReasonDraftLive {
+		t.Errorf("a propose during the install: %v", proposeErr)
+	}
+	if !contains(w.chowns, filepath.Join(w.appdata, "freshrss")+" 999:986") {
+		t.Errorf("the folder isn't the media user's: %q", w.chowns)
+	}
+
+	w2 := newWorld(t)
+	sd2, err := w2.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	w2.run.caddyUp = false
+	r, err := w2.e.ReviewDraft(t.Context(), sd2.ID, catalog.Choices{}, nil)
+	must(t, err)
+	if r.OK {
+		t.Fatal("the review passed without Caddy")
+	}
+	if _, err := w2.e.InstallDraft(context.Background(), sd2.ID, catalog.Choices{}, nil, r.Hash, ronnie, nil); err == nil || !strings.Contains(err.Error(), "checks don't pass") {
+		t.Errorf("an install of a failing review: %v", err)
+	}
+}
+
+// Undone, then discarded: discarded (the mark is the later word).
+func TestAnUndoneDraftDiscardedIsDiscarded(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	if op, _, err := w.installDraft(sd.ID, catalog.Choices{}); err != nil || op.State != "done" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if _, err := w.e.Remove(context.Background(), "freshrss", ronnie, nil); err != nil {
+		t.Fatal(err)
+	}
+	must(t, w.e.Discard(sd.ID, ronnie))
+	if st := w.draftState(sd.ID); st != DraftDiscarded {
+		t.Errorf("state %s", st)
+	}
+}
+
+// The port pick takes container ids only (a warning line Docker prints is
+// skipped), reads none when there are no containers, and reads again
+// without a container that's gone since it was listed.
+func TestThePortPickReadsOnlyContainers(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	review := func() Review {
+		t.Helper()
+		r, err := w.e.ReviewDraft(t.Context(), sd.ID, catalog.Choices{}, nil)
+		must(t, err)
+		return r
+	}
+	w.run.ids = "WARNING: something\n0123456789ab\n"
+	w.run.bindings = "WARNING: something\n" + `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"9100"}]}` + "\n"
+	if r := review(); r.Draft.HostPort != 9101 {
+		t.Errorf("with warnings: port %d", r.Draft.HostPort)
+	}
+	if w.run.saw("WARNING") {
+		t.Error("a warning line was inspected as a container")
+	}
+	// No containers: no inspect at all.
+	w.run.ids = "\n"
+	w.run.calls = nil
+	review()
+	if w.run.saw("HostConfig.PortBindings") {
+		t.Error("inspected with no containers")
+	}
+	// A container gone between the list and the inspect.
+	w.run.ids = "0123456789ab\nabcdef012345\n"
+	n := 0
+	w.run.onRun = func(cmd string) error {
+		if strings.Contains(cmd, "HostConfig.PortBindings") {
+			n++
+			if n == 1 {
+				return errors.New("Error: No such container: abcdef012345")
+			}
+			if strings.Contains(cmd, "abcdef012345") {
+				return errors.New("inspected the gone container again")
+			}
+		}
+		return nil
+	}
+	if r := review(); r.Draft.HostPort != 9101 || n != 2 {
+		t.Errorf("a container gone meanwhile: port %d, %d inspects", r.Draft.HostPort, n)
+	}
+}
+
+// The engine hands a folder over with Lchown: a link put in its place is
+// changed itself, never what it points to.
+func TestTheEngineChownsNoLinksTarget(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to chown")
+	}
+	dir := t.TempDir()
+	target, link := filepath.Join(dir, "target"), filepath.Join(dir, "link")
+	must(t, os.WriteFile(target, nil, 0o600))
+	must(t, os.Symlink(target, link))
+	e := New(dir, dir, nil, nil)
+	must(t, e.Chown(link, 4321, 4321))
+	fi, err := os.Stat(target)
+	must(t, err)
+	if st := fi.Sys().(*syscall.Stat_t); st.Uid != 0 {
+		t.Errorf("the link's target was handed over (uid %d)", st.Uid)
+	}
+}
+
+// An install op of the App ID that is running holds it too, and a draft id
+// with its "-N" suffix is still its App's.
+func TestARunningInstallHoldsItsID(t *testing.T) {
+	w := newWorld(t)
+	o, err := w.e.newOp("install", "grocy", catalog.Settings{Subdomain: "grocy", Group: "Run the server"}, ronnie)
+	must(t, err)
+	o.Draft = "20261128T090000000000000-grocy"
+	must(t, w.e.save(o)) // state: running
+	if _, err := w.e.Propose(draftOf("grocy"), ProposerRoot); reasonOf(err) != ReasonDraftLive {
+		t.Errorf("a running install: %v", err)
+	}
+	for _, c := range []struct {
+		id, app string
+		want    bool
+	}{
+		{"20261128T090000000000000-freshrss", "freshrss", true},
+		{"20261128T090000000000000-freshrss-2", "freshrss", true},
+		{"20261128T090000000000000-freshrss-x", "freshrss", false},
+		{"20261128T090000000000000-freshrss", "fresh", false},
+		{"20261128T090000000000000-grocy", "freshrss", false},
+		{"../x", "x", false},
+	} {
+		if got := draftIsFor(c.id, c.app); got != c.want {
+			t.Errorf("draftIsFor(%q, %q) = %v", c.id, c.app, got)
+		}
 	}
 }

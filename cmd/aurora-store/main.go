@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -126,6 +127,8 @@ func serve(args []string) error {
 	tinyauth := fs.String("tinyauth", defaultTinyauth, "Tinyauth's container, checked for OAuth and LDAP settings before the page is answered")
 	stackDir := fs.String("stack", defaultStack, "the stack folder")
 	stateDir := fs.String("state", defaultState, "the engine's state folder")
+	proposeSock := fs.String("propose-socket", api.ProposeSocket, "the proposer's socket (Store drafts), in the folder systemd-tmpfiles makes for it")
+	proposer := fs.String("proposer", api.ProposerUser, "the proposer's user and group (Lumi's mcp-store): the only caller its socket answers")
 	_ = fs.Parse(args)
 	if os.Geteuid() != 0 {
 		return errors.New("the engine runs as root (systemctl start aurora-store)")
@@ -190,6 +193,13 @@ func serve(args []string) error {
 	// Each connection's caller is read from the socket (SO_PEERCRED): root
 	// may call every route, the page's group only the page's.
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second}
+	// The proposer's socket, when its user, group and folder are there.
+	stopPropose, note, err := startPropose(*proposeSock, *proposer, lookupUser, lookupGroup, srv, pageUID)
+	if err != nil {
+		fmt.Println(err)
+	} else {
+		fmt.Println(note)
+	}
 	shutDone := make(chan struct{})
 	go func() {
 		defer close(shutDone)
@@ -197,7 +207,15 @@ func serve(args []string) error {
 		fmt.Println("stopping: finishing any running operation first")
 		shut, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		// Both at once, so a proposer's request can't spend the main
+		// socket's time to finish what it's starting.
+		var wg sync.WaitGroup
+		if stopPropose != nil {
+			wg.Add(1)
+			go func() { defer wg.Done(); _ = stopPropose(shut) }()
+		}
 		_ = hs.Shutdown(shut)
+		wg.Wait()
 	}()
 	fmt.Printf("aurora-store serving on %s (%d catalog apps)\n", *sock, len(catalog.Apps))
 	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -241,6 +259,78 @@ func listen(sock, group string, lookup func(string) (int, error)) (net.Listener,
 	return ln, fmt.Sprintf("socket %s: root and the %s group (the Store page's routes only)", sock, group), nil
 }
 
+// startPropose opens the proposer's socket (listenPropose) and serves it
+// through the connection cap; stop shuts it down, which removes the socket.
+func startPropose(sock, proposer string, lookupUser, lookupGroup func(string) (int, error), srv *api.Server, pageUID int) (stop func(context.Context) error, note string, err error) {
+	ln, uid, note, err := listenPropose(sock, proposer, lookupUser, lookupGroup, pageUID)
+	if err != nil {
+		return nil, "", err
+	}
+	ps := proposeHTTP(srv, uid)
+	go func() {
+		if err := ps.Serve(api.LimitListener(ln, proposeConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintln(os.Stderr, "the proposer's socket:", err)
+		}
+	}()
+	return ps.Shutdown, note, nil
+}
+
+// proposeConns is how many connections the proposer's socket takes at once.
+const proposeConns = 4
+
+// proposeHTTP is the proposer's socket's server: its four routes for uid,
+// each connection's caller read from the socket (SO_PEERCRED), with read,
+// write and idle timeouts and a small header limit, so a slow or stuck
+// caller can't hold it.
+func proposeHTTP(srv *api.Server, uid int) *http.Server {
+	return &http.Server{Handler: (&api.ProposeServer{Main: srv, ProposerUID: uid}).Handler(), ConnContext: api.ConnContext,
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
+		MaxHeaderBytes: 16 << 10, DisableGeneralOptionsHandler: true}
+}
+
+// listenPropose opens the proposer's socket, root:<proposer> 0660, in its
+// folder, when the proposer's user and group are there (install.sh makes
+// them), the user is neither root, nobody (65532) nor the page's user, and
+// the folder is the one systemd-tmpfiles makes: root's and the proposer
+// group's, 0750, not a link. The engine never makes the folder; it only
+// makes the socket again inside it. Otherwise it says why it doesn't open it.
+func listenPropose(sock, proposer string, lookupUser, lookupGroup func(string) (int, error), pageUID int) (net.Listener, int, string, error) {
+	uid, err := lookupUser(proposer)
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("no %s user (%v): the proposer's socket isn't opened", proposer, err)
+	}
+	if uid <= 0 || uid == 65532 || uid == pageUID {
+		return nil, 0, "", fmt.Errorf("%s isn't a user the engine can answer there (uid %d): the proposer's socket isn't opened", proposer, uid)
+	}
+	gid, err := lookupGroup(proposer)
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("no %s group (%v): the proposer's socket isn't opened", proposer, err)
+	}
+	if err := checkProposeDir(dirOf(sock), gid); err != nil {
+		return nil, 0, "", fmt.Errorf("%v: the proposer's socket isn't opened (systemd-tmpfiles --create /etc/tmpfiles.d/aurora-store-propose.conf)", err)
+	}
+	ln, note, err := listen(sock, proposer, func(string) (int, error) { return gid, nil })
+	if err != nil {
+		return nil, 0, "", err
+	}
+	_ = note
+	return ln, uid, fmt.Sprintf("proposer's socket %s: %s (uid %d) only, 4 routes", sock, proposer, uid), nil
+}
+
+// checkProposeDir: the proposer's folder is a folder (not a link), root's
+// and group gid's, mode 0750.
+func checkProposeDir(dir string, gid int) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok || st.Uid != 0 || int(st.Gid) != gid || fi.Mode().Perm() != 0o750 {
+		return fmt.Errorf("%s isn't a folder of root's and the proposer's group, mode 0750", dir)
+	}
+	return nil
+}
+
 // lookupPageUser is the page user's uid, or -1 (nobody but root is
 // answered) when there's no such user, or it's root.
 func lookupPageUser(name string) (int, string) {
@@ -253,6 +343,14 @@ func lookupPageUser(name string) (int, string) {
 		return -1, fmt.Sprintf("%s isn't a user the engine can answer (uid %s): nobody but root is answered", name, u.Uid)
 	}
 	return uid, fmt.Sprintf("the Store page is %s (uid %d)", name, uid)
+}
+
+func lookupUser(name string) (int, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(u.Uid)
 }
 
 func lookupGroup(name string) (int, error) {
@@ -357,7 +455,7 @@ func list(args []string) error {
 		return err
 	}
 	for _, r := range recs {
-		if r.Draft != "" {
+		if _, isCatalog := catalog.Get(r.App); r.Draft != "" && !isCatalog { // the catalog wins
 			fmt.Printf("%-8s %-5s %s\n", r.App, "on", "Installed from a draft on the Store page ("+r.Image+")")
 		}
 	}

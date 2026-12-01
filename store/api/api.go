@@ -2,9 +2,9 @@
 // Store page: JSON over HTTP on a Unix socket. What a caller can send is an
 // app ID from the catalog and its Settings; a waiting draft's id with its
 // Settings and two Choices, to review it; an installed draft's App ID, to
-// undo it; or, root only, a draft to propose (catalog.Draft, which the
-// engine checks and builds the app from itself). Everything else is the
-// engine's.
+// undo it; or a draft to propose (catalog.Draft, which the engine checks and
+// builds the app from itself): root on this socket, the proposer on its own
+// (propose.go). Everything else is the engine's.
 package api
 
 import (
@@ -155,7 +155,7 @@ func (s *Server) routes() []route {
 		{"GET /v1/activity", true, s.activity},
 		{"POST /v1/recover", false, s.recover}, // the command line's; the page never offers it
 		{"POST /v1/abandon", false, s.abandon}, // likewise
-		{"POST /v1/propose", false, s.propose}, // root's, for now; Lumi's comes over its own socket (Store drafts 1.5)
+		{"POST /v1/propose", false, s.propose}, // root's; Lumi's comes over the proposer's socket (propose.go)
 		{"GET /v1/drafts", false, s.drafts},
 		{"POST /v1/discard", false, s.discard},
 	}
@@ -473,7 +473,7 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Draft != "" || req.Choices != nil {
-		fail(w, 400, errors.New("a draft can't be installed yet")) // Store drafts 1.4
+		fail(w, 400, errors.New("a draft can't be installed yet")) // the page's draft install comes with Store drafts 1.7
 		return
 	}
 	_, set, err := s.settings(req)
@@ -653,12 +653,18 @@ type DiscardRequest struct {
 // propose keeps a draft proposed by root (the command line). The body is
 // one draft as catalog.DecodeDraft reads it; a refusal carries its reason.
 func (s *Server) propose(w http.ResponseWriter, r *http.Request) {
+	s.proposeAs(engine.ProposerRoot, w, r)
+}
+
+// proposeAs keeps a draft proposed by by (engine.ProposerRoot, or
+// engine.ProposerLumi from the proposer's socket).
+func (s *Server) proposeAs(by string, w http.ResponseWriter, r *http.Request) {
 	d, err := catalog.DecodeDraft(r.Body)
 	if err != nil {
 		reply(w, 400, apiError{Error: err.Error(), Reason: engine.ReasonDraftInvalid})
 		return
 	}
-	sd, err := s.Engine.Propose(d, engine.ProposerRoot)
+	sd, err := s.Engine.Propose(d, by)
 	if draftFail(w, err) {
 		return
 	}

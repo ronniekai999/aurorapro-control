@@ -144,7 +144,9 @@ func (e *Engine) ready() error {
 func New(stackDir, stateDir string, run Runner, probe Prober) *Engine {
 	return &Engine{
 		StackDir: stackDir, StateDir: stateDir, ProcNet: "/proc/net",
-		Run: run, Probe: probe, Now: time.Now, Chown: os.Chown,
+		// Lchown: a settings folder the engine just made is handed over as
+		// itself, never through a link something put in its place.
+		Run: run, Probe: probe, Now: time.Now, Chown: os.Lchown,
 		Log:           func(string, string) {},
 		HealthTimeout: 3 * time.Minute, AddressTimeout: 3 * time.Minute,
 		KeyTimeout: 90 * time.Second, Poll: 2 * time.Second,
