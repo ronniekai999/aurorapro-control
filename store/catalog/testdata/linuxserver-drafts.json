@@ -8,6 +8,9 @@
   "port": 8080,
   "volumes": [
    "/config"
+  ],
+  "left_out": [
+   "CONFIGFILE (optional setting)"
   ]
  },
  {
@@ -21,7 +24,8 @@
    "/config"
   ],
   "left_out": [
-   "/attachments (optional)"
+   "/attachments (optional)",
+   "APPRISE_ATTACH_SIZE (optional setting)"
   ]
  },
  {
@@ -47,6 +51,10 @@
   "volumes": [
    "/config",
    "/books"
+  ],
+  "left_out": [
+   "DOCKER_MODS (optional setting)",
+   "OAUTHLIB_RELAX_TOKEN_SCOPE (optional setting)"
   ]
  },
  {
@@ -58,6 +66,15 @@
   "port": 8443,
   "volumes": [
    "/config"
+  ],
+  "left_out": [
+   "PASSWORD (optional setting)",
+   "HASHED_PASSWORD (optional setting)",
+   "SUDO_PASSWORD (optional setting)",
+   "SUDO_PASSWORD_HASH (optional setting)",
+   "PROXY_DOMAIN (optional setting)",
+   "DEFAULT_WORKSPACE (optional setting)",
+   "PWA_APPNAME (optional setting)"
   ]
  },
  {
@@ -71,7 +88,8 @@
    "/config"
   ],
   "left_out": [
-   "port 443 (optional)"
+   "port 443 (optional)",
+   "APP_URL (optional setting)"
   ]
  },
  {
@@ -83,6 +101,13 @@
   "port": 10300,
   "volumes": [
    "/config"
+  ],
+  "left_out": [
+   "DEBUG (optional setting)",
+   "LOCAL_ONLY (optional setting)",
+   "WHISPER_BEAM (optional setting)",
+   "WHISPER_LANG (optional setting)",
+   "WHISPER_MODEL (optional setting)"
   ]
  },
  {
@@ -119,6 +144,21 @@
   ]
  },
  {
+  "image": "hishtory-server",
+  "summary": "[hiSHtory] is a better shell history.",
+  "category": "Administration",
+  "version": "v0.335-ls167",
+  "built": "2026-11-13",
+  "port": 8080,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "HISHTORY_POSTGRES_DB (optional setting)",
+   "HISHTORY_SQLITE_DB (optional setting)"
+  ]
+ },
+ {
   "image": "htpcmanager",
   "summary": "htpcmanager is a front end for many htpc related applications.",
   "category": "Media Tools",
@@ -139,6 +179,10 @@
   "volumes": [
    "/config",
    "/downloads"
+  ],
+  "left_out": [
+   "AUTO_UPDATE (optional setting)",
+   "RUN_OPTS (optional setting)"
   ]
  },
  {
@@ -156,7 +200,8 @@
   "left_out": [
    "port 8920 (optional)",
    "port 7359/udp (optional)",
-   "port 1900/udp (optional)"
+   "port 1900/udp (optional)",
+   "JELLYFIN_PublishedServerUrl (optional setting)"
   ]
  },
  {
@@ -185,7 +230,8 @@
    "/downloads"
   ],
   "left_out": [
-   "/books (optional)"
+   "/books (optional)",
+   "DOCKER_MODS (optional setting)"
   ]
  },
  {
@@ -274,7 +320,9 @@
    "/config"
   ],
   "left_out": [
-   "/downloads (optional)"
+   "/downloads (optional)",
+   "NZBGET_USER (optional setting)",
+   "NZBGET_PASS (optional setting)"
   ]
  },
  {
@@ -300,6 +348,26 @@
   "port": 3579,
   "volumes": [
    "/config"
+  ],
+  "left_out": [
+   "BASE_URL (optional setting)"
+  ]
+ },
+ {
+  "image": "pairdrop",
+  "summary": "[PairDrop] is a sublime alternative to AirDrop that works on all platforms.",
+  "category": "File Sharing",
+  "version": "v1.11.2-ls150",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "RATE_LIMIT (optional setting)",
+   "WS_FALLBACK (optional setting)",
+   "RTC_CONFIG (optional setting)",
+   "DEBUG_MODE (optional setting)"
   ]
  },
  {
@@ -311,6 +379,10 @@
   "port": 80,
   "volumes": [
    "/config"
+  ],
+  "left_out": [
+   "PMA_ARBITRARY (optional setting)",
+   "PMA_ABSOLUTE_URI (optional setting)"
   ]
  },
  {
@@ -322,6 +394,9 @@
   "port": 8080,
   "volumes": [
    "/config"
+  ],
+  "left_out": [
+   "SECRET_PATH (optional setting)"
   ]
  },
  {
@@ -364,6 +439,20 @@
   ]
  },
  {
+  "image": "synclounge",
+  "summary": "synclounge is a third party tool that allows you to watch Plex in sync with your friends/family, wherever you are.",
+  "category": "Media Tools",
+  "version": "5.2.35-ls183",
+  "built": "2026-11-10",
+  "port": 8088,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "AUTH_LIST (optional setting)"
+  ]
+ },
+ {
   "image": "tautulli",
   "summary": "tautulli is a python based web application for monitoring, analytics and notifications for Plex Media Server.",
   "category": "Media Tools",
@@ -394,6 +483,13 @@
   "port": 8000,
   "volumes": [
    "/config"
+  ],
+  "left_out": [
+   "CONNECTION_TOKEN (optional setting)",
+   "CONNECTION_TOKEN_FILE (optional setting)",
+   "SUDO_PASSWORD (optional setting)",
+   "SUDO_PASSWORD_HASH (optional setting)",
+   "CODE_ARGS (optional setting)"
   ]
  },
  {

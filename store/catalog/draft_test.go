@@ -41,6 +41,11 @@ func TestADraftPasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	d = freshRSS()
+	d.Category = " Storage, Media Management"
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+	d = freshRSS()
 	d.Image, d.Category, d.Volumes = "lazylibrarian", "Books", []string{"/config", "/downloads", "/books"}
 	if err := CheckDraft(d); err != nil {
 		t.Fatal(err)
@@ -214,7 +219,7 @@ func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
 	}
 }
 
-// LinuxServer's Nov 17 list gives 33 drafts (built from its data as
+// LinuxServer's Nov 17 list gives 36 drafts (built from its data as
 // mcp-store will, step 2.1, which regenerates this file): each decodes,
 // passes and builds an App that passes.
 func TestLinuxServersDraftsPass(t *testing.T) {
@@ -226,8 +231,8 @@ func TestLinuxServersDraftsPass(t *testing.T) {
 	if err := json.Unmarshal(b, &drafts); err != nil {
 		t.Fatal(err)
 	}
-	if len(drafts) != 33 {
-		t.Fatalf("%d drafts, want LinuxServer's 33", len(drafts))
+	if len(drafts) != 36 {
+		t.Fatalf("%d drafts, want LinuxServer's 36", len(drafts))
 	}
 	for _, raw := range drafts {
 		d, err := DecodeDraft(bytes.NewReader(raw))
@@ -426,6 +431,8 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"the library as an app's own /data", func(d *Draft) { d.Volumes = []string{"/config", "/data"} }, "own storage"},
 		{"the library as /data beside a non-library category", func(d *Draft) { d.Category = "Cloud,Documents"; d.Volumes = []string{"/config", "/data"} }, "own storage"},
 		{"an empty category in a list", func(d *Draft) { d.Category = "RSS,,Books" }, "category"},
+		{"a blank category in a list", func(d *Draft) { d.Category = "RSS, ,Books" }, "category"},
+		{"a blank category", func(d *Draft) { d.Category = " " }, "category"},
 		{"a long category", func(d *Draft) { d.Category = strings.Repeat("a", 81) }, "category"},
 		{"a reserved address", func(d *Draft) { d.Image = "mail" }, "default subdomain"},
 		{"an ID too long for an address", func(d *Draft) { d.Image = strings.Repeat("a", 32) }, "id must be"},
@@ -508,6 +515,24 @@ func (e *endless) Read(p []byte) (int, error) {
 	}
 	e.n += len(p)
 	return len(p), nil
+}
+
+// However a draft is built, its error stays far smaller than the draft:
+// at most one line per volume the table knows, not one per entry or pair.
+func TestADraftsErrorStaysSmall(t *testing.T) {
+	d := freshRSS()
+	long := "/" + strings.Repeat("x", 4000)
+	for i := 0; i < 14; i++ {
+		d.Volumes = append(d.Volumes, long+strings.Repeat("/b", i))
+	}
+	if err := CheckDraft(d); err == nil || len(err.Error()) > 80<<10 {
+		t.Errorf("error of %d bytes for 14 long volumes", len(err.Error()))
+	}
+	d = freshRSS()
+	d.Volumes = append([]string{"/config"}, strings.Split(strings.Repeat(long+",", 15), ",")[:15]...)
+	if err := CheckDraft(d); err == nil || len(err.Error()) > 1<<10 {
+		t.Errorf("error of %d bytes for too many volumes", len(err.Error()))
+	}
 }
 
 // An image name that isn't one is quoted in the error, so it can't add a

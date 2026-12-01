@@ -59,7 +59,7 @@ var (
 	// A LinuxServer name that works as an app ID: changedetection.io,
 	// doplarr_rs and your_spotify don't, and get no draft.
 	draftImageRE    = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-	draftCategoryRE = regexp.MustCompile(`^[A-Za-z0-9 ]+(,[A-Za-z0-9 ]+)*$`)
+	draftCategoryRE = regexp.MustCompile(`^ *[A-Za-z0-9][A-Za-z0-9 ]*(, *[A-Za-z0-9][A-Za-z0-9 ]*)*$`)
 	draftVersionRE  = regexp.MustCompile(`^[A-Za-z0-9._+~-]{1,64}$`)
 	draftBuiltRE    = regexp.MustCompile(`^20[0-9]{2}-`) // a year this century; time.Parse checks the date
 )
@@ -267,7 +267,9 @@ func CheckDraft(d Draft) error {
 	}
 	for _, p := range d.Volumes {
 		for _, q := range d.Volumes {
-			if p != q && strings.HasPrefix(p, q+"/") {
+			_, pok := draftVolumes[p]
+			_, qok := draftVolumes[q]
+			if pok && qok && p != q && strings.HasPrefix(p, q+"/") { // table paths only: the error stays small
 				bad = append(bad, fmt.Sprintf("volume %q is inside %q", p, q))
 			}
 		}
