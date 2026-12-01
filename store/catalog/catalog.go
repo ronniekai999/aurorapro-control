@@ -174,6 +174,11 @@ func (fl FirstLogin) MaxChars() int {
 type Health struct {
 	Path   string
 	Public bool
+	// AnyAnswer is a draft's check, which knows no health path: Path ("/")
+	// answering anything below 500 counts as up, as an app that sends its
+	// front page to its login does. Hand-made entries name a path that
+	// answers 200.
+	AnyAnswer bool
 }
 
 // Widget is the Homepage widget for the tile. Its key comes from one place:
@@ -398,6 +403,9 @@ func (a App) Check() error {
 	}
 	if !strings.HasPrefix(a.Health.Path, "/") || strings.ContainsAny(a.Health.Path, " \n\"{}*") || path.Clean(a.Health.Path) != a.Health.Path {
 		bad = append(bad, "health path must be a clean absolute path")
+	}
+	if a.Health.AnyAnswer && (a.Health.Path != "/" || a.Health.Public) {
+		bad = append(bad, "a check that takes any answer is of / and never public")
 	}
 	if w := a.Widget; w != nil {
 		if !a.StackNetwork {

@@ -1,0 +1,217 @@
+package catalog
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// freshRSS is a draft as a proposer would send it for LinuxServer's FreshRSS.
+func freshRSS() Draft {
+	return Draft{
+		Image:    "freshrss",
+		Name:     "FreshRSS",
+		Summary:  "A free, self-hostable aggregator for RSS feeds.",
+		Category: "RSS",
+		Version:  "1.30.4-ls331",
+		Built:    "2026-11-15",
+		Port:     80,
+		Volumes:  []string{"/config"},
+	}
+}
+
+func TestADraftPasses(t *testing.T) {
+	if err := CheckDraft(freshRSS()); err != nil {
+		t.Fatal(err)
+	}
+	d := freshRSS()
+	d.Image, d.Name, d.Category, d.Port = "sonarr-draft.test_x", "Library app", "Media Management", 8989
+	d.Volumes = []string{"/config", "/tv", "/downloads", "/data/movies"}
+	d.LeftOut = []string{"port 9898 (optional): metrics", "/music (optional)"}
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The App a draft builds is pinned whole: a new App field a draft could set
+// would fail here, so nothing reaches a draft's App unseen.
+func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
+	got := freshRSS().App(9105, Choices{})
+	want := App{
+		ID:          "freshrss",
+		Name:        "FreshRSS",
+		Summary:     "A free, self-hostable aggregator for RSS feeds.",
+		Icon:        "mdi-package-variant",
+		Image:       "lscr.io/linuxserver/freshrss:latest",
+		Port:        80,
+		HostPort:    9105,
+		Group:       "Run the server",
+		LinuxServer: true,
+		Volumes:     []Volume{{Kind: "appdata", Target: "/config"}},
+		Health:      Health{Path: "/", AnyAnswer: true},
+		Login:       "none",
+		Notes:       got.Notes,
+		Risks:       got.Risks,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("draft app:\n got %+v\nwant %+v", got, want)
+	}
+	if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "lscr.io/linuxserver/freshrss:latest, version 1.30.4-ls331, built 2026-11-15") {
+		t.Errorf("notes %q", got.Notes)
+	}
+	if err := got.Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADraftsLibraryIsReadOnlyUnlessChosen(t *testing.T) {
+	d := freshRSS()
+	d.Volumes = []string{"/config", "/tv", "/downloads"}
+	for _, c := range []Choices{{}, {LibraryWrite: true}} {
+		a := d.App(9100, c)
+		for _, v := range a.Volumes {
+			want := v.Kind != "appdata" && !c.LibraryWrite
+			if v.ReadOnly != want {
+				t.Errorf("choices %+v: %s (%s) read-only %v, want %v", c, v.Target, v.Kind, v.ReadOnly, want)
+			}
+		}
+		if len(a.Risks) != 3 {
+			t.Errorf("choices %+v: risks %q, want the login and one per library folder", c, a.Risks)
+		}
+	}
+	kinds := map[string]string{}
+	for _, v := range d.App(9100, Choices{}).Volumes {
+		kinds[v.Target] = v.Kind
+	}
+	if want := map[string]string{"/config": "appdata", "/tv": "media", "/downloads": "data"}; !reflect.DeepEqual(kinds, want) {
+		t.Errorf("volume kinds %v, want %v", kinds, want)
+	}
+}
+
+func TestADraftJoinsTheStackNetworkOnlyWhenChosen(t *testing.T) {
+	if a := freshRSS().App(9100, Choices{}); a.StackNetwork || a.StackNetworkFor != "" {
+		t.Errorf("stack network without the choice: %v %q", a.StackNetwork, a.StackNetworkFor)
+	}
+	a := freshRSS().App(9100, Choices{StackNetwork: true})
+	if !a.StackNetwork || a.StackNetworkFor == "" {
+		t.Errorf("chosen stack network: %v %q", a.StackNetwork, a.StackNetworkFor)
+	}
+	if err := a.Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADraftsGroupFollowsItsCategory(t *testing.T) {
+	for cat, want := range map[string]string{
+		"Media Servers": "Watch", "Media Management": "Find and add", "Downloaders": "Download",
+		"RSS": "Run the server", "Games": "Run the server",
+	} {
+		d := freshRSS()
+		d.Category = cat
+		if got := d.App(9100, Choices{}).Group; got != want {
+			t.Errorf("%s: group %q, want %q", cat, got, want)
+		}
+	}
+}
+
+func TestDraftID(t *testing.T) {
+	for in, want := range map[string]string{"freshrss": "freshrss", "changedetection.io": "changedetection-io", "doplarr_rs": "doplarr-rs"} {
+		if got := DraftID(in); got != want {
+			t.Errorf("DraftID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestCheckDraftRefuses(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*Draft)
+		want string
+	}{
+		{"a full image path", func(d *Draft) { d.Image = "lscr.io/linuxserver/freshrss" }, "LinuxServer's names"},
+		{"a look-alike publisher", func(d *Draft) { d.Image = "lscr.io/linuxserv3r/freshrss" }, "LinuxServer's names"},
+		{"another registry", func(d *Draft) { d.Image = "ghcr.io/someone/freshrss" }, "LinuxServer's names"},
+		{"a tag", func(d *Draft) { d.Image = "freshrss:1.0" }, "LinuxServer's names"},
+		{"a digest", func(d *Draft) { d.Image = "freshrss@sha256:abc" }, "LinuxServer's names"},
+		{"capitals", func(d *Draft) { d.Image = "FreshRSS" }, "LinuxServer's names"},
+		{"no image", func(d *Draft) { d.Image = "" }, "LinuxServer's names"},
+		{"a name with a quote", func(d *Draft) { d.Name = `Fresh"RSS` }, "name must be"},
+		{"a name on two lines", func(d *Draft) { d.Name = "Fresh\nRSS" }, "name must be"},
+		{"a long name", func(d *Draft) { d.Name = strings.Repeat("a", 41) }, "name must be"},
+		{"a summary with $", func(d *Draft) { d.Summary = "costs $0" }, "summary must be"},
+		{"a summary with a control character", func(d *Draft) { d.Summary = "a\x1b[31m" }, "summary must be"},
+		{"no summary", func(d *Draft) { d.Summary = " " }, "summary must be"},
+		{"a long summary", func(d *Draft) { d.Summary = strings.Repeat("a", 201) }, "summary must be"},
+		{"a category with a quote", func(d *Draft) { d.Category = `RSS"` }, "category"},
+		{"a version with a space", func(d *Draft) { d.Version = "1 2" }, "version"},
+		{"a build time", func(d *Draft) { d.Built = "2026-11-15 19:19:43" }, "built"},
+		{"the Docker socket", func(d *Draft) { d.Volumes = []string{"/config", "/var/run/docker.sock"} }, `"/var/run/docker.sock" isn't one`},
+		{"a system folder", func(d *Draft) { d.Volumes = []string{"/config", "/etc"} }, `"/etc" isn't one`},
+		{"a path climbing out", func(d *Draft) { d.Volumes = []string{"/config", "/tv/../etc"} }, `isn't one`},
+		{"a read-only marker", func(d *Draft) { d.Volumes = []string{"/config", "/tv:ro"} }, `isn't one`},
+		{"a secrets folder", func(d *Draft) { d.Volumes = []string{"/config", "/run/store-secrets"} }, `isn't one`},
+		{"a volume twice", func(d *Draft) { d.Volumes = []string{"/config", "/tv", "/tv"} }, "twice"},
+		{"no settings folder", func(d *Draft) { d.Volumes = []string{"/tv"} }, "mounts /config"},
+		{"too many left-out items", func(d *Draft) { d.LeftOut = make([]string, 21) }, "left-out"},
+		{"a left-out item on two lines", func(d *Draft) { d.LeftOut = []string{"a\nb"} }, "left-out"},
+		{"a built-in app's name", func(d *Draft) { d.Image = "bazarr" }, "in the Store already"},
+		{"a reserved address", func(d *Draft) { d.Image = "plex" }, "default subdomain"},
+		{"an ID too long for an address", func(d *Draft) { d.Image = strings.Repeat("a", 32) }, "id must be"},
+		{"no port", func(d *Draft) { d.Port = 0 }, "port out of range"},
+		{"a port past the end", func(d *Draft) { d.Port = 70000 }, "port out of range"},
+	}
+	for _, c := range cases {
+		d := freshRSS()
+		c.edit(&d)
+		err := CheckDraft(d)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want an error with %q", c.name, err, c.want)
+		}
+	}
+}
+
+// A draft carries no settings: DOCKER_MODS (which has LinuxServer's start-up
+// fetch and run code from another image), FILE__ and S6_ variables, a
+// secret, a health path or anything else a Draft lacks is refused whole, as
+// is anything after the draft or a draft past the size limit.
+func TestDecodeDraft(t *testing.T) {
+	good := `{"image":"freshrss","name":"FreshRSS","summary":"An RSS reader.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"]}`
+	if d, err := DecodeDraft(strings.NewReader(good)); err != nil || d.Image != "freshrss" {
+		t.Fatalf("good draft: %+v, %v", d, err)
+	}
+	for name, body := range map[string]string{
+		"DOCKER_MODS":         strings.TrimSuffix(good, "}") + `,"env":[{"name":"DOCKER_MODS","value":"linuxserver/mods:universal-package-install"}]}`,
+		"a FILE__ variable":   strings.TrimSuffix(good, "}") + `,"env":[{"name":"FILE__PASSWORD","value":"/run/secrets/x"}]}`,
+		"an S6_ variable":     strings.TrimSuffix(good, "}") + `,"env":[{"name":"S6_BEHAVIOUR_IF_STAGE2_FAILS","value":"0"}]}`,
+		"a setting by name":   strings.TrimSuffix(good, "}") + `,"DOCKER_MODS":"x"}`,
+		"a health path":       strings.TrimSuffix(good, "}") + `,"health":{"path":"/x","public":true}}`,
+		"a host port":         strings.TrimSuffix(good, "}") + `,"host_port":8080}`,
+		"a full image":        strings.Replace(good, `"freshrss"`, `"ghcr.io/x/freshrss:latest"`, 1),
+		"two drafts":          good + good,
+		"a draft and garbage": good + ` x`,
+		"not an object":       `["freshrss"]`,
+		"too big":             strings.TrimSuffix(good, "}") + `,"left_out":["` + strings.Repeat("a", MaxDraftBytes) + `"]}`,
+	} {
+		if d, err := DecodeDraft(strings.NewReader(body)); err == nil || !reflect.DeepEqual(d, Draft{}) {
+			t.Errorf("%s: got %+v, %v; want an error and no draft", name, d, err)
+		}
+	}
+}
+
+func TestCheckRefusesAnAnyAnswerCheckOfAPathOrInPublic(t *testing.T) {
+	for _, h := range []Health{{Path: "/api", AnyAnswer: true}, {Path: "/", Public: true, AnyAnswer: true}} {
+		a := freshRSS().App(9100, Choices{})
+		a.Health = h
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), "any answer") {
+			t.Errorf("health %+v: got %v", h, err)
+		}
+	}
+}
+
+func TestNoBuiltInAppTakesTheDraftPorts(t *testing.T) {
+	for _, a := range Apps {
+		if a.HostPort >= DraftPortMin && a.HostPort <= DraftPortMax {
+			t.Errorf("%s uses port %d, which drafts take", a.ID, a.HostPort)
+		}
+	}
+}
