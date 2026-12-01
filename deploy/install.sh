@@ -8,7 +8,9 @@
 # Run from the folder that holds src/ (the aurorapro-control tarball, unpacked
 # here). It builds the engine and the page, puts them in /usr/local/sbin,
 # installs aurora-store.service, aurora-store-page.service and its socket
-# unit, makes the page's user and group and its settings, writes the page's
+# unit, makes the page's user and group and its settings, makes the
+# proposer's user and group (aurora-store-propose, for Lumi's mcp-store) and
+# installs the tmpfiles entry for its socket's folder, writes the page's
 # Caddy route (caddy-apps/store.caddy) and updates /opt/mediastack/stack (the
 # Store's hand-off) with a backup. It installs no app: that's
 # "stack install <app>", after "stack review <app>".
@@ -41,6 +43,10 @@ PAGE_SOCK_DIR=$PAGE_DIR/sock
 PAGE_SOCKET=$PAGE_SOCK_DIR/page.sock
 SETTINGS_DIR=/etc/aurora-store-page
 SETTINGS=$SETTINGS_DIR/settings
+PROPOSER=aurora-store-propose # the proposer's user and group (Store drafts 1.5)
+PROPOSE_DIR=/run/aurora-store-propose
+PROPOSE_SOCKET=$PROPOSE_DIR/propose.sock
+TMPFILES_CONF=/etc/tmpfiles.d/aurora-store-propose.conf
 ROUTE_NAME=store.caddy
 TINYAUTH=tinyauth # the engine checks this container's settings too (aurora-store serve -tinyauth)
 SCRATCH_NAME=.store-page-check # install.sh's own scratch folder in caddy-apps, as the engine's review has one
@@ -294,6 +300,44 @@ primary="$(awk -F: -v g="$group_gid" '$4 == g {print $1}' /etc/passwd | tr '\n' 
 [[ -z "$primary" ]] || die "users have $GROUP as their own group ($primary); only $PAGE_USER may be in it"
 ok "$GROUP has $PAGE_USER only"
 
+# >>> proposer
+# The proposer (Lumi's mcp-store, Store drafts 2.2) is its own system user
+# and group, both $PROPOSER, in no other group, and nobody else is in that
+# group: the engine answers its socket for that uid alone, and the socket's
+# folder and the socket itself are root's and that group's.
+make_proposer() {
+  if getent group "$PROPOSER" >/dev/null; then
+    ok "group $PROPOSER"
+  else
+    groupadd --system "$PROPOSER"
+    ok "made group $PROPOSER"
+  fi
+  if id -u "$PROPOSER" >/dev/null 2>&1; then
+    ok "user $PROPOSER"
+  else
+    useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
+      --comment "AuroraPro Store proposer (Lumi's mcp-store)" --gid "$PROPOSER" "$PROPOSER"
+    ok "made user $PROPOSER"
+  fi
+  local uid gid groups members primary
+  uid="$(id -u "$PROPOSER")"
+  [[ "$uid" =~ ^[0-9]+$ ]] && (( uid > 0 && uid < 1000 )) || die "$PROPOSER (uid $uid) isn't a system user the engine can answer"
+  gid="$(getent group "$PROPOSER" | cut -d: -f3)"
+  [[ "$gid" =~ ^[0-9]+$ ]] && (( gid > 0 && gid < 1000 )) || die "group $PROPOSER (gid $gid) isn't a system group"
+  [[ "$(id -g "$PROPOSER")" == "$gid" ]] || die "$PROPOSER's own group isn't $PROPOSER"
+  groups="$(id -nG "$PROPOSER")"
+  [[ "$groups" == "$PROPOSER" ]] || die "$PROPOSER is in other groups too ($groups); it may be in its own only"
+  members="$(getent group "$PROPOSER" | cut -d: -f4)"
+  [[ -z "$members" ]] || die "group $PROPOSER has members ($members); take them out (gpasswd -d <user> $PROPOSER)"
+  primary="$(getent passwd | awk -F: -v g="$gid" -v me="$PROPOSER" '$4 == g && $1 != me {print $1}' | tr '\n' ' ')"
+  [[ -z "$primary" ]] || die "users have $PROPOSER as their own group ($primary); only $PROPOSER may"
+  ok "$PROPOSER is in its own group only, and alone in it"
+}
+# <<< proposer
+
+say "the proposer's user and group"
+make_proposer
+
 say "the engine"
 mv -f "$BIN.new" "$BIN"
 ok "$BIN"
@@ -304,6 +348,14 @@ if ! cmp -s "$SRC/deploy/aurora-store.service" "$UNIT" 2>/dev/null; then
 else
   ok "$UNIT unchanged"
 fi
+# The proposer's socket's folder: systemd-tmpfiles makes it at every boot,
+# before Docker (so mcp-store's mount never holds a stale one), and now; the
+# engine only makes the socket inside it.
+install -m 0644 "$SRC/deploy/aurora-store-propose.conf" "$TMPFILES_CONF"
+systemd-tmpfiles --create "$TMPFILES_CONF"
+dir_mode="$(stat -c '%a %U:%G %F' "$PROPOSE_DIR")"
+[[ "$dir_mode" == "750 root:$PROPOSER directory" ]] || die "$PROPOSE_DIR is $dir_mode, not 750 root:$PROPOSER"
+ok "$PROPOSE_DIR (750 root:$PROPOSER, from $TMPFILES_CONF)"
 systemctl reset-failed aurora-store >/dev/null 2>&1 || true
 systemctl enable aurora-store >/dev/null 2>&1
 # A restart waits for an install that's running to finish, and the engine
@@ -322,6 +374,14 @@ fi
 sock_mode="$(stat -c '%a %U:%G' "$SOCKET")"
 [[ "$sock_mode" == "660 root:$GROUP" ]] || die "the engine's socket is $sock_mode, not 660 root:$GROUP"
 ok "the engine's socket is 660 root:$GROUP"
+for _ in $(seq 1 10); do
+  [[ -S "$PROPOSE_SOCKET" ]] && break
+  sleep 1
+done
+[[ -S "$PROPOSE_SOCKET" ]] || die "the engine didn't open the proposer's socket (journalctl -u aurora-store -n 20)"
+sock_mode="$(stat -c '%a %U:%G' "$PROPOSE_SOCKET")"
+[[ "$sock_mode" == "660 root:$PROPOSER" ]] || die "the proposer's socket is $sock_mode, not 660 root:$PROPOSER"
+ok "the proposer's socket is 660 root:$PROPOSER"
 
 say "the page"
 # The socket folder Docker made for Caddy's mount stays root's, 0755: systemd

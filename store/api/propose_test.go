@@ -1,0 +1,274 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
+)
+
+const proposerUID = 991
+
+// proposeHandler is the proposer's socket for a test engine, the caller's
+// uid a knob (the proposer's to start).
+func proposeHandler(t *testing.T) (http.Handler, *engine.Engine, *atomic.Int64) {
+	t.Helper()
+	_, e, srv := setupServer(t, slowProbe{})
+	uid := &atomic.Int64{}
+	uid.Store(proposerUID)
+	p := &ProposeServer{Main: srv, ProposerUID: proposerUID, Peer: func(*http.Request) (int, error) { return int(uid.Load()), nil }}
+	return p.Handler(), e, uid
+}
+
+func call(h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
+	var b bytes.Buffer
+	if body != nil {
+		_ = json.NewEncoder(&b).Encode(body)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(method, path, &b))
+	return w
+}
+
+// Only the proposer's uid is answered: never root (it has the main socket),
+// nobody (65532), the page or anyone else.
+func TestTheProposersSocketAnswersTheProposerOnly(t *testing.T) {
+	h, _, uid := proposeHandler(t)
+	for _, caller := range []int64{0, 65532, pageUID, 1234, -1} {
+		uid.Store(caller)
+		for _, pat := range ProposeRoutes {
+			method, path, _ := strings.Cut(pat, " ")
+			if w := call(h, method, path, freshRSS()); w.Code != 403 {
+				t.Errorf("uid %d %s: %d", caller, pat, w.Code)
+			}
+		}
+	}
+	uid.Store(proposerUID)
+	for _, pat := range []string{"GET /v1/catalog", "GET /v1/installed", "GET /v1/drafts"} {
+		method, path, _ := strings.Cut(pat, " ")
+		if w := call(h, method, path, nil); w.Code != 200 {
+			t.Errorf("the proposer's %s: %d %s", pat, w.Code, w.Body)
+		}
+	}
+	// A proposer uid of root or nobody answers nobody, the uid's own caller
+	// included.
+	for _, bad := range []int{0, 65532, -1} {
+		_, _, srv := setupServer(t, slowProbe{})
+		p := (&ProposeServer{Main: srv, ProposerUID: bad, Peer: func(*http.Request) (int, error) { return bad, nil }}).Handler()
+		if w := call(p, "GET", "/v1/catalog", nil); w.Code != 403 {
+			t.Errorf("proposer uid %d: %d", bad, w.Code)
+		}
+	}
+}
+
+// As the proposer, every route of the main socket but the four is refused,
+// read from the main socket's own list, so a route added there later is
+// refused here too; so is any other path or method.
+func TestTheProposersSocketRefusesEveryOtherRoute(t *testing.T) {
+	h, _, _ := proposeHandler(t)
+	_, _, srv := setupServer(t, slowProbe{})
+	allowed := map[string]bool{}
+	for _, pat := range ProposeRoutes {
+		allowed[pat] = true
+	}
+	n := 0
+	for _, rt := range srv.routes() {
+		if allowed[rt.pattern] {
+			continue
+		}
+		n++
+		method, path, _ := strings.Cut(rt.pattern, " ")
+		path = strings.ReplaceAll(path, "{id}", "20261128T090000000000000-install-bazarr")
+		if w := call(h, method, path, Request{App: "bazarr"}); w.Code != 403 {
+			t.Errorf("%s: %d %s", rt.pattern, w.Code, w.Body)
+		}
+	}
+	if n < 10 {
+		t.Fatalf("only %d other routes checked", n)
+	}
+	for _, rq := range [][2]string{{"POST", "/v1/catalog"}, {"DELETE", "/v1/drafts"}, {"GET", "/v1/propose"}, {"GET", "/"}, {"GET", "/v1/catalog/x"}, {"GET", "/V1/CATALOG"}} {
+		if w := call(h, rq[0], rq[1], nil); w.Code != 403 {
+			t.Errorf("%s %s: %d", rq[0], rq[1], w.Code)
+		}
+	}
+}
+
+// Its catalog is the App IDs and the names a draft can't take, nothing of
+// the entries' text; its installed list is App IDs only; what it proposes is
+// recorded as Lumi's.
+func TestTheProposersAnswers(t *testing.T) {
+	h, e, _ := proposeHandler(t)
+	w := call(h, "GET", "/v1/catalog", nil)
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &keys); err != nil || len(keys) != 2 || keys["ids"] == nil || keys["taken"] == nil {
+		t.Fatalf("catalog: %v %s", err, w.Body)
+	}
+	var cat ProposeCatalog
+	_ = json.Unmarshal(w.Body.Bytes(), &cat)
+	if len(cat.IDs) != len(catalog.Apps) || !contains(cat.Taken, "sonarr") || !contains(cat.Taken, catalog.Reserved[0]) {
+		t.Errorf("catalog: %+v", cat)
+	}
+	for _, a := range catalog.Apps {
+		for _, text := range append(append([]string{a.Name, a.Summary}, a.Notes...), a.Risks...) {
+			if text != a.ID && strings.Contains(w.Body.String(), text) {
+				t.Errorf("the proposer's catalog holds %q", text)
+			}
+		}
+	}
+	w = call(h, "POST", "/v1/propose", freshRSS())
+	var p Proposed
+	if err := json.Unmarshal(w.Body.Bytes(), &p); w.Code != 200 || err != nil || p.ID == "" {
+		t.Fatalf("propose: %d %s", w.Code, w.Body)
+	}
+	ds, err := e.Drafts()
+	if err != nil || len(ds) != 1 || ds[0].By != engine.ProposerLumi {
+		t.Errorf("drafts: %v %+v", err, ds)
+	}
+	if w := call(h, "POST", "/v1/propose", freshRSS()); w.Code != 409 || !strings.Contains(w.Body.String(), engine.ReasonDraftLive) {
+		t.Errorf("a second: %d %s", w.Code, w.Body)
+	}
+	if w := call(h, "GET", "/v1/drafts", nil); w.Code != 200 || !strings.Contains(w.Body.String(), p.ID) {
+		t.Errorf("drafts: %d %s", w.Code, w.Body)
+	}
+	// A body past the draft limit is refused before it's read whole.
+	big := `{"image":"` + strings.Repeat("a", catalog.MaxDraftBytes+10) + `"}`
+	wb := httptest.NewRecorder()
+	h.ServeHTTP(wb, httptest.NewRequest("POST", "/v1/propose", strings.NewReader(big)))
+	if wb.Code != 400 {
+		t.Errorf("a big body: %d", wb.Code)
+	}
+	w = call(h, "GET", "/v1/installed", nil)
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != "[]" {
+		t.Errorf("installed: %d %s", w.Code, w.Body)
+	}
+	// An installed app is its App ID, and nothing else of its record.
+	dir := filepath.Join(e.StackDir, "apps", "bazarr")
+	if err := mkdirAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := json.Marshal(engine.Record{App: "bazarr", Settings: catalog.Settings{Subdomain: "subs", Group: "Download"}, Op: "20261128T090000000000000-install-bazarr", Image: "x"})
+	if err := writeFile(filepath.Join(dir, "store.json"), rec); err != nil {
+		t.Fatal(err)
+	}
+	w = call(h, "GET", "/v1/installed", nil)
+	if strings.TrimSpace(w.Body.String()) != `[{"app":"bazarr"}]` {
+		t.Errorf("installed: %s", w.Body)
+	}
+}
+
+func contains(l []string, s string) bool {
+	for _, x := range l {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// LimitListener holds the connection past its cap until one closes, and
+// its Close ends an Accept that waits.
+func TestLimitListener(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	raw, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln := LimitListener(raw, 1)
+	accepted := make(chan net.Conn, 2)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				close(accepted)
+				return
+			}
+			accepted <- c
+		}
+	}()
+	c1, _ := net.Dial("unix", sock)
+	defer c1.Close()
+	first := <-accepted
+	c2, _ := net.Dial("unix", sock)
+	defer c2.Close()
+	select {
+	case <-accepted:
+		t.Fatal("a second connection past the cap")
+	case <-time.After(100 * time.Millisecond):
+	}
+	first.Close()
+	var second net.Conn
+	select {
+	case second = <-accepted:
+		defer second.Close() // held, so the next one waits at the cap
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second connection wasn't taken once the first closed")
+	}
+	c3, _ := net.Dial("unix", sock)
+	defer c3.Close()
+	ln.Close()
+	select {
+	case _, ok := <-accepted:
+		if ok {
+			t.Error("accepted past the cap after the close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close didn't end the waiting Accept")
+	}
+}
+
+// The main socket's undo of an installed draft goes through from its
+// record alone, and a catalog app's record naming a draft (edited by hand)
+// is still the catalog app's.
+func TestTheAPIUndoesAnInstalledDraft(t *testing.T) {
+	c, e := setup(t, slowProbe{})
+	ctx := t.Context()
+	var p Proposed
+	if err := c.Do(ctx, "POST", "/v1/propose", freshRSS(), &p); err != nil {
+		t.Fatal(err)
+	}
+	rv, err := e.ReviewDraft(ctx, p.ID, catalog.Choices{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := e.InstallDraft(ctx, p.ID, catalog.Choices{}, nil, rv.Hash, engine.Who{Via: "page", UID: pageUID, Name: "ronnie"}, nil)
+	if err != nil || op.State != "done" {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	var st Started
+	if err := c.Do(ctx, "POST", "/v1/remove", Request{App: "freshrss"}, &st); err != nil || st.Op == "" {
+		t.Fatalf("undo: %v %+v", err, st)
+	}
+	var ost OpStatus
+	for i := 0; i < 100 && ost.State != "done"; i++ {
+		if err := c.Do(ctx, "GET", "/v1/ops/"+st.Op, nil, &ost); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ost.State != "done" {
+		t.Fatalf("undo: %+v", ost)
+	}
+	// bazarr's record naming a draft with a bad id: the catalog's app wins.
+	dir := filepath.Join(e.StackDir, "apps", "bazarr")
+	_ = mkdirAll(dir)
+	b, _ := json.Marshal(engine.Record{App: "bazarr", Draft: "../x", HostPort: 9100})
+	if err := writeFile(filepath.Join(dir, "store.json"), b); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Removable("bazarr"); err != nil {
+		t.Errorf("a catalog app's record naming a draft: %v", err)
+	}
+}
+
+func mkdirAll(d string) error            { return os.MkdirAll(d, 0o700) }
+func writeFile(p string, b []byte) error { return os.WriteFile(p, b, 0o600) }

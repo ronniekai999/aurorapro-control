@@ -509,15 +509,25 @@ func (e *Engine) publishedPorts(ctx context.Context) (func(int) bool, error) {
 	}
 	type span struct{ lo, hi int }
 	var spans []span
-	if ids := strings.Fields(out); len(ids) > 0 {
-		args := append([]string{"inspect", "--type", "container", "--format", "{{json .HostConfig.PortBindings}}"}, ids...)
-		out, err := e.Run.Run(ctx, "docker", args...)
+	// Container ids only: a warning line Docker prints with them is skipped,
+	// never passed on as an id.
+	var ids []string
+	for _, f := range strings.Fields(out) {
+		if containerIDRE.MatchString(f) {
+			ids = append(ids, f)
+		}
+	}
+	if len(ids) > 0 {
+		out, err := e.inspectBindings(ctx, ids)
 		if err != nil {
-			return nil, fmt.Errorf("couldn't read the ports containers publish: %s", firstLine(out, err))
+			return nil, err
 		}
 		for _, l := range strings.Split(out, "\n") {
 			if l = strings.TrimSpace(l); l == "" || l == "null" {
 				continue
+			}
+			if !strings.HasPrefix(l, "{") {
+				continue // not a container's bindings: a warning line Docker printed
 			}
 			var bindings map[string][]struct {
 				HostPort string `json:"HostPort"`
@@ -543,6 +553,40 @@ func (e *Engine) publishedPorts(ctx context.Context) (func(int) bool, error) {
 		}
 		return false
 	}, nil
+}
+
+// containerIDRE is a container id as docker ps -q prints it.
+var containerIDRE = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
+
+// inspectBindings reads the containers' port bindings, one line each. A
+// container gone since it was listed (a --rm one ending) fails the inspect
+// of all; it's read again once, the gone ones left out.
+func (e *Engine) inspectBindings(ctx context.Context, ids []string) (string, error) {
+	inspect := func(ids []string) (string, error) {
+		args := append([]string{"inspect", "--type", "container", "--format", "{{json .HostConfig.PortBindings}}"}, ids...)
+		return e.Run.Run(ctx, "docker", args...)
+	}
+	out, err := inspect(ids)
+	if err == nil {
+		return out, nil
+	}
+	if !strings.Contains(out, "No such container") {
+		return "", fmt.Errorf("couldn't read the ports containers publish: %s", firstLine(out, err))
+	}
+	var left []string
+	for _, id := range ids {
+		if !strings.Contains(out, id) {
+			left = append(left, id)
+		}
+	}
+	if len(left) == 0 {
+		return "", nil
+	}
+	out, err = inspect(left)
+	if err != nil {
+		return "", fmt.Errorf("couldn't read the ports containers publish: %s", firstLine(out, err))
+	}
+	return out, nil
 }
 
 // portSpan reads a binding's host port, "9100" or "9100-9105"; "" (a port

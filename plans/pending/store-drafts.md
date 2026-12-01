@@ -164,9 +164,10 @@ Verified when, at step 1.8 on the server:
 
     Refusals carry a reason code (`draft_live`, `drafts_full`, `draft_invalid`), not just words. Proposing
     runs no docker or caddy.
-  - **Locking.** One drafts mutex covers propose's checks, discard, and install's waiting check together with
-    its `newOp`. Discard also takes the op lock with TryLock, as `Abandon` does. So a discard can't land
-    inside an install, and a propose can't pass the live-draft check while one is starting.
+  - **Locking.** One drafts mutex covers propose's checks and discard. Discard also takes the op lock with
+    TryLock, as `Abandon` does, so a discard can't land inside an install. (As built in 1.4, the install
+    needs no drafts mutex: it holds the op lock from its review to its op, only Discard changes a draft's
+    file, and a propose can't pass the live-draft check while a draft is waiting or installing.)
   - **The lookup.** One lookup by App ID replaces `catalog.Get` at engine.go 165, journal.go 378, remove.go
     39, review.go 308, tilekey.go 27 and api.go 265, 338, 451 and 479.
     - Here it returns the catalog App, or else a waiting Draft, with the catalog always winning. 1.3 extends
@@ -622,8 +623,8 @@ Assumptions (they stand unless Ronnie changes them):
 - Phase 2: the exact prompt wording, settled at its pickup against the try suite.
 - Checked on the server at 1.5's pickup, with its fallback already chosen: whether Docker remaps user
   namespaces. If so, mcp-store gets `userns_mode: host` (2.2), so its uid stays the proposer's.
-- (Settled at 1.3's pickup, Dec 1: the free-port check reads `docker ps` whether or not the userland proxy
-  is off, so that needs no check on the server.)
+- (Settled at 1.3's pickup, Dec 1: the free-port check reads every container's port bindings (`docker
+  inspect`, from 1.4) whether or not the userland proxy is off, so that needs no check on the server.)
 - Later, out of v1:
   - other publishers;
   - settings;
@@ -654,8 +655,8 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.1 The draft type and its rules | merged (#20, Dec 1) |
 | 1.2 Drafts kept, proposed, discarded | merged (#21, Dec 1) |
 | 1.3 A draft's review | merged (#22, Dec 1) |
-| 1.4 Installing and undoing a draft | written, in review |
-| 1.5 The proposer's socket | planned |
+| 1.4 Installing and undoing a draft | merged (#23, Dec 1) |
+| 1.5 The proposer's socket | written, in review |
 | 1.6 Drafts listed and reviewed on the page | planned |
 | 1.7 Installing, discarding and undoing on the page | planned |
 | 1.8 Phase 1 on the server | planned |

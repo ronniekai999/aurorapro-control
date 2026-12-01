@@ -126,6 +126,8 @@ func serve(args []string) error {
 	tinyauth := fs.String("tinyauth", defaultTinyauth, "Tinyauth's container, checked for OAuth and LDAP settings before the page is answered")
 	stackDir := fs.String("stack", defaultStack, "the stack folder")
 	stateDir := fs.String("state", defaultState, "the engine's state folder")
+	proposeSock := fs.String("propose-socket", api.ProposeSocket, "the proposer's socket (Store drafts), in the folder systemd-tmpfiles makes for it")
+	proposer := fs.String("proposer", api.ProposerUser, "the proposer's user and group (Lumi's mcp-store): the only caller its socket answers")
 	_ = fs.Parse(args)
 	if os.Geteuid() != 0 {
 		return errors.New("the engine runs as root (systemctl start aurora-store)")
@@ -190,6 +192,21 @@ func serve(args []string) error {
 	// Each connection's caller is read from the socket (SO_PEERCRED): root
 	// may call every route, the page's group only the page's.
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second}
+	// The proposer's socket, when its user, group and folder are there.
+	var ps *http.Server
+	if pln, puid, note, err := listenPropose(*proposeSock, *proposer); err != nil {
+		fmt.Println(err)
+	} else {
+		fmt.Println(note)
+		ps = &http.Server{Handler: (&api.ProposeServer{Main: srv, ProposerUID: puid}).Handler(), ConnContext: api.ConnContext,
+			ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
+			MaxHeaderBytes: 16 << 10}
+		go func() {
+			if err := ps.Serve(api.LimitListener(pln, 4)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				fmt.Fprintln(os.Stderr, "the proposer's socket:", err)
+			}
+		}()
+	}
 	shutDone := make(chan struct{})
 	go func() {
 		defer close(shutDone)
@@ -197,6 +214,9 @@ func serve(args []string) error {
 		fmt.Println("stopping: finishing any running operation first")
 		shut, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		if ps != nil {
+			_ = ps.Shutdown(shut)
+		}
 		_ = hs.Shutdown(shut)
 	}()
 	fmt.Printf("aurora-store serving on %s (%d catalog apps)\n", *sock, len(catalog.Apps))
@@ -239,6 +259,50 @@ func listen(sock, group string, lookup func(string) (int, error)) (net.Listener,
 		return nil, "", err
 	}
 	return ln, fmt.Sprintf("socket %s: root and the %s group (the Store page's routes only)", sock, group), nil
+}
+
+// listenPropose opens the proposer's socket, root:<proposer> 0660, in its
+// folder, when the proposer's user and group are there (install.sh makes
+// them), the user is neither root nor nobody (65532), and the folder is the
+// one systemd-tmpfiles makes: root's and the proposer group's, 0750, not a
+// link. The engine never makes the folder; it only makes the socket again
+// inside it. Otherwise it says why it doesn't open it.
+func listenPropose(sock, proposer string) (net.Listener, int, string, error) {
+	u, err := user.Lookup(proposer)
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("no %s user (%v): the proposer's socket isn't opened", proposer, err)
+	}
+	uid, err := strconv.Atoi(u.Uid)
+	if err != nil || uid <= 0 || uid == 65532 {
+		return nil, 0, "", fmt.Errorf("%s isn't a user the engine can answer (uid %s): the proposer's socket isn't opened", proposer, u.Uid)
+	}
+	gid, err := lookupGroup(proposer)
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("no %s group (%v): the proposer's socket isn't opened", proposer, err)
+	}
+	if err := checkProposeDir(dirOf(sock), gid); err != nil {
+		return nil, 0, "", fmt.Errorf("%v: the proposer's socket isn't opened (systemd-tmpfiles --create /etc/tmpfiles.d/aurora-store-propose.conf)", err)
+	}
+	ln, note, err := listen(sock, proposer, func(string) (int, error) { return gid, nil })
+	if err != nil {
+		return nil, 0, "", err
+	}
+	_ = note
+	return ln, uid, fmt.Sprintf("proposer's socket %s: %s (uid %d) only, 4 routes", sock, proposer, uid), nil
+}
+
+// checkProposeDir: the proposer's folder is a folder (not a link), root's
+// and group gid's, mode 0750.
+func checkProposeDir(dir string, gid int) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok || st.Uid != 0 || int(st.Gid) != gid || fi.Mode().Perm() != 0o750 {
+		return fmt.Errorf("%s isn't a folder of root's and the proposer's group, mode 0750", dir)
+	}
+	return nil
 }
 
 // lookupPageUser is the page user's uid, or -1 (nobody but root is
@@ -357,7 +421,7 @@ func list(args []string) error {
 		return err
 	}
 	for _, r := range recs {
-		if r.Draft != "" {
+		if _, isCatalog := catalog.Get(r.App); r.Draft != "" && !isCatalog { // the catalog wins
 			fmt.Printf("%-8s %-5s %s\n", r.App, "on", "Installed from a draft on the Store page ("+r.Image+")")
 		}
 	}

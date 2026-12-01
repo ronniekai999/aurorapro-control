@@ -141,7 +141,9 @@ func (e *Engine) journalStates() (map[string]string, error) {
 		out[id] = DraftUndone
 	}
 	for _, r := range recs {
-		if r.Draft != "" {
+		// A record names its own App's draft: one naming a draft of another
+		// App (edited by hand) makes nothing installed.
+		if r.Draft != "" && draftIsFor(r.Draft, r.App) {
 			out[r.Draft] = DraftInstalled
 		}
 	}
@@ -165,6 +167,41 @@ func (d StoredDraft) stateWith(now time.Time, js map[string]string) string {
 		return DraftUndone
 	}
 	return d.state(now)
+}
+
+// draftIsFor says whether draft id id was made for App ID app: a valid
+// draft id whose name part is app, with or without its "-N" suffix.
+func draftIsFor(id, app string) bool {
+	if !draftIDRE.MatchString(id) || len(id) <= 25 {
+		return false
+	}
+	rest := id[25:] // past "YYYYMMDDThhmmss<9 digits>-"
+	if rest == app {
+		return true
+	}
+	n, ok := strings.CutPrefix(rest, app+"-")
+	return ok && n != "" && strings.Trim(n, "0123456789") == ""
+}
+
+// idHeld says, when App ID id is held by something no draft file shows,
+// what: installed (a record names a draft for it), or installing (an
+// install op of it is running or its put-back failed). "" when neither.
+func (e *Engine) idHeld(id string) (string, error) {
+	if rec, ok, err := e.record(id); err != nil {
+		return "", err
+	} else if ok && rec.Draft != "" {
+		return "installed (from draft " + rec.Draft + ")", nil
+	}
+	ops, err := e.ops()
+	if err != nil {
+		return "", err
+	}
+	for _, op := range ops {
+		if op.Kind == "install" && op.App == id && (op.State == "running" || op.State == "rollback_failed") {
+			return "being installed (" + op.ID + ")", nil
+		}
+	}
+	return "", nil
 }
 
 // holdsID says whether a draft in state st holds its App ID, so another
@@ -236,15 +273,22 @@ func (e *Engine) Propose(d catalog.Draft, by string) (StoredDraft, error) {
 		if !holdsID(st) {
 			continue
 		}
-		if st == DraftWaiting {
-			waiting++
+		if st == DraftWaiting || st == DraftInstalling {
+			waiting++ // an installing draft is waiting again if its install fails
 		}
 		if o.Draft.Image == d.Image {
 			return StoredDraft{}, &DraftError{Reason: ReasonDraftLive, Msg: fmt.Sprintf("%s already has a draft %s (%s)", d.Image, st, o.ID)}
 		}
 	}
+	// The App ID may be held with no draft file to show it: an installed
+	// draft whose file is gone, or an install whose put-back failed.
+	if held, err := e.idHeld(d.Image); err != nil {
+		return StoredDraft{}, err
+	} else if held != "" {
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftLive, Msg: fmt.Sprintf("%s is %s already", d.Image, held)}
+	}
 	if waiting >= MaxWaitingDrafts {
-		return StoredDraft{}, &DraftError{Reason: ReasonDraftsFull, Msg: fmt.Sprintf("%d drafts are waiting already; install or discard one first", waiting)}
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftsFull, Msg: fmt.Sprintf("%d drafts are waiting or installing already; install or discard one first", waiting)}
 	}
 	if err := e.makeDraftsDir(); err != nil {
 		return StoredDraft{}, err
@@ -447,8 +491,11 @@ func (e *Engine) Discard(id string, by Who) error {
 	if err != nil {
 		return err
 	}
-	if st := js[id]; st == DraftInstalling || st == DraftInstalled {
-		return &DraftError{Reason: ReasonDraftInstalled, Msg: fmt.Sprintf("draft %s is %s: undo it first", id, st)}
+	switch js[id] {
+	case DraftInstalled:
+		return &DraftError{Reason: ReasonDraftInstalled, Msg: fmt.Sprintf("draft %s is installed: undo it first", id)}
+	case DraftInstalling:
+		return &DraftError{Reason: ReasonDraftInstalled, Msg: fmt.Sprintf("draft %s is being installed, or its install's put-back failed (aurora-store activity; recover or abandon it first)", id)}
 	}
 	sd.Discarded, sd.DiscardedBy = e.Now().UTC(), by
 	return e.saveDraft(sd)

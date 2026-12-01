@@ -140,7 +140,7 @@ func (e *Engine) saveTileKey(ctx context.Context, op *Op, a catalog.App, rec Rec
 	if err := e.step(op, "Restarted container "+a.ID+" with the tile's key"); err != nil {
 		return err
 	}
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.Probe.Health(c, a.HostPort, a.Health.Path) }); err != nil {
+	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
 		return fmt.Errorf("%s didn't answer after the restart: %v", a.Name, err)
 	}
 	if err := e.step(op, fmt.Sprintf("Health check passed: 127.0.0.1:%d%s", a.HostPort, a.Health.Path)); err != nil {

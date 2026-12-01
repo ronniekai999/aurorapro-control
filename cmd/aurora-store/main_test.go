@@ -260,6 +260,14 @@ func TestListShowsInstalledDrafts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stackDir, "apps", "freshrss", "store.json"), []byte(rec), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// A catalog app's record naming a draft (edited by hand) is listed once,
+	// as the catalog's.
+	if err := os.MkdirAll(filepath.Join(stackDir, "apps", "bazarr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stackDir, "apps", "bazarr", "store.json"), []byte(`{"app":"bazarr","settings":{"subdomain":"bazarr","group":"Download","kuma":true},"image":"x","op":"x","draft":"20261128T090000000000000-bazarr"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	e := engine.New(stackDir, filepath.Join(root, "state"), nil, nil)
 	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: &api.LogBook{Dir: filepath.Join(root, "state/journal")},
 		Gate: &api.Gate{}, Peer: func(*http.Request) (int, error) { return 0, nil }}
@@ -284,7 +292,59 @@ func TestListShowsInstalledDrafts(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	last := lines[len(lines)-1]
-	if !strings.HasPrefix(last, "freshrss on    Installed from a draft") || !strings.HasPrefix(lines[0], "bazarr ") {
+	if !strings.HasPrefix(last, "freshrss on    Installed from a draft") || !strings.HasPrefix(lines[0], "bazarr ") || strings.Count(string(out), "bazarr ") != 1 {
 		t.Errorf("list:\n%s", out)
+	}
+}
+
+// The proposer's socket is opened only in the folder systemd-tmpfiles
+// makes: root's and the proposer group's, 0750, not a link; and only for a
+// proposer user and group that are there.
+func TestTheProposersSocketNeedsItsFolderAndUser(t *testing.T) {
+	dir := t.TempDir()
+	d := filepath.Join(dir, "p")
+	if err := os.Mkdir(d, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	gid := os.Getgid()
+	if os.Geteuid() == 0 {
+		if err := os.Chown(d, 0, gid); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkProposeDir(d, gid); err != nil {
+			t.Errorf("tmpfiles' folder: %v", err)
+		}
+	}
+	if err := checkProposeDir(d, gid+1); err == nil {
+		t.Error("another group's folder")
+	}
+	// A link to a good folder isn't the folder.
+	if err := os.Symlink(d, filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		if err := checkProposeDir(filepath.Join(dir, "link"), gid); err == nil {
+			t.Error("a link to tmpfiles' folder passed")
+		}
+	}
+	if err := os.Chmod(d, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkProposeDir(d, gid); err == nil {
+		t.Error("a folder the group may write in")
+	}
+	for _, p := range []string{filepath.Join(dir, "link"), filepath.Join(dir, "missing")} {
+		if err := checkProposeDir(p, gid); err == nil {
+			t.Errorf("%s passed", p)
+		}
+	}
+	if _, _, _, err := listenPropose(filepath.Join(d, "propose.sock"), "no-such-proposer-user"); err == nil || !strings.Contains(err.Error(), "isn't opened") {
+		t.Errorf("no proposer user: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(d, "propose.sock")); err == nil {
+		t.Error("a socket was made without its user")
 	}
 }
