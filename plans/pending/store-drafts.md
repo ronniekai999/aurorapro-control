@@ -152,13 +152,14 @@ Verified when, at step 1.8 on the server:
     - when it was proposed, and by whom (the proposer's socket, or root at the command line);
     - once discarded, by whom.
 
-    "Expired" is worked out when the file is read: a waiting draft proposed more than 7 days ago.
+    "Expired" is worked out when the file is read: a draft not yet installed, proposed more than 7 days ago.
+    An expired draft isn't live: it counts for neither the live-draft refusal nor the cap.
 
     The engine assigns draft ids and never reuses them. The draft itself never changes once proposed; only
     a discard mark is added beside it.
   - **Proposing.** Propose refuses:
-    - an App ID that already has a waiting, installing or installed draft;
-    - an 11th waiting draft.
+    - an App ID that already has a live draft: waiting (not expired), installing or installed;
+    - an 11th waiting draft (expired ones don't count).
 
     Refusals carry a reason code (`draft_live`, `drafts_full`, `draft_invalid`), not just words. Proposing
     runs no docker or caddy.
@@ -369,8 +370,9 @@ a draft on the Store page.
     - volumes are the required ones first, then the optional ones the engine would accept, in LinuxServer's
       order: in the table, not `/data` outside the library categories, neither inside nor holding one
       already mounted;
-    - the bind (the image plus a hash of its port, volumes and left-out items) is computed here, one
-      function for `store.inspect`, the card and mcp-store's check.
+    - the bind (the image plus a hash of its summary, categories, port, volumes and left-out items) is
+      defined here, once: `store.inspect` returns it, and mcp-store's check computes it for the draft it
+      would send.
 
     What reaches the model from `store.search` and `store.inspect` is code-cut text too: name, summary,
     category, version and date, and why an image can't be a draft. Never raw descriptions.
@@ -382,9 +384,9 @@ a draft on the Store page.
     - A later refresh of the snapshot does the same.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `internal/store/`, `internal/store/testdata/`
-- Test seams: Kavita's optional `/data` left out, a synthetic nested pair; the snapshot's real shapes
-  (`/audiobooks:ro`, two ports, `shm_size`, comma-separated
-  categories), and an image whose description carries instructions.
+- Test seams: Kavita's optional `/data` left out; a synthetic nested pair; the snapshot's real shapes
+  (`/audiobooks:ro`, two ports, `shm_size`, comma-separated categories); an image whose description
+  carries instructions.
 - Blocked by: 1.1
 
 #### Step 2.2: mcp-store and its deploy wiring (Size: M)
@@ -403,9 +405,10 @@ a draft on the Store page.
       validation, as `merge.` and `accounts.` are. Validation also keeps `store.*`, `lumi.find_app` and
       `lumi.suggest_app` to the admin lane, as a backstop to 2.4's owner filter, and requires them to be
       read-tier, as `AdminReadTools` are (config.go 789).
-    - mcp-store compares the card's `bind` with the hash of the draft it would build now, computed by the same
-      `internal/store` function the card uses (2.1), and refuses a mismatch with the reason code
-      `draft_changed`.
+    - mcp-store compares the card's `bind` with the bind (2.1's function) of the draft it would send now,
+      and refuses a mismatch with the reason code `draft_changed`.
+    - When the engine answers `draft_live`, mcp-store says whether the live draft's bind (read from the
+      drafts route) equals the card's: `draft_live_same` or `draft_live_other`.
   - **Server checks.** If the server's Docker remaps user namespaces (checked at 1.3 and 1.5), mcp-store
     gets `userns_mode: host`.
   - **`mcp-store check`** says whether the socket answers and LinuxServer's API is reachable.
@@ -453,33 +456,43 @@ a draft on the Store page.
 #### Step 2.5: the storedraft card (Size: M)
 - Acceptance criteria:
   - **The kind.** A new approval kind, `storedraft`:
-    - `Bind` reads the world, as the other kinds do: it returns the image's current bind from
-      `store.inspect` (2.1's function), when the card is raised and again at the press. Each suggestion gets
+    - `Bind` reads `store.inspect` (unlike merge's, which reads nothing and leaves that to `Check`). It
+      returns the image's current bind when the card is raised and again at the press. Each suggestion gets
       its own card, and LinuxServer's weekly rebuilds don't make it stale. A change in what would be
       proposed does: the engine's existing re-bind at the press ends the card ("what it was about has
       changed since the card went up"). The version seen rides in the arguments;
-    - the card shows everything Run acts on: the image, version, port, volumes and what was left out, with
-      the summary and each left-out item passed through `inertLine`;
+    - when `store.inspect` says the image can't be a draft now (deprecated, taken, gone from the list),
+      `Bind` returns a `Reason`, so the card ends. When mcp-store can't be reached, it returns a plain
+      error, so the card stays up;
+    - the card shows everything Run acts on: the image, summary, categories, version, port, volumes and what
+      was left out, with the summary and each left-out item passed through `inertLine`. Those facts come
+      from the same `store.inspect` answer `Bind` read at raise. `lumi.approvals`' read-back, which has the
+      arguments only, shows the image and version, as merge's does when it hasn't read;
     - a new `PressOwner` policy (the owner only), checked in `mayPress` before its admin shortcut, and named
       in the policy words;
     - 24 h, as tool approvals.
   - **Placement.** The card goes in the DM it was asked in, through a new branch in `proposeAction`, which
     tries the desk first today. It pings no one else, and its expiry and recovery lines go to the same DM,
-    not the desk's approvals thread. `lumi.approvals` and the nightly digest list it like any card.
+    not the desk's approvals thread. `tellThread` is skipped when the thread is the card's own DM, so a
+    press's outcome is said once. `lumi.approvals` and the nightly digest list it like any card.
   - **Raising and running.** The builtin `lumi.suggest_app {image}` only raises the card. It is a read-tier
     tool, exempt from `readOthers` (it may run after a Store look-up), since it changes nothing and the card
     is the owner's to press. It is refused by name on the local fallback model (`ru.backup`), which raises no
     card.
-  - **Claims.** Raising a card sets a new `ru.storeCard` flag, not `ru.otherAction`. With it set,
+  - **Claims.** Raising a card, or finding one already up for the image, sets a new `ru.storeCard` flag,
+    not `ru.otherAction`. With it set,
     `checkedStatusClaims` drops only `claimWaiting` claims (it feeds both `claimUnbacked` and
     `unbackedStatus`), so "FreshRSS is waiting for your OK" isn't corrected. Approved and on-its-way claims,
     request claims ("added to the Store as a draft") and soft claims are still checked, and so is 2.6's.
-    The `otherAction` field comment and the `notesClaims` doc, which both say "a card", are corrected.
+    The `otherAction` field comment, its inline comment ("a card or a promotion", agent.go 1213) and the
+    `notesClaims` doc, which all say "a card", are corrected.
   - **The press.** It runs `store.propose {image, bind}` from code. If mcp-store's cache refreshed between
     the press's re-bind and Run, it answers `draft_changed`. The card then ends as failed (Lumi's engine
     lets only Check and Bind end a card as out of date), with a line written by code: "LinuxServer's
-    details changed just now; ask again for a fresh card." Run is safe to repeat: the `draft_live` reason
-    code counts as done. Recover settles the outcome from `store.status`.
+    details changed just now; ask again for a fresh card."
+    - Run is safe to repeat: `draft_live_same` counts as done. `draft_live_other` fails the card with a
+      line written by code: "another draft of that app is already on the Store page."
+    - Recover settles the outcome from `store.status` the same way.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `internal/bot/{actions,bot,findapp,admin_tools,digest}.go`, `internal/agent/agent.go`, `internal/prompt/prompt.go`, `internal/config/config.go`
 - Test seams: the bot world's fake tools. Presses tested:
@@ -491,9 +504,14 @@ a draft on the Store page.
   - a press repeated after a restart;
   - the local fallback model trying `lumi.suggest_app`;
   - LinuxServer's data changing before the press (the card ends as out of date);
-  - a refresh between the press's re-bind and Run (`draft_changed`, the card ends as failed, with its line).
+  - a refresh between the press's re-bind and Run (`draft_changed`, the card ends as failed, with its line);
+  - `store.inspect` answering differently on two calls at raise (the card shows what `Bind` read);
+  - an image deprecated before the press (the card ends), and mcp-store down at the press (the card stays);
+  - another draft of the app already live (`draft_live_other`, failed with its line);
+  - the outcome said once in the DM.
 
-  Replies tested in the turn that raises a card:
+  Replies tested in the turn that raises a card, with no media results in it (a requested title would
+  back the waiting claims without the flag):
   - "FreshRSS is waiting for your OK" and "FreshRSS is pending" are not corrected; with the flag deleted,
     they are;
   - "Dune is approved" is still corrected;
@@ -502,17 +520,29 @@ a draft on the Store page.
 
 #### Step 2.6: the claim check (Size: S)
 - Acceptance criteria:
-  - Lumi never says a Store app is installed or set up unless `store.status` says so. The check covers the
-    names a `store.` tool returned in the turn, so "Sonarr's set up" (one of the stack's own, which
-    `store.status` never covers) isn't corrected.
-  - It runs where 2.4 offers the tools: the owner, in a DM, on the admin lane. It never reads
-    `ru.otherAction` or `ru.storeCard`, so it runs in the turn that raises a card, and also in
-    `answerAtCap`.
-  - It is in both the Go code and the try suite's Python copy, both reading `claims.json`.
+  - **What it checks.** Lumi never says a Store app is installed or set up unless the Store says so
+    (`store.status`, or `store.installed`'s state). The names checked are:
+    - those a store result gives as a Store app, a draft or a draftable image;
+    - the images of the owner's `storedraft` cards, read from the approval store, so a later turn with no
+      store call is covered too.
+
+    A name any store result marks as taken (the stack's own: Sonarr) is never checked.
+  - **Where it runs.** Where 2.4 offers the tools: the owner, in a DM, on the admin lane. It never reads
+    `ru.otherAction` or `ru.storeCard`, so it runs in the turn that raises a card. It reads the whole reply,
+    never `checkedText` or `withoutAdmin`, whose admin-topic filter drops "deployed" and "card" sentences.
+  - **What it does.** As the admin lane's other checks do, it adds one note to the reply, never a
+    replacement. A second offence in the turn, and a reply at the step cap (`answerAtCap`, where no
+    admin-lane check runs today), get a line written by code from the store results instead.
+  - **Both copies.** It is in the Go code and the try suite's Python copy, both reading `claims.json`.
 - Verification command: `go vet ./... && go test -count=1 ./...` and `python3 -m unittest deploy/test/try/test_try_suite.py`
 - Files likely touched: `internal/agent/{agent,slips}.go`, `deploy/test/claims.json`, `deploy/try-suite.py`
-- Test seams: the claim tests in both languages, including a turn that raises a card and replies "FreshRSS
-  is installed", which gets the correction.
+- Test seams: the claim tests in both languages, including:
+  - a turn that raises a card and replies "FreshRSS is installed": corrected;
+  - "FreshRSS is deployed": corrected;
+  - "Sonarr's already set up" after `store.installed` listed it as taken: not corrected;
+  - "Bazarr is installed", backed by `store.installed`: not corrected;
+  - a follow-up turn with no store call, on a carded image: corrected;
+  - the step cap: the code's line.
 - Blocked by: 2.5
 
 #### Step 2.7: deploy and the live try (Size: S)
