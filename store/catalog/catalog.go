@@ -77,8 +77,25 @@ type App struct {
 	// app alone, at the one address that proxy answers; nil for none.
 	ProxyNet *ProxyNet
 
-	Notes []string // shown in the review, plain sentences
+	// Proposed is, for a draft's App, what its proposer wrote and who that
+	// was, which the review sets apart from the Store's own words (Notes and
+	// Risks hold none of it); nil for a hand-made entry.
+	Proposed *Proposed
+
+	Notes []string // shown in the review, plain sentences: the Store's own
 	Risks []string // shown in the review as things this app can reach
+}
+
+// Proposed is a draft's proposer's words, as the draft holds them (each
+// checked by CheckDraft), and who proposed it, as the engine recorded it.
+type Proposed struct {
+	By       string   `json:"by"`    // ProposerLumi or ProposerRoot
+	Label    string   `json:"label"` // ProposerLabel(By): what the review calls the proposer's words
+	Summary  string   `json:"summary"`
+	Category string   `json:"category"`
+	Version  string   `json:"version"`
+	Built    string   `json:"built"`
+	LeftOut  []string `json:"left_out,omitempty"`
 }
 
 // Volume is one mount. Kind picks the host side, so no host path ever comes

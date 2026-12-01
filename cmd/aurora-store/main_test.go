@@ -167,7 +167,7 @@ func TestNoKumaOnlyTurnsItOff(t *testing.T) {
 		t.Fatal("bazarr's Kuma check is on by default")
 	}
 	draft := catalog.Draft{Image: "freshrss", Summary: "A free, self-hostable aggregator for RSS feeds.",
-		Category: "RSS", Version: "1.30.4-ls331", Built: "2026-11-15", Port: 80, Volumes: []string{"/config"}}.App(9100, catalog.Choices{})
+		Category: "RSS", Version: "1.30.4-ls331", Built: "2026-11-15", Port: 80, Volumes: []string{"/config"}}.App(9100, catalog.Choices{}, catalog.ProposerLumi)
 	if err := draft.Check(); err != nil || draft.Defaults().Kuma {
 		t.Fatalf("a draft's Kuma check is off by default: %v", err)
 	}

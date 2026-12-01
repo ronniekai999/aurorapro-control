@@ -54,6 +54,11 @@ type Request struct {
 	App      string            `json:"app"`
 	Settings *catalog.Settings `json:"settings,omitempty"` // nil: the app's defaults
 	Hash     string            `json:"hash,omitempty"`     // install: the review's
+	// Draft names a waiting draft to review, by its draft id, in place of
+	// App; Choices are Ronnie's two choices for it (nil: both off). Only a
+	// review takes them (Store drafts 1.3; a draft's install is 1.4's).
+	Draft   string           `json:"draft,omitempty"`
+	Choices *catalog.Choices `json:"choices,omitempty"`
 	// User is the Tinyauth name of the person signed in to the Store page,
 	// passed by the page for the record only (engine.Who). An install or
 	// remove from the page must carry one. Root's requests (the command
@@ -237,14 +242,33 @@ func who(r *http.Request, user string, need bool) (engine.Who, error) {
 
 type apiError struct {
 	Error  string `json:"error"`
-	Reason string `json:"reason,omitempty"` // for an answer a caller acts on (ReasonPageOff)
+	Reason string `json:"reason,omitempty"` // for an answer a caller acts on: ReasonPageOff, or a draft's (engine.ReasonDraft*)
 }
 
 // Error is an error the engine answered with.
 type Error struct {
 	Status  int
-	Reason  string // ReasonPageOff, or ""
+	Reason  string // ReasonPageOff, a draft's (engine.ReasonDraft*), or ""
 	Message string
+}
+
+// draftFail answers a draft's refusal with its reason: 400 for a draft that
+// breaks a rule, 404 for one that isn't there, 409 for the rest (one that
+// can't be acted on now). It says whether err was one.
+func draftFail(w http.ResponseWriter, err error) bool {
+	de, ok := engine.IsDraftError(err)
+	if !ok {
+		return false
+	}
+	code := 409
+	switch de.Reason {
+	case engine.ReasonDraftInvalid:
+		code = 400
+	case engine.ReasonDraftUnknown:
+		code = 404
+	}
+	reply(w, code, apiError{Error: de.Msg, Reason: de.Reason})
+	return true
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -340,9 +364,11 @@ func (s *Server) installed(w http.ResponseWriter, _ *http.Request) {
 	out := []InstalledApp{}
 	for _, r := range recs {
 		ia := InstalledApp{Record: r}
-		if f, ok, _ := s.Engine.Lookup(r.App); ok && f.Draft == nil {
+		// A catalog app, or a draft from its record alone (its draft's file
+		// may be gone): either way its App ID names its folder.
+		if _, err := s.Engine.Removable(r.App); err == nil {
 			ia.Address = "https://" + render.Host(r.Settings, st)
-			ia.AppData = render.AppDataDir(f.App, st)
+			ia.AppData = render.AppDataDir(catalog.App{ID: r.App}, st)
 		}
 		out = append(out, ia)
 	}
@@ -363,12 +389,32 @@ func (s *Server) review(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("a review takes no password"))
 		return
 	}
-	_, set, err := s.settings(req)
-	if err != nil {
-		fail(w, 400, err)
+	var rv engine.Review
+	var err error
+	switch {
+	case req.Draft != "" && req.App != "":
+		fail(w, 400, errors.New("a draft's review names its draft, not an app"))
 		return
+	case req.Draft != "":
+		var c catalog.Choices
+		if req.Choices != nil {
+			c = *req.Choices
+		}
+		rv, err = s.Engine.ReviewDraft(r.Context(), req.Draft, c, req.Settings)
+		if draftFail(w, err) {
+			return
+		}
+	case req.Choices != nil:
+		fail(w, 400, errors.New("only a draft's review takes choices"))
+		return
+	default:
+		var set catalog.Settings
+		if _, set, err = s.settings(req); err != nil {
+			fail(w, 400, err)
+			return
+		}
+		rv, err = s.Engine.Review(r.Context(), req.App, set)
 	}
-	rv, err := s.Engine.Review(r.Context(), req.App, set)
 	if errors.Is(err, engine.ErrBusy) {
 		fail(w, 409, err)
 		return
@@ -424,6 +470,10 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("bad request: an install names an app, its settings, its review's hash and who asked")) // never the decoder's words, which could quote a password
 		return
 	}
+	if req.Draft != "" || req.Choices != nil {
+		fail(w, 400, errors.New("a draft can't be installed yet")) // Store drafts 1.4
+		return
+	}
 	_, set, err := s.settings(req)
 	if err != nil {
 		fail(w, 400, err)
@@ -453,7 +503,7 @@ func (s *Server) tileKey(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("bad request: a tile key request names an app, its key and who asked")) // never the decoder's words, which could quote the key
 		return
 	}
-	if _, err := s.Engine.App(req.App); err != nil {
+	if _, err := s.Engine.TileKeyApp(req.App); err != nil {
 		fail(w, 400, err)
 		return
 	}
@@ -481,7 +531,11 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	if _, err := s.Engine.App(req.App); err != nil {
+	if req.Draft != "" || req.Choices != nil || req.Settings != nil || req.Hash != "" {
+		fail(w, 400, errors.New("an undo names the app only"))
+		return
+	}
+	if err := s.undoable(req.App); err != nil {
 		fail(w, 400, err)
 		return
 	}
@@ -501,6 +555,17 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 		_, err := s.Engine.Remove(s.Ctx, req.App, by, started)
 		return err
 	})
+}
+
+// undoable is remove's first check, before who asked and Tinyauth's: the
+// app is a catalog app (whether it's installed is the engine's check), or an
+// installed draft, from its record alone.
+func (s *Server) undoable(id string) error {
+	if _, ok := catalog.Get(id); ok {
+		return nil
+	}
+	_, err := s.Engine.Removable(id)
+	return err
 }
 
 // preOpCheck bounds the check right before a page's install, remove or
@@ -592,12 +657,7 @@ func (s *Server) propose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sd, err := s.Engine.Propose(d, engine.ProposerRoot)
-	if de, ok := engine.IsDraftError(err); ok {
-		code := 409
-		if de.Reason == engine.ReasonDraftInvalid {
-			code = 400
-		}
-		reply(w, code, apiError{Error: de.Msg, Reason: de.Reason})
+	if draftFail(w, err) {
 		return
 	}
 	if err != nil {
@@ -628,12 +688,7 @@ func (s *Server) discard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.Engine.Discard(req.ID, by)
-	if de, ok := engine.IsDraftError(err); ok {
-		code := 409
-		if de.Reason == engine.ReasonDraftUnknown {
-			code = 404
-		}
-		reply(w, code, apiError{Error: de.Msg, Reason: de.Reason})
+	if draftFail(w, err) {
 		return
 	}
 	switch {

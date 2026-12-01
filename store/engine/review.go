@@ -6,7 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -39,6 +41,18 @@ type Review struct {
 	Risks      []string     `json:"risks"`
 	OK         bool         `json:"ok"`   // every check passed
 	Hash       string       `json:"hash"` // install refuses a review whose hash no longer matches
+	// Draft is set for a draft's review: which draft, the host port the
+	// review picked and Ronnie's choices (all three in the hash), and the
+	// proposer's words, set apart from Notes, which are the Store's.
+	Draft *DraftInfo `json:"draft,omitempty"`
+}
+
+// DraftInfo is what a draft's review adds.
+type DraftInfo struct {
+	ID       string           `json:"id"`
+	HostPort int              `json:"host_port"`
+	Choices  catalog.Choices  `json:"choices"`
+	Proposed catalog.Proposed `json:"proposed"`
 }
 
 // FirstAdmin is what an install does about an app's first admin account.
@@ -93,8 +107,86 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	if err != nil {
 		return Review{}, err
 	}
+	return e.reviewApp(ctx, a, s, nil)
+}
+
+// ReviewDraft works out an install of a waiting draft, named by its draft
+// id, with Ronnie's choices and settings s (nil: the draft's defaults). It
+// checks the draft again (catalog.CheckDraft: the names taken can grow since
+// it was proposed), refuses one that isn't waiting, and picks the lowest
+// free host port in catalog.DraftPortMin to DraftPortMax.
+func (e *Engine) ReviewDraft(ctx context.Context, draftID string, c catalog.Choices, s *catalog.Settings) (Review, error) {
+	if !e.mu.TryLock() {
+		return Review{}, ErrBusy
+	}
+	defer e.mu.Unlock()
+	return e.reviewDraft(ctx, draftID, c, s)
+}
+
+func (e *Engine) reviewDraft(ctx context.Context, draftID string, c catalog.Choices, s *catalog.Settings) (Review, error) {
+	sd, err := e.draftForReview(draftID)
+	if err != nil {
+		return Review{}, err
+	}
+	port, err := e.draftPort(ctx)
+	if err != nil {
+		return Review{}, err
+	}
+	a := sd.Draft.App(port, c, sd.By)
+	if err := a.Check(); err != nil {
+		return Review{}, &DraftError{Reason: ReasonDraftInvalid, Msg: err.Error()}
+	}
+	set := a.Defaults()
+	if s != nil {
+		set = *s
+	}
+	return e.reviewApp(ctx, a, set, &DraftInfo{ID: sd.ID, HostPort: port, Choices: c, Proposed: *a.Proposed})
+}
+
+// draftForReview reads a draft to review: there, waiting (not discarded,
+// not expired) and still passing CheckDraft.
+func (e *Engine) draftForReview(id string) (StoredDraft, error) {
+	if !draftIDRE.MatchString(id) {
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftUnknown, Msg: fmt.Sprintf("no draft %s", clipID(id))}
+	}
+	e.dmu.Lock()
+	b, err := os.ReadFile(e.draftPath(id))
+	e.dmu.Unlock()
+	if errors.Is(err, fs.ErrNotExist) {
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftUnknown, Msg: fmt.Sprintf("no draft %s", clipID(id))}
+	}
+	if err != nil {
+		return StoredDraft{}, err
+	}
+	var sd StoredDraft
+	if err := json.Unmarshal(b, &sd); err != nil {
+		return StoredDraft{}, fmt.Errorf("%s: %v", e.draftPath(id), err)
+	}
+	if sd.ID != id {
+		return StoredDraft{}, fmt.Errorf("%s holds draft %q", e.draftPath(id), sd.ID)
+	}
+	switch sd.state(e.Now().UTC()) {
+	case DraftDiscarded:
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftDiscarded, Msg: fmt.Sprintf("draft %s is discarded", id)}
+	case DraftExpired:
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftExpired, Msg: fmt.Sprintf("draft %s has expired (a draft waits %d days); propose it again", id, int(DraftLife.Hours()/24))}
+	}
+	if err := catalog.CheckDraft(sd.Draft); err != nil {
+		return StoredDraft{}, &DraftError{Reason: ReasonDraftInvalid, Msg: err.Error()}
+	}
+	return sd, nil
+}
+
+// reviewApp works out an install of a, with settings s; d is set for a
+// draft's.
+func (e *Engine) reviewApp(ctx context.Context, a catalog.App, s catalog.Settings, d *DraftInfo) (Review, error) {
 	if err := s.Validate(); err != nil {
 		return Review{}, err
+	}
+	if a.Health.FrontPage && s.Kuma {
+		// Whatever the request says: with no public health path, Uptime Kuma
+		// would check Tinyauth's login page, not the app.
+		return Review{}, fmt.Errorf("%s gets no Uptime Kuma check: it has no public health path, so the check would only see Tinyauth's login page", a.Name)
 	}
 	st, err := e.stack()
 	if err != nil {
@@ -106,6 +198,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 		Address: "https://" + render.Host(s, st),
 		AppData: render.AppDataDir(a, st),
 		Notes:   a.Notes, Risks: append([]string(nil), a.Risks...),
+		Draft: d,
 	}
 	if a.StackNetwork {
 		r.Risks = append(r.Risks, stackNetworkRisk(a))
@@ -162,7 +255,7 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 	}
 	r.Files = append(r.Files, FileChange{Path: rel(e.envPath(a.ID)), Action: envAction, Note: envFileNote(a, envAction == "keep", vars)})
 	r.Files = append(r.Files, e.secretFileChanges(a, st, ask, rel)...)
-	r.Files = append(r.Files, FileChange{Path: rel(e.recordPath(a.ID)), Action: "new", Lines: recordLines(a, s), Note: "The Store's record of the install."})
+	r.Files = append(r.Files, FileChange{Path: rel(e.recordPath(a.ID)), Action: "new", Lines: recordLines(a, s, d), Note: "The Store's record of the install."})
 
 	add := func(name string, err error) {
 		c := Check{Name: name, OK: err == nil}
@@ -172,6 +265,14 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 		r.Checks = append(r.Checks, c)
 	}
 	add("Not installed yet", e.checkNotInstalled(ctx, a))
+	if d != nil {
+		// A draft's ID is LinuxServer's name, which something on the server
+		// may already use: its settings folder would be mounted and
+		// re-owned, and compose would take over its project or network.
+		add("Settings folder new, or one a draft install of "+a.ID+" made", e.checkDraftFolder(a, st))
+		add("No compose project "+a.ID+" yet", e.checkProject(ctx, a.ID))
+		add("No network "+a.ID+"_default yet", e.checkNetworkFree(ctx, a.ID))
+	}
 	add("Address free: "+render.Host(s, st), e.checkAddress(a, s, st))
 	add(fmt.Sprintf("Port 127.0.0.1:%d free", a.HostPort), e.checkPort(a))
 	caddyErr := e.checkCaddyRunning(ctx)
@@ -203,7 +304,9 @@ func (e *Engine) review(ctx context.Context, id string, s catalog.Settings) (Rev
 }
 
 // reviewHash covers everything an install acts on: the app, its settings,
-// every file's content, whether its folders exist, and the checks' results.
+// every file's content, whether its folders exist, and the checks' results;
+// for a draft, its draft id, host port and choices (and the proposer's words
+// shown with them).
 func reviewHash(r Review) string {
 	b, _ := json.Marshal(struct {
 		App      string
@@ -212,24 +315,32 @@ func reviewHash(r Review) string {
 		Kept     bool
 		Checks   []Check
 		Admin    *FirstAdmin
-	}{r.App, r.Settings, r.Files, r.AppDataKept, r.Checks, r.FirstAdmin})
+		Draft    *DraftInfo
+	}{r.App, r.Settings, r.Files, r.AppDataKept, r.Checks, r.FirstAdmin, r.Draft})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
 func lines(s string) []string { return strings.Split(strings.TrimSuffix(s, "\n"), "\n") }
 
-// recordLines is store.json as it will be, with the time and journal entry
-// it can only know at the install.
-func recordLines(a catalog.App, s catalog.Settings) []string {
-	b, _ := json.MarshalIndent(struct {
+// recordLines is store.json as it will be (Record's fields, in its order),
+// with the time and journal entry it can only know at the install.
+func recordLines(a catalog.App, s catalog.Settings, d *DraftInfo) []string {
+	rec := struct {
 		App       string           `json:"app"`
 		Settings  catalog.Settings `json:"settings"`
 		Image     string           `json:"image"`
 		Installed string           `json:"installed"`
 		Op        string           `json:"op"`
 		Tile      bool             `json:"tile"`
-	}{a.ID, s, a.Image, "(the time it's installed)", "(its journal entry)", false}, "", "  ")
+		Draft     string           `json:"draft,omitempty"`
+		HostPort  int              `json:"host_port,omitempty"`
+		Choices   catalog.Choices  `json:"choices,omitzero"`
+	}{App: a.ID, Settings: s, Image: a.Image, Installed: "(the time it's installed)", Op: "(its journal entry)"}
+	if d != nil {
+		rec.Draft, rec.HostPort, rec.Choices = d.ID, d.HostPort, d.Choices
+	}
+	b, _ := json.MarshalIndent(rec, "", "  ")
 	return lines(string(b))
 }
 
@@ -298,14 +409,14 @@ func (e *Engine) checkAddress(a catalog.App, s catalog.Settings, st stack.Stack)
 }
 
 // checkPort: nothing listens on the port (IPv4 or IPv6), and no other Store
-// app has it.
+// app has it, installed drafts included.
 func (e *Engine) checkPort(a catalog.App) error {
 	recs, err := e.records()
 	if err != nil {
 		return err
 	}
 	for _, r := range recs {
-		if f, ok, _ := e.Lookup(r.App); ok && f.Draft == nil && r.App != a.ID && f.App.HostPort == a.HostPort {
+		if r.App != a.ID && recordPort(r) == a.HostPort {
 			return fmt.Errorf("%s uses that port", r.App)
 		}
 	}
@@ -321,21 +432,104 @@ func (e *Engine) checkPort(a catalog.App) error {
 	return nil
 }
 
+// recordPort is the host port an installed app holds: a draft's, from its
+// record; a catalog app's, from the catalog; 0 when neither says.
+func recordPort(r Record) int {
+	if r.Draft != "" {
+		return r.HostPort
+	}
+	if a, ok := catalog.Get(r.App); ok {
+		return a.HostPort
+	}
+	return 0
+}
+
+// draftPort is the lowest host port from catalog.DraftPortMin to
+// DraftPortMax that no catalog app and no installed app holds, nothing
+// listens on, and no running container publishes (Docker publishes without
+// a listener when its userland proxy is off, so its list is read too).
+func (e *Engine) draftPort(ctx context.Context) (int, error) {
+	used := map[int]bool{}
+	for _, a := range catalog.Apps {
+		used[a.HostPort] = true
+	}
+	recs, err := e.records()
+	if err != nil {
+		return 0, err
+	}
+	for _, r := range recs {
+		used[recordPort(r)] = true
+	}
+	for _, f := range []string{"tcp", "tcp6"} {
+		ports, err := listeningPorts(filepath.Join(e.ProcNet, f))
+		if err != nil {
+			return 0, err
+		}
+		for p := range ports {
+			used[p] = true
+		}
+	}
+	published, err := e.publishedPorts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for p := catalog.DraftPortMin; p <= catalog.DraftPortMax; p++ {
+		if !used[p] && !published(p) {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no host port is free from %d to %d, where drafts are given theirs", catalog.DraftPortMin, catalog.DraftPortMax)
+}
+
+// publishedRE is a host port (or range) a container publishes, as docker
+// ps shows it: "127.0.0.1:9988->8080/tcp", "[::]:8000-8010->8000-8010/tcp".
+var publishedRE = regexp.MustCompile(`:([0-9]{1,5})(?:-([0-9]{1,5}))?->`)
+
+// publishedPorts says which host ports the running containers publish.
+func (e *Engine) publishedPorts(ctx context.Context) (func(int) bool, error) {
+	out, err := e.Run.Run(ctx, "docker", "ps", "--format", "{{.Ports}}")
+	if err != nil {
+		return nil, fmt.Errorf("couldn't list the ports containers publish: %s", firstLine(out, err))
+	}
+	type span struct{ lo, hi int }
+	var spans []span
+	for _, m := range publishedRE.FindAllStringSubmatch(out, -1) {
+		lo, _ := strconv.Atoi(m[1])
+		hi := lo
+		if m[2] != "" {
+			hi, _ = strconv.Atoi(m[2])
+		}
+		spans = append(spans, span{lo, hi})
+	}
+	return func(p int) bool {
+		for _, s := range spans {
+			if p >= s.lo && p <= s.hi {
+				return true
+			}
+		}
+		return false
+	}, nil
+}
+
 // listening reads a /proc/net/tcp[6] table for a socket in LISTEN (state 0A)
 // on port.
 func listening(file string, port int) (bool, error) {
+	ports, err := listeningPorts(file)
+	return ports[port], err
+}
+
+// listeningPorts reads a /proc/net/tcp[6] table for the ports of its
+// sockets in LISTEN (state 0A).
+func listeningPorts(file string) (map[int]bool, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		if os.IsNotExist(err) && strings.HasSuffix(file, "6") {
-			return false, nil // no IPv6
+			return nil, nil // no IPv6
 		}
-		return false, fmt.Errorf("couldn't read %s: %v", file, err)
+		return nil, fmt.Errorf("couldn't read %s: %v", file, err)
 	}
 	defer f.Close()
-	want := strings.ToUpper(strconv.FormatInt(int64(port), 16))
-	for len(want) < 4 {
-		want = "0" + want
-	}
+	out := map[int]bool{}
 	sc := bufio.NewScanner(f)
 	first := true
 	for sc.Scan() {
@@ -348,11 +542,72 @@ func listening(file string, port int) (bool, error) {
 			continue
 		}
 		_, p, ok := strings.Cut(fs[1], ":")
-		if ok && strings.EqualFold(p, want) && fs[3] == "0A" {
-			return true, nil
+		if !ok || fs[3] != "0A" {
+			continue
+		}
+		if n, err := strconv.ParseUint(p, 16, 16); err == nil {
+			out[int(n)] = true
 		}
 	}
-	return false, sc.Err()
+	return out, sc.Err()
+}
+
+// checkDraftFolder: a draft's settings folder (APPDATA/<id>) is new, or a
+// folder (not a link) that a draft install of the same App ID made
+// (Op.MadeAppData), which is the Store's own for that ID (D16). Any other is
+// someone else's: a draft would mount it and change its owner.
+func (e *Engine) checkDraftFolder(a catalog.App, st stack.Stack) error {
+	dir := render.AppDataDir(a, st)
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is there already, and isn't a folder", dir)
+	}
+	ops, err := e.ops()
+	if err != nil {
+		return fmt.Errorf("couldn't read the journal for who made %s: %v", dir, err)
+	}
+	for _, op := range ops {
+		if op.Kind == "install" && op.App == a.ID && op.Draft != "" && op.MadeAppData {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s is there already, and no draft install of %s made it: the app would use those settings and take the folder over. Move it away first if nothing needs it", dir, a.ID)
+}
+
+// checkProject: no container, running or stopped, belongs to a compose
+// project named id (one the Store installed is "Not installed yet"'s).
+func (e *Engine) checkProject(ctx context.Context, id string) error {
+	out, err := e.Run.Run(ctx, "docker", "ps", "-a", "--format", `{{.Label "com.docker.compose.project"}}`)
+	if err != nil {
+		return fmt.Errorf("couldn't list the containers' compose projects: %s", firstLine(out, err))
+	}
+	for _, p := range strings.Fields(out) {
+		if p == id {
+			return fmt.Errorf("a compose project named %s is there already: its containers would be taken over", id)
+		}
+	}
+	return nil
+}
+
+// checkNetworkFree: Docker has no network <id>_default, which the app's
+// compose project would take over.
+func (e *Engine) checkNetworkFree(ctx context.Context, id string) error {
+	out, err := e.Run.Run(ctx, "docker", "network", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return fmt.Errorf("couldn't list Docker's networks: %s", firstLine(out, err))
+	}
+	for _, n := range strings.Fields(out) {
+		if n == id+"_default" {
+			return fmt.Errorf("a network %s_default is there already: the app's compose project would join it", id)
+		}
+	}
+	return nil
 }
 
 func (e *Engine) checkCaddyRunning(ctx context.Context) error {

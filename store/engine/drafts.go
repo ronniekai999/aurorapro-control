@@ -22,10 +22,11 @@ import (
 // changes once proposed: only a discard mark is added beside it. Proposing
 // runs no docker or caddy, and takes no op lock.
 
-// Who proposed a draft.
+// Who proposed a draft (catalog's: Draft.App labels the proposer's words
+// with it).
 const (
-	ProposerLumi = "lumi" // the proposer's socket (Lumi's mcp-store)
-	ProposerRoot = "root" // the command line
+	ProposerLumi = catalog.ProposerLumi // the proposer's socket (Lumi's mcp-store)
+	ProposerRoot = catalog.ProposerRoot // the command line
 )
 
 // Draft limits.
@@ -50,6 +51,7 @@ const (
 	ReasonDraftInvalid   = "draft_invalid"   // the draft breaks a rule (catalog.CheckDraft)
 	ReasonDraftUnknown   = "draft_unknown"   // no draft has that id
 	ReasonDraftDiscarded = "draft_discarded" // discarded already
+	ReasonDraftExpired   = "draft_expired"   // proposed more than DraftLife ago
 )
 
 // DraftError is a refusal with a reason a caller can act on.
@@ -105,13 +107,23 @@ func (d StoredDraft) state(now time.Time) string {
 func (d StoredDraft) live(now time.Time) bool { return d.state(now) == DraftWaiting }
 
 // readDrafts reads every stored draft, oldest first. Called with dmu held.
+// Only a drafts folder that isn't there is "no drafts": one that can't be
+// read is an error, so a limit is never skipped on a folder it couldn't see.
 func (e *Engine) readDrafts() ([]StoredDraft, error) {
-	files, err := filepath.Glob(filepath.Join(e.draftsDir(), "*.json"))
+	entries, err := os.ReadDir(e.draftsDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
 	var out []StoredDraft
-	for _, f := range files {
+	for _, ent := range entries {
+		name := ent.Name()
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
+			continue // a temporary file (writeNew, writeAtomic) or nothing of ours
+		}
+		f := filepath.Join(e.draftsDir(), name)
 		b, err := os.ReadFile(f)
 		if err != nil {
 			return nil, err
@@ -160,9 +172,10 @@ func (e *Engine) Propose(d catalog.Draft, by string) (StoredDraft, error) {
 	if waiting >= MaxWaitingDrafts {
 		return StoredDraft{}, &DraftError{Reason: ReasonDraftsFull, Msg: fmt.Sprintf("%d drafts are waiting already; install or discard one first", waiting)}
 	}
-	if err := os.MkdirAll(e.draftsDir(), 0o700); err != nil {
+	if err := e.makeDraftsDir(); err != nil {
 		return StoredDraft{}, err
 	}
+	e.cleanTemps()
 	sd := StoredDraft{Draft: d, Proposed: now, By: by}
 	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + d.Image
 	// Each id's file appears whole or not at all (writeNew), and never over
@@ -179,6 +192,10 @@ func (e *Engine) Propose(d catalog.Draft, by string) (StoredDraft, error) {
 		}
 		err = writeNew(e.draftPath(sd.ID), b, 0o600)
 		if err == nil {
+			// The new name is kept through a power loss too.
+			if err := syncDir(e.draftsDir()); err != nil {
+				return sd, fmt.Errorf("draft %s is kept, but its folder couldn't be synced (a power loss could take it back): %v", sd.ID, err)
+			}
 			return sd, nil
 		}
 		if !errors.Is(err, fs.ErrExist) || i > 1000 {
@@ -216,6 +233,41 @@ func writeNew(path string, b []byte, mode os.FileMode) error {
 	return os.Link(name, path)
 }
 
+// makeDraftsDir makes the drafts folder (root's 0700) if it isn't there,
+// and keeps its name through a power loss.
+func (e *Engine) makeDraftsDir() error {
+	if _, err := os.Stat(e.draftsDir()); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(e.draftsDir(), 0o700); err != nil {
+		return err
+	}
+	return syncDir(e.StateDir)
+}
+
+// syncDir flushes a folder's entries (a file linked or renamed into it), so
+// a power loss right after doesn't take the change back.
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+// cleanTemps removes the temporary files a crash left in the drafts folder.
+// Called with dmu held: every write there holds it, so any temporary file
+// seen then is one a write that never finished left behind.
+func (e *Engine) cleanTemps() {
+	entries, _ := os.ReadDir(e.draftsDir())
+	for _, ent := range entries {
+		if name := ent.Name(); strings.HasPrefix(name, ".") && strings.Contains(name, ".tmp-") && ent.Type().IsRegular() {
+			os.Remove(filepath.Join(e.draftsDir(), name))
+		}
+	}
+}
+
 // saveDraft rewrites a kept draft's file (Discard's mark), re-encoded from
 // what DecodeDraft read, as Propose writes it:
 // never the proposer's bytes, which Go's JSON reads case-insensitively and
@@ -225,7 +277,13 @@ func (e *Engine) saveDraft(sd StoredDraft) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(e.draftPath(sd.ID), b, 0o600)
+	if err := writeAtomic(e.draftPath(sd.ID), b, 0o600); err != nil {
+		return err
+	}
+	if err := syncDir(e.draftsDir()); err != nil {
+		return fmt.Errorf("draft %s is saved, but its folder couldn't be synced (a power loss could take it back): %v", sd.ID, err)
+	}
+	return nil
 }
 
 // Drafts lists every draft, oldest first, as a listing shows it.
@@ -270,7 +328,7 @@ func (e *Engine) Discard(id string, by Who) error {
 		return err
 	}
 	if !draftIDRE.MatchString(id) {
-		return &DraftError{Reason: ReasonDraftUnknown, Msg: fmt.Sprintf("no draft %q", id)}
+		return &DraftError{Reason: ReasonDraftUnknown, Msg: fmt.Sprintf("no draft %s", clipID(id))}
 	}
 	if !e.mu.TryLock() {
 		return ErrBusy
@@ -278,9 +336,10 @@ func (e *Engine) Discard(id string, by Who) error {
 	defer e.mu.Unlock()
 	e.dmu.Lock()
 	defer e.dmu.Unlock()
+	e.cleanTemps()
 	b, err := os.ReadFile(e.draftPath(id))
 	if os.IsNotExist(err) {
-		return &DraftError{Reason: ReasonDraftUnknown, Msg: fmt.Sprintf("no draft %q", id)}
+		return &DraftError{Reason: ReasonDraftUnknown, Msg: fmt.Sprintf("no draft %s", clipID(id))}
 	}
 	if err != nil {
 		return err
@@ -304,20 +363,46 @@ func (e *Engine) Discard(id string, by Who) error {
 // errDraftOnPage is what a draft's review or install from anywhere but the
 // Store page gets: Ronnie reviews and installs drafts on the page (D2).
 func errDraftOnPage(id string) error {
-	return fmt.Errorf("%q is a draft: drafts are reviewed and installed on the Store page", id)
+	return fmt.Errorf("%s is a draft: drafts are reviewed and installed on the Store page", clipID(id))
 }
 
-// Found is what an App ID names: a catalog app, or else a waiting draft
-// (Store drafts 1.3 adds installed ones). The catalog always wins.
+// clipID quotes an id a caller sent, for an error: at most 64 runes.
+func clipID(id string) string {
+	if r := []rune(id); len(r) > 64 {
+		return fmt.Sprintf("%q…", string(r[:64]))
+	}
+	return fmt.Sprintf("%q", id)
+}
+
+// Found is what an App ID names, looked for in this order (the first wins):
+// a catalog app; an installed draft (its record names a draft id); a waiting
+// draft.
 type Found struct {
-	App   catalog.App
+	// App is the catalog app, or an installed draft's App as it was
+	// installed (built from its draft at its record's port and choices); zero
+	// for a waiting draft, and for an installed one whose draft's file is gone.
+	App catalog.App
+	// Draft is the draft, for a draft whose file is there.
 	Draft *StoredDraft
+	// Installed is an installed draft's record.
+	Installed *Record
 }
 
-// Lookup finds an App ID: the catalog's app, else its waiting draft.
+// IsDraft says whether the App ID names a draft, installed or waiting.
+func (f Found) IsDraft() bool { return f.Draft != nil || f.Installed != nil }
+
+// Lookup finds an App ID: the catalog's app, else its installed draft, else
+// its waiting draft. An installed draft is found from its record alone, so
+// its undo works once its draft's file is gone.
 func (e *Engine) Lookup(id string) (Found, bool, error) {
 	if a, ok := catalog.Get(id); ok {
 		return Found{App: a}, true, nil
+	}
+	if !catalog.ValidID(id) {
+		return Found{}, false, nil // made into no path
+	}
+	if f, ok, err := e.installedDraft(id); err != nil || ok {
+		return f, ok, err
 	}
 	d, ok, err := e.waitingDraft(id)
 	if err != nil || !ok {
@@ -326,17 +411,50 @@ func (e *Engine) Lookup(id string) (Found, bool, error) {
 	return Found{Draft: &d}, true, nil
 }
 
-// App is Lookup for the sites that act on catalog apps only (a draft's
-// review and install come from the Store page, its tile key never): a draft
-// gets errDraftOnPage, anything else "isn't in the Store's catalog".
+// installedDraft is the Store's record of an installed draft for App ID id
+// (a valid one), with its draft when the draft's file is still there.
+func (e *Engine) installedDraft(id string) (Found, bool, error) {
+	rec, ok, err := e.record(id)
+	if err != nil || !ok || rec.Draft == "" {
+		return Found{}, false, err
+	}
+	if rec.App != id || !draftIDRE.MatchString(rec.Draft) {
+		return Found{}, false, fmt.Errorf("%s names draft %q for app %q", e.recordPath(id), rec.Draft, rec.App)
+	}
+	f := Found{Installed: &rec}
+	e.dmu.Lock()
+	b, err := os.ReadFile(e.draftPath(rec.Draft))
+	e.dmu.Unlock()
+	if errors.Is(err, fs.ErrNotExist) {
+		return f, true, nil // its undo needs only the record
+	}
+	if err != nil {
+		return Found{}, false, err
+	}
+	var sd StoredDraft
+	if err := json.Unmarshal(b, &sd); err != nil {
+		return Found{}, false, fmt.Errorf("%s: %v", e.draftPath(rec.Draft), err)
+	}
+	if sd.ID != rec.Draft || sd.Draft.Image != id {
+		return Found{}, false, fmt.Errorf("%s holds draft %q of %q, not %s's", e.draftPath(rec.Draft), sd.ID, sd.Draft.Image, id)
+	}
+	f.Draft = &sd
+	f.App = sd.Draft.App(rec.HostPort, rec.Choices, sd.By)
+	return f, true, nil
+}
+
+// App is Lookup for the sites that review or install catalog apps by App
+// ID: a draft gets errDraftOnPage (its review and install come from the
+// Store page, by its draft id), anything else "isn't in the Store's
+// catalog".
 func (e *Engine) App(id string) (catalog.App, error) {
 	f, ok, err := e.Lookup(id)
 	switch {
 	case err != nil:
 		return catalog.App{}, err
 	case !ok:
-		return catalog.App{}, fmt.Errorf("%q isn't in the Store's catalog", id)
-	case f.Draft != nil:
+		return catalog.App{}, fmt.Errorf("%s isn't in the Store's catalog", clipID(id))
+	case f.IsDraft():
 		return catalog.App{}, errDraftOnPage(id)
 	}
 	return f.App, nil
