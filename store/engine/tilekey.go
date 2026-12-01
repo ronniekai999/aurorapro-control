@@ -24,9 +24,9 @@ func (e *Engine) SaveTileKey(ctx context.Context, id, key string, by Who, starte
 	if err := by.Check(); err != nil {
 		return Op{}, err
 	}
-	a, ok := catalog.Get(id)
-	if !ok {
-		return Op{}, fmt.Errorf("%q isn't in the Store's catalog", id)
+	a, err := e.App(id)
+	if err != nil {
+		return Op{}, err
 	}
 	if a.Widget == nil || a.Widget.Typed == nil {
 		return Op{}, fmt.Errorf("%s's tile takes no typed key", a.Name)

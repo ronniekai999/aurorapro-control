@@ -1,6 +1,7 @@
 // Command aurora-store is the Store's engine (serve, as root under systemd)
-// and its command line (list, review, install, remove, activity), which the
-// stack command calls for catalog apps.
+// and its command line (list, review, install, remove, activity, and the
+// drafts: propose, drafts, discard), which the stack command calls for
+// catalog apps.
 package main
 
 import (
@@ -65,6 +66,12 @@ func main() {
 		err = recoverCmd()
 	case "abandon":
 		err = abandonCmd(args)
+	case "propose":
+		err = proposeCmd(args)
+	case "drafts":
+		err = draftsCmd(args)
+	case "discard":
+		err = discardCmd(args)
 	case "-h", "--help", "help":
 		usage(0)
 	default:
@@ -88,6 +95,10 @@ func usage(code int) {
   aurora-store recover                  put back an operation that didn't end cleanly
   aurora-store abandon <op> [note] [-y]
                                         set one aside after you've looked at it
+  aurora-store propose <file>           keep a draft (one LinuxServer image, as JSON)
+  aurora-store drafts                   the drafts, and their states
+  aurora-store discard <draft id> [-y]  set a waiting draft aside
+                                        (drafts are reviewed and installed on the Store page)
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
@@ -301,7 +312,9 @@ func (f *settingsFlags) settings(app string) *catalog.Settings {
 	if *f.group != "" {
 		s.Group = *f.group
 	}
-	s.Kuma = !*f.noKuma
+	// -no-kuma only ever turns Kuma off: it never turns it on over an
+	// app's default (a draft's, say, which has none).
+	s.Kuma = s.Kuma && !*f.noKuma
 	return &s
 }
 
@@ -573,6 +586,69 @@ func abandonCmd(args []string) error {
 		return err
 	}
 	fmt.Println("Set aside.")
+	return nil
+}
+
+func proposeCmd(args []string) error {
+	if len(args) != 1 {
+		usage(2)
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	d, err := catalog.DecodeDraft(f)
+	if err != nil {
+		return err
+	}
+	var p api.Proposed
+	if err := client().Do(context.Background(), "POST", "/v1/propose", d, &p); err != nil {
+		return err
+	}
+	fmt.Printf("Kept as draft %s. Review and install it on the Store page.\n", p.ID)
+	return nil
+}
+
+func draftsCmd(args []string) error {
+	if len(args) != 0 {
+		usage(2)
+	}
+	var ds []engine.DraftView
+	if err := client().Do(context.Background(), "GET", "/v1/drafts", nil, &ds); err != nil {
+		return err
+	}
+	if len(ds) == 0 {
+		fmt.Println("No drafts.")
+		return nil
+	}
+	for _, d := range ds {
+		fmt.Printf("%-40s %-20s %-10s %s (%s)\n", d.ID, d.App, d.State, d.Proposed.Local().Format("2006-01-02 15:04"), d.By)
+	}
+	return nil
+}
+
+func discardCmd(args []string) error {
+	yes := false
+	var rest []string
+	for _, a := range args {
+		if isYes(a) {
+			yes = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) != 1 {
+		usage(2)
+	}
+	if !yes && !confirm("Discard draft "+rest[0]+"? Nothing on the server changes.") {
+		fmt.Println("Nothing changed.")
+		return nil
+	}
+	if err := client().Do(context.Background(), "POST", "/v1/discard", api.DiscardRequest{ID: rest[0]}, nil); err != nil {
+		return err
+	}
+	fmt.Println("Discarded.")
 	return nil
 }
 

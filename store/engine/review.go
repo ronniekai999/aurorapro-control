@@ -305,7 +305,7 @@ func (e *Engine) checkPort(a catalog.App) error {
 		return err
 	}
 	for _, r := range recs {
-		if other, ok := catalog.Get(r.App); ok && r.App != a.ID && other.HostPort == a.HostPort {
+		if f, ok, _ := e.Lookup(r.App); ok && f.Draft == nil && r.App != a.ID && f.App.HostPort == a.HostPort {
 			return fmt.Errorf("%s uses that port", r.App)
 		}
 	}

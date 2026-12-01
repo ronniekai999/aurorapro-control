@@ -1,7 +1,8 @@
 // Package render turns a catalog app, its settings and the stack's layout into
 // the files an install writes: the app's compose file and its Caddy route.
 // Every value that reaches a file is either the catalog's own (checked by
-// catalog.App.Check) or a setting checked by Settings.Validate, and every
+// catalog.App.Check), a draft's as the engine built it (catalog.CheckDraft,
+// then App.Check), or a setting checked by Settings.Validate, and every
 // string goes into YAML double-quoted.
 package render
 

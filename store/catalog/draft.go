@@ -255,12 +255,12 @@ func CheckDraft(d Draft) error {
 	config := false
 	for _, p := range d.Volumes {
 		if _, ok := draftVolumes[p]; !ok {
-			bad = append(bad, fmt.Sprintf("volume %q isn't one a draft may mount", p))
+			bad = append(bad, fmt.Sprintf("volume %s isn't one a draft may mount", clip(p)))
 		} else if p == "/data" && !isLibraryApp(d.Category) {
-			bad = append(bad, fmt.Sprintf("volume %q is the app's own storage outside the library apps, which a draft can't give it", p))
+			bad = append(bad, fmt.Sprintf("volume %s is the app's own storage outside the library apps, which a draft can't give it", clip(p)))
 		}
 		if seen[p] {
-			bad = append(bad, fmt.Sprintf("volume %q twice", p))
+			bad = append(bad, fmt.Sprintf("volume %s twice", clip(p)))
 		}
 		seen[p] = true
 		config = config || p == "/config"
@@ -270,7 +270,7 @@ func CheckDraft(d Draft) error {
 			_, pok := draftVolumes[p]
 			_, qok := draftVolumes[q]
 			if pok && qok && p != q && strings.HasPrefix(p, q+"/") { // table paths only: the error stays small
-				bad = append(bad, fmt.Sprintf("volume %q is inside %q", p, q))
+				bad = append(bad, fmt.Sprintf("volume %s is inside %s", clip(p), clip(q)))
 			}
 		}
 	}
@@ -300,7 +300,7 @@ func CheckDraft(d Draft) error {
 		}
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("draft %q: %s", d.Image, strings.Join(bad, "; "))
+		return fmt.Errorf("draft %s: %s", clip(d.Image), strings.Join(bad, "; "))
 	}
 	return nil
 }
@@ -340,6 +340,16 @@ const (
 	DraftPortMax     = 9199
 	DraftPortExample = DraftPortMin
 )
+
+// clip quotes a value the proposer sent, for an error: at most 64 runes,
+// then "…", so an error stays small however big the draft, and quoted, so it
+// can't add a line or a terminal escape to a log.
+func clip(s string) string {
+	if r := []rune(s); len(r) > 64 {
+		return fmt.Sprintf("%q…", string(r[:64]))
+	}
+	return fmt.Sprintf("%q", s)
+}
 
 // oneLine: set, valid text, at most max characters, every one printable
 // (unicode.IsPrint: no control, format, line or paragraph separator,

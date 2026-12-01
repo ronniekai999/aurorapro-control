@@ -521,17 +521,29 @@ func (e *endless) Read(p []byte) (int, error) {
 // However a draft is built, its error stays far smaller than the draft:
 // at most one line per volume the table knows, not one per entry or pair.
 func TestADraftsErrorStaysSmall(t *testing.T) {
+	// The worst a 64 KiB draft can do: an image of invalid UTF-8 (each byte
+	// a three-byte U+FFFD once quoted), the most volumes the count allows,
+	// each long, repeated and climbing.
+	long := "/" + strings.Repeat("\xff", 4000)
 	d := freshRSS()
-	long := "/" + strings.Repeat("x", 4000)
-	for i := 0; i < len(draftVolumes)-1; i++ { // the most volumes the count allows
-		d.Volumes = append(d.Volumes, long+strings.Repeat("/b", i))
+	d.Image = strings.Repeat("\xff", 8000)
+	for i := 0; i < len(draftVolumes)-1; i++ {
+		d.Volumes = append(d.Volumes, long+strings.Repeat("/b", i%2))
 	}
-	if err := CheckDraft(d); err == nil || len(err.Error()) > 80<<10 {
-		t.Errorf("error of %d bytes for %d long volumes", len(err.Error()), len(d.Volumes))
+	err := CheckDraft(d)
+	if err == nil {
+		t.Fatal("a bad draft passed")
+	}
+	if len(err.Error()) > 8<<10 {
+		t.Errorf("error of %d bytes", len(err.Error()))
 	}
 	d = freshRSS()
 	d.Volumes = append([]string{"/config"}, strings.Split(strings.Repeat(long+",", 15), ",")[:15]...)
-	if err := CheckDraft(d); err == nil || len(err.Error()) > 1<<10 {
+	err = CheckDraft(d)
+	if err == nil {
+		t.Fatal("too many volumes passed")
+	}
+	if len(err.Error()) > 1<<10 {
 		t.Errorf("error of %d bytes for too many volumes", len(err.Error()))
 	}
 }

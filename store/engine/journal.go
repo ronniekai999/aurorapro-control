@@ -375,10 +375,14 @@ func (e *Engine) undo(ctx context.Context, u Undo) error {
 // keyInUse says whether app id's settings folder holds the database its
 // first start makes (catalog FirstLogin): its key, made with it, is kept.
 func (e *Engine) keyInUse(id string) bool {
-	a, ok := catalog.Get(id)
-	if !ok {
-		return false
+	f, ok, err := e.Lookup(id)
+	if err != nil {
+		return true // can't tell: keep the key, the safe side
 	}
+	if !ok || f.Draft != nil {
+		return false // a draft has no first login, so no key made with a database
+	}
+	a := f.App
 	st, err := e.stack()
 	if err != nil {
 		return true // can't tell: keep the key, the safe side

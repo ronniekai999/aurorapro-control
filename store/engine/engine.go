@@ -1,8 +1,10 @@
-// Package engine reviews, installs and removes catalog apps on the server.
-// It runs as root (aurora-store.service) and is the only part of the Store
-// that changes anything. It writes only apps/<id>/, caddy-apps/<id>.caddy and
-// APPDATA/<id>; every change is journaled first, so a failure, or a crash,
-// puts things back as they were. It never deletes app data, and it runs one
+// Package engine reviews, installs and removes catalog apps on the server,
+// and keeps the drafts a proposer suggests (drafts.go). It runs as root
+// (aurora-store.service) and is the only part of the Store that changes
+// anything. On the server it writes only apps/<id>/, caddy-apps/<id>.caddy
+// and APPDATA/<id>, and its own state (the journal, and drafts/); every
+// change to an app is journaled first, so a failure, or a crash, puts
+// things back as they were. It never deletes app data, and it runs one
 // operation at a time.
 package engine
 
@@ -63,6 +65,10 @@ type Engine struct {
 	Poll           time.Duration // between health, address and key checks
 
 	mu sync.Mutex // one operation at a time
+	// dmu guards the drafts folder: propose's checks and write, a discard,
+	// and (Store drafts 1.4) an install's waiting check with its newOp.
+	// Taken after mu wherever both are held, so the two never deadlock.
+	dmu sync.Mutex
 
 	// broken is set when the journal couldn't record how an op ended: until
 	// the engine restarts (and Recover reads the journal again), no new op
@@ -162,9 +168,9 @@ func (e *Engine) journalDir() string          { return filepath.Join(e.StateDir,
 func (e *Engine) stack() (stack.Stack, error) { return stack.Load(e.StackDir) }
 
 func (e *Engine) app(id string) (catalog.App, error) {
-	a, ok := catalog.Get(id)
-	if !ok {
-		return catalog.App{}, fmt.Errorf("%q isn't in the Store's catalog", id)
+	a, err := e.App(id)
+	if err != nil {
+		return catalog.App{}, err
 	}
 	return a, a.Check()
 }

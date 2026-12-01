@@ -155,3 +155,23 @@ func TestTheCommandLineLeavesATypedPasswordToThePage(t *testing.T) {
 		})
 	}
 }
+
+// -no-kuma only ever turns Kuma off: without it, an app keeps its default.
+func TestNoKumaOnlyTurnsItOff(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{{[]string{"bazarr"}, true}, {[]string{"bazarr", "-no-kuma"}, false}} {
+		app, f, err := parseSettings("review", c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := f.settings(app)
+		if s == nil || s.Kuma != c.want {
+			t.Errorf("%v: %+v", c.args, s)
+		}
+	}
+	if _, f, _ := parseSettings("review", []string{"freshrss"}); f.settings("freshrss") != nil {
+		t.Error("the command line has settings for a draft")
+	}
+}
