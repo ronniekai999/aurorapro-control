@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-
-	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // Remove takes out an app the Store installed: its route, its container, its
@@ -36,8 +34,8 @@ func (e *Engine) Remove(ctx context.Context, id string, by Who, started func(opI
 	if err := json.Unmarshal(b, &rec); err != nil {
 		return Op{}, fmt.Errorf("%s: %v", e.recordPath(id), err)
 	}
-	if _, ok := catalog.Get(id); !ok {
-		return Op{}, fmt.Errorf("%q isn't in the Store's catalog", id)
+	if _, err := e.App(id); err != nil {
+		return Op{}, err
 	}
 	op, err := e.newOp("remove", id, rec.Settings, by)
 	if err != nil {

@@ -103,8 +103,9 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     0600 in 0700 folders) of any of these files an op changed.
   Each of these stays when the app is removed (undone); a failed first install puts
   back the new key too, unless the app had made its database with it, when it's kept. (The
-  socket also answers `recover` and `abandon`, to root only, for the command line; the
-  page never offers them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must
+  socket also answers `recover` and `abandon`, and the drafts' `propose`, `drafts` and
+  `discard` (Store drafts, step 1.2), to root only, for the command line; the page never
+  offers them.) Only Ronnie's Tinyauth name may use the page (Tinyauth must
   have local users only: an OAuth or LDAP login can carry the same name), but for the
   dashboard tile's two counts (below), and it listens only on a socket that Caddy
   alone can open.
@@ -160,8 +161,9 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),
   `APPDATA/<app>` (created, never deleted), its own state in `/var/lib/aurora-store/`
-  (journal, backups, review scratch) and its socket in `/run/aurora-store/`. Never the
-  main Caddyfile, `docker-compose.yml` or `.env`.
+  (journal, backups, review scratch, and `drafts/`: each a proposed draft, root's 0600,
+  never changed once kept but for a discard mark) and its socket in `/run/aurora-store/`.
+  Never the main Caddyfile, `docker-compose.yml` or `.env`.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

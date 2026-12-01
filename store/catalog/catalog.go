@@ -1,7 +1,10 @@
 // Package catalog is the Store's list of apps it can install. It is built into
 // the engine: nothing reaching the engine (the Store page, the stack command)
-// can add an app, an image, a path or a compose file. A request names an app
-// by its ID and passes Settings, which Validate checks.
+// can add an image, a path or a compose file. A request names an app by its
+// ID and passes Settings, which Validate checks. The one way an app is added
+// is a draft (draft.go): a proposer names one of LinuxServer's images, and
+// the engine's own code builds the App from it, within the rules CheckDraft
+// holds it to.
 package catalog
 
 import (

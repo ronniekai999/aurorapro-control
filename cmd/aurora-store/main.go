@@ -1,6 +1,7 @@
 // Command aurora-store is the Store's engine (serve, as root under systemd)
-// and its command line (list, review, install, remove, activity), which the
-// stack command calls for catalog apps.
+// and its command line (list, review, install, remove, activity, and the
+// drafts: propose, drafts, discard), which the stack command calls for
+// catalog apps.
 package main
 
 import (
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
@@ -65,6 +67,12 @@ func main() {
 		err = recoverCmd()
 	case "abandon":
 		err = abandonCmd(args)
+	case "propose":
+		err = proposeCmd(args)
+	case "drafts":
+		err = draftsCmd(args)
+	case "discard":
+		err = discardCmd(args)
 	case "-h", "--help", "help":
 		usage(0)
 	default:
@@ -88,6 +96,10 @@ func usage(code int) {
   aurora-store recover                  put back an operation that didn't end cleanly
   aurora-store abandon <op> [note] [-y]
                                         set one aside after you've looked at it
+  aurora-store propose <file>           keep a draft (one LinuxServer image, as JSON)
+  aurora-store drafts                   the drafts, and their states
+  aurora-store discard <draft id> [-y]  set a waiting draft aside
+                                        (drafts are reviewed and installed on the Store page)
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
@@ -289,11 +301,19 @@ func parseSettings(name string, args []string) (string, *settingsFlags, error) {
 	return app, f, nil
 }
 
+// settings is the settings the command line sends for app: nil for an app
+// outside its catalog (a draft, or a name it doesn't know), so the engine
+// answers for it, its defaults or its refusal.
 func (f *settingsFlags) settings(app string) *catalog.Settings {
 	a, ok := catalog.Get(app)
 	if !ok {
 		return nil
 	}
+	return f.settingsFor(a)
+}
+
+// settingsFor is app a's defaults with the flags laid over them.
+func (f *settingsFlags) settingsFor(a catalog.App) *catalog.Settings {
 	s := a.Defaults()
 	if *f.subdomain != "" {
 		s.Subdomain = *f.subdomain
@@ -301,7 +321,9 @@ func (f *settingsFlags) settings(app string) *catalog.Settings {
 	if *f.group != "" {
 		s.Group = *f.group
 	}
-	s.Kuma = !*f.noKuma
+	// -no-kuma only ever turns Kuma off: it never turns it on over an
+	// app's default (a draft's, say, which has none).
+	s.Kuma = s.Kuma && !*f.noKuma
 	return &s
 }
 
@@ -333,11 +355,10 @@ func list(args []string) error {
 
 func getReview(app string, f *settingsFlags) (engine.Review, error) {
 	var rv engine.Review
-	s := f.settings(app)
-	if s == nil {
-		return rv, fmt.Errorf("%q isn't in the Store's catalog (aurora-store list)", app)
-	}
-	err := client().Do(context.Background(), "POST", "/v1/review", api.Request{App: app, Settings: s}, &rv)
+	// An app outside the command line's catalog still goes to the engine,
+	// with no settings, so its answer is the one shown: a draft is reviewed
+	// and installed on the Store page, any other name isn't in the catalog.
+	err := client().Do(context.Background(), "POST", "/v1/review", api.Request{App: app, Settings: f.settings(app)}, &rv)
 	return rv, err
 }
 
@@ -573,6 +594,70 @@ func abandonCmd(args []string) error {
 		return err
 	}
 	fmt.Println("Set aside.")
+	return nil
+}
+
+func proposeCmd(args []string) error {
+	if len(args) != 1 {
+		usage(2)
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	d, err := catalog.DecodeDraft(f)
+	if err != nil {
+		return err
+	}
+	var p api.Proposed
+	if err := client().Do(context.Background(), "POST", "/v1/propose", d, &p); err != nil {
+		return err
+	}
+	fmt.Printf("Kept as draft %s. Review and install it on the Store page.\n", p.ID)
+	return nil
+}
+
+func draftsCmd(args []string) error {
+	if len(args) != 0 {
+		usage(2)
+	}
+	var ds []engine.DraftView
+	if err := client().Do(context.Background(), "GET", "/v1/drafts", nil, &ds); err != nil {
+		return err
+	}
+	if len(ds) == 0 {
+		fmt.Println("No drafts.")
+		return nil
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	for _, d := range ds {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s (%s)\n", d.ID, d.App, d.State, d.Proposed.Local().Format("2006-01-02 15:04"), d.By)
+	}
+	return w.Flush()
+}
+
+func discardCmd(args []string) error {
+	yes := false
+	var rest []string
+	for _, a := range args {
+		if isYes(a) {
+			yes = true
+			continue
+		}
+		rest = append(rest, a)
+	}
+	if len(rest) != 1 {
+		usage(2)
+	}
+	if !yes && !confirm("Discard draft "+rest[0]+"? Nothing on the server changes.") {
+		fmt.Println("Nothing changed.")
+		return nil
+	}
+	if err := client().Do(context.Background(), "POST", "/v1/discard", api.DiscardRequest{ID: rest[0]}, nil); err != nil {
+		return err
+	}
+	fmt.Println("Discarded.")
 	return nil
 }
 

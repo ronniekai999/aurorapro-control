@@ -1,6 +1,8 @@
 // Package api is the engine's socket API, for the stack command and the
 // Store page: JSON over HTTP on a Unix socket. What a caller can send is an
-// app ID from the catalog and its Settings; everything else is the engine's.
+// app ID from the catalog and its Settings, or, root only, a draft
+// (catalog.Draft, which the engine checks and builds the app from itself);
+// everything else is the engine's.
 package api
 
 import (
@@ -146,6 +148,9 @@ func (s *Server) routes() []route {
 		{"GET /v1/activity", true, s.activity},
 		{"POST /v1/recover", false, s.recover}, // the command line's; the page never offers it
 		{"POST /v1/abandon", false, s.abandon}, // likewise
+		{"POST /v1/propose", false, s.propose}, // root's, for now; Lumi's comes over its own socket (Store drafts 1.5)
+		{"GET /v1/drafts", false, s.drafts},
+		{"POST /v1/discard", false, s.discard},
 	}
 }
 
@@ -262,9 +267,9 @@ func decode(r *http.Request, v any) error {
 }
 
 func (s *Server) settings(req Request) (catalog.App, catalog.Settings, error) {
-	a, ok := catalog.Get(req.App)
-	if !ok {
-		return catalog.App{}, catalog.Settings{}, fmt.Errorf("%q isn't in the Store's catalog", req.App)
+	a, err := s.Engine.App(req.App)
+	if err != nil {
+		return catalog.App{}, catalog.Settings{}, err
 	}
 	if req.Settings == nil {
 		return a, a.Defaults(), nil
@@ -335,9 +340,9 @@ func (s *Server) installed(w http.ResponseWriter, _ *http.Request) {
 	out := []InstalledApp{}
 	for _, r := range recs {
 		ia := InstalledApp{Record: r}
-		if a, ok := catalog.Get(r.App); ok {
+		if f, ok, _ := s.Engine.Lookup(r.App); ok && f.Draft == nil {
 			ia.Address = "https://" + render.Host(r.Settings, st)
-			ia.AppData = render.AppDataDir(a, st)
+			ia.AppData = render.AppDataDir(f.App, st)
 		}
 		out = append(out, ia)
 	}
@@ -448,8 +453,8 @@ func (s *Server) tileKey(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("bad request: a tile key request names an app, its key and who asked")) // never the decoder's words, which could quote the key
 		return
 	}
-	if _, ok := catalog.Get(req.App); !ok {
-		fail(w, 400, fmt.Errorf("%q isn't in the Store's catalog", req.App))
+	if _, err := s.Engine.App(req.App); err != nil {
+		fail(w, 400, err)
 		return
 	}
 	if !catalog.ValidTileKey(req.Key) {
@@ -476,8 +481,8 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	if _, ok := catalog.Get(req.App); !ok {
-		fail(w, 400, fmt.Errorf("%q isn't in the Store's catalog", req.App))
+	if _, err := s.Engine.App(req.App); err != nil {
+		fail(w, 400, err)
 		return
 	}
 	if req.Password != "" {
@@ -565,6 +570,80 @@ func (s *Server) recover(w http.ResponseWriter, _ *http.Request) {
 		out.Problems = append(out.Problems, err.Error())
 	}
 	reply(w, 200, out)
+}
+
+// Proposed is the answer to a proposal: the draft's id.
+type Proposed struct {
+	ID string `json:"id"`
+}
+
+// DiscardRequest discards a draft by its id.
+type DiscardRequest struct {
+	ID   string `json:"id"`
+	User string `json:"user,omitempty"` // as Request's
+}
+
+// propose keeps a draft proposed by root (the command line). The body is
+// one draft as catalog.DecodeDraft reads it; a refusal carries its reason.
+func (s *Server) propose(w http.ResponseWriter, r *http.Request) {
+	d, err := catalog.DecodeDraft(r.Body)
+	if err != nil {
+		reply(w, 400, apiError{Error: err.Error(), Reason: engine.ReasonDraftInvalid})
+		return
+	}
+	sd, err := s.Engine.Propose(d, engine.ProposerRoot)
+	if de, ok := engine.IsDraftError(err); ok {
+		code := 409
+		if de.Reason == engine.ReasonDraftInvalid {
+			code = 400
+		}
+		reply(w, code, apiError{Error: de.Msg, Reason: de.Reason})
+		return
+	}
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	reply(w, 200, Proposed{ID: sd.ID})
+}
+
+func (s *Server) drafts(w http.ResponseWriter, _ *http.Request) {
+	ds, err := s.Engine.Drafts()
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	reply(w, 200, ds)
+}
+
+func (s *Server) discard(w http.ResponseWriter, r *http.Request) {
+	var req DiscardRequest
+	if err := decode(r, &req); err != nil {
+		fail(w, 400, err)
+		return
+	}
+	by, err := who(r, req.User, false)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	err = s.Engine.Discard(req.ID, by)
+	if de, ok := engine.IsDraftError(err); ok {
+		code := 409
+		if de.Reason == engine.ReasonDraftUnknown {
+			code = 404
+		}
+		reply(w, code, apiError{Error: de.Msg, Reason: de.Reason})
+		return
+	}
+	switch {
+	case errors.Is(err, engine.ErrBusy):
+		fail(w, 409, err)
+	case err != nil:
+		fail(w, 500, err)
+	default:
+		reply(w, 200, struct{}{})
+	}
 }
 
 // AbandonRequest sets aside an op that didn't end cleanly.

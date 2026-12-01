@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
@@ -153,5 +155,91 @@ func TestTheCommandLineLeavesATypedPasswordToThePage(t *testing.T) {
 				t.Fatalf("%v, %d installs sent", err, installs)
 			}
 		})
+	}
+}
+
+// -no-kuma only ever turns Kuma off: an app whose default is off (a
+// draft's) keeps it off without it, and one whose default is on turns it off
+// with it.
+func TestNoKumaOnlyTurnsItOff(t *testing.T) {
+	bazarr, ok := catalog.Get("bazarr")
+	if !ok || !bazarr.Defaults().Kuma {
+		t.Fatal("bazarr's Kuma check is on by default")
+	}
+	draft := catalog.Draft{Image: "freshrss", Summary: "A free, self-hostable aggregator for RSS feeds.",
+		Category: "RSS", Version: "1.30.4-ls331", Built: "2026-11-15", Port: 80, Volumes: []string{"/config"}}.App(9100, catalog.Choices{})
+	if err := draft.Check(); err != nil || draft.Defaults().Kuma {
+		t.Fatalf("a draft's Kuma check is off by default: %v", err)
+	}
+	for _, c := range []struct {
+		a    catalog.App
+		args []string
+		want bool
+	}{
+		{bazarr, nil, true}, {bazarr, []string{"-no-kuma"}, false},
+		{draft, nil, false}, {draft, []string{"-no-kuma"}, false},
+	} {
+		_, f, err := parseSettings("review", append([]string{c.a.ID}, c.args...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := f.settingsFor(c.a); s.Kuma != c.want {
+			t.Errorf("%s %v: Kuma %v", c.a.ID, c.args, s.Kuma)
+		}
+	}
+}
+
+// The command line's review and install of a draft go to the engine, whose
+// answer is the one shown: drafts are reviewed and installed on the Store
+// page. Nothing is installed. A name the engine doesn't know is said to be
+// outside the catalog.
+func TestTheCommandLineSendsADraftToTheStorePage(t *testing.T) {
+	root := t.TempDir()
+	e := engine.New(filepath.Join(root, "stack"), filepath.Join(root, "state"), nil, nil)
+	if _, err := e.Propose(catalog.Draft{Image: "freshrss", Summary: "A free, self-hostable aggregator for RSS feeds.",
+		Category: "RSS", Version: "1.30.4-ls331", Built: "2026-11-15", Port: 80, Volumes: []string{"/config"}}, engine.ProposerRoot); err != nil {
+		t.Fatal(err)
+	}
+	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: &api.LogBook{Dir: filepath.Join(root, "state/journal")},
+		Gate: &api.Gate{}, Peer: func(*http.Request) (int, error) { return 0, nil }}
+	installs, reviews := 0, 0
+	h := srv.Handler()
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/install":
+			installs++
+		case "/v1/review":
+			reviews++
+		}
+		h.ServeHTTP(w, r)
+	})
+	sock := filepath.Join(root, "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: mux}
+	go hs.Serve(ln)
+	defer hs.Close()
+	t.Setenv("AURORA_STORE_SOCKET", sock)
+	stdout := os.Stdout
+	os.Stdout, _ = os.Open(os.DevNull)
+	defer func() { os.Stdout = stdout }()
+	for _, c := range []struct {
+		run  func([]string) error
+		args []string
+		want string
+	}{
+		{review, []string{"freshrss"}, "drafts are reviewed and installed on the Store page"},
+		{install, []string{"freshrss", "-y"}, "drafts are reviewed and installed on the Store page"},
+		{review, []string{"nope"}, "isn't in the Store's catalog"},
+		{install, []string{"nope", "-y"}, "isn't in the Store's catalog"},
+	} {
+		if err := c.run(c.args); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: %v", c.args, err)
+		}
+	}
+	if reviews != 4 || installs != 0 {
+		t.Errorf("%d reviews and %d installs sent", reviews, installs)
 	}
 }
