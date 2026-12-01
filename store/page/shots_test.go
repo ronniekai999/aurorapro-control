@@ -381,6 +381,47 @@ func TestScreenshots(t *testing.T) {
 	stShort := stQ + "&" + url.Values{"hash": {stReview.Hash}, "admin": {"ask"}, "password": {"fake-short"}, "password_again": {"fake-short"}}.Encode()
 	stBadKey := url.Values{"install": {stInstallID}, "key": {"not a key"}}.Encode()
 
+	// Drafts (Store drafts 1.6): Lidarr's proposed by Lumi and FreshRSS's
+	// from the command line, as the real engine keeps and reviews them.
+	lidarr := lidarrDraft().Draft
+	lidarr.LeftOut = []string{"port 6881: torrent port", "/data: its own storage"}
+	ldSD, err := x.eng.Propose(lidarr, engine.ProposerLumi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.eng.Propose(freshRSSDraft().Draft, engine.ProposerRoot); err != nil {
+		t.Fatal(err)
+	}
+	ldSettings := catalog.Settings{Subdomain: "lidarr", Group: "Find and add"}
+	ldReview, err := x.eng.ReviewDraft(context.Background(), ldSD.ID, catalog.Choices{LibraryWrite: true, StackNetwork: true}, &ldSettings)
+	if err != nil || !ldReview.OK {
+		t.Fatalf("the engine's draft review: %v %+v", err, ldReview.Checks)
+	}
+	for i, f := range ldReview.Files {
+		lines := append([]string(nil), f.Lines...)
+		for j := range lines {
+			lines[j] = strings.ReplaceAll(lines[j], x.stack, "/opt/mediastack")
+		}
+		ldReview.Files[i].Lines = lines
+	}
+	ds, err := x.eng.Drafts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range ds {
+		ds[i].Proposed = at("20:15:00").Add(time.Duration(i) * 40 * time.Minute)
+	}
+	draftEng := func() *fakeEngine { e := catalogEngine(); e.drafts = ds; return e }
+	drafted := serve(draftEng(), name)
+	draftReviewed := serve(withReview(draftEng(), ldReview), name)
+	draftGone := func() string {
+		e := draftEng()
+		e.drafts = append([]engine.DraftView(nil), ds...)
+		e.drafts[0].State = engine.DraftDiscarded
+		return serve(e, name)
+	}()
+	ldQ := url.Values{"subdomain": {"lidarr"}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}}.Encode()
+
 	q := url.Values{"subdomain": {"bazarr"}, "group": {"Find and add"}, "kuma": {"on"}}.Encode()
 	installQ := q + "&hash=" + review.Hash
 	for _, s := range []struct {
@@ -427,6 +468,10 @@ func TestScreenshots(t *testing.T) {
 		{"38-speedtest-app-tile-on.png", stTileOn + "/apps/speedtest-tracker", 1440, 1500},
 		{"39-local-times-installed-tab.png", lists + "/installed", 1440, 1000},
 		{"40-local-times-activity-tab.png", lists + "/activity", 1440, 1060},
+		{"41-catalog-with-drafts.png", drafted + "/", 1440, 1300},
+		{"42-draft-page.png", drafted + "/drafts/" + ldSD.ID, 1440, 2000},
+		{"43-draft-review-both-on.png", draftReviewed + "/post/drafts/" + ldSD.ID + "/review?" + ldQ, 1440, 3300},
+		{"44-draft-discarded-410.png", draftGone + "/drafts/" + ldSD.ID, 1440, 760},
 		{"phone-01-catalog.png", fresh + "/", 390, 1100},
 		{"phone-02-settings.png", fresh + "/apps/bazarr", 390, 2000},
 		{"phone-03-review-passing.png", reviewed + "/post/apps/bazarr/review?" + q, 390, 4400},
@@ -449,6 +494,9 @@ func TestScreenshots(t *testing.T) {
 		{"phone-20-speedtest-installed-sign-in.png", stDone + "/apps/speedtest-tracker/ops/" + stInstallID, 390, 2600},
 		{"phone-21-speedtest-tile-key-form.png", stNoKey + "/apps/speedtest-tracker", 390, 2800},
 		{"phone-22-speedtest-tile-key-saved.png", stTileOps + "/apps/speedtest-tracker/ops/" + stTileID, 390, 2200},
+		{"phone-23-catalog-with-drafts.png", drafted + "/", 390, 2200},
+		{"phone-24-draft-page.png", drafted + "/drafts/" + ldSD.ID, 390, 3600},
+		{"phone-25-draft-review-both-on.png", draftReviewed + "/post/drafts/" + ldSD.ID + "/review?" + ldQ, 390, 6400},
 	} {
 		out := filepath.Join(dir, s.file)
 		cmd := exec.Command(chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--hide-scrollbars",

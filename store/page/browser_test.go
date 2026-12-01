@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // TestARealBrowsersFormsAreTaken sends the page's own forms from headless
@@ -32,7 +33,8 @@ import (
 //
 // It also checks that the page's script, on the op's page each run ends on,
 // polled the op's status (/apps/<app>/ops/<op>/status) and got a 200 at
-// least once.
+// least once. A draft's run ends on its review (a draft's install is Store
+// drafts 1.7's), so it polls nothing.
 //
 // It runs when STORE_PAGE_CHROME names a browser (CI installs Chromium for
 // it), or /usr/bin/google-chrome exists; it fails if STORE_PAGE_CHROME names
@@ -71,7 +73,7 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		start string   // the page the browser opens
 		posts []string // the forms it sends, in turn: "<path> <status>"
 		asked []string // what they ask the engine, in turn
-		polls string   // the op's status the page's script polls
+		polls string   // the op's status the page's script polls ("": none, the run ends on a review)
 	}{
 		// The settings form, then the review's Install, then the op's page
 		// (which has no form).
@@ -93,6 +95,10 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		}(), "/apps/speedtest-tracker",
 			[]string{"/apps/speedtest-tracker/review 200", "/apps/speedtest-tracker/install 303"}, []string{"Review", "Install"},
 			"/apps/speedtest-tracker/ops/" + stInstall + "/status"},
+		// A draft's settings form, with its two choices turned on: the
+		// review by its draft id, which ends the run.
+		{"a draft's settings and review", draftsEngine(lidarrDraft()), "/drafts/" + draftLidarr,
+			[]string{"/drafts/" + draftLidarr + "/review 200"}, []string{"ReviewDraft"}, ""},
 		// Its Tile key, on its page.
 		{"the tile key", func() *fakeEngine {
 			eng := speedtestInstalled(false)
@@ -150,6 +156,19 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			if strings.Contains(dom, "didn't come from the Store") || strings.Contains(dom, "out of date") {
 				t.Errorf("the browser ended on a refusal")
 			}
+			// What a draft's review was sent: the switches the browser
+			// ticked, as the browser sent them.
+			for _, s := range c.eng.sentNow() {
+				if s.Method == "ReviewDraft" && (s.Draft != draftLidarr || s.Choices != (catalog.Choices{LibraryWrite: true, StackNetwork: true}) || s.Settings.Kuma) {
+					t.Errorf("the draft's review was sent %+v", s)
+				}
+			}
+			if c.polls == "" {
+				if !strings.Contains(dom, "Every check passed") || !strings.Contains(dom, "Installing a draft from this page comes with") {
+					t.Error("the run didn't end on the draft's review")
+				}
+				return
+			}
 			// The op's page each run ends on is live: its script polled the
 			// op's status, and got it.
 			ok := 0
@@ -186,14 +205,21 @@ var statusPathRE = regexp.MustCompile(`^/apps/[^/]+/ops/[^/]+/status$`)
 
 // pressScript presses the page's form button once the page has loaded:
 // Install's, the undo's or the Tile key's when the page has one, else the
-// settings form's (the review page has both Install and "Review again").
-// It first types browserSecret in the form's password fields (the first
-// admin's password, twice, or the tile key), as a person would.
+// settings form's (the review page has both Install and "Review again"),
+// unless the page shows a review already (a draft's, which has no Install
+// yet). It first types browserSecret in the form's password fields (the
+// first admin's password, twice, or the tile key), and ticks a draft's two
+// choices, as a person would.
 const pressScript = `window.addEventListener("load", function () {
   var keys = ["install", "remove", "tilekey", "review"];
   for (var i = 0; i < keys.length; i++) {
     var f = document.querySelector('form[method="post"][action$="/' + keys[i] + '"]');
     if (!f) continue;
+    if (keys[i] === "review" && document.querySelector("[data-review]")) return;
+    ["library_write", "stack_network"].forEach(function (n) {
+      var c = f.querySelector('input[type="checkbox"][name="' + n + '"]');
+      if (c && !c.disabled) c.checked = true;
+    });
     f.querySelectorAll('input[type="password"]').forEach(function (p) { p.value = "` + browserSecret + `"; });
     f.querySelector('button[type="submit"]').click();
     return;

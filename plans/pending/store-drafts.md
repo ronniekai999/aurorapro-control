@@ -403,8 +403,9 @@ a draft on the Store page.
     - Like mcp-ops: read-only, every capability dropped, no new privileges.
     - Behind its own `MCP_STORE_TOKEN`, which only `lumi` holds.
   - **Tools.**
-    - `store.installed`: the Store's apps and drafts, plus the taken names. It returns IDs, names, states and
-      dates only, never a draft's summary or left-out items.
+    - `store.installed`: the Store's apps and drafts, plus the taken names. It returns App IDs, states and a
+      draft's proposed date only, never a draft's summary or left-out items: the proposer's socket gives a
+      catalog app's or an installed app's App ID, not its display name or install date (1.5).
     - `store.search`, `store.status`, and `store.inspect`, which also returns the image's current bind.
     - `store.propose {image, bind}`: mcp-store builds the draft itself from LinuxServer's data, so even a
       misnamed internal server can only propose LinuxServer-built drafts. It is internal through config
@@ -657,8 +658,8 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.2 Drafts kept, proposed, discarded | merged (#21, Dec 1) |
 | 1.3 A draft's review | merged (#22, Dec 1) |
 | 1.4 Installing and undoing a draft | merged (#23, Dec 1) |
-| 1.5 The proposer's socket | written, in review |
-| 1.6 Drafts listed and reviewed on the page | planned |
+| 1.5 The proposer's socket | merged (#24, Dec 1) |
+| 1.6 Drafts listed and reviewed on the page | written, in review |
 | 1.7 Installing, discarding and undoing on the page | planned |
 | 1.8 Phase 1 on the server | planned |
 | 2.1 internal/store | planned |

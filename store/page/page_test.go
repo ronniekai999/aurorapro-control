@@ -34,6 +34,8 @@ type fakeEngine struct {
 	groups   []string // nil: catalog.Groups
 	zone     string   // the stack's time zone the groups answer names ("": none)
 	activity []engine.Op
+	drafts   []engine.DraftView
+	draftErr error // Drafts' own (after err)
 	ops      map[string]api.OpStatus
 	seq      map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
 	review   *engine.Review            // nil: a passing review of what was asked
@@ -51,8 +53,10 @@ type sent struct {
 	Method, App string
 	Settings    catalog.Settings
 	Hash, User  string
-	Password    string // an install's
-	Key         string // a tile key's
+	Password    string          // an install's
+	Key         string          // a tile key's
+	Draft       string          // a draft's review: its draft id
+	Choices     catalog.Choices // and its choices
 }
 
 func (f *fakeEngine) note(name string) {
@@ -91,6 +95,16 @@ func (f *fakeEngine) Groups(context.Context) (api.Groups, error) {
 		return api.Groups{Groups: catalog.Groups, TimeZone: f.zone}, f.err
 	}
 	return api.Groups{Groups: f.groups, TimeZone: f.zone}, f.err
+}
+
+func (f *fakeEngine) Drafts(context.Context) ([]engine.DraftView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("Drafts")
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.drafts, f.draftErr
 }
 
 func (f *fakeEngine) Activity(context.Context) ([]engine.Op, error) {
@@ -133,6 +147,20 @@ func (f *fakeEngine) Review(_ context.Context, app string, s catalog.Settings, u
 		return *f.review, nil
 	}
 	return passingReview(app, s), nil
+}
+
+func (f *fakeEngine) ReviewDraft(_ context.Context, draft string, c catalog.Choices, s catalog.Settings, user string) (engine.Review, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("ReviewDraft")
+	f.sent = append(f.sent, sent{Method: "ReviewDraft", Draft: draft, Choices: c, Settings: s, User: user})
+	if f.err != nil || f.stepErr != nil {
+		return engine.Review{}, errors.Join(f.err, f.stepErr)
+	}
+	if f.review != nil {
+		return *f.review, nil
+	}
+	return passingDraftReview(f.drafts, draft, c, s), nil
 }
 
 func (f *fakeEngine) Install(_ context.Context, app string, s catalog.Settings, hash, password, user string) (string, error) {
@@ -385,10 +413,13 @@ func TestTheRefusalSaysWhy(t *testing.T) {
 func TestFramingHeadersOnEveryResponse(t *testing.T) {
 	down := &fakeEngine{err: errors.New("the Store's engine isn't answering")}
 	hsDown := newHarness(t, down)
-	hs := newHarness(t, catalogEngine())
+	hs := newHarness(t, draftsEngine(freshRSSDraft()))
 	tok := Token(testKey, allowed, noon)
 	for name, w := range map[string]*httptest.ResponseRecorder{
 		"the catalog":           hs.do("GET", "/", "", as(allowed)),
+		"a draft's page":        hs.do("GET", "/drafts/"+draftFresh, "", as(allowed)),
+		"a draft not there":     hs.do("GET", "/drafts/20261128T110000123456789-nope", "", as(allowed)),
+		"a draft's review":      hs.do("POST", "/drafts/"+draftFresh+"/review", "subdomain=freshrss&group=Run+the+server&token="+tok, as(allowed), "Origin: "+origin),
 		"an app's page":         hs.do("GET", "/apps/bazarr", "", as(allowed)),
 		"an app not there":      hs.do("GET", "/apps/portainer", "", as(allowed)),
 		"a page not there":      hs.do("GET", "/nowhere", "", as(allowed)),
@@ -578,7 +609,7 @@ func TestFormsNeedThePagesOriginAndToken(t *testing.T) {
 func TestTheGETRoutesTakeNoForm(t *testing.T) {
 	hs := newHarness(t, catalogEngine())
 	tok := Token(testKey, allowed, noon)
-	for _, path := range []string{"/", "/apps/bazarr", "/static/style.css"} {
+	for _, path := range []string{"/", "/apps/bazarr", "/drafts/" + draftFresh, "/static/style.css"} {
 		w := hs.do("POST", path, "token="+tok, as(allowed), "Origin: "+origin)
 		if w.Code == 200 || w.Code == 403 {
 			t.Errorf("POST %s: %d", path, w.Code)
@@ -783,11 +814,12 @@ func TestWhenTheEngineSaysThePageIsOff(t *testing.T) {
 }
 
 // The page can ask the engine only what the Store invariant lists: the
-// catalog, what's installed, the groups, an op and the activity, a review,
-// install or remove, and saving a tile's key; never recover or abandon.
+// catalog, what's installed, the groups, the drafts, an op and the activity,
+// a review, install or remove, a draft's review, and saving a tile's key;
+// never recover, abandon, propose or discard.
 func TestThePageAsksTheEngineOnlyItsList(t *testing.T) {
-	allowedMethods := map[string]bool{"Catalog": true, "Installed": true, "Groups": true, "Activity": true, "Op": true,
-		"Review": true, "Install": true, "Remove": true, "SaveTileKey": true}
+	allowedMethods := map[string]bool{"Catalog": true, "Installed": true, "Groups": true, "Drafts": true, "Activity": true, "Op": true,
+		"Review": true, "ReviewDraft": true, "Install": true, "Remove": true, "SaveTileKey": true}
 	e := reflect.TypeOf((*Engine)(nil)).Elem()
 	for i := 0; i < e.NumMethod(); i++ {
 		if m := e.Method(i).Name; !allowedMethods[m] {

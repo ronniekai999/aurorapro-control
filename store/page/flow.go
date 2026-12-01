@@ -428,7 +428,9 @@ func (p *Page) engineRefused(w http.ResponseWriter, r *http.Request, v *view, er
 	}
 	p.logf("engine refused: %d %s", ae.Status, ae.Reason) // never its words: they can quote the server's files
 	n := notice{Tone: "bad", Title: title, Message: "Nothing was changed. The engine said:", Detail: shownRefusal(ae.Message)}
-	if ae.Status == http.StatusConflict {
+	// A 409 with no reason is an op running; a draft's 409s carry theirs
+	// (installing, discarded, expired: the engine's words say which).
+	if ae.Status == http.StatusConflict && ae.Reason == "" {
 		n = notice{Tone: "warn", Title: "Another Store operation is running", Message: "The engine runs one operation at a time, so this waits until that one ends. Nothing was changed."}
 	}
 	v.Notices = append(v.Notices, n)
@@ -439,15 +441,21 @@ func (p *Page) engineRefused(w http.ResponseWriter, r *http.Request, v *view, er
 // checks' details are those programs' own last line, which can quote the
 // stack's settings, so the page says where to see them instead, as
 // install.sh does.
-func heldBack(c engine.Check, app string) string {
+// A draft is reviewed on the page only (the command line refuses one), so
+// for a draft (draft true) it names no command.
+func heldBack(c engine.Check, app string, draft bool) string {
 	if c.OK || c.Detail == "" {
 		return c.Detail
 	}
+	where := "; on the server: stack review " + app
+	if draft {
+		where = ""
+	}
 	switch {
 	case strings.HasPrefix(c.Name, "Caddy config valid"):
-		return "Caddy refused the route. Its reason isn't shown here (it can quote the stack's settings); on the server: stack review " + app
+		return "Caddy refused the route. Its reason isn't shown here (it can quote the stack's settings)" + where
 	case strings.HasPrefix(c.Name, "Compose file valid"):
-		return "Docker compose refused the file. Its reason isn't shown here (it can quote the stack's settings); on the server: stack review " + app
+		return "Docker compose refused the file. Its reason isn't shown here (it can quote the stack's settings)" + where
 	}
 	return c.Detail
 }
@@ -473,7 +481,7 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 		}
 	}
 	for _, c := range rv.Checks {
-		c.Detail = heldBack(c, a.ID)
+		c.Detail = heldBack(c, a.ID, a.DraftID != "")
 		out.Shown = append(out.Shown, c)
 		if !c.OK {
 			out.Failing = append(out.Failing, c)
@@ -539,6 +547,7 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 	if a.Schedule != "" {
 		out.Rows = append(out.Rows, reviewRow{Icon: "clock", Title: "Its schedule", Detail: sentence(a.Schedule)})
 	}
+
 	tile := rv.Settings.Group + " → " + a.Name + ", from its labels"
 	if a.TileKey != "" {
 		tile += "; its numbers once you save its Tile key"
