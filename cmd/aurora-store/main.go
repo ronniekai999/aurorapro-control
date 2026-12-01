@@ -194,17 +194,11 @@ func serve(args []string) error {
 	// may call every route, the page's group only the page's.
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second}
 	// The proposer's socket, when its user, group and folder are there.
-	var ps *http.Server
-	if pln, puid, note, err := listenPropose(*proposeSock, *proposer, lookupUser, lookupGroup, pageUID); err != nil {
+	stopPropose, note, err := startPropose(*proposeSock, *proposer, lookupUser, lookupGroup, srv, pageUID)
+	if err != nil {
 		fmt.Println(err)
 	} else {
 		fmt.Println(note)
-		ps = proposeHTTP(srv, puid)
-		go func() {
-			if err := ps.Serve(api.LimitListener(pln, proposeConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				fmt.Fprintln(os.Stderr, "the proposer's socket:", err)
-			}
-		}()
 	}
 	shutDone := make(chan struct{})
 	go func() {
@@ -216,9 +210,9 @@ func serve(args []string) error {
 		// Both at once, so a proposer's request can't spend the main
 		// socket's time to finish what it's starting.
 		var wg sync.WaitGroup
-		if ps != nil {
+		if stopPropose != nil {
 			wg.Add(1)
-			go func() { defer wg.Done(); _ = ps.Shutdown(shut) }()
+			go func() { defer wg.Done(); _ = stopPropose(shut) }()
 		}
 		_ = hs.Shutdown(shut)
 		wg.Wait()
@@ -265,6 +259,22 @@ func listen(sock, group string, lookup func(string) (int, error)) (net.Listener,
 	return ln, fmt.Sprintf("socket %s: root and the %s group (the Store page's routes only)", sock, group), nil
 }
 
+// startPropose opens the proposer's socket (listenPropose) and serves it
+// through the connection cap; stop shuts it down, which removes the socket.
+func startPropose(sock, proposer string, lookupUser, lookupGroup func(string) (int, error), srv *api.Server, pageUID int) (stop func(context.Context) error, note string, err error) {
+	ln, uid, note, err := listenPropose(sock, proposer, lookupUser, lookupGroup, pageUID)
+	if err != nil {
+		return nil, "", err
+	}
+	ps := proposeHTTP(srv, uid)
+	go func() {
+		if err := ps.Serve(api.LimitListener(ln, proposeConns)); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintln(os.Stderr, "the proposer's socket:", err)
+		}
+	}()
+	return ps.Shutdown, note, nil
+}
+
 // proposeConns is how many connections the proposer's socket takes at once.
 const proposeConns = 4
 
@@ -275,7 +285,7 @@ const proposeConns = 4
 func proposeHTTP(srv *api.Server, uid int) *http.Server {
 	return &http.Server{Handler: (&api.ProposeServer{Main: srv, ProposerUID: uid}).Handler(), ConnContext: api.ConnContext,
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute,
-		MaxHeaderBytes: 16 << 10}
+		MaxHeaderBytes: 16 << 10, DisableGeneralOptionsHandler: true}
 }
 
 // listenPropose opens the proposer's socket, root:<proposer> 0660, in its

@@ -139,11 +139,11 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   user's uid alone, never root (which has the main socket) or 65532, and four routes on
   a positive list: the catalog (its App IDs and the names a draft can't take, none of
   its text), what's installed (App IDs only), propose (recorded as Lumi's) and the
-  drafts list. Every other route of the main socket, and any other path, is refused
-  there. It has read and write timeouts and takes at most 4 connections at once (each
+  drafts list. Every other route of the main socket, and any other path or method, is
+  refused there (`OPTIONS *` too). It has read and write timeouts and takes at most 4 connections at once (each
   connection's caller is still read with `SO_PEERCRED` through that cap). install.sh
-  checks, after the engine starts, that it answers the proposer (`runuser -u`) and
-  refuses root.
+  checks, last, that it answers the proposer (`runuser -u`) and refuses root; CI calls
+  it as another uid over a real socket (`TestTheProposerIsAnsweredOverARealSocket`).
 - The page (`aurora-store-page.service`) runs as its own system user, in its own group
   and aurora-store only, sandboxed (no network, no capabilities, writes nowhere). Its
   socket is systemd's (`aurora-store-page.socket`): `/var/lib/aurora-store-page/sock/

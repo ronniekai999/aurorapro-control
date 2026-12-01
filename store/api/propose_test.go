@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -148,6 +149,21 @@ func TestTheProposersAnswers(t *testing.T) {
 	}
 	if w := call(h, "GET", "/v1/drafts", nil); w.Code != 200 || !strings.Contains(w.Body.String(), p.ID) {
 		t.Errorf("drafts: %d %s", w.Code, w.Body)
+	}
+	// A draft, as the proposer gets it: these fields and no other (never who
+	// discarded one), whatever the page's list later gains.
+	var listed []map[string]json.RawMessage
+	_ = json.Unmarshal(call(h, "GET", "/v1/drafts", nil).Body.Bytes(), &listed)
+	var keys2 []string
+	for k := range listed[0] {
+		keys2 = append(keys2, k)
+	}
+	sort.Strings(keys2)
+	if strings.Join(keys2, ",") != "app,by,draft,id,proposed,state" {
+		t.Errorf("a listed draft's fields: %v", keys2)
+	}
+	if !sort.StringsAreSorted(cat.Taken) || !sort.StringsAreSorted(cat.Reserved) || !sort.StringsAreSorted(cat.IDs) {
+		t.Error("the catalog's lists aren't sorted")
 	}
 	// A body past the draft limit is refused before it's read whole.
 	big := `{"image":"` + strings.Repeat("a", catalog.MaxDraftBytes+10) + `"}`

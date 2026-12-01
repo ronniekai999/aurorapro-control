@@ -377,23 +377,6 @@ fi
 sock_mode="$(stat -c '%a %U:%G' "$SOCKET")"
 [[ "$sock_mode" == "660 root:$GROUP" ]] || die "the engine's socket is $sock_mode, not 660 root:$GROUP"
 ok "the engine's socket is 660 root:$GROUP"
-for _ in $(seq 1 10); do
-  [[ -S "$PROPOSE_SOCKET" ]] && break
-  sleep 1
-done
-[[ -S "$PROPOSE_SOCKET" ]] || die "the engine didn't open the proposer's socket (journalctl -u aurora-store -n 20)"
-sock_mode="$(stat -c '%a %U:%G' "$PROPOSE_SOCKET")"
-[[ "$sock_mode" == "660 root:$PROPOSER" ]] || die "the proposer's socket is $sock_mode, not 660 root:$PROPOSER"
-ok "the proposer's socket is 660 root:$PROPOSER"
-# It answers the proposer, and nobody else (root has the main socket).
-# (runuser -u runs curl as the proposer directly, with its own group alone;
-# its nologin shell isn't used.)
-code="$(runuser -u "$PROPOSER" -- \
-  curl -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$PROPOSE_SOCKET" http://store/v1/catalog || true)"
-[[ "$code" == 200 ]] || die "the proposer's socket answered the proposer $code (200 expected; journalctl -u aurora-store -n 20)"
-code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$PROPOSE_SOCKET" http://store/v1/catalog || true)"
-[[ "$code" == 403 ]] || die "the proposer's socket answered root $code (403 expected)"
-ok "the proposer's socket answers the proposer only"
 
 say "the page"
 # The socket folder Docker made for Caddy's mount stays root's, 0755: systemd
@@ -846,6 +829,27 @@ else
     *) die "$tile_said" ;;
   esac
 fi
+
+say "the proposer's socket"
+# Checked last, once everything else is in place: Lumi's mcp-store is the
+# only caller, so a socket that doesn't answer stops nothing above.
+for _ in $(seq 1 10); do
+  [[ -S "$PROPOSE_SOCKET" ]] && break
+  sleep 1
+done
+[[ -S "$PROPOSE_SOCKET" ]] || die "the engine didn't open the proposer's socket (journalctl -u aurora-store -n 20); the rest is installed"
+sock_mode="$(stat -c '%a %U:%G' "$PROPOSE_SOCKET")"
+[[ "$sock_mode" == "660 root:$PROPOSER" ]] || die "the proposer's socket is $sock_mode, not 660 root:$PROPOSER; the rest is installed"
+ok "the proposer's socket is 660 root:$PROPOSER"
+# It answers the proposer, and nobody else (root has the main socket).
+# (runuser -u runs curl as the proposer directly, with its own group alone;
+# its nologin shell isn't used. curl -q reads no ~/.curlrc.)
+code="$(runuser -u "$PROPOSER" -- \
+  curl -q -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$PROPOSE_SOCKET" http://store/v1/catalog || true)"
+[[ "$code" == 200 ]] || die "the proposer's socket answered the proposer $code (200 expected; journalctl -u aurora-store -n 20); the rest is installed"
+code="$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$PROPOSE_SOCKET" http://store/v1/catalog || true)"
+[[ "$code" == 403 ]] || die "the proposer's socket answered root $code (403 expected); the rest is installed"
+ok "the proposer's socket answers the proposer only"
 
 say "the catalog"
 aurora-store list
