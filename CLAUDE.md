@@ -44,20 +44,20 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   app with validated settings, or to review a waiting draft, named by its draft id, with
   validated settings and its two choices (library writes, the stack network; Store
   drafts, step 1.3), or to undo an installed draft by its App ID (from its record alone;
-  step 1.4), and, for an app that needs it, its first admin's
-  password, typed at install; to read status, activity and the drafts (their list, with
-  each one's proposer: Lumi or the command line, never a Tinyauth name; step 1.6); and to
-  save a key an app's tile needs. With each review, install, remove or tile key it passes
-  the signed-in Tinyauth name, for the record only. It never sends an image, a path or
-  compose text. The password is one secret, sent only for an app whose catalog entry
-  asks for it (`FirstLogin`), and only when the engine's review asks for it: its settings folder
-  is new, or holds no database yet (step 3.1), or holds one the journal doesn't vouch
-  for (`firstAdminMade`, step 3.3): the newest install that typed the password must
-  have had the app say its admin was made (`AdminMade`), else it's asked again. A
-  first start stopped before the migration that makes its admin (Speedtest Tracker's
-  first) leaves a database without it, which a start without the password would make
-  with the app's default one. `AdminMade` is the app's word, not its health check's
-  (step 3.4): LinuxServer's init starts the web server even after a failed migration.
+  step 1.4), and, for an app that needs it, its first admin's password, typed at install;
+  to read status, activity and the drafts (their list, with each one's proposer: Lumi or
+  the command line, never a Tinyauth name; step 1.6); and to save a key an app's tile
+  needs. With each review, install, remove or tile key it passes the signed-in Tinyauth
+  name, for the record only. It never sends an image, a path or compose text. The password
+  is one secret, sent only for an app whose catalog entry asks for it (`FirstLogin`), and
+  only when the engine's review asks for it: its settings folder is new, or holds no
+  database yet (step 3.1), or holds one the journal doesn't vouch for (`firstAdminMade`,
+  step 3.3): the newest install that typed the password must have had the app say its
+  admin was made (`AdminMade`), else it's asked again. A first start stopped before the
+  migration that makes its admin (Speedtest Tracker's first) leaves a database without it,
+  which a start without the password would make with the app's default one. `AdminMade` is
+  the app's word, not its health check's (step 3.4): LinuxServer's init starts the web
+  server even after a failed migration.
   So once the first start answers, the engine runs the catalog's `FirstLogin.Made` in
   its container (`docker exec`; Speedtest Tracker's asks Laravel whether a migration
   is still to run, `migrate:status --pending=1`, as its user `abc`), and unless the
@@ -111,25 +111,24 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   (The socket also answers `recover` and `abandon`, and the drafts' `propose` and
   `discard` (Store drafts, step 1.2), to root only, for the command line; the page never
   offers them. Lumi proposes and lists drafts over the proposer's socket, below.) Only
-  Ronnie's Tinyauth name may use the page (Tinyauth must
-  have local users only: an OAuth or LDAP login can carry the same name), but for the
-  dashboard tile's two counts (below), and it listens only on a socket that Caddy
-  alone can open.
+  Ronnie's Tinyauth name may use the page (Tinyauth must have local users only: an OAuth
+  or LDAP login can carry the same name), but for the dashboard tile's two counts (below),
+  and it listens only on a socket that Caddy alone can open.
 - The engine's socket is root:aurora-store 0660 (root's alone if the group is missing),
   and the group has the page's user only. The engine reads each caller's uid with
   `SO_PEERCRED`: root may call every route; the page's user (`aurora-store-page`,
   resolved at start) only the routes `store/api` marks for the page (catalog, groups,
   installed, review, install, remove, tile key, ops, activity, drafts), so a new route is
-  root's until it's marked; any other caller nothing. It answers the page only while Tinyauth has
-  local users only, which it checks by setting names (never values) at its start,
-  every hour, within a minute after any check that couldn't tell, and again right
-  before a page install, remove or tile key (on its own lifetime and bound; only a
-  check that found local users only lets that op run): an OAuth or LDAP setting, a config file,
-  or no answer from Docker means 503 `page_off` for the page. Each op records who started it (`engine.Who`): root, or
-  the page with the Tinyauth name it passed (1 to 64 letters, digits and `._@-`,
-  refused otherwise), for the record only. No log line carries that name, and no page
-  shows it (the Activity tab says only "Store page" or "Command line"); `aurora-store
-  status <op>` on the server is the one place it's shown.
+  root's until it's marked; any other caller nothing. It answers the page only while
+  Tinyauth has local users only, which it checks by setting names (never values) at its
+  start, every hour, within a minute after any check that couldn't tell, and again right
+  before a page install, remove or tile key (on its own lifetime and bound; only a check
+  that found local users only lets that op run): an OAuth or LDAP setting, a config file,
+  or no answer from Docker means 503 `page_off` for the page. Each op records who started
+  it (`engine.Who`): root, or the page with the Tinyauth name it passed (1 to 64 letters,
+  digits and `._@-`, refused otherwise), for the record only. No log line carries that
+  name, and no page shows it (the Activity tab says only "Store page" or "Command line");
+  `aurora-store status <op>` on the server is the one place it's shown.
 - The proposer's socket (Store drafts, step 1.5; D3), for Lumi's mcp-store:
   `/run/aurora-store-propose/propose.sock`, root:aurora-store-propose 0660, in a folder
   systemd-tmpfiles makes at every boot, before Docker, so mcp-store's mount never holds a

@@ -62,7 +62,7 @@ on. */}}
 {{if $r.OK}}
 <div class="banner-line ok">{{template "icon-check"}}<span><strong>Every check passed.</strong> <span class="muted">{{if $a.DraftID}}Nothing has run, and nothing was changed.{{else}}Nothing runs until you press Install, and if any step fails, everything is put back.{{end}}</span></span></div>
 {{else}}
-<div class="banner-line bad" role="alert">{{template "icon-x"}}<span><strong>{{len $r.Failing}} {{plural (len $r.Failing) "check" "checks"}} didn't pass.</strong> <span class="muted">Install waits until every check passes. Nothing was changed.</span></span></div>
+<div class="banner-line bad" role="alert">{{template "icon-x"}}<span><strong>{{len $r.Failing}} {{plural (len $r.Failing) "check" "checks"}} didn't pass.</strong> <span class="muted">{{if $a.DraftID}}Nothing was changed.{{else}}Install waits until every check passes. Nothing was changed.{{end}}</span></span></div>
 <p class="note">Change the settings, or fix what's named on the server, then press <a href="#settings">Review again in Settings</a>.</p>
 <ul class="check-list">{{range $r.Failing}}<li class="bad">{{template "icon-x"}}<span><strong>{{.Name}}</strong>{{if .Detail}}<span class="detail">{{sentence .Detail}}</span>{{end}}</span></li>{{end}}</ul>
 {{end}}

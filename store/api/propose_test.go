@@ -409,3 +409,32 @@ func TestTheProposerGetsNoEnginePaths(t *testing.T) {
 		}
 	}
 }
+
+// A HEAD of the proposer's three GET routes is answered as the GET, with no
+// body (the server drops it); propose's isn't (it's a POST route), nor any
+// other.
+func TestTheProposersHEADs(t *testing.T) {
+	h, _, _ := proposeHandler(t)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	head := func(path string) (int, int) {
+		t.Helper()
+		r, err := http.Head(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r.StatusCode, len(b)
+	}
+	for _, path := range []string{"/v1/catalog", "/v1/installed", "/v1/drafts"} {
+		if code, n := head(path); code != 200 || n != 0 {
+			t.Errorf("HEAD %s: %d, %d bytes", path, code, n)
+		}
+	}
+	for _, path := range []string{"/v1/propose", "/v1/activity", "/"} {
+		if code, _ := head(path); code != 403 {
+			t.Errorf("HEAD %s: %d", path, code)
+		}
+	}
+}

@@ -11,11 +11,13 @@ package page
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 
+	"github.com/ronniekai999/aurorapro-control/store/api"
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
@@ -71,8 +73,18 @@ func clipWords(s string, n int) string {
 	return s
 }
 
-func newDraftCard(d engine.DraftView, i int) draftCard {
-	c := draftCard{ID: d.ID, App: d.App, Badge: initials(d.App), Tone: tones[i%len(tones)],
+// draftTone is a draft's badge colour, from its App ID: the same on the
+// catalog and on its page, wherever it's listed.
+func draftTone(app string) string {
+	n := 0
+	for _, b := range []byte(app) {
+		n += int(b)
+	}
+	return tones[n%len(tones)]
+}
+
+func newDraftCard(d engine.DraftView) draftCard {
+	c := draftCard{ID: d.ID, App: d.App, Badge: initials(d.App), Tone: draftTone(d.App),
 		Label: catalog.ProposerLabel(d.By), Lumi: d.By == catalog.ProposerLumi,
 		Summary: clipWords(d.Draft.Summary, maxShownSummary),
 		Version: clipWords(d.Draft.Version, maxShownVersion), Built: clipWords(d.Draft.Built, len("2006-01-02")),
@@ -98,7 +110,7 @@ func (p *Page) waitingDrafts(ctx context.Context) ([]draftCard, *notice) {
 		if ds[i].State != engine.DraftWaiting || !draftIDRE.MatchString(ds[i].ID) || !catalog.ValidID(ds[i].App) {
 			continue
 		}
-		out = append(out, newDraftCard(ds[i], len(out)))
+		out = append(out, newDraftCard(ds[i]))
 	}
 	return out, nil
 }
@@ -114,28 +126,41 @@ var draftStates = map[string]struct{ title, message, link, linkText string }{
 }
 
 // findDraft reads the catalog (for the nav) and the drafts, and finds the
-// waiting draft the path names, with its place in the list (for its badge's
-// colour). When it can't, it has answered already (404, 410 for one that
-// isn't waiting, or the engine down).
-func (p *Page) findDraft(w http.ResponseWriter, r *http.Request) (engine.DraftView, int, navCounts, bool) {
+// waiting draft the path names. When it can't, it has answered already
+// (404, 410 for one that isn't waiting, 503 when the engine answers but won't
+// list the drafts, or the engine down).
+func (p *Page) findDraft(w http.ResponseWriter, r *http.Request) (engine.DraftView, navCounts, bool) {
 	_, _, nav, err := p.apps(r.Context())
 	if err != nil {
 		p.engineDown(w, r, err)
-		return engine.DraftView{}, 0, noCounts, false
+		return engine.DraftView{}, noCounts, false
 	}
 	id := r.PathValue("draft")
 	if draftIDRE.MatchString(id) {
 		ds, err := p.Engine.Drafts(r.Context())
-		if err != nil {
+		var ae *api.Error
+		switch {
+		case errors.As(err, &ae) && ae.Reason != api.ReasonPageOff:
+			// The engine answered, but not with the drafts (an older engine
+			// that keeps them root's, or a draft file it can't read).
+			p.logEngine(err)
+			v := p.base(r, "The drafts couldn't be read")
+			v.Current, v.Nav = "catalog", nav
+			v.Problem = &problem{Code: 503, Kind: "Drafts unreadable", Title: "The drafts couldn't be read",
+				Message: "The engine answered, but didn't list the drafts, so this one can't be shown. Nothing was changed.",
+				Hint:    "aurora-store drafts", HintSays: "To see why, on the server", Back: again(r), BackText: "Try again"}
+			p.render(w, r, http.StatusServiceUnavailable, "problem", v)
+			return engine.DraftView{}, noCounts, false
+		case err != nil:
 			p.engineDown(w, r, err)
-			return engine.DraftView{}, 0, noCounts, false
+			return engine.DraftView{}, noCounts, false
 		}
-		for i, d := range ds {
+		for _, d := range ds {
 			if d.ID != id {
 				continue
 			}
 			if d.State == engine.DraftWaiting && catalog.ValidID(d.App) {
-				return d, i, nav, true
+				return d, nav, true
 			}
 			st, ok := draftStates[d.State]
 			if !ok {
@@ -146,7 +171,7 @@ func (p *Page) findDraft(w http.ResponseWriter, r *http.Request) (engine.DraftVi
 			v.Problem = &problem{Code: http.StatusGone, Kind: "Not waiting", Title: st.title, Message: st.message,
 				Back: st.link, BackText: st.linkText, Alone: st.link == "/"}
 			p.render(w, r, http.StatusGone, "problem", v)
-			return engine.DraftView{}, 0, noCounts, false
+			return engine.DraftView{}, noCounts, false
 		}
 	}
 	v := p.base(r, "No such draft")
@@ -154,7 +179,7 @@ func (p *Page) findDraft(w http.ResponseWriter, r *http.Request) (engine.DraftVi
 	v.Problem = &problem{Code: 404, Kind: "No such draft", Title: "There's no draft here",
 		Message: "The engine has no draft with that name. The catalog lists the drafts waiting to be reviewed."}
 	p.render(w, r, http.StatusNotFound, "problem", v)
-	return engine.DraftView{}, 0, noCounts, false
+	return engine.DraftView{}, noCounts, false
 }
 
 // mountsLibrary says whether a draft mounts a library or downloads folder,
@@ -171,9 +196,9 @@ func mountsLibrary(d engine.DraftView) bool {
 // draftViews are a waiting draft's app (as the engine builds it, with
 // choices c) and its page. The app's Notes and Risks are the Store's; the
 // proposer's words are the draft page's alone.
-func draftViews(d engine.DraftView, i int, c catalog.Choices, domain string) (*appView, *draftPage) {
+func draftViews(d engine.DraftView, c catalog.Choices, domain string) (*appView, *draftPage) {
 	built := d.Draft.App(0, c, d.By)
-	dp := &draftPage{draftCard: newDraftCard(d, i), Category: clipWords(d.Draft.Category, maxShownCategory),
+	dp := &draftPage{draftCard: newDraftCard(d), Category: clipWords(d.Draft.Category, maxShownCategory),
 		Image: built.Image, Library: mountsLibrary(d), Choices: c}
 	for j, item := range d.Draft.LeftOut {
 		if j == maxShownLeftOut {
@@ -193,7 +218,7 @@ func draftViews(d engine.DraftView, i int, c catalog.Choices, domain string) (*a
 // draft draws a waiting draft's page: its proposer's words, its settings
 // form with the two choices (both off), and what the Store says of it.
 func (p *Page) draft(w http.ResponseWriter, r *http.Request) {
-	d, i, nav, ok := p.findDraft(w, r)
+	d, nav, ok := p.findDraft(w, r)
 	if !ok {
 		return
 	}
@@ -202,7 +227,7 @@ func (p *Page) draft(w http.ResponseWriter, r *http.Request) {
 		p.engineDown(w, r, err)
 		return
 	}
-	a, dp := draftViews(d, i, catalog.Choices{}, p.Settings.Domain)
+	a, dp := draftViews(d, catalog.Choices{}, p.Settings.Domain)
 	v := p.draftBase(r, a, dp, nav)
 	form, err := p.defaultForm(r.Context(), a)
 	if err != nil {
@@ -241,7 +266,7 @@ func (p *Page) readDraftForm(ctx context.Context, r *http.Request, d engine.Draf
 // form's settings and choices. It changes nothing; the engine runs its
 // checks.
 func (p *Page) reviewDraft(w http.ResponseWriter, r *http.Request) {
-	d, i, nav, ok := p.findDraft(w, r)
+	d, nav, ok := p.findDraft(w, r)
 	if !ok {
 		return
 	}
@@ -252,7 +277,7 @@ func (p *Page) reviewDraft(w http.ResponseWriter, r *http.Request) {
 	}
 	// The app as the engine builds it with these choices: what it can reach
 	// changes with library writes.
-	a, dp := draftViews(d, i, c, p.Settings.Domain)
+	a, dp := draftViews(d, c, p.Settings.Domain)
 	v := p.draftBase(r, a, dp, nav)
 	v.Form = form
 	running, attention, err := p.state(r.Context())
@@ -301,7 +326,7 @@ func draftRows(c catalog.Choices, dp *draftPage) []reviewRow {
 	}
 	row := reviewRow{Icon: "network", Title: "The stack's network", Detail: "Not joined: it reaches none of the stack's apps by name"}
 	if c.StackNetwork {
-		row.Detail = "Joined (mediastack_default): you turned it on. It can reach the stack's apps' web ports, and they can reach its"
+		row.Detail = "Joined (mediastack_default): you turned it on. It can reach the stack's apps' web ports, and they can reach it"
 	}
 	return append(rows, row)
 }

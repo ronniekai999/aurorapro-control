@@ -49,7 +49,7 @@
 <li class="fact">{{template "icon-check"}}<span>The checks: the name, the address and a port are free, Caddy takes the route, the compose file is valid</span></li>
 <li class="fact">{{template "icon-shield"}}<span>What it can reach, with the choices you made</span></li>
 </ul>
-<p class="note">A draft is reviewed and installed on this page only, never from the command line.</p>
+<p class="note">A draft is reviewed on this page only, never from the command line.</p>
 </section>
 {{end}}
 </aside>
@@ -74,7 +74,7 @@ another. */}}
 <div><dt>Proposed</dt><dd>{{$v.Zone.Date $d.Proposed}}</dd></div>
 <div><dt>Waits until</dt><dd>{{$v.Zone.Date $d.Until}}</dd></div>
 </dl>
-<p class="note">The install pulls <span class="mono">{{$d.Image}}</span> as it is when you install, which may be newer than <span class="words">{{$d.Version}}</span>.</p>
+<p class="note">The install pulls <span class="words mono">{{$d.Image}}</span> as it is when you install, which may be newer than <span class="words">{{$d.Version}}</span>.</p>
 {{if $d.LeftOut}}
 <div class="facts-group">
 <h3>What it left out</h3>

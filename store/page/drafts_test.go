@@ -136,13 +136,13 @@ func TestADraftsPage(t *testing.T) {
 		// The proposer's words, set apart, with who proposed them.
 		`id="proposed"`, "Suggested by Lumi", "The proposer's words", `class="words words-quote">A free, self-hostable aggregator for RSS feeds.`,
 		"1.30.4-ls331", "2026-11-15", "What it left out", "port 443: its HTTPS port",
-		"The install pulls <span class=\"mono\">lscr.io/linuxserver/freshrss:latest</span> as it is when you install",
+		"The install pulls <span class=\"words mono\">lscr.io/linuxserver/freshrss:latest</span> as it is when you install",
 		// The form: by the draft id, the two choices both off, no Kuma.
 		`action="/drafts/`+draftFresh+`/review"`, `name="library_write" disabled`, "It mounts no library or downloads folder",
 		`name="stack_network">`, "No Uptime Kuma check",
 		// The Store's own words, below.
 		"Before you install", "Suggested by Lumi from LinuxServer's list",
-		"A draft is reviewed and installed on this page only")
+		"A draft is reviewed on this page only")
 	mustNotHave(t, "FreshRSS's draft", page, `name="kuma"`, "stack review freshrss", "checked", `action="/apps/`)
 	if !eng.askedFor("Drafts") || eng.askedFor("Review", "ReviewDraft", "Install") {
 		t.Errorf("the draft's page asked: %v", eng.asked)
@@ -264,19 +264,31 @@ func TestADraftsReviewRefused(t *testing.T) {
 		mustNotHave(t, c.name, page, c.not...)
 	}
 
-	// A review answered for another draft isn't shown.
-	eng := draftsEngine(freshRSSDraft(), lidarrDraft())
-	rv := passingDraftReview(eng.drafts, draftLidarr, catalog.Choices{}, catalog.Settings{Subdomain: "lidarr", Group: "Find and add"})
-	eng.review = &rv
-	hs := newHarness(t, eng)
-	page := body(hs.post("/drafts/"+draftFresh+"/review", draftForm("freshrss", "Run the server")))
-	mustHave(t, "another draft's review", page, "Its answer was for another draft")
-	mustNotHave(t, "another draft's review", page, "apps/lidarr/compose.yaml", "Every check passed")
+	// A review answered for another draft isn't shown: another draft and
+	// App, another draft of the same App (an older one), or this draft's id
+	// with another App.
+	for name, edit := range map[string]func(*engine.Review){
+		"another draft and app": func(rv *engine.Review) {
+			*rv = passingDraftReview([]engine.DraftView{lidarrDraft()}, draftLidarr, catalog.Choices{}, catalog.Settings{Subdomain: "lidarr", Group: "Find and add"})
+		},
+		"another draft of the same app": func(rv *engine.Review) { rv.Draft.ID = "20261120T110000123456789-freshrss" },
+		"this draft, another app":       func(rv *engine.Review) { rv.App = "lidarr" },
+		"no draft at all":               func(rv *engine.Review) { rv.Draft = nil },
+	} {
+		eng := draftsEngine(freshRSSDraft(), lidarrDraft())
+		rv := passingDraftReview(eng.drafts, draftFresh, catalog.Choices{}, catalog.Settings{Subdomain: "freshrss", Group: "Run the server"})
+		edit(&rv)
+		eng.review = &rv
+		hs := newHarness(t, eng)
+		page := body(hs.post("/drafts/"+draftFresh+"/review", draftForm("freshrss", "Run the server")))
+		mustHave(t, name, page, "Its answer was for another draft")
+		mustNotHave(t, name, page, "/compose.yaml", "Every check passed")
+	}
 
 	// The engine down: the usual screen.
-	eng = draftsEngine(freshRSSDraft())
+	eng := draftsEngine(freshRSSDraft())
 	eng.stepErr = errors.New("dial unix: no such file")
-	hs = newHarness(t, eng)
+	hs := newHarness(t, eng)
 	if r := hs.post("/drafts/"+draftFresh+"/review", draftForm("freshrss", "Run the server")); r.StatusCode != 503 {
 		t.Errorf("the engine down: %d", r.StatusCode)
 	}
@@ -346,5 +358,70 @@ func TestTheDraftRoutesLogNoName(t *testing.T) {
 		if strings.Contains(l, allowed) {
 			t.Errorf("logged the name: %q", l)
 		}
+	}
+}
+
+// A draft's failing Caddy or compose check holds its details back, as an
+// app's does, but names no command: the command line can't review a draft.
+func TestADraftsFailingChecksNameNoCommand(t *testing.T) {
+	eng := draftsEngine(freshRSSDraft())
+	rv := passingDraftReview(eng.drafts, draftFresh, catalog.Choices{}, catalog.Settings{Subdomain: "freshrss", Group: "Run the server"})
+	rv.Checks = append(rv.Checks,
+		engine.Check{Name: "Caddy config valid with the new route", Detail: "Error: adapting config: DOMAIN=secret.example"},
+		engine.Check{Name: "Compose file valid", Detail: "services.freshrss: TOKEN=hush"})
+	rv.OK = false
+	eng.review = &rv
+	hs := newHarness(t, eng)
+	page := body(hs.post("/drafts/"+draftFresh+"/review", draftForm("freshrss", "Run the server")))
+	mustHave(t, "the failing review", page, "2 checks didn't pass", "Caddy refused the route. Its reason isn't shown here", "Docker compose refused the file. Its reason isn't shown here")
+	mustNotHave(t, "the failing review", page, "stack review", "secret.example", "hush", "Install waits")
+}
+
+// The catalog lists only drafts whose id is one the engine makes, and
+// clips a version past the engine's rule.
+func TestTheCatalogsDraftsAreChecked(t *testing.T) {
+	odd := freshRSSDraft()
+	odd.ID = "not a draft id"
+	long := lidarrDraft()
+	long.Draft.Version = strings.Repeat("7", 70)
+	hs := newHarness(t, draftsEngine(odd, long))
+	page := hs.do("GET", "/", "", as(allowed)).Body.String()
+	mustNotHave(t, "the catalog", page, "not a draft id", "freshrss")
+	mustHave(t, "the catalog", page, strings.Repeat("7", maxShownVersion)+"…")
+	mustNotHave(t, "the catalog", page, strings.Repeat("7", maxShownVersion+1))
+}
+
+// A draft's badge is the same colour on the catalog and on its page.
+func TestADraftsBadgeIsTheSameEverywhere(t *testing.T) {
+	gone := freshRSSDraft()
+	gone.ID, gone.State = "20261120T110000123456789-grocy", engine.DraftDiscarded
+	gone.App, gone.Draft.Image = "grocy", "grocy"
+	hs := newHarness(t, draftsEngine(gone, lidarrDraft(), freshRSSDraft()))
+	catalogPage := hs.do("GET", "/", "", as(allowed)).Body.String()
+	for _, d := range []engine.DraftView{lidarrDraft(), freshRSSDraft()} {
+		tone := `badge tone-` + draftTone(d.App) + `" aria-hidden="true">` + initials(d.App)
+		mustHave(t, "the catalog", catalogPage, tone)
+		mustHave(t, d.App+"'s page", hs.do("GET", "/drafts/"+d.ID, "", as(allowed)).Body.String(), `badge badge-lg tone-`+draftTone(d.App)+`"`)
+	}
+}
+
+// When the engine answers but won't list the drafts (an older one keeps
+// them root's), a draft's page says so; when it doesn't answer, the usual
+// screen.
+func TestADraftsPageWhenTheDraftsCantBeRead(t *testing.T) {
+	eng := draftsEngine()
+	eng.draftErr = &api.Error{Status: 403, Message: "only root can do that (aurora-store, on the server)"}
+	hs := newHarness(t, eng)
+	w := hs.do("GET", "/drafts/"+draftFresh, "", as(allowed))
+	if w.Code != 503 || !strings.Contains(text(w), "The drafts couldn't be read") || strings.Contains(text(w), "only root") || strings.Contains(text(w), "isn't answering") {
+		t.Errorf("refused: %d\n%s", w.Code, text(w))
+	}
+	eng.draftErr = errors.New("dial unix: connection refused")
+	if w := hs.do("GET", "/drafts/"+draftFresh, "", as(allowed)); w.Code != 503 || !strings.Contains(text(w), "isn't answering") {
+		t.Errorf("no answer: %d", w.Code)
+	}
+	eng.draftErr = &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: "Tinyauth has an OAuth setting"}
+	if w := hs.do("GET", "/drafts/"+draftFresh, "", as(allowed)); w.Code != 503 || !strings.Contains(text(w), "switched off") {
+		t.Errorf("page off: %d", w.Code)
 	}
 }

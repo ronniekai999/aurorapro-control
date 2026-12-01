@@ -245,14 +245,22 @@ func TestInstallsProposerNamesAreTheEngines(t *testing.T) {
 		return m[1]
 	}
 	dir := value("PROPOSE_DIR")
+	if dir != filepath.Dir(api.ProposeSocket) {
+		t.Errorf("PROPOSE_DIR=%s, the engine's socket is in %s", dir, filepath.Dir(api.ProposeSocket))
+	}
 	if got := value("PROPOSER"); got != api.ProposerUser {
 		t.Errorf("PROPOSER=%s, the engine's is %s", got, api.ProposerUser)
 	}
 	if got := strings.ReplaceAll(value("PROPOSE_SOCKET"), "$PROPOSE_DIR", dir); got != api.ProposeSocket {
 		t.Errorf("PROPOSE_SOCKET=%s, the engine's is %s", got, api.ProposeSocket)
 	}
+	// The entry install.sh installs is the repo's own file, under the same
+	// name in tmpfiles.d.
 	if got := value("TMPFILES_CONF"); got != "/etc/tmpfiles.d/aurora-store-propose.conf" {
 		t.Errorf("TMPFILES_CONF=%s", got)
+	}
+	if _, err := os.Stat(filepath.Join("../../deploy", filepath.Base(value("TMPFILES_CONF")))); err != nil {
+		t.Errorf("install.sh's TMPFILES_CONF isn't deploy's file: %v", err)
 	}
 	installEntry := strings.Index(script, "\ninstall -m 0644 \"$SRC/deploy/aurora-store-propose.conf\" \"$TMPFILES_CONF\"\n")
 	create := strings.Index(script, "\nsystemd-tmpfiles --create \"$TMPFILES_CONF\"\n")

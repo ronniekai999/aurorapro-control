@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"html"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -320,4 +323,136 @@ func (b *browserServer) open(t *testing.T, chrome, path string) string {
 		t.Fatalf("chrome: %v\n%s", err, stderr.String())
 	}
 	return string(out)
+}
+
+// layoutScript measures the page once it has loaded, and writes what it
+// found into the page, for --dump-dom: the page must not scroll sideways,
+// no element in a card or notice may run past its box (its text wider than
+// it, or the element outside its card), and no two cards may overlap. Form
+// fields, code blocks (which scroll on their own) and chips cut with "…"
+// are left out.
+const layoutScript = `window.addEventListener("load", function () {
+  var problems = [];
+  var root = document.documentElement;
+  if (root.scrollWidth > root.clientWidth + 1) problems.push("the page scrolls sideways: " + root.scrollWidth + " > " + root.clientWidth);
+  function name(el) { return el.tagName.toLowerCase() + "." + (el.className && el.className.baseVal === undefined ? el.className : "") + " " + JSON.stringify((el.textContent || "").trim().slice(0, 40)); }
+  var cards = Array.prototype.slice.call(document.querySelectorAll(".card, .notice"));
+  cards.forEach(function (card) {
+    var cr = card.getBoundingClientRect();
+    if (cr.width === 0) return;
+    card.querySelectorAll("*").forEach(function (el) {
+      if (el.closest("pre, svg, select") || /^(INPUT|SELECT|TEXTAREA|OPTION)$/.test(el.tagName)) return;
+      var cs = getComputedStyle(el);
+      var r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return;
+      if (r.right > cr.right + 1 || r.left < cr.left - 1) problems.push(name(el) + " runs outside its card");
+      if (cs.textOverflow !== "ellipsis" && cs.overflowX !== "auto" && cs.overflowX !== "scroll" && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+        problems.push(name(el) + " is wider inside than its box: " + el.scrollWidth + " > " + el.clientWidth);
+    });
+  });
+  for (var i = 0; i < cards.length; i++) for (var j = i + 1; j < cards.length; j++) {
+    var a = cards[i].getBoundingClientRect(), b = cards[j].getBoundingClientRect();
+    if (a.width === 0 || b.width === 0 || cards[i].contains(cards[j]) || cards[j].contains(cards[i])) continue;
+    if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push("two cards overlap: " + name(cards[i]) + " and " + name(cards[j]));
+  }
+  var out = document.createElement("pre");
+  out.id = "layout-result";
+  out.textContent = "LAYOUT" + JSON.stringify(problems) + "LAYOUT";
+  document.body.appendChild(out);
+});`
+
+var layoutResultRE = regexp.MustCompile(`LAYOUT(\[.*?\])LAYOUT`)
+
+// TestADraftsTextStaysInItsBoxes draws the catalog, a draft's page and its
+// review in Chrome, at a desktop's width and two phones', with the longest
+// App ID a draft may have and a proposer's words at their longest and
+// oddest, and checks with layoutScript that nothing runs past its box: no
+// line of it is drawn over another. It runs where TestARealBrowsersFormsAreTaken
+// does.
+func TestADraftsTextStaysInItsBoxes(t *testing.T) {
+	chrome := os.Getenv("STORE_PAGE_CHROME")
+	if chrome == "" {
+		chrome = "/usr/bin/google-chrome"
+		if _, err := os.Stat(chrome); err != nil {
+			t.Skip("no Chrome here: set STORE_PAGE_CHROME to a browser to run this")
+		}
+	} else if _, err := exec.LookPath(chrome); err != nil {
+		t.Fatalf("STORE_PAGE_CHROME=%s: %v", chrome, err)
+	}
+	const long = "abcdefghijklmnopqrstuvwxyzabcde" // 31: the longest App ID
+	odd := lidarrDraft()
+	odd.ID, odd.App, odd.Draft.Image = "20261128T113000123456789-"+long, long, long
+	odd.Draft.Summary = strings.Repeat("W", 150) + " ‏مرحبا بالعالم‏ ﷽﷽ ẍ̈"
+	odd.Draft.Category = strings.Repeat("Category", 10)
+	odd.Draft.Version = strings.Repeat("9", 64)
+	for i := 0; i < 20; i++ {
+		odd.Draft.LeftOut = append(odd.Draft.LeftOut, strings.Repeat("y", 120))
+	}
+	eng := draftsEngine(freshRSSDraft(), lidarrDraft(), odd)
+	rv := passingDraftReview(eng.drafts, odd.ID, catalog.Choices{LibraryWrite: true, StackNetwork: true}, catalog.Settings{Subdomain: long, Group: "Find and add"})
+	eng.review = &rv
+	if _, ok := catalog.Get(long); ok || !catalog.ValidID(long) || catalog.CheckDraft(odd.Draft) == nil && len(long) != 31 {
+		t.Fatal("the test's App ID isn't a draft's longest")
+	}
+
+	p := &Page{Settings: Settings{Domain: "aurorapro.test", Allow: []string{allowed}, TokenKey: testKey}, Engine: eng}
+	h, err := p.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/test-layout/measure.js" {
+			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprint(w, layoutScript)
+			return
+		}
+		r.Header.Set("Remote-User", allowed)
+		if strings.HasPrefix(r.URL.Path, "/post/") { // a form, as the page's own would come
+			form := r.URL.Query()
+			form.Set("token", Token(testKey, allowed, time.Now()))
+			r.Method, r.URL.Path, r.URL.RawQuery = "POST", strings.TrimPrefix(r.URL.Path, "/post"), ""
+			r.Body = io.NopCloser(strings.NewReader(form.Encode()))
+			r.ContentLength = int64(len(form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", p.Settings.Origin())
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		body := bytes.Replace(rec.Body.Bytes(), []byte("</body>"), []byte(`<script src="/test-layout/measure.js"></script></body>`), 1)
+		for k, v := range rec.Header() {
+			if k != "Content-Length" {
+				w.Header()[k] = v
+			}
+		}
+		w.WriteHeader(rec.Code)
+		w.Write(body)
+	}))
+	defer srv.Close()
+
+	review := "/post/drafts/" + odd.ID + "/review?" + url.Values{"subdomain": {long}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}}.Encode()
+	for path, want := range map[string]string{"/": `id="drafts"`, "/drafts/" + odd.ID: `id="proposed"`, review: "Every check passed"} {
+		for _, width := range []int{1440, 390, 320} {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			cmd := exec.CommandContext(ctx, chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars",
+				"--no-first-run", "--user-data-dir="+t.TempDir(), "--force-device-scale-factor=1", fmt.Sprintf("--window-size=%d,1600", width),
+				"--virtual-time-budget=4000", "--dump-dom", srv.URL+path)
+			cmd.WaitDelay = 10 * time.Second
+			out, err := cmd.Output()
+			cancel()
+			if err != nil {
+				t.Fatalf("chrome: %v", err)
+			}
+			if !bytes.Contains(out, []byte(want)) {
+				t.Fatalf("%s at %d: not the page meant (no %s)", path, width, want)
+			}
+			m := layoutResultRE.FindSubmatch(out)
+			if m == nil {
+				t.Fatalf("%s at %d: the layout wasn't measured", path, width)
+			}
+			if string(m[1]) != "[]" {
+				t.Errorf("%s at %d px:\n%s", strings.SplitN(path, "?", 2)[0], width, html.UnescapeString(string(m[1])))
+			}
+		}
+	}
 }
