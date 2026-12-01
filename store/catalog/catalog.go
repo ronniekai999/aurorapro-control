@@ -174,6 +174,13 @@ func (fl FirstLogin) MaxChars() int {
 type Health struct {
 	Path   string
 	Public bool
+	// FrontPage is a draft's check, which knows no health path: Path ("/")
+	// answering 2xx, 3xx, 401 or 403 is to count as up, as an app that sends
+	// its front page to its login does. A 400 (plain HTTP to an HTTPS-only
+	// port), a 404 (something else listening) or a 5xx is not. The engine's
+	// probe honours it from Store drafts step 1.4; until then it wants 200,
+	// as for hand-made entries, which name a path that answers 200.
+	FrontPage bool
 }
 
 // Widget is the Homepage widget for the tile. Its key comes from one place:
@@ -261,7 +268,9 @@ func IDs() []string {
 }
 
 // Check reports what is wrong with a catalog entry. Every entry in Apps must
-// pass (a test holds them to it), so an error here is a mistake in the code.
+// pass (a test holds them to it), so an error there is a mistake in the
+// code; a draft's App is checked here too (CheckDraft), and its errors are
+// the proposer's.
 func (a App) Check() error {
 	var bad []string
 	if !idRE.MatchString(a.ID) {
@@ -272,6 +281,9 @@ func (a App) Check() error {
 	}
 	if strings.ContainsAny(a.Summary, "\n\r\"\\`$") {
 		bad = append(bad, "summary must be one line with no quotes, backslashes or $")
+	}
+	if strings.Contains(a.Name, "{{") || strings.Contains(a.Summary, "{{") {
+		bad = append(bad, "name and summary can't hold {{: Homepage reads it in a label as one of its own settings")
 	}
 	if !iconRE.MatchString(a.Icon) {
 		bad = append(bad, "icon must be a plain icon name")
@@ -399,6 +411,9 @@ func (a App) Check() error {
 	if !strings.HasPrefix(a.Health.Path, "/") || strings.ContainsAny(a.Health.Path, " \n\"{}*") || path.Clean(a.Health.Path) != a.Health.Path {
 		bad = append(bad, "health path must be a clean absolute path")
 	}
+	if a.Health.FrontPage && (a.Health.Path != "/" || a.Health.Public) {
+		bad = append(bad, "a front-page check is of / and never public")
+	}
 	if w := a.Widget; w != nil {
 		if !a.StackNetwork {
 			bad = append(bad, "a widget needs the stack network (Homepage reaches it by name)")
@@ -456,8 +471,11 @@ type Settings struct {
 }
 
 // Defaults are an app's settings when a request chooses nothing.
+//
+// A draft gets no Uptime Kuma check by default: with no public health path,
+// it would check Tinyauth's login page, not the app.
 func (a App) Defaults() Settings {
-	return Settings{Subdomain: a.ID, Group: a.Group, Kuma: true}
+	return Settings{Subdomain: a.ID, Group: a.Group, Kuma: !a.Health.FrontPage}
 }
 
 // Validate checks settings on their own (whether the address is free on this

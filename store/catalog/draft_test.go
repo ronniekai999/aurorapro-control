@@ -1,0 +1,581 @@
+package catalog
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"reflect"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// freshRSS is a draft as a proposer would send it for LinuxServer's FreshRSS.
+func freshRSS() Draft {
+	return Draft{
+		Image:    "freshrss",
+		Summary:  "A free, self-hostable aggregator for RSS feeds.",
+		Category: "RSS",
+		Version:  "1.30.4-ls331",
+		Built:    "2026-11-15",
+		Port:     80,
+		Volumes:  []string{"/config"},
+	}
+}
+
+func TestADraftPasses(t *testing.T) {
+	if err := CheckDraft(freshRSS()); err != nil {
+		t.Fatal(err)
+	}
+	d := freshRSS()
+	d.Image, d.Category, d.Port = "sickgear", "Media Management", 8081
+	d.Volumes = []string{"/config", "/tv", "/downloads", "/data/movies"}
+	d.LeftOut = []string{"port 9898 (optional): metrics", "/music (optional)"}
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+	d = freshRSS()
+	d.Summary = "Kavita® – a reader for comics, manga and books, à la µ’s ™"
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+	d = freshRSS()
+	d.Category = " Storage, Media Management"
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+	d = freshRSS()
+	d.Image, d.Category, d.Volumes = "lazylibrarian", "Books", []string{"/config", "/downloads", "/books"}
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+	d.Category, d.Volumes = "Storage,Media Management", []string{"/config", "/data"}
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The App a draft builds is pinned whole (a library app's, under both
+// choices, below); a new field in App or Health fails the field counts, so
+// it gets a look before it can reach a draft's App unseen.
+func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
+	got := freshRSS().App(9105, Choices{})
+	want := App{
+		ID:          "freshrss",
+		Name:        "freshrss",
+		Summary:     "A free, self-hostable aggregator for RSS feeds.",
+		Icon:        "mdi-package-variant",
+		Image:       "lscr.io/linuxserver/freshrss:latest",
+		Port:        80,
+		HostPort:    9105,
+		Group:       "Run the server",
+		LinuxServer: true,
+		Volumes:     []Volume{{Kind: "appdata", Target: "/config"}},
+		Health:      Health{Path: "/", FrontPage: true},
+		Login:       "none",
+		Notes: []string{
+			"Suggested by Lumi from LinuxServer's list: lscr.io/linuxserver/freshrss:latest, version 1.30.4-ls331, built 2026-11-15. Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+		},
+		Risks: []string{
+			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("draft app:\n got %+v\nwant %+v", got, want)
+	}
+	if err := got.Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A library app's draft is pinned whole under both choices: the group (the
+// first category the table knows), each volume's kind and read-only flag,
+// the risk lines Ronnie reads before turning writes on, the stack network,
+// and the left-out notes.
+func TestALibraryDraftsAppUnderEachChoice(t *testing.T) {
+	d := freshRSS()
+	d.Image, d.Category, d.Port = "lidarr", "Storage,Downloaders,Media Servers", 8686
+	d.Volumes = []string{"/config", "/music", "/downloads", "/data"}
+	d.LeftOut = []string{"port 9898 (optional): metrics", "/books (optional)"}
+	base := App{
+		ID: "lidarr", Name: "lidarr", Summary: d.Summary, Icon: "mdi-package-variant",
+		Image: "lscr.io/linuxserver/lidarr:latest", Port: 8686, HostPort: 9101,
+		Group: "Download", LinuxServer: true,
+		Health: Health{Path: "/", FrontPage: true}, Login: "none",
+		Notes: []string{
+			"Suggested by Lumi from LinuxServer's list: lscr.io/linuxserver/lidarr:latest, version 1.30.4-ls331, built 2026-11-15. Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+			"Left out: port 9898 (optional): metrics",
+			"Left out: /books (optional)",
+		},
+	}
+	login := "Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it."
+
+	off := base
+	off.Volumes = []Volume{{"appdata", "/config", false}, {"media", "/music", true}, {"data", "/downloads", true}, {"data", "/data", true}}
+	off.Risks = []string{login,
+		"It can read everything under /music (the library folder), but not change it.",
+		"It can read everything under /downloads (the downloads and library folder), but not change it.",
+		"It can read everything under /data (the downloads and library folder), but not change it.",
+	}
+	on := base
+	on.Volumes = []Volume{{"appdata", "/config", false}, {"media", "/music", false}, {"data", "/downloads", false}, {"data", "/data", false}}
+	on.Risks = []string{login,
+		"It can read and change everything under /music (the library folder).",
+		"It can read and change everything under /downloads (the downloads and library folder).",
+		"It can read and change everything under /data (the downloads and library folder).",
+	}
+	on.StackNetwork = true
+	on.StackNetworkFor = "you turned it on in the review, to reach the stack's apps by name"
+
+	for _, c := range []struct {
+		choices Choices
+		want    App
+	}{{Choices{}, off}, {Choices{LibraryWrite: true, StackNetwork: true}, on}} {
+		if err := CheckDraft(d); err != nil {
+			t.Fatal(err)
+		}
+		got := d.App(9101, c.choices)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("choices %+v:\n got %+v\nwant %+v", c.choices, got, c.want)
+		}
+		if err := got.Check(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestADraftsLibraryIsReadOnlyUnlessChosen(t *testing.T) {
+	d := freshRSS()
+	d.Category = "Downloaders"
+	d.Volumes = []string{"/config", "/tv", "/downloads"}
+	for _, c := range []Choices{{}, {LibraryWrite: true}} {
+		a := d.App(9100, c)
+		for _, v := range a.Volumes {
+			want := v.Kind != "appdata" && !c.LibraryWrite
+			if v.ReadOnly != want {
+				t.Errorf("choices %+v: %s (%s) read-only %v, want %v", c, v.Target, v.Kind, v.ReadOnly, want)
+			}
+		}
+		if len(a.Risks) != 3 {
+			t.Errorf("choices %+v: risks %q, want the login and one per library folder", c, a.Risks)
+		}
+	}
+	kinds := map[string]string{}
+	for _, v := range d.App(9100, Choices{}).Volumes {
+		kinds[v.Target] = v.Kind
+	}
+	if want := map[string]string{"/config": "appdata", "/tv": "media", "/downloads": "data"}; !reflect.DeepEqual(kinds, want) {
+		t.Errorf("volume kinds %v, want %v", kinds, want)
+	}
+}
+
+func TestADraftJoinsTheStackNetworkOnlyWhenChosen(t *testing.T) {
+	if a := freshRSS().App(9100, Choices{}); a.StackNetwork || a.StackNetworkFor != "" {
+		t.Errorf("stack network without the choice: %v %q", a.StackNetwork, a.StackNetworkFor)
+	}
+	a := freshRSS().App(9100, Choices{StackNetwork: true})
+	if !a.StackNetwork || a.StackNetworkFor == "" {
+		t.Errorf("chosen stack network: %v %q", a.StackNetwork, a.StackNetworkFor)
+	}
+	if err := a.Check(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADraftsGroupFollowsItsCategory(t *testing.T) {
+	for cat, want := range map[string]string{
+		"Media Servers": "Watch", "Media Management": "Find and add", "Downloaders": "Download",
+		"RSS": "Run the server", "Games": "Run the server",
+		"Storage,Downloaders": "Download", "Media Servers,Music": "Watch", "Cloud,Documents": "Run the server",
+		"Storage, Downloaders": "Download",
+	} {
+		d := freshRSS()
+		d.Category = cat
+		if got := d.App(9100, Choices{}).Group; got != want {
+			t.Errorf("%s: group %q, want %q", cat, got, want)
+		}
+	}
+}
+
+// The volume table is pinned whole: a new path a draft may mount gets a
+// look here first. It never hands a draft the Docker socket, LinuxServer's
+// start-up hooks or a system folder.
+func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
+	want := map[string]string{
+		"/config": "appdata",
+		"/data":   "data", "/downloads": "data",
+		"/tv": "media", "/movies": "media", "/music": "media", "/books": "media", "/comics": "media",
+		"/audiobooks": "media", "/podcasts": "media", "/photos": "media", "/pictures": "media",
+		"/data/tvshows": "media", "/data/movies": "media",
+	}
+	if !reflect.DeepEqual(draftVolumes, want) {
+		t.Errorf("volume table %v, want %v", draftVolumes, want)
+	}
+	for _, p := range []string{"/var/run/docker.sock", "/run/docker.sock", "/custom-cont-init.d", "/custom-services.d", "/etc", "/run/store-secrets", "/"} {
+		if _, ok := draftVolumes[p]; ok {
+			t.Errorf("the table maps %s", p)
+		}
+	}
+}
+
+// LinuxServer's Nov 17 list gives 36 drafts, with the optional folders
+// the engine accepts (built from its data as
+// mcp-store will, step 2.1, which regenerates this file): each decodes,
+// passes and builds an App that passes.
+func TestLinuxServersDraftsPass(t *testing.T) {
+	b, err := os.ReadFile("testdata/linuxserver-drafts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drafts []json.RawMessage
+	if err := json.Unmarshal(b, &drafts); err != nil {
+		t.Fatal(err)
+	}
+	if len(drafts) != 36 {
+		t.Fatalf("%d drafts, want LinuxServer's 36", len(drafts))
+	}
+	for _, raw := range drafts {
+		d, err := DecodeDraft(bytes.NewReader(raw))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if err := d.App(DraftPortMin, Choices{}).Check(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// Taken holds every container and compose project the stack, the
+// monitoring project and the stack command run. Every container_name line
+// must parse, so one with a comment can't slip by.
+func TestTakenHoldsTheStacksContainers(t *testing.T) {
+	line := regexp.MustCompile(`(?m)^.*container_name:.*$`)
+	name := regexp.MustCompile(`^\s+container_name:\s*([a-z0-9][a-z0-9_.-]*)\s*(#.*)?$`)
+	projectLine := regexp.MustCompile(`(?m)^name:.*$`)
+	project := regexp.MustCompile(`^name:\s*([a-z0-9][a-z0-9_-]*)\s*(#.*)?$`)
+	for _, f := range []string{"../../server/docker-compose.yml", "../../server/monitoring/compose.yaml", "../../server/stack"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found []string
+		for _, l := range line.FindAllString(string(b), -1) {
+			m := name.FindStringSubmatch(l)
+			if m == nil {
+				t.Errorf("%s: can't read %q", f, l)
+				continue
+			}
+			found = append(found, m[1])
+		}
+		for _, l := range projectLine.FindAllString(string(b), -1) {
+			m := project.FindStringSubmatch(l)
+			if m == nil {
+				t.Errorf("%s: can't read %q", f, l)
+				continue
+			}
+			found = append(found, m[1])
+		}
+		if len(found) == 0 {
+			t.Fatalf("%s: no names found", f)
+		}
+		for _, n := range found {
+			if !contains(Taken, n) {
+				t.Errorf("%s has %s, which Taken lacks", f, n)
+			}
+		}
+	}
+}
+
+// The names Taken holds with no file here to hold them to: Lumi's
+// containers, the stack command's own apps and the server's other services.
+func TestTakenHoldsTheNamesNoFileHereLists(t *testing.T) {
+	for _, n := range []string{
+		"lumi", "mcp-seerr", "mcp-accounts", "mcp-github", "mcp-merge", "mcp-review", "mcp-arr",
+		"mcp-ops", "mcp-sab", "mcp-store", "ollama-lumi",
+		"aurora", "dockge", "vpn", "seerr", "tinyauth", "uptime-kuma", "beszel", "ntfy", "aurora-store",
+	} {
+		d := freshRSS()
+		d.Image = n
+		if err := CheckDraft(d); err == nil || !strings.Contains(err.Error(), "already runs") {
+			t.Errorf("%s: got %v", n, err)
+		}
+	}
+}
+
+// Downloaders and Indexers, like Media Management, may mount /data.
+func TestLibraryCategoriesMayMountData(t *testing.T) {
+	for _, cat := range []string{"Media Management", "Downloaders", "Indexers", "Media Requesters"} {
+		d := freshRSS()
+		d.Category, d.Volumes = cat, []string{"/config", "/data"}
+		if err := CheckDraft(d); err != nil {
+			t.Errorf("%s: %v", cat, err)
+		}
+	}
+}
+
+// Every group a category maps to is a dashboard group.
+func TestDraftGroupsAreDashboardGroups(t *testing.T) {
+	for cat, g := range draftGroups {
+		if !contains(Groups, g) {
+			t.Errorf("%s maps to %q, not a dashboard group", cat, g)
+		}
+	}
+}
+
+// A new field in App or Health is a new thing a draft's App might carry:
+// look at Draft.App and TestADraftsAppIsOnlyWhatTheEngineFixes, then change
+// the count.
+func TestAppsFieldsAreTheOnesDraftsWereCheckedAgainst(t *testing.T) {
+	if n := reflect.TypeOf(App{}).NumField(); n != 23 {
+		t.Errorf("App has %d fields; drafts were checked against 23", n)
+	}
+	if n := reflect.TypeOf(Health{}).NumField(); n != 3 {
+		t.Errorf("Health has %d fields; drafts were checked against 3", n)
+	}
+	if n := reflect.TypeOf(Volume{}).NumField(); n != 3 {
+		t.Errorf("Volume has %d fields; drafts were checked against 3", n)
+	}
+}
+
+// A draft's default settings add no Uptime Kuma check; a hand-made app's do.
+func TestADraftGetsNoKumaCheckByDefault(t *testing.T) {
+	if freshRSS().App(9100, Choices{}).Defaults().Kuma {
+		t.Error("a draft's defaults add a Kuma check")
+	}
+	for _, a := range Apps {
+		if !a.Defaults().Kuma {
+			t.Errorf("%s's defaults add no Kuma check", a.ID)
+		}
+	}
+}
+
+func TestCheckDraftRefuses(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*Draft)
+		want string
+	}{
+		{"a full image path", func(d *Draft) { d.Image = "lscr.io/linuxserver/freshrss" }, "LinuxServer's names"},
+		{"a look-alike publisher", func(d *Draft) { d.Image = "lscr.io/linuxserv3r/freshrss" }, "LinuxServer's names"},
+		{"another registry", func(d *Draft) { d.Image = "ghcr.io/someone/freshrss" }, "LinuxServer's names"},
+		{"a tag", func(d *Draft) { d.Image = "freshrss:1.0" }, "LinuxServer's names"},
+		{"a digest", func(d *Draft) { d.Image = "freshrss@sha256:abc" }, "LinuxServer's names"},
+		{"a dot", func(d *Draft) { d.Image = "changedetection.io" }, "LinuxServer's names"},
+		{"an underscore", func(d *Draft) { d.Image = "your_spotify" }, "LinuxServer's names"},
+		{"a climb", func(d *Draft) { d.Image = ".." }, "LinuxServer's names"},
+		{"a double dash", func(d *Draft) { d.Image = "fresh--rss" }, "LinuxServer's names"},
+		{"a leading digit", func(d *Draft) { d.Image = "2fa" }, "LinuxServer's names"},
+		{"capitals", func(d *Draft) { d.Image = "FreshRSS" }, "LinuxServer's names"},
+		{"no image", func(d *Draft) { d.Image = "" }, "LinuxServer's names"},
+		{"a summary with $", func(d *Draft) { d.Summary = "costs $0" }, "at most 200 characters"},
+		{"a summary with a no-break space", func(d *Draft) { d.Summary = "an RSS\u00a0reader" }, "at most 200 characters"},
+		{"a summary with an ideographic space", func(d *Draft) { d.Summary = "an RSS\u3000reader" }, "at most 200 characters"},
+		{"a summary with a variation selector", func(d *Draft) { d.Summary = "an RSS reader\ufe0f" }, "at most 200 characters"},
+		{"a summary with a supplementary variation selector", func(d *Draft) { d.Summary = "an RSS reader\U000e0100" }, "at most 200 characters"},
+		{"a summary with a Hangul filler", func(d *Draft) { d.Summary = "an RSS\u3164reader" }, "at most 200 characters"},
+		{"a summary with a combining grapheme joiner", func(d *Draft) { d.Summary = "an RSS\u034freader" }, "at most 200 characters"},
+		{"a summary with a braille blank", func(d *Draft) { d.Summary = "an RSS\u2800reader" }, "at most 200 characters"},
+		{"a summary with an enclosing mark", func(d *Draft) { d.Summary = "an RSS reader\u20dd" }, "at most 200 characters"},
+		{"a summary with three marks in a row", func(d *Draft) { d.Summary = "an RSS re\u0301\u0301\u0301ader" }, "at most 200 characters"},
+		{"a summary of punctuation only", func(d *Draft) { d.Summary = "... !" }, "at most 200 characters"},
+		{"a summary with a control character", func(d *Draft) { d.Summary = "a\x1b[31m" }, "summary must be"},
+		{"a summary naming Homepage's settings", func(d *Draft) { d.Summary = "An RSS reader {{HOMEPAGE_VAR_SONARR_KEY}}{{HOMEPAGE_VAR_EMBY_KEY}}" }, "summary must be"},
+		{"a summary naming Homepage's files", func(d *Draft) { d.Summary = "{{HOMEPAGE_FILE_KEY}}" }, "summary must be"},
+		{"a summary with one brace", func(d *Draft) { d.Summary = "a } b" }, "summary must be"},
+		{"a summary with DEL", func(d *Draft) { d.Summary = "a\x7fb" }, "summary must be"},
+		{"a summary with a C1 control", func(d *Draft) { d.Summary = "a\u009b31m" }, "summary must be"},
+		{"a summary with NEL", func(d *Draft) { d.Summary = "a\u0085b" }, "summary must be"},
+		{"a summary with a line separator", func(d *Draft) { d.Summary = "a\u2028b" }, "summary must be"},
+		{"a summary with a paragraph separator", func(d *Draft) { d.Summary = "a\u2029b" }, "summary must be"},
+		{"a summary with a bidi override", func(d *Draft) { d.Summary = "a\u202eb" }, "summary must be"},
+		{"a summary of a zero-width space", func(d *Draft) { d.Summary = "\u200b" }, "summary must be"},
+		{"a summary with a noncharacter", func(d *Draft) { d.Summary = "a\uffffb" }, "summary must be"},
+		{"a summary with a private-use character", func(d *Draft) { d.Summary = "a\ue000b" }, "summary must be"},
+		{"a summary of bad UTF-8", func(d *Draft) { d.Summary = "a\xffb" }, "summary must be"},
+		{"no summary", func(d *Draft) { d.Summary = " " }, "summary must be"},
+		{"a long summary", func(d *Draft) { d.Summary = strings.Repeat("a", 201) }, "summary must be"},
+		{"a category with a quote", func(d *Draft) { d.Category = `RSS"` }, "category"},
+		{"a version with a space", func(d *Draft) { d.Version = "1 2" }, "version"},
+		{"a build time", func(d *Draft) { d.Built = "2026-11-15 19:19:43" }, "built"},
+		{"a date that isn't one", func(d *Draft) { d.Built = "2026-19-39" }, "built"},
+		{"a date last century", func(d *Draft) { d.Built = "1999-12-31" }, "built"},
+		{"the Docker socket", func(d *Draft) { d.Volumes = []string{"/config", "/var/run/docker.sock"} }, `"/var/run/docker.sock" isn't one`},
+		{"a system folder", func(d *Draft) { d.Volumes = []string{"/config", "/etc"} }, `"/etc" isn't one`},
+		{"a path climbing out", func(d *Draft) { d.Volumes = []string{"/config", "/tv/../etc"} }, `isn't one`},
+		{"a read-only marker", func(d *Draft) { d.Volumes = []string{"/config", "/tv:ro"} }, `isn't one`},
+		{"a secrets folder", func(d *Draft) { d.Volumes = []string{"/config", "/run/store-secrets"} }, `isn't one`},
+		{"a volume twice", func(d *Draft) { d.Volumes = []string{"/config", "/tv", "/tv"} }, `volume "/tv" twice`},
+		{"a volume inside another", func(d *Draft) {
+			d.Category = "Downloaders"
+			d.Volumes = []string{"/config", "/data", "/data/movies"}
+		}, `"/data/movies" is inside "/data"`},
+		{"too many volumes", func(d *Draft) {
+			d.Volumes = append([]string{"/config"}, strings.Split(strings.Repeat("/tv,", len(draftVolumes)), ",")[:len(draftVolumes)]...)
+		}, " volumes; "},
+		{"no settings folder", func(d *Draft) { d.Volumes = []string{"/tv"} }, "mounts /config"},
+		{"too many left-out items", func(d *Draft) { d.LeftOut = strings.Split(strings.Repeat("port 1 (optional),", 21), ",")[:21] }, "at most 20 left-out"},
+		{"a long left-out item", func(d *Draft) { d.LeftOut = []string{strings.Repeat("a", 121)} }, "each left-out item"},
+		{"a left-out item on two lines", func(d *Draft) { d.LeftOut = []string{"a\nb"} }, "each left-out item"},
+		{"a left-out item with a quote", func(d *Draft) { d.LeftOut = []string{`a"b`} }, "each left-out item"},
+		{"a left-out item with a backslash", func(d *Draft) { d.LeftOut = []string{`a\b`} }, "each left-out item"},
+		{"a left-out item with a backtick", func(d *Draft) { d.LeftOut = []string{"a`b"} }, "each left-out item"},
+		{"a left-out item with braces", func(d *Draft) { d.LeftOut = []string{"{{HOMEPAGE_VAR_SONARR_KEY}}"} }, "each left-out item"},
+		{"a left-out item with an opening brace", func(d *Draft) { d.LeftOut = []string{"a {{ b"} }, "each left-out item"},
+		{"a left-out item with $", func(d *Draft) { d.LeftOut = []string{"costs $0"} }, "each left-out item"},
+		{"a built-in app's name", func(d *Draft) { d.Image = "bazarr" }, "in the Store already"},
+		{"a stack app's name", func(d *Draft) { d.Image = "sonarr" }, "already runs"},
+		{"a stack command's app", func(d *Draft) { d.Image = "dockge" }, "already runs"},
+		{"the stack's compose project", func(d *Draft) { d.Image = "mediastack" }, "already runs"},
+		{"monitoring's compose project", func(d *Draft) { d.Image = "monitoring" }, "already runs"},
+		{"the library as an app's own /data", func(d *Draft) { d.Volumes = []string{"/config", "/data"} }, "own storage"},
+		{"the library as /data beside a non-library category", func(d *Draft) { d.Category = "Cloud,Documents"; d.Volumes = []string{"/config", "/data"} }, "own storage"},
+		{"an empty category in a list", func(d *Draft) { d.Category = "RSS,,Books" }, "category"},
+		{"a blank category in a list", func(d *Draft) { d.Category = "RSS, ,Books" }, "category"},
+		{"a blank category", func(d *Draft) { d.Category = " " }, "category"},
+		{"a long category", func(d *Draft) { d.Category = strings.Repeat("a", 81) }, "category"},
+		{"a reserved address", func(d *Draft) { d.Image = "mail" }, "default subdomain"},
+		{"an ID too long for an address", func(d *Draft) { d.Image = strings.Repeat("a", 32) }, "id must be"},
+		{"no port", func(d *Draft) { d.Port = 0 }, "port out of range"},
+		{"a port past the end", func(d *Draft) { d.Port = 70000 }, "port out of range"},
+	}
+	for _, c := range cases {
+		d := freshRSS()
+		c.edit(&d)
+		err := CheckDraft(d)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want an error with %q", c.name, err, c.want)
+		}
+	}
+}
+
+// A draft carries no settings: DOCKER_MODS (which has LinuxServer's start-up
+// fetch and run code from another image), FILE__ and S6_ variables, a
+// secret, a health path or anything else a Draft lacks is refused whole, as
+// is anything after the draft or a draft past the size limit.
+func TestDecodeDraft(t *testing.T) {
+	good := `{"image":"freshrss","summary":"An RSS reader.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"]}`
+	if d, err := DecodeDraft(strings.NewReader(good)); err != nil || d.Image != "freshrss" {
+		t.Fatalf("good draft: %+v, %v", d, err)
+	}
+	for name, body := range map[string]string{
+		"DOCKER_MODS":         strings.TrimSuffix(good, "}") + `,"env":[{"name":"DOCKER_MODS","value":"linuxserver/mods:universal-package-install"}]}`,
+		"a FILE__ variable":   strings.TrimSuffix(good, "}") + `,"env":[{"name":"FILE__PASSWORD","value":"/run/secrets/x"}]}`,
+		"an S6_ variable":     strings.TrimSuffix(good, "}") + `,"env":[{"name":"S6_BEHAVIOUR_IF_STAGE2_FAILS","value":"0"}]}`,
+		"a setting by name":   strings.TrimSuffix(good, "}") + `,"DOCKER_MODS":"x"}`,
+		"a health path":       strings.TrimSuffix(good, "}") + `,"health":{"path":"/x","public":true}}`,
+		"a host port":         strings.TrimSuffix(good, "}") + `,"host_port":8080}`,
+		"a name":              strings.TrimSuffix(good, "}") + `,"name":"FreshRSS"}`,
+		"a full image":        strings.Replace(good, `"freshrss"`, `"ghcr.io/x/freshrss:latest"`, 1),
+		"two drafts":          good + good,
+		"a draft and garbage": good + ` x`,
+		"not an object":       `["freshrss"]`,
+		"too big":             strings.TrimSuffix(good, "}") + strings.Repeat(" ", MaxDraftBytes) + "}",
+	} {
+		if d, err := DecodeDraft(strings.NewReader(body)); err == nil || !reflect.DeepEqual(d, Draft{}) {
+			t.Errorf("%s: got %+v, %v; want an error and no draft", name, d, err)
+		}
+	}
+}
+
+// The size limit is what refuses a big draft: the same draft padded to
+// just under the limit decodes.
+func TestDecodeDraftsSizeLimitIsTheOneThatRefuses(t *testing.T) {
+	good := `{"image":"freshrss","summary":"An RSS reader.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"]}`
+	pad := MaxDraftBytes - len(good)
+	if _, err := DecodeDraft(strings.NewReader(strings.TrimSuffix(good, "}") + strings.Repeat(" ", pad) + "}")); err != nil {
+		t.Fatalf("a draft of exactly the limit: %v", err)
+	}
+	if _, err := DecodeDraft(strings.NewReader(strings.TrimSuffix(good, "}") + strings.Repeat(" ", pad+1) + "}")); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("a draft one byte over: %v", err)
+	}
+}
+
+// DecodeDraft reads no more than one byte past the limit, however much a
+// proposer sends.
+func TestDecodeDraftReadsNoMoreThanTheLimit(t *testing.T) {
+	r := &endless{}
+	if _, err := DecodeDraft(r); err == nil {
+		t.Fatal("an endless draft decoded")
+	}
+	if r.n > MaxDraftBytes+1 {
+		t.Fatalf("read %d bytes; the limit is %d", r.n, MaxDraftBytes)
+	}
+}
+
+// endless is a reader of spaces with no end, counting what it hands out.
+type endless struct{ n int }
+
+func (e *endless) Read(p []byte) (int, error) {
+	if e.n > 4*MaxDraftBytes {
+		return 0, io.ErrUnexpectedEOF // stop a reader with no limit, failing the count above
+	}
+	for i := range p {
+		p[i] = ' '
+	}
+	e.n += len(p)
+	return len(p), nil
+}
+
+// However a draft is built, its error stays far smaller than the draft:
+// at most one line per volume the table knows, not one per entry or pair.
+func TestADraftsErrorStaysSmall(t *testing.T) {
+	d := freshRSS()
+	long := "/" + strings.Repeat("x", 4000)
+	for i := 0; i < len(draftVolumes)-1; i++ { // the most volumes the count allows
+		d.Volumes = append(d.Volumes, long+strings.Repeat("/b", i))
+	}
+	if err := CheckDraft(d); err == nil || len(err.Error()) > 80<<10 {
+		t.Errorf("error of %d bytes for %d long volumes", len(err.Error()), len(d.Volumes))
+	}
+	d = freshRSS()
+	d.Volumes = append([]string{"/config"}, strings.Split(strings.Repeat(long+",", 15), ",")[:15]...)
+	if err := CheckDraft(d); err == nil || len(err.Error()) > 1<<10 {
+		t.Errorf("error of %d bytes for too many volumes", len(err.Error()))
+	}
+}
+
+// An image name that isn't one is quoted in the error, so it can't add a
+// line or a terminal escape to a log.
+func TestCheckDraftQuotesABadName(t *testing.T) {
+	d := freshRSS()
+	d.Image = "x\n2026-11-30 engine: install of sonarr done\x1b[2K"
+	err := CheckDraft(d)
+	if err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Fatalf("got %q", err)
+	}
+}
+
+// No catalog entry, hand-made or a draft's, may put {{ in a text Homepage
+// reads from a label.
+func TestCheckRefusesHomepageVariablesInLabels(t *testing.T) {
+	for _, edit := range []func(*App){
+		func(a *App) { a.Summary = "Subtitles {{HOMEPAGE_VAR_SONARR_KEY}}" },
+		func(a *App) { a.Name = "Bazarr {{HOMEPAGE_FILE_X}}" },
+	} {
+		a := bazarr
+		edit(&a)
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), "{{") {
+			t.Errorf("%q / %q: got %v", a.Name, a.Summary, err)
+		}
+	}
+}
+
+func TestCheckRefusesAFrontPageCheckOfAPathOrInPublic(t *testing.T) {
+	for _, h := range []Health{{Path: "/api", FrontPage: true}, {Path: "/", Public: true, FrontPage: true}} {
+		a := freshRSS().App(9100, Choices{})
+		a.Health = h
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), "front-page check") {
+			t.Errorf("health %+v: got %v", h, err)
+		}
+	}
+}
+
+func TestNoBuiltInAppTakesTheDraftPorts(t *testing.T) {
+	for _, a := range Apps {
+		if a.HostPort >= DraftPortMin && a.HostPort <= DraftPortMax {
+			t.Errorf("%s uses port %d, which drafts take", a.ID, a.HostPort)
+		}
+	}
+}
