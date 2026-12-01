@@ -522,11 +522,11 @@ func (e *endless) Read(p []byte) (int, error) {
 func TestADraftsErrorStaysSmall(t *testing.T) {
 	d := freshRSS()
 	long := "/" + strings.Repeat("x", 4000)
-	for i := 0; i < 14; i++ {
+	for i := 0; i < len(draftVolumes)-1; i++ { // the most volumes the count allows
 		d.Volumes = append(d.Volumes, long+strings.Repeat("/b", i))
 	}
 	if err := CheckDraft(d); err == nil || len(err.Error()) > 80<<10 {
-		t.Errorf("error of %d bytes for 14 long volumes", len(err.Error()))
+		t.Errorf("error of %d bytes for %d long volumes", len(err.Error()), len(d.Volumes))
 	}
 	d = freshRSS()
 	d.Volumes = append([]string{"/config"}, strings.Split(strings.Repeat(long+",", 15), ",")[:15]...)
