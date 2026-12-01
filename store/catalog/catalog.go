@@ -267,7 +267,9 @@ func IDs() []string {
 }
 
 // Check reports what is wrong with a catalog entry. Every entry in Apps must
-// pass (a test holds them to it), so an error here is a mistake in the code.
+// pass (a test holds them to it), so an error there is a mistake in the
+// code; a draft's App is checked here too (CheckDraft), and its errors are
+// the proposer's.
 func (a App) Check() error {
 	var bad []string
 	if !idRE.MatchString(a.ID) {
@@ -278,6 +280,9 @@ func (a App) Check() error {
 	}
 	if strings.ContainsAny(a.Summary, "\n\r\"\\`$") {
 		bad = append(bad, "summary must be one line with no quotes, backslashes or $")
+	}
+	if strings.Contains(a.Name, "{{") || strings.Contains(a.Summary, "{{") {
+		bad = append(bad, "name and summary can't hold {{: Homepage reads it in a label as one of its own settings")
 	}
 	if !iconRE.MatchString(a.Icon) {
 		bad = append(bad, "icon must be a plain icon name")
@@ -465,8 +470,11 @@ type Settings struct {
 }
 
 // Defaults are an app's settings when a request chooses nothing.
+//
+// A draft gets no Uptime Kuma check by default: with no public health path,
+// it would check Tinyauth's login page, not the app.
 func (a App) Defaults() Settings {
-	return Settings{Subdomain: a.ID, Group: a.Group, Kuma: true}
+	return Settings{Subdomain: a.ID, Group: a.Group, Kuma: !a.Health.FrontPage}
 }
 
 // Validate checks settings on their own (whether the address is free on this

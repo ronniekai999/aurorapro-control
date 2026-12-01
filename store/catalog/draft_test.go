@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"io"
 	"os"
 	"reflect"
 	"regexp"
@@ -33,6 +34,11 @@ func TestADraftPasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	d = freshRSS()
+	d.Summary = "Kavita® – a reader for comics, manga and books, à la µ’s ™"
+	if err := CheckDraft(d); err != nil {
+		t.Fatal(err)
+	}
+	d = freshRSS()
 	d.Image, d.Category, d.Volumes = "lazylibrarian", "Books", []string{"/config", "/downloads", "/books"}
 	if err := CheckDraft(d); err != nil {
 		t.Fatal(err)
@@ -60,14 +66,15 @@ func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 		Volumes:     []Volume{{Kind: "appdata", Target: "/config"}},
 		Health:      Health{Path: "/", FrontPage: true},
 		Login:       "none",
-		Notes:       got.Notes,
-		Risks:       got.Risks,
+		Notes: []string{
+			"Suggested by Lumi from LinuxServer's list: lscr.io/linuxserver/freshrss:latest, version 1.30.4-ls331, built 2026-11-15. Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+		},
+		Risks: []string{
+			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
+		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("draft app:\n got %+v\nwant %+v", got, want)
-	}
-	if len(got.Notes) != 1 || !strings.Contains(got.Notes[0], "lscr.io/linuxserver/freshrss:latest, version 1.30.4-ls331, built 2026-11-15") {
-		t.Errorf("notes %q", got.Notes)
 	}
 	if err := got.Check(); err != nil {
 		t.Fatal(err)
@@ -144,22 +151,70 @@ func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
 	}
 }
 
-// Taken holds every container the stack and the monitoring project run.
+// Taken holds every container and compose project the stack, the
+// monitoring project and the stack command run. Every container_name line
+// must parse, so one with a comment can't slip by.
 func TestTakenHoldsTheStacksContainers(t *testing.T) {
-	re := regexp.MustCompile(`(?m)^\s+container_name:\s*(\S+)\s*$`)
-	for _, f := range []string{"../../server/docker-compose.yml", "../../server/monitoring/compose.yaml"} {
+	line := regexp.MustCompile(`(?m)^.*container_name:.*$`)
+	name := regexp.MustCompile(`^\s+container_name:\s*([a-z0-9][a-z0-9_.-]*)\s*(#.*)?$`)
+	project := regexp.MustCompile(`(?m)^name:\s*([a-z0-9][a-z0-9_-]*)\s*$`)
+	for _, f := range []string{"../../server/docker-compose.yml", "../../server/monitoring/compose.yaml", "../../server/stack"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		m := re.FindAllStringSubmatch(string(b), -1)
-		if len(m) == 0 {
-			t.Fatalf("%s: no container names found", f)
-		}
-		for _, x := range m {
-			if !contains(Taken, x[1]) {
-				t.Errorf("%s runs %s, which Taken lacks", f, x[1])
+		var found []string
+		for _, l := range line.FindAllString(string(b), -1) {
+			m := name.FindStringSubmatch(l)
+			if m == nil {
+				t.Errorf("%s: can't read %q", f, l)
+				continue
 			}
+			found = append(found, m[1])
+		}
+		for _, m := range project.FindAllStringSubmatch(string(b), -1) {
+			found = append(found, m[1])
+		}
+		if len(found) == 0 {
+			t.Fatalf("%s: no names found", f)
+		}
+		for _, n := range found {
+			if !contains(Taken, n) {
+				t.Errorf("%s has %s, which Taken lacks", f, n)
+			}
+		}
+	}
+}
+
+// Every group a category maps to is a dashboard group.
+func TestDraftGroupsAreDashboardGroups(t *testing.T) {
+	for cat, g := range draftGroups {
+		if !contains(Groups, g) {
+			t.Errorf("%s maps to %q, not a dashboard group", cat, g)
+		}
+	}
+}
+
+// A new field in App or Health is a new thing a draft's App might carry:
+// look at Draft.App and TestADraftsAppIsOnlyWhatTheEngineFixes, then change
+// the count.
+func TestAppsFieldsAreTheOnesDraftsWereCheckedAgainst(t *testing.T) {
+	if n := reflect.TypeOf(App{}).NumField(); n != 23 {
+		t.Errorf("App has %d fields; drafts were checked against 23", n)
+	}
+	if n := reflect.TypeOf(Health{}).NumField(); n != 3 {
+		t.Errorf("Health has %d fields; drafts were checked against 3", n)
+	}
+}
+
+// A draft's default settings add no Uptime Kuma check; a hand-made app's do.
+func TestADraftGetsNoKumaCheckByDefault(t *testing.T) {
+	if freshRSS().App(9100, Choices{}).Defaults().Kuma {
+		t.Error("a draft's defaults add a Kuma check")
+	}
+	for _, a := range Apps {
+		if !a.Defaults().Kuma {
+			t.Errorf("%s's defaults add no Kuma check", a.ID)
 		}
 	}
 }
@@ -184,23 +239,46 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"no image", func(d *Draft) { d.Image = "" }, "LinuxServer's names"},
 		{"a summary with $", func(d *Draft) { d.Summary = "costs $0" }, "summary must be"},
 		{"a summary with a control character", func(d *Draft) { d.Summary = "a\x1b[31m" }, "summary must be"},
+		{"a summary naming Homepage's settings", func(d *Draft) { d.Summary = "An RSS reader {{HOMEPAGE_VAR_SONARR_KEY}}{{HOMEPAGE_VAR_EMBY_KEY}}" }, "summary must be"},
+		{"a summary naming Homepage's files", func(d *Draft) { d.Summary = "{{HOMEPAGE_FILE_KEY}}" }, "summary must be"},
+		{"a summary with one brace", func(d *Draft) { d.Summary = "a } b" }, "summary must be"},
+		{"a summary with DEL", func(d *Draft) { d.Summary = "a\x7fb" }, "summary must be"},
+		{"a summary with a C1 control", func(d *Draft) { d.Summary = "a\u009b31m" }, "summary must be"},
+		{"a summary with NEL", func(d *Draft) { d.Summary = "a\u0085b" }, "summary must be"},
+		{"a summary with a line separator", func(d *Draft) { d.Summary = "a\u2028b" }, "summary must be"},
+		{"a summary with a paragraph separator", func(d *Draft) { d.Summary = "a\u2029b" }, "summary must be"},
+		{"a summary with a bidi override", func(d *Draft) { d.Summary = "a\u202eb" }, "summary must be"},
+		{"a summary of a zero-width space", func(d *Draft) { d.Summary = "\u200b" }, "summary must be"},
+		{"a summary with a noncharacter", func(d *Draft) { d.Summary = "a\uffffb" }, "summary must be"},
+		{"a summary with a private-use character", func(d *Draft) { d.Summary = "a\ue000b" }, "summary must be"},
+		{"a summary of bad UTF-8", func(d *Draft) { d.Summary = "a\xffb" }, "summary must be"},
 		{"no summary", func(d *Draft) { d.Summary = " " }, "summary must be"},
 		{"a long summary", func(d *Draft) { d.Summary = strings.Repeat("a", 201) }, "summary must be"},
 		{"a category with a quote", func(d *Draft) { d.Category = `RSS"` }, "category"},
 		{"a version with a space", func(d *Draft) { d.Version = "1 2" }, "version"},
 		{"a build time", func(d *Draft) { d.Built = "2026-11-15 19:19:43" }, "built"},
+		{"a date that isn't one", func(d *Draft) { d.Built = "2026-19-39" }, "built"},
 		{"the Docker socket", func(d *Draft) { d.Volumes = []string{"/config", "/var/run/docker.sock"} }, `"/var/run/docker.sock" isn't one`},
 		{"a system folder", func(d *Draft) { d.Volumes = []string{"/config", "/etc"} }, `"/etc" isn't one`},
 		{"a path climbing out", func(d *Draft) { d.Volumes = []string{"/config", "/tv/../etc"} }, `isn't one`},
 		{"a read-only marker", func(d *Draft) { d.Volumes = []string{"/config", "/tv:ro"} }, `isn't one`},
 		{"a secrets folder", func(d *Draft) { d.Volumes = []string{"/config", "/run/store-secrets"} }, `isn't one`},
-		{"a volume twice", func(d *Draft) { d.Volumes = []string{"/config", "/tv", "/tv"} }, "twice"},
+		{"a volume twice", func(d *Draft) { d.Volumes = []string{"/config", "/tv", "/tv"} }, `volume "/tv" twice`},
+		{"too many volumes", func(d *Draft) {
+			d.Volumes = append([]string{"/config"}, strings.Split(strings.Repeat("/tv,", len(draftVolumes)), ",")[:len(draftVolumes)]...)
+		}, " volumes; "},
 		{"no settings folder", func(d *Draft) { d.Volumes = []string{"/tv"} }, "mounts /config"},
-		{"too many left-out items", func(d *Draft) { d.LeftOut = make([]string, 21) }, "left-out"},
-		{"a left-out item on two lines", func(d *Draft) { d.LeftOut = []string{"a\nb"} }, "left-out"},
+		{"too many left-out items", func(d *Draft) { d.LeftOut = strings.Split(strings.Repeat("port 1 (optional),", 21), ",")[:21] }, "at most 20 left-out"},
+		{"a long left-out item", func(d *Draft) { d.LeftOut = []string{strings.Repeat("a", 121)} }, "each left-out item"},
+		{"a left-out item on two lines", func(d *Draft) { d.LeftOut = []string{"a\nb"} }, "each left-out item"},
+		{"a left-out item with a quote", func(d *Draft) { d.LeftOut = []string{`a"b`} }, "each left-out item"},
+		{"a left-out item with a backslash", func(d *Draft) { d.LeftOut = []string{`a\b`} }, "each left-out item"},
+		{"a left-out item with a backtick", func(d *Draft) { d.LeftOut = []string{"a`b"} }, "each left-out item"},
+		{"a left-out item with braces", func(d *Draft) { d.LeftOut = []string{"{{HOMEPAGE_VAR_SONARR_KEY}}"} }, "each left-out item"},
 		{"a built-in app's name", func(d *Draft) { d.Image = "bazarr" }, "in the Store already"},
 		{"a stack app's name", func(d *Draft) { d.Image = "sonarr" }, "already runs"},
 		{"a stack command's app", func(d *Draft) { d.Image = "dockge" }, "already runs"},
+		{"the stack's compose project", func(d *Draft) { d.Image = "mediastack" }, "already runs"},
 		{"the library as an app's own /data", func(d *Draft) { d.Volumes = []string{"/config", "/data"} }, "own storage"},
 		{"the library as /data beside a non-library category", func(d *Draft) { d.Category = "Cloud,Documents"; d.Volumes = []string{"/config", "/data"} }, "own storage"},
 		{"an empty category in a list", func(d *Draft) { d.Category = "RSS,,Books" }, "category"},
@@ -241,10 +319,75 @@ func TestDecodeDraft(t *testing.T) {
 		"two drafts":          good + good,
 		"a draft and garbage": good + ` x`,
 		"not an object":       `["freshrss"]`,
-		"too big":             strings.TrimSuffix(good, "}") + `,"left_out":["` + strings.Repeat("a", MaxDraftBytes) + `"]}`,
+		"too big":             strings.TrimSuffix(good, "}") + strings.Repeat(" ", MaxDraftBytes) + "}",
 	} {
 		if d, err := DecodeDraft(strings.NewReader(body)); err == nil || !reflect.DeepEqual(d, Draft{}) {
 			t.Errorf("%s: got %+v, %v; want an error and no draft", name, d, err)
+		}
+	}
+}
+
+// The size limit is what refuses a big draft: the same draft padded to
+// just under the limit decodes.
+func TestDecodeDraftsSizeLimitIsTheOneThatRefuses(t *testing.T) {
+	good := `{"image":"freshrss","summary":"An RSS reader.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"]}`
+	pad := MaxDraftBytes - len(good)
+	if _, err := DecodeDraft(strings.NewReader(strings.TrimSuffix(good, "}") + strings.Repeat(" ", pad) + "}")); err != nil {
+		t.Fatalf("a draft of exactly the limit: %v", err)
+	}
+	if _, err := DecodeDraft(strings.NewReader(strings.TrimSuffix(good, "}") + strings.Repeat(" ", pad+1) + "}")); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Fatalf("a draft one byte over: %v", err)
+	}
+}
+
+// DecodeDraft reads no more than one byte past the limit, however much a
+// proposer sends.
+func TestDecodeDraftReadsNoMoreThanTheLimit(t *testing.T) {
+	r := &endless{}
+	if _, err := DecodeDraft(r); err == nil {
+		t.Fatal("an endless draft decoded")
+	}
+	if r.n > MaxDraftBytes+1 {
+		t.Fatalf("read %d bytes; the limit is %d", r.n, MaxDraftBytes)
+	}
+}
+
+// endless is a reader of spaces with no end, counting what it hands out.
+type endless struct{ n int }
+
+func (e *endless) Read(p []byte) (int, error) {
+	if e.n > 4*MaxDraftBytes {
+		return 0, io.ErrUnexpectedEOF // stop a reader with no limit, failing the count above
+	}
+	for i := range p {
+		p[i] = ' '
+	}
+	e.n += len(p)
+	return len(p), nil
+}
+
+// An image name that isn't one is quoted in the error, so it can't add a
+// line or a terminal escape to a log.
+func TestCheckDraftQuotesABadName(t *testing.T) {
+	d := freshRSS()
+	d.Image = "x\n2026-11-30 engine: install of sonarr done\x1b[2K"
+	err := CheckDraft(d)
+	if err == nil || strings.ContainsAny(err.Error(), "\n\x1b") {
+		t.Fatalf("got %q", err)
+	}
+}
+
+// No catalog entry, hand-made or a draft's, may put {{ in a text Homepage
+// reads from a label.
+func TestCheckRefusesHomepageVariablesInLabels(t *testing.T) {
+	for _, edit := range []func(*App){
+		func(a *App) { a.Summary = "Subtitles {{HOMEPAGE_VAR_SONARR_KEY}}" },
+		func(a *App) { a.Name = "Bazarr {{HOMEPAGE_FILE_X}}" },
+	} {
+		a := bazarr
+		edit(&a)
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), "{{") {
+			t.Errorf("%q / %q: got %v", a.Name, a.Summary, err)
 		}
 	}
 }

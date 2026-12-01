@@ -8,6 +8,8 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -88,8 +90,11 @@ var draftVolumes = map[string]string{
 // libraryCategories are the LinuxServer categories whose /data is the
 // downloads and library, as the stack's arrs see it. Elsewhere /data is an
 // app's own storage (Nextcloud's, Wiki.js's), which a draft can't give it
-// yet: handed the library root instead, the app would fail, or with writes
-// on, write into it. /downloads is the downloads wherever it's asked for.
+// yet. This is a fit rule, kept here because the engine can apply it: the
+// category is the proposer's word, so it keeps an honest proposer's draft
+// from being a broken app, not a hostile one from the library. What keeps
+// the library safe is that it's read-only until Ronnie turns writes on.
+// /downloads is the downloads wherever it's asked for.
 var libraryCategories = map[string]bool{
 	"Media Management": true,
 	"Downloaders":      true,
@@ -114,6 +119,9 @@ var Taken = []string{
 	"mcp-ops", "mcp-sab", "mcp-store", "ollama-lumi",
 	// stack install's own apps, and the server's other services
 	"aurora", "dockge", "vpn", "seerr", "tinyauth", "uptime-kuma", "beszel", "ntfy", "aurora-store",
+	// the stack's and the monitoring project's compose project names: a
+	// draft's compose file names its project after its ID
+	"mediastack", "monitoring",
 }
 
 // draftGroups picks a draft's default dashboard group from LinuxServer's
@@ -160,8 +168,8 @@ func (d Draft) App(hostPort int, c Choices) App {
 			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
 		},
 	}
-	for _, c := range categories(d.Category) {
-		if g, ok := draftGroups[c]; ok {
+	for _, cat := range categories(d.Category) {
+		if g, ok := draftGroups[cat]; ok {
 			a.Group = g
 			break
 		}
@@ -234,8 +242,12 @@ func CheckDraft(d Draft) error {
 	if !draftVersionRE.MatchString(d.Version) {
 		bad = append(bad, "version must be a plain version")
 	}
-	if !draftBuiltRE.MatchString(d.Built) {
+	if _, err := time.Parse("2006-01-02", d.Built); err != nil || !draftBuiltRE.MatchString(d.Built) {
 		bad = append(bad, "built must be a date, YYYY-MM-DD")
+	}
+	if len(d.Volumes) > len(draftVolumes) {
+		bad = append(bad, fmt.Sprintf("at most %d volumes", len(draftVolumes)))
+		d.Volumes = nil
 	}
 	seen := map[string]bool{}
 	config := false
@@ -275,7 +287,7 @@ func CheckDraft(d Draft) error {
 		}
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("draft %s: %s", d.Image, strings.Join(bad, "; "))
+		return fmt.Errorf("draft %q: %s", d.Image, strings.Join(bad, "; "))
 	}
 	return nil
 }
@@ -318,16 +330,22 @@ const (
 
 // oneLine: set, valid text, at most max characters, one line, none of the
 // characters a compose label or the review would need to escape.
+// oneLine: set, valid text, at most max characters, every one printable
+// (unicode.IsPrint: no control, format, line or paragraph separator,
+// private-use or unassigned character; space is the one space allowed), and
+// none that a compose label, Homepage or the review would read as more than
+// text: quotes, backslashes, $ and backticks, and braces, since Homepage
+// replaces {{HOMEPAGE_VAR_...}} and {{HOMEPAGE_FILE_...}} in every label
+// with its own settings, the stack's API keys among them.
 func oneLine(s string, max int) bool {
-	return strings.TrimSpace(s) != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= max &&
-		!strings.ContainsAny(s, "\n\r\"\\`$") && !hasControl(s)
-}
-
-func hasControl(s string) bool {
+	if strings.TrimSpace(s) == "" || !utf8.ValidString(s) || utf8.RuneCountInString(s) > max ||
+		strings.ContainsAny(s, "\"\\`${}") {
+		return false
+	}
 	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return true
+		if !unicode.IsPrint(r) {
+			return false
 		}
 	}
-	return false
+	return true
 }
