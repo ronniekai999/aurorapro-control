@@ -830,6 +830,9 @@ else
   esac
 fi
 
+say "the catalog"
+aurora-store list
+
 say "the proposer's socket"
 # Checked last, once everything else is in place: Lumi's mcp-store is the
 # only caller, so a socket that doesn't answer stops nothing above.
@@ -850,9 +853,6 @@ code="$(runuser -u "$PROPOSER" -- \
 code="$(curl -q -s -o /dev/null -w '%{http_code}' --max-time 10 --unix-socket "$PROPOSE_SOCKET" http://store/v1/catalog || true)"
 [[ "$code" == 403 ]] || die "the proposer's socket answered root $code (403 expected); the rest is installed"
 ok "the proposer's socket answers the proposer only"
-
-say "the catalog"
-aurora-store list
 
 cat <<EOF
 
