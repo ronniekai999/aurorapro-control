@@ -1,0 +1,664 @@
+# Store drafts: ask Lumi for an app, install it from the Store
+
+Ticket: ClickUp, AuroraPro › Lumi › Server: "Store drafts: Lumi finds apps, you install from the Store".
+Repos: aurorapro-control (the Store, Phase 1) and lumi (the search and the proposals, Phase 2).
+
+Revised Nov 30, after:
+- a second review (ChatGPT's, of the plan alone), whose points were checked against the code;
+- Ronnie's answers;
+- a check of LinuxServer's list (202 images, with their settings);
+- two independent reviews of the plan against both repos.
+
+## What it is
+
+Ronnie DMs Lumi: "find me an RSS reader". Lumi:
+
+1. Says what he already runs that does it: the Store's apps, and the stack's own.
+2. Searches LinuxServer's own list first (its API, no AI). Then it searches the web with a capped look-up of
+   its own, as `lumi.find_title` does for films.
+3. Suggests two or three apps, each with who publishes it, when it was last updated, and what it would need
+   (the library and downloads, the arrs). A project LinuxServer doesn't package can be named, labelled as
+   such, but gets no card. Or Lumi says nothing fits, or that it isn't a job for a container.
+4. Each suggestion that can be a draft gets an approval card in the same DM. Only Ronnie's press proposes
+   it: a **draft** lands on the Store page, marked as Lumi's. The model can only raise the card, never
+   propose.
+5. He opens the draft on the page and reads the usual review, with Lumi's own words set apart from the
+   Store's. He can turn on library writes or the stack network, then presses Install, or Discard.
+
+Lumi never installs, and never writes compose text, a catalog entry or a setting. It sends a small
+**draft** (below), and the engine's own code builds the `catalog.App` from it. The safety rests on what the
+engine builds, never on the proposer's honesty.
+
+What a compromised proposer could still do:
+- queue any real LinuxServer image, with misleading text;
+- fill the queue (10 drafts).
+
+What it can't do:
+- make the engine build anything a hand-made entry couldn't;
+- reach past the app's own settings folder (new, or one an earlier draft install of that app made) and the
+  library and downloads, which stay read-only unless Ronnie turns
+  writes on;
+- install anything.
+
+## The draft
+
+What a proposer sends, and all it can send (`catalog.Draft`; `DecodeDraft` refuses any other field, more
+than 64 KiB, or anything after the object):
+
+- LinuxServer's name for the image (`freshrss`, for `lscr.io/linuxserver/freshrss:latest`). This is also the
+  app's ID and its name: LinuxServer has no display name, and a name must not be model text.
+- A one-sentence summary, cut from LinuxServer's description by code.
+- LinuxServer's categories (comma-separated), and its version and build date as seen.
+- The web port inside the container.
+- The container paths it mounts: those LinuxServer lists as required, plus the optional ones the engine
+  would accept (Lidarr's `/music` and `/downloads`, say): in the table, not `/data` outside the library
+  categories (Kavita's stays left out), and neither inside nor holding one already mounted.
+  mcp-store adds `/config` when an image lists none. Like every library folder, they are read-only unless
+  Ronnie turns writes on (Nov 30, so the library apps' drafts can reach the library).
+- What it left out (optional ports, volumes and settings), for the review.
+
+**No settings in v1 (Ronnie, Nov 30).** The Store sets PUID, PGID, TZ and UMASK, as it does for every
+LinuxServer app, and nothing else. That closes every route through a setting:
+- `DOCKER_MODS`, `FILE__` and `S6_`;
+- anything LinuxServer's start-up feeds a shell (`ATTACHED_DEVICES_PERMS`);
+- the runtimes' option variables (`NODE_OPTIONS`, `PERL5OPT`, `BASH_ENV`);
+- proxies;
+- every secret.
+
+**What the engine enforces** (`CheckDraft`, then `App.Check()` on the result; step 1.1, written):
+- **The name** works as an app ID: letters, digits and single dashes, at most 31 characters. No registry,
+  tag, digest, dot or slash.
+- **The name isn't already used.** It must not be a catalog app's, in `Taken`, or `Reserved`. `Taken` covers
+  the stack's, monitoring's and Lumi's containers and compose projects, and the stack command's own apps; a
+  test holds it to the compose files.
+- **The text is plain.** It must hold at least one letter or digit, and every character must be printable
+  (`unicode.IsPrint`), on one line. It refuses:
+  - double quotes, backslashes, `$`, backticks and braces;
+  - variation selectors and the other default-ignorable characters;
+  - the braille blank, enclosing marks, and more than two marks in a row.
+
+  Homepage replaces `{{HOMEPAGE_VAR_*}}` in labels with its own settings, the stack's API keys among them, so
+  `App.Check` also refuses `{{` in any entry's name or summary.
+- **Volumes** come only from a fixed table:
+  - `/config` is the app's own folder, and a draft must mount it.
+  - `/tv`, `/movies`, `/music`, `/books`, `/data/tvshows`, `/data/movies` and the like are the library
+    (`DATA_ROOT/media`).
+  - `/downloads` and `/data` are downloads and library together (`DATA_ROOT`, as the stack's arrs see it).
+  - All but `/config` are read-only unless Ronnie turns writes on, and no target may sit inside another.
+  - `/data` is allowed only for the library categories. That is a fit rule kept where the engine can apply
+    it: the category is the proposer's word, and read-only is what keeps the library safe.
+- **The built App** has no stack network unless chosen, and no settings, key, first login, widget, proxy
+  network, schedule or public path. Its login is "none" (assumed), its default settings add no Uptime Kuma
+  check, and its health check is the front page's (D9).
+
+**What mcp-store enforces** (from LinuxServer's settings, which the engine can't read). There is no card for
+an image that:
+- is deprecated;
+- needs a required setting beyond PUID, PGID, TZ and UMASK (those four it strips);
+- doesn't have exactly one required port;
+- has a required volume the table lacks;
+- needs privileged mode or host networking;
+- has a required `caps`, `devices`, `custom` (`shm_size`, 90 images), `security_opt` or `mac_address` entry,
+  or any `hostname` entry, required or not (openssh-server's is optional; it serves SSH, not a web page);
+- has a required volume written with a mode (`/audiobooks:ro`): it is a path the table lacks, so the draft
+  is refused rather than the mode stripped;
+- has a name the engine's catalog answer lists as taken.
+
+Of LinuxServer's 202 images, 36 pass both sets of rules (Nov 17 list, with `/config` added where none is
+listed). Among them are Jellyfin, Lidarr, Tautulli, Ombi, Kavita, Calibre-Web, Jackett, NZBGet and FreshRSS.
+Sonarr, Radarr, Prowlarr and SABnzbd would pass too, but are refused as the stack's own.
+
+A few of the 36 serve no web page on their one port: faster-whisper (Wyoming), ngircd (IRC) and
+hishtory-server (an API). Their front-page check fails and the install is put back. mcp-store says "may have
+no web page" when the port's description doesn't hold "web", "http" or "interface" (any case). That is a
+hint, not a refusal: the descriptions miss real web UIs (Grocy, SickGear, ZNC).
+
+The first category the group table knows sets the default group.
+
+## Phases
+
+Steps 1.1 to 1.7 have no deploy of their own. Step 1.8 deploys merged `main`.
+
+### Phase 1: the Store takes drafts (aurorapro-control)
+
+Verified when, at step 1.8 on the server:
+- a draft proposed with `aurora-store propose <file>` (root) shows on the Store page;
+- it installs through the usual op and undoes cleanly;
+- the proposer's socket answers only its four routes, and only the proposer's uid (root has the main socket);
+- the existing socket, the page's existing routes and every hand-made app behave as before.
+
+#### Step 1.1: the draft type and its rules (Size: S)
+- Acceptance criteria:
+  - `catalog.Draft`, `DecodeDraft`, `CheckDraft` and `Draft.App(hostPort, Choices)`, as "The draft" says.
+    Also `Health.FrontPage`, and a draft's `Defaults()` adds no Kuma check.
+  - Table tests for every engine refusal. The built App is pinned whole, for a settings-only draft and for
+    a library draft under both choices, with field counts for `App`, `Health` and `Volume`.
+    Mutation-checked: deleting each rule fails a test.
+  - The 36 drafts that LinuxServer's Nov 17 list gives (`store/catalog/testdata/linuxserver-drafts.json`)
+    each decode and pass. Hand-made apps' tests pass untouched.
+- Verification command: `go vet ./... && go test -count=1 ./...`
+- Files likely touched: `store/catalog/{draft,draft_test,catalog}.go`, `store/catalog/testdata/linuxserver-drafts.json`
+- Test seams: the catalog's own tests. `Taken` is held to `server/docker-compose.yml`,
+  `server/monitoring/compose.yaml` and `server/stack`, and its other names each have a refusal case.
+- Blocked by: none
+
+#### Step 1.2: drafts kept, proposed and discarded from the command line (Size: M)
+- Acceptance criteria:
+  - **Storage.** Drafts are kept root-only in `/var/lib/aurora-store/drafts/<draft id>.json`. Each file
+    holds:
+    - the draft, as `DecodeDraft` read it and re-encoded, never the raw bytes. Go's JSON reads names
+      case-insensitively and takes the last of a duplicate key, and the file must mean the same to anything
+      that reads it;
+    - when it was proposed, and by whom (the proposer's socket, or root at the command line);
+    - once discarded, by whom.
+
+    "Expired" is worked out when the file is read: a waiting draft (no install op running or done, not
+    discarded) proposed more than 7 days ago.
+    An expired draft isn't live: it counts for neither the live-draft refusal nor the cap.
+
+    The engine assigns draft ids and never reuses them. The draft itself never changes once proposed; only
+    a discard mark is added beside it.
+  - **Proposing.** Propose refuses:
+    - an App ID that already has a live draft: waiting (not expired), installing or installed;
+    - an 11th waiting draft (expired ones don't count).
+
+    Refusals carry a reason code (`draft_live`, `drafts_full`, `draft_invalid`), not just words. Proposing
+    runs no docker or caddy.
+  - **Locking.** One drafts mutex covers propose's checks, discard, and install's waiting check together with
+    its `newOp`. Discard also takes the op lock with TryLock, as `Abandon` does. So a discard can't land
+    inside an install, and a propose can't pass the live-draft check while one is starting.
+  - **The lookup.** One lookup by App ID replaces `catalog.Get` at engine.go 165, journal.go 378, remove.go
+    39, review.go 308, tilekey.go 27 and api.go 265, 338, 451 and 479.
+    - Here it returns the catalog App, or else a waiting Draft, with the catalog always winning. 1.3 extends
+      it to installed drafts.
+    - `catalog.Apps` stays where it means the hand-made catalog: api.go 286 (`/v1/catalog`, which stays
+      hand-made only) and main.go 140, 190 and 317.
+    - The command line's `catalog.Get` (main.go 293) stays too. Review and install of a draft are the
+      page's (D2), so `aurora-store review` or `install` of a draft say to use the Store page. `stack review`
+      of a waiting draft stops earlier, at stack's own "isn't a Store app" (`store_has` reads `list`, which
+      shows only installed drafts, from 1.4); `server/stack` is unchanged.
+    - The page process keeps its own `catalog.Get` (`flow.go`), since drafts have no first login.
+  - **Commands.** Root-only `aurora-store propose <file>`, `drafts` and `discard <draft id>`. Discard
+    refuses a draft that is installing or installed. No listing shows who discarded a draft.
+    - The command line's `-no-kuma` only ever turns Kuma off. It never turns it on over an app's default.
+  - **CLAUDE.md and comments.**
+    - CLAUDE.md's "the engine writes only" gains `drafts/`.
+    - Its "the socket also answers recover and abandon, to root only" gains propose, drafts and discard
+      (root only until 1.6 opens the drafts list to the page).
+    - The comments that say nothing reaching the engine adds an app (`catalog.go`, `api.go`, `render.go`)
+      and engine.go's package comment are reworded.
+- Verification command: `go vet ./... && go test -count=1 ./...`
+- Files likely touched: `store/engine/{drafts,engine,journal,remove,review,tilekey}.go`, `store/api/api.go`, `store/catalog/catalog.go`, `store/render/render.go`, `cmd/aurora-store/main.go`, `CLAUDE.md`
+- Test seams:
+  - the engine's tests with a temporary state folder;
+  - restart persistence (a new engine reads the drafts back);
+  - a draft with duplicate keys, mixed-case keys, and a key Go folds (`ſummary`), stored re-encoded;
+  - an 11th draft and a second live draft for one ID, both refused;
+  - the command line refusing to review a draft.
+- Blocked by: 1.1
+
+#### Step 1.3: a draft's review (Size: M)
+- Acceptance criteria:
+  - **The record and the lookup.** `Record` (journal.go) and `Op` gain a draft's id, its host port and its
+    choices. A draft's install op also records "made the settings folder" (1.4 writes them). The lookup
+    then also returns an installed draft with its record's port and choices, so callers build the App with
+    `Draft.App`. Undo's sites (remove.go 39 and api.go 338 and 479) accept a record that names a draft id
+    even when the draft's file is gone.
+  - **The proposer's words.** `App` gains a field for the proposer's words (summary, version, build date,
+    left-out items), kept out of `Notes`, so the review can set them apart. `Draft.App` takes the recorded
+    proposer, so the note and the label say "Suggested by Lumi" or "Proposed from the command line" as 1.2
+    recorded it.
+  - **What the review refuses.** It re-runs `CheckDraft`, since `Taken` can grow. It refuses a draft that
+    isn't waiting, and a Kuma check for a `FrontPage` app whatever the request says. It refuses a draft
+    whose ID:
+    - has a settings folder (`APPDATA/<id>`), unless the journal shows a draft install of the same App ID
+      made it. That folder is the Store's own, made for that ID, so a draft undone and proposed again can be
+      installed again;
+    - is a compose project already: a container, running or stopped, labelled
+      `com.docker.compose.project=<id>` (`docker ps -a`);
+    - has a network `<id>_default`.
+  - **Port and hash.** The review picks the lowest free host port in 9100–9199. It avoids every app's port,
+    installed drafts' included (from their records). If the userland proxy is off, it also reads published
+    ports from `docker ps`. The review hash covers the draft id, the port and the choices.
+  - **CLAUDE.md.** "The Store page can ask the engine only to review, install or remove (undo) a catalog
+    app…" gains drafts, with the draft id and the two choices, since review is a page route.
+- Verification command: `go vet ./... && go test -count=1 ./...`
+- Files likely touched: `store/engine/{review,journal}.go`, `store/catalog/{catalog,draft}.go`, `store/api/api.go`, `CLAUDE.md`
+- Test seams: the engine's review tests against the fake Docker:
+  - a busy port and an installed draft's port;
+  - a foreign settings folder, and an earlier draft install's folder kept for the same ID;
+  - a foreign compose project (with a stopped container) and a foreign network;
+  - a discarded draft;
+  - a Kuma request.
+- Blocked by: 1.2
+
+#### Step 1.4: installing and undoing a draft (Size: M)
+- Acceptance criteria:
+  - **Install.** It re-runs `CheckDraft` and refuses a draft that isn't waiting. It writes 1.3's fields
+    into the op and the record, plus the pulled image's digest (held to `sha256:<hex>`) and its
+    `org.opencontainers.image.version` label (held to the draft version's rule; a label that fails it is
+    recorded as absent, not a failed install). The front-page check
+    (D9) passes on 2xx, 3xx, 401 and 403. Hand-made apps keep exact-200.
+  - **State.** A draft's installing, installed and undone states are read from the journal's ops that name
+    it, never written separately, so a crash leaves nothing to reconcile.
+    - A failed or abandoned install leaves the draft waiting, so it can be tried again until it expires.
+    - Recover handles a draft's op as any other.
+    - Undo works from the record alone (draft id, port, choices), even once the draft file is gone.
+  - **Command line and tile.** `aurora-store list` adds installed drafts to its own output, so `stack list`
+    and `stack undo` reach them. `/v1/catalog` and the tile's catalog count stay hand-made only, while the
+    tile's installed count includes drafts. `aurora-store install` refuses a draft (D2); undo works.
+- Verification command: `go vet ./... && go test -count=1 ./...` and `bash tests/stack-store.sh` (as CI runs it)
+- Files likely touched: `store/engine/{engine,install,remove,journal}.go`, `store/system/system.go`, `store/page/summary.go`, `cmd/aurora-store/main.go`, `tests/stack-store.sh`
+- Test seams:
+  - an engine install and undo of a draft against the fake Docker;
+  - the probe's status table: 200, 302, 401 and 403 pass; 400, 404 and 500 fail;
+  - a crash between steps, recovered;
+  - a failed install retried;
+  - a discard racing an install;
+  - undo with the draft file removed.
+- Blocked by: 1.3
+
+#### Step 1.5: the proposer's socket (Size: M)
+- Acceptance criteria:
+  - **The socket.** `/run/aurora-store-propose/propose.sock`, root and group `aurora-store-propose`, mode
+    0660.
+    - It answers four routes only: catalog (here it also lists the taken names and catalog IDs),
+      installed, propose and drafts.
+    - It has a positive route list, read timeouts and a connection cap.
+    - Only the proposer's uid is answered; root has the main socket. As the proposer, every route the main
+      socket has, iterated from its own list so later routes are covered too, is refused except those four.
+    - Callers with uid 0 or 65532 are refused. The proposer is its own system user and group, both named
+      `aurora-store-propose`, which install.sh makes. The engine doesn't open this socket when either is
+      missing.
+    - The catalog answer here carries IDs and taken names only, none of `CatalogApp`'s login names, hints,
+      notes or risks.
+  - **The folder.** `/etc/tmpfiles.d/aurora-store-propose.conf` makes it: `d /run/aurora-store-propose 0750
+    root aurora-store-propose -`. tmpfiles runs before Docker at boot, so mcp-store's mount never holds a
+    stale folder; the engine only remakes the socket inside it. install.sh runs `systemd-tmpfiles --create`
+    on the entry before it restarts the engine. The unit's ordering is unchanged: it needs
+    Docker for recovery, so `Before=docker.service` would be a cycle.
+  - **CLAUDE.md.** The invariants name the second socket, the proposer's uid and the propose folder;
+    "the engine writes only … and its socket in /run/aurora-store/" gains `/run/aurora-store-propose/`. The
+    Workflow bullet on what install.sh installs gains the user and the tmpfiles entry.
+- Verification command: `go vet ./... && go test -count=1 ./...` and `bash -n deploy/install.sh`. CI also runs
+  install.sh's user block, cut out between markers as `store/page/install_test.go` does for `read_settings`,
+  against fake `useradd`, `groupadd` and `getent` on PATH, and checks the tmpfiles line's content.
+- Files likely touched: `store/api/{api,propose}.go`, `cmd/aurora-store/main.go`, `deploy/{install.sh,aurora-store-propose.conf}`, `store/page/install_test.go`, `CLAUDE.md`
+- Test seams: the api tests' peer-uid fake; install.sh's blocks between markers.
+- Blocked by: 1.2
+
+#### Step 1.6: drafts listed and reviewed on the Store page (Size: M)
+- Acceptance criteria:
+  - **The section.** A "Drafts" section lists waiting drafts, each marked with who proposed it
+    (Lumi, or the command line: 1.2 records which in the draft's file). Each opens the usual review, with
+    the proposer's words set apart and labelled with who proposed it (1.3's field), along with:
+    - LinuxServer's version and date;
+    - that the install pulls whatever `:latest` is then;
+    - what was left out;
+    - two switches, both off by default: library writes and the stack network.
+  - **Text.** Long or odd text is clipped and wrapped on the page, so no line paints over another. The
+    Uptime Kuma box is hidden for drafts, since 1.3 refuses Kuma for them.
+  - **Routes.**
+    - The drafts list is marked for the page, and the page's client sends the review a draft id and the
+      two choices.
+    - In CLAUDE.md, the page route list ("catalog, groups, installed, …") gains drafts, the first invariant's
+      "to read status and activity" gains drafts, and drafts leave the root-only sentence.
+- Verification command: `go vet ./... && go test -count=1 ./...` (the browser test runs in CI's Chromium)
+- Files likely touched: `store/page/{flow,lists,page,client}.go`, `store/page/templates/*`, `store/api/api.go`, `CLAUDE.md`
+- Test seams: the page's e2e and browser tests, with a waiting draft in the fake engine.
+- Blocked by: 1.4
+
+#### Step 1.7: installing, discarding and undoing drafts on the page (Size: M)
+- Acceptance criteria:
+  - **Install and Discard.** Install names the draft id with the two switches, and the engine maps it to the
+    App ID. Discard is a page route (Ronnie only, `pageMayChange` as install's). The page still sends no
+    image, path or compose text.
+  - **Tabs.** The Installed and Activity tabs show an installed draft, found by its record's draft id, with
+    its page and undo.
+  - **CLAUDE.md.**
+    - "The Store page can ask the engine only to…", the route list, "with each review, install, remove or
+      tile key it passes the signed-in Tinyauth name" and "right before a page install, remove or tile key"
+      gain Discard.
+    - Discard leaves the root-only sentence.
+    - Beside "`aurora-store status <op>` … is the one place it's shown", a line says the discarder's name is
+      kept in the draft's file, shown nowhere.
+- Verification command: `go vet ./... && go test -count=1 ./...`, with `TestARealBrowsersFormsAreTaken` (CI's
+  Chromium) covering the new install and Discard forms
+- Files likely touched: `store/page/{flow,lists}.go`, `store/page/templates/*`, `store/api/api.go`, `CLAUDE.md`
+- Test seams: the page's e2e tests: install a draft with each switch, discard one, undo an installed one.
+- Blocked by: 1.6
+
+#### Step 1.8: Phase 1 on the server (Size: S)
+- Acceptance criteria:
+  - **Deploy.** From merged `main`, after backing up both programs, run `deploy/install.sh`. For a rollback,
+    undo every installed draft first, as CLAUDE.md's rollback note says for apps an older engine's catalog
+    lacks. The tmpfiles entry and the new user are harmless to leave behind.
+  - **The socket on the server.**
+    - `stat -c '%a %U:%G'` shows the folder as `750 root:aurora-store-propose` and the socket as
+      `660 root:aurora-store-propose`.
+    - A throwaway container run as the proposer's uid and gid, with the folder mounted read-only:
+      - gets `GET /v1/catalog`;
+      - is refused `POST /v1/install`;
+      - proposes FreshRSS's draft, which root then discards.
+    - A container run as `65532:<the proposer's gid>`, so the folder lets it through and the uid check is
+      what refuses it, is refused.
+    - All of it holds again after `systemctl restart aurora-store`.
+  - **Try.** Propose FreshRSS's draft as root, then review, install and undo it on the Store page. Every
+    hand-made app's review is unchanged, and `/v1/catalog` lists the same three.
+- Verification command: `docs/store-drafts-deploy.md`, the runbook written in this step (names, modes and
+  counts only). This step also brings README.md's "What's here" up to date: drafts, the proposer's socket
+  and user, and the propose, drafts and discard commands.
+- Blocked by: 1.5, 1.7
+
+### Phase 2: Lumi finds and proposes (lumi)
+
+Each Lumi PR gets the independent Opus 5.5 review (extra effort) before it ships, as in Phase 1; Lumi has no
+CLAUDE.md to carry that rule. Steps 2.1 to 2.6 have no deploy of their own. Step 2.7 deploys merged `master`,
+and its runbook lives in Lumi's README (Deploy, "Store drafts"), written at 2.7.
+
+Verified when (2.7): in Ronnie's DMs, "find me an RSS reader" suggests FreshRSS with a card, and his press puts
+a draft on the Store page.
+
+#### Step 2.1: `internal/store`, LinuxServer's list and the fit rules (Size: M)
+- Acceptance criteria:
+  - **The client and fit rules.** A LinuxServer API client, cached 6 h with at most one fetch at a time,
+    plus the fit rules above. Each image is marked whether it can be a draft and, if not, why.
+  - **The builder.** It builds the draft JSON by code:
+    - the summary is cut at the first sentence, clipped to 200 characters on a word boundary, and stripped
+      to the engine's characters;
+    - PUID, PGID, TZ and UMASK are stripped;
+    - `/config` is added when no volume is listed;
+    - volumes are the required ones first, then the optional ones the engine would accept, in LinuxServer's
+      order: in the table, not `/data` outside the library categories, neither inside nor holding one
+      already mounted;
+    - the bind (the image plus a hash of its summary, categories, port, volumes and left-out items) is
+      defined here, once: `store.inspect` returns it, and mcp-store's check computes it for the draft it
+      would send.
+
+    What reaches the model from `store.search` and `store.inspect` is code-cut text too: name, summary,
+    category, version and date, and why an image can't be a draft. Never raw descriptions.
+  - **Pure code**, with a shared fixture: functions over LinuxServer's data and the engine's catalog answer.
+    A vendored LinuxServer snapshot (`internal/store/testdata/linuxserver.json`, Nov 17) builds the 36
+    drafts. The test compares them byte for byte with a copy of aurorapro-control's
+    `linuxserver-drafts.json`, which the engine's own test decodes.
+    - This step regenerates both copies from its builder, with an aurorapro-control PR for that file.
+    - A later refresh of the snapshot does the same.
+- Verification command: `go vet ./... && go test -count=1 ./...`
+- Files likely touched: `internal/store/`, `internal/store/testdata/`
+- Test seams: Kavita's optional `/data` left out; a synthetic nested pair; the snapshot's real shapes
+  (`/audiobooks:ro`, two ports, `shm_size`, comma-separated categories); an image whose description
+  carries instructions.
+- Blocked by: 1.1
+
+#### Step 2.2: mcp-store and its deploy wiring (Size: M)
+- Acceptance criteria:
+  - **The container.** `mcp-store` runs as the proposer's uid and gid. Lumi's `install.sh` reads them with
+    `getent` and writes `STORE_PROPOSE_UID`/`STORE_PROPOSE_GID` into `.env`. It turns on a `store` compose
+    profile only when that user exists.
+    - Like mcp-ops: read-only, every capability dropped, no new privileges.
+    - Behind its own `MCP_STORE_TOKEN`, which only `lumi` holds.
+  - **Tools.**
+    - `store.installed`: the Store's apps and drafts, plus the taken names. It returns IDs, names, states and
+      dates only, never a draft's summary or left-out items.
+    - `store.search`, `store.status`, and `store.inspect`, which also returns the image's current bind.
+    - `store.propose {image, bind}`: mcp-store builds the draft itself from LinuxServer's data, so even a
+      misnamed internal server can only propose LinuxServer-built drafts. It is internal through config
+      validation, as `merge.` and `accounts.` are. Validation also keeps `store.*`, `lumi.find_app` and
+      `lumi.suggest_app` to the admin lane, as a backstop to 2.4's owner filter, and requires them to be
+      read-tier, as `AdminReadTools` are (config.go 789).
+    - mcp-store compares the card's `bind` with the bind (2.1's function) of the draft it would send now,
+      and refuses a mismatch with the reason code `draft_changed`.
+    - When the engine answers `draft_live`, mcp-store says whether the live draft's bind equals the card's:
+      `draft_live_same` or `draft_live_other`. It reads the live draft from the drafts route, which returns
+      installing and installed drafts with their content too, and compares binds over the decoded fields,
+      never bytes. A live draft it can't find is `draft_live_other` (fail closed).
+    - Every `store.` result carries, as structured content, each name it mentions with its kind (Store
+      app, draft, draftable, taken: the engine's `Taken` only) and state. 2.6 reads these.
+    - mcp-store marks catalog IDs not draftable ("already a Store app"), so no card goes up for Bazarr.
+  - **Server checks.** If the server's Docker remaps user namespaces (checked at 1.3 and 1.5), mcp-store
+    gets `userns_mode: host`.
+  - **`mcp-store check`** says whether the socket answers and LinuxServer's API is reachable.
+- Verification command: `go vet ./... && go test -count=1 ./...` and `bash -n deploy/install.sh`
+- Files likely touched: `cmd/mcp-store/`, `internal/config/config.go`, `Dockerfile`, `README.md`, `deploy/{compose.yaml,install.sh,lumi.yaml}`
+- Test seams: a fake engine socket; config validation refusing `store.propose` in a lane and `store.*` in a
+  member lane.
+- Blocked by: 1.5, 2.1
+
+#### Step 2.3: `lumi.find_app`, the web look-up (Size: M)
+- Acceptance criteria:
+  - **The look-up.** A look-up of its own, as `lumi.find_title`: web search only, on the domains lumi.yaml
+    lists (github.com, docs.linuxserver.io, awesome-selfhosted.net and selfh.st by default).
+  - **What the model gets.** Its JSON answer is cleaned by code, as `webTitles` cleans titles.
+    - Names on LinuxServer's list come back as `linuxserver: [names]`.
+    - Other projects never reach the model, which gets only how many there were.
+    - Code adds them to Lumi's reply itself, through a new `agent.Result` field (as title choice buttons
+      ride along): at most five, each a plain name passed through `plainTitle` and labelled as not in the
+      Store, with an https link button. A link is kept only on the configured domains, as a bare
+      `/owner/repo`-style path with no query or fragment.
+  - **What others wrote.** `lumi.find_app` and every `store.` tool count as reading what others wrote (in
+    `readsOthers`, agent.go). After one, only read tools run for the rest of the turn. `lumi.find_app` itself
+    may run after one, since the flow searches LinuxServer's list first; its own caps bound its cost.
+  - **A searcher of its own.** `cmd/lumi/main.go` builds a second web searcher, on Sonnet, beside the film
+    one (Haiku), and `bot.Engine` holds both.
+  - **Caps.** In lumi.yaml: 3 searches a look-up and 10 look-ups a day, on Sonnet. Answers are cached by the
+    lower-cased request for 24 h. It stops when the day's limit is spent.
+- Verification command: `go vet ./... && go test -count=1 ./...`
+- Files likely touched: `internal/bot/{findapp,bot}.go`, `internal/agent/agent.go`, `internal/config/config.go`, `cmd/lumi/main.go`, `deploy/lumi.yaml`
+- Test seams: the find_title tests' fakes; a page whose name or link carries instructions; a turn that tries
+  `sab.pause` after `lumi.find_app`, refused.
+- Blocked by: 2.2
+
+#### Step 2.4: only the owner, only in DMs (Size: S)
+- Acceptance criteria: `store.*`, `lumi.find_app` and `lumi.suggest_app` are filtered out of the offered set
+  unless the caller is the owner (`Cfg.IsOwner`) in a DM (`ChannelKey == "dm"`). The filter sits where the
+  tool set is built (agent.go's `LaneTools` call) and where the prompt is built (`promptFor`), so neither
+  shows them.
+- Verification command: `go vet ./... && go test -count=1 ./...`
+- Files likely touched: `internal/agent/agent.go`, `cmd/lumi/main.go`
+- Test seams: scripted runs as a promoted backup on the admin lane, as a second primary admin, and as the
+  owner in a thread.
+- Blocked by: 2.2
+
+#### Step 2.5: the storedraft card (Size: M)
+- Acceptance criteria:
+  - **The kind.** A new approval kind, `storedraft`:
+    - `Bind` reads `store.inspect` (unlike merge's, which reads nothing and leaves that to `Check`). It
+      returns the image's current bind when the card is raised and again at the press. Each suggestion gets
+      its own card, and LinuxServer's weekly rebuilds don't make it stale. A change in what would be
+      proposed does: the engine's existing re-bind at the press ends the card ("what it was about has
+      changed since the card went up"). The version seen rides in the arguments;
+    - when `store.inspect` says the image can't be a draft now (deprecated, taken, gone from the list),
+      `Bind` returns a `Reason`, so the card ends. When mcp-store can't be reached, it returns a plain
+      error, so the card stays up;
+    - the card shows everything Run acts on: the image, summary, categories, version, port, volumes and what
+      was left out, with every LinuxServer field (summary, categories, version, left-out items) passed
+      through `inertLine`. Those facts come from the same `store.inspect` answer `Bind` read at raise.
+      `lumi.approvals`' read-back, which has the arguments only, shows the image and version, as merge's
+      does when it hasn't read. The version in the arguments is the one `lumi.suggest_app` read from
+      `store.inspect` before raising the card; the card shows the version `Bind` read;
+    - a new `PressOwner` policy (the owner only), checked in `mayPress` before its admin shortcut, and named
+      in the policy words;
+    - 24 h, as tool approvals.
+  - **Placement.** The card goes in the DM it was asked in, through a new branch in `proposeAction`, which
+    tries the desk first today. It pings no one else, and its expiry and recovery lines go to the same DM,
+    not the desk's approvals thread. `tellThread` itself skips a thread that is the card's own DM, which
+    covers the press, a decline, the expiry sweep and recovery, so each outcome is said once. `lumi.approvals` and the nightly digest list it like any card.
+  - **Raising and running.** The builtin `lumi.suggest_app {image}` only raises the card. It is a read-tier
+    tool, exempt from `readOthers` (it may run after a Store look-up), since it changes nothing and the card
+    is the owner's to press. It is refused by name on the local fallback model (`ru.backup`), which raises no
+    card.
+  - **Claims.** Raising a card, or finding one already up for the image, sets a new `ru.storeCard` flag,
+    not `ru.otherAction`. With it set,
+    `checkedStatusClaims` drops only `claimWaiting` claims (it feeds both `claimUnbacked` and
+    `unbackedStatus`), so "FreshRSS is waiting for your OK" isn't corrected. Approved and on-its-way claims,
+    request claims ("added to the Store as a draft") and soft claims are still checked, and so is 2.6's.
+    The `otherAction` field comment, its inline comment ("a card or a promotion", agent.go 1213) and the
+    `notesClaims` doc, which all say "a card", are corrected.
+  - **The press.** It runs `store.propose {image, bind}` from code. If mcp-store's cache refreshed between
+    the press's re-bind and Run, it answers `draft_changed`. The card then ends as failed (Lumi's engine
+    lets only Check and Bind end a card as out of date), with a line written by code: "LinuxServer's
+    details changed just now; ask again for a fresh card."
+    - Run is safe to repeat: `draft_live_same` counts as done. `draft_live_other` fails the card with a
+      line written by code: "another draft of that app is already on the Store page."
+    - Recover settles the outcome from `store.status` the same way.
+- Verification command: `go vet ./... && go test -count=1 ./...`
+- Files likely touched: `internal/bot/{actions,bot,findapp,admin_tools,digest}.go`, `internal/agent/agent.go`, `internal/prompt/prompt.go`, `internal/config/config.go`
+- Test seams: the bot world's fake tools. Presses tested:
+  - someone else's;
+  - a promoted admin's;
+  - a second primary admin's;
+  - on an expired card;
+  - on two suggestions at once;
+  - a press repeated after a restart;
+  - the local fallback model trying `lumi.suggest_app`;
+  - LinuxServer's data changing before the press (the card ends as out of date);
+  - a refresh between the press's re-bind and Run (`draft_changed`, the card ends as failed, with its line);
+  - `store.inspect` answering differently on two calls at raise (the card shows what `Bind` read);
+  - an image deprecated before the press (the card ends), and mcp-store down at the press (the card stays);
+  - another draft of the app already live (`draft_live_other`, failed with its line);
+  - the outcome said once in the DM, for a press and for an unpressed card's expiry;
+  - each of the 36 fixture drafts' cards fitting Discord's limit (`proposeAction` ends a card over 1,990
+    characters).
+
+  Replies tested in the turn that raises a card, with no media results in it (a requested title would
+  back the waiting claims without the flag):
+  - "FreshRSS is waiting for your OK" and "FreshRSS is pending" are not corrected; with the flag deleted,
+    they are;
+  - "Dune is approved" is still corrected;
+  - on the fallback model, whose `suggest_app` is refused and sets no flag, the same words are corrected.
+- Blocked by: 2.3, 2.4
+
+#### Step 2.6: the claim check (Size: S)
+- Acceptance criteria:
+  - **What it checks.** Lumi never says a Store app is installed or set up unless the Store says so
+    (`store.status`, or `store.installed`'s state). The claim words are `claims.json`'s `store_claims`,
+    with a `not_store_claims` list that must not match. The names checked are:
+    - those a store result gives as a Store app, a draft or a draftable image;
+    - the images of the owner's `storedraft` cards, read from the approval store, so a later turn with no
+      store call is covered too.
+
+    A name any store result marks as taken (the engine's `Taken`, the stack's own: Sonarr) is never
+    checked. A catalog app (Bazarr), marked not draftable, is still checked. The carded images are read
+    through a new `ApprovalSink` method, backed by a query of the approval store by kind and requester at
+    any status (a done card is the case after a press).
+  - **Where it runs.** Where 2.4 offers the tools: the owner, in a DM, on the admin lane. It never reads
+    `ru.otherAction` or `ru.storeCard`, so it runs in the turn that raises a card. It reads the whole reply,
+    never `checkedText` or `withoutAdmin`, whose admin-topic filter drops "deployed" and "card" sentences.
+  - **What it does.** It runs before the admin lane's chain of reply checks, with its own flag
+    (`storeNoted`), so a status claim in the same reply can't take its turn. The first offence gets one
+    note, a correction the model answers. A second offence, and an offending reply at the step cap
+    (`answerAtCap`, where no admin-lane check runs today), are replaced by a line written by code from the
+    store results. With no store results in the turn, the line is: "I haven't checked the Store this turn,
+    so I can't say whether FreshRSS is installed."
+  - **Both copies.** The claim words are in the Go code and the try suite's Python copy, both reading
+    `claims.json`. The approval-store and cap behaviour are Go only: the try suite runs as a member on the
+    public lane, where 2.4 hides the store tools.
+- Verification command: `go vet ./... && go test -count=1 ./...` and `python3 -m unittest deploy/test/try/test_try_suite.py`
+- Files likely touched: `internal/agent/{agent,slips}.go`, `internal/bot/actions.go`, `internal/state/approvals.go`, `deploy/test/claims.json`, `deploy/try-suite.py`
+- Test seams: the claim tests in both languages, including:
+  - a turn that raises a card and replies "FreshRSS is installed": corrected;
+  - "FreshRSS is deployed": corrected;
+  - "Sonarr's already set up" after `store.installed` listed it as taken: not corrected;
+  - "Bazarr is installed", backed by `store.installed`: not corrected; while `store.installed` says it
+    isn't: corrected;
+  - a reply with both "Dune is on its way" (unbacked) and "FreshRSS is installed", said twice: ends with
+    the store line;
+  - every `not_store_claims` sentence ("Once you press Install, FreshRSS will be set up", "FreshRSS isn't
+    installed yet", "Want me to check whether FreshRSS is installed?", "FreshRSS is easy to set up", "I've
+    put up a card for FreshRSS"): no match;
+  - a follow-up turn with no store call, on a carded image: corrected;
+  - the step cap: the code's line.
+- Blocked by: 2.5
+
+#### Step 2.7: deploy and the live try (Size: S)
+- Acceptance criteria:
+  - **Deploy.** Lumi's `install.sh --no-model`. Then the live `lumi.yaml` edits that install.sh never makes:
+    - `servers.store`;
+    - the admin lane's `store.*` tools, `lumi.find_app` and `lumi.suggest_app`;
+    - the look-up's caps.
+
+    Then check-config in the README's form (`docker run --rm -v "$PWD/lumi.yaml:/config/lumi.yaml:ro"
+    -e LUMI_CONFIG=/config/lumi.yaml lumi:local lumi check-config`), then
+    `docker compose up -d --force-recreate lumi` (Lumi reads lumi.yaml only at start) and
+    `docker compose up -d mcp-store`.
+  - **Try.** Ronnie's DM test as above, then a draft installed and undone from the page.
+- Verification command: Lumi README's "Store drafts" deploy section, written in this step (`mcp-store check`,
+  `lumi check-config`, the containers' states, `aurora-store drafts`).
+- Blocked by: 1.8, 2.6
+
+## Decision log
+
+| Decision | Chosen option | Why |
+| --- | --- | --- |
+| D1. What Lumi sends | A small draft; the engine's code builds the `catalog.App` | Safety rests on what the engine builds, not on the proposer's honesty. (ChatGPT's D.) |
+| D2. Who installs | Ronnie, on the Store page only; the command line can't install a draft, but can undo one | The page's review shows where each field came from. |
+| D3. How Lumi reaches the engine | A second socket, four routes on a positive list, its own group and uid | The uid is the boundary, not the mount. The page's socket stays as it is. |
+| D4. Two sets of draft rules | The engine enforces what it can see, with the review's runtime checks (settings folder, compose project, network); mcp-store applies the fit rules from LinuxServer's settings | The engine is offline. Its rules keep the server safe; mcp-store's keep a draft from being a broken app. |
+| D5. Where the internet is reached | Lumi and mcp-store only; the engine and the page stay offline | The engine is root, and the page is sandboxed with no network. |
+| D6. Search breadth | Broad; only LinuxServer images become drafts (Ronnie, Nov 30) | Other projects can be named, with a label. |
+| D7. Who chooses | Ronnie's press on a `storedraft` card (owner only, 24 h); the model can only raise it | The prompt can't be what stops a proposal. (ChatGPT's C.) |
+| D8. The image | The tag (`:latest`). The review shows LinuxServer's version and date; the op records the pulled digest and version label (Ronnie, Nov 30) | The stack's LinuxServer apps already run `:latest`. Nothing updates Store apps on its own (`stack update` pulls only the main stack), so a pin would need an update path that doesn't exist. The install pulls whatever `:latest` is when Ronnie installs. |
+| D9. A draft's health check | `/` answering 2xx, 3xx, 401 or 403 (Ronnie, Nov 30, as "below 500", narrowed after review) | LinuxServer names no health path, and apps send `/` to their login. A 400 from an HTTPS-only port, a stray 404, a 5xx or no answer fails, and the install is put back. |
+| D10. Who and where | Ronnie only (`IsOwner`), in his DMs (`ChannelKey == "dm"`), with the tools filtered per caller | Proposing reaches the root engine's queue, and a look-up costs money. |
+| D11. Look-up limits | 3 searches a look-up, 10 look-ups a day, Sonnet, in lumi.yaml (Ronnie, Nov 30) | At most 30 searches a day, about $0.30 plus tokens. |
+| D12. Settings | None in v1 (Ronnie, Nov 30) | Closes every route through a setting, at the cost of about three apps. |
+| D13. Names and storage | The ID is LinuxServer's name. It is refused when taken; its settings folder must be new or the draft's own; at most one live draft per ID | `sonarr` and friends are draftable on LinuxServer, and their live settings folders would be mounted and re-owned. |
+| D14. Draft state | Waiting and discarded live in the draft's file; expired is worked out from it and the journal. Installing, installed and undone come from the journal; a failed or abandoned install leaves the draft waiting | One source per state, so a crash leaves nothing to reconcile. |
+| D15. What the model sees | LinuxServer names and code-cut LinuxServer text, under `readOthers` for every `store.` tool and `lumi.find_app` (only read tools afterwards; `lumi.suggest_app` and `lumi.find_app` may still run); other projects' names and links go to the reply by code, never to the model | `find_title`'s rule: nothing from the web reaches the conversation as written. The admin lane has write tools that need no card. |
+| D16. Re-installing a draft | A settings folder that a draft install of the same App ID made is admitted | Undo keeps the folder, as for any app; a new draft for that ID must be able to use it. |
+| D17. Optional folders | A draft mounts the optional folders the engine would accept, read-only unless chosen (Nov 30, Claude's call while Ronnie was away; reversible) | Otherwise the library apps' drafts (Lidarr, NZBGet, NZBHydra2, LazyLibrarian) see no library; the engine's rules are unchanged. |
+
+Assumptions (they stand unless Ronnie changes them):
+- A draft's tile icon is a generic one (`mdi-package-variant`).
+- A category the group table lacks goes to "Run the server".
+- The Store's phase deploys before Lumi's.
+
+## Not yet specified
+
+- Phase 2: the exact prompt wording, settled at its pickup against the try suite.
+- Checked on the server at 1.3's pickup, and again at 1.5, each with its fallback already chosen:
+  - whether Docker remaps user namespaces. If so, mcp-store gets `userns_mode: host` (2.2), so its uid
+    stays the proposer's.
+  - whether the userland proxy is off. If so, the free-port check also reads `docker ps` (1.3).
+- Later, out of v1:
+  - other publishers;
+  - settings;
+  - a per-app storage folder (for Nextcloud-style `/data`);
+  - finer library folders (`media/tv`);
+  - an update path for Store apps;
+  - co-admins proposing;
+  - apps needing app-specific handling (those stay hand-made).
+
+## Always / Never
+
+- Always:
+  - the engine builds every draft and checks it with the hand-made rules plus its own, again at install;
+  - Ronnie installs;
+  - the review sets apart what Lumi wrote, where it came from and what was left out.
+- Never:
+  - compose text, a catalog entry or a setting from a model;
+  - a proposal without Ronnie's press;
+  - a route that lets Lumi install, remove or change an app;
+  - internet access for the engine or the page;
+  - a secret in a draft;
+  - a Tinyauth name in any listing.
+
+## Progress
+
+| Step | Status |
+| --- | --- |
+| 1.1 The draft type and its rules | written, in review |
+| 1.2 Drafts kept, proposed, discarded | planned |
+| 1.3 A draft's review | planned |
+| 1.4 Installing and undoing a draft | planned |
+| 1.5 The proposer's socket | planned |
+| 1.6 Drafts listed and reviewed on the page | planned |
+| 1.7 Installing, discarding and undoing on the page | planned |
+| 1.8 Phase 1 on the server | planned |
+| 2.1 internal/store | planned |
+| 2.2 mcp-store and its wiring | planned |
+| 2.3 find_app | planned |
+| 2.4 Only the owner, only in DMs | planned |
+| 2.5 The storedraft card | planned |
+| 2.6 The claim check | planned |
+| 2.7 Deploy and the live try | planned |
