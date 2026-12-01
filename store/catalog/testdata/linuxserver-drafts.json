@@ -227,10 +227,10 @@
   "port": 5299,
   "volumes": [
    "/config",
-   "/downloads"
+   "/downloads",
+   "/books"
   ],
   "left_out": [
-   "/books (optional)",
    "DOCKER_MODS (optional setting)"
   ]
  },
@@ -242,11 +242,9 @@
   "built": "2026-11-11",
   "port": 8686,
   "volumes": [
-   "/config"
-  ],
-  "left_out": [
-   "/music (optional)",
-   "/downloads (optional)"
+   "/config",
+   "/music",
+   "/downloads"
   ]
  },
  {
@@ -317,10 +315,10 @@
   "built": "2026-11-13",
   "port": 6789,
   "volumes": [
-   "/config"
+   "/config",
+   "/downloads"
   ],
   "left_out": [
-   "/downloads (optional)",
    "NZBGET_USER (optional setting)",
    "NZBGET_PASS (optional setting)"
   ]
@@ -333,10 +331,8 @@
   "built": "2026-11-11",
   "port": 5076,
   "volumes": [
-   "/config"
-  ],
-  "left_out": [
-   "/downloads (optional)"
+   "/config",
+   "/downloads"
   ]
  },
  {
