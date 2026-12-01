@@ -17,7 +17,7 @@ Ronnie DMs Lumi: "find me an RSS reader". Lumi:
 2. Searches LinuxServer's own list first (its API, no AI). Then it searches the web with a capped look-up of
    its own, as `lumi.find_title` does for films.
 3. Suggests two or three apps, each with who publishes it, when it was last updated, and what it would need
-   (the library, the downloads, the arrs). A project LinuxServer doesn't package can be named, labelled as
+   (the library and downloads, the arrs). A project LinuxServer doesn't package can be named, labelled as
    such, but gets no card. Or Lumi says nothing fits, or that it isn't a job for a container.
 4. Each suggestion that can be a draft gets an approval card in the same DM. Only Ronnie's press proposes
    it: a **draft** lands on the Store page, marked as Lumi's. The model can only raise the card, never
@@ -93,8 +93,10 @@ an image that:
 - doesn't have exactly one required port;
 - has a required volume the table lacks;
 - needs privileged mode or host networking;
-- has a required `caps`, `devices`, `custom` (`shm_size`, 90 images), `security_opt`, `hostname` or
-  `mac_address` entry;
+- has a required `caps`, `devices`, `custom` (`shm_size`, 90 images), `security_opt` or `mac_address` entry,
+  or any `hostname` entry, required or not (openssh-server's is optional; it serves SSH, not a web page);
+- has a required volume written with a mode (`/audiobooks:ro`): it is a path the table lacks, so the draft
+  is refused rather than the mode stripped;
 - has a name the engine's catalog answer lists as taken.
 
 Of LinuxServer's 202 images, 36 pass both sets of rules (Nov 17 list, with `/config` added where none is
@@ -103,8 +105,8 @@ Sonarr, Radarr, Prowlarr and SABnzbd would pass too, but are refused as the stac
 
 A few of the 36 serve no web page on their one port: faster-whisper (Wyoming), ngircd (IRC) and
 hishtory-server (an API). Their front-page check fails and the install is put back. mcp-store says "may have
-no web page" when the port's description names no web UI, HTTP or interface. That is a hint, not a refusal:
-the descriptions miss real web UIs (Grocy, SickGear, ZNC).
+no web page" when the port's description doesn't hold "web", "http" or "interface" (any case). That is a
+hint, not a refusal: the descriptions miss real web UIs (Grocy, SickGear, ZNC).
 
 The first category the group table knows sets the default group.
 
@@ -147,7 +149,8 @@ Verified when, at step 1.8 on the server:
 
     "Expired" is worked out when the file is read: a waiting draft proposed more than 7 days ago.
 
-    The engine assigns draft ids and never reuses them. A draft never changes once proposed.
+    The engine assigns draft ids and never reuses them. The draft itself never changes once proposed; only
+    a discard mark is added beside it.
   - **Proposing.** Propose refuses:
     - an App ID that already has a waiting, installing or installed draft;
     - an 11th waiting draft.
@@ -158,15 +161,15 @@ Verified when, at step 1.8 on the server:
     its `newOp`. Discard also takes the op lock with TryLock, as `Abandon` does. So a discard can't land
     inside an install, and a propose can't pass the live-draft check while one is starting.
   - **The lookup.** One lookup by App ID replaces `catalog.Get` at engine.go 165, journal.go 378, remove.go
-    39, review.go 308, tilekey.go 27, api.go 265, 338, 451, 479 and main.go 293.
-    - It returns the catalog App, or else the live Draft. For an installed draft it also returns the
-      record's port and choices (1.3 defines those fields), so callers build the App with `Draft.App`. The
-      catalog always wins.
-    - Undo's sites (remove.go 39, api.go 338 and 451) accept a record that names a draft id even when the
-      draft's file is gone.
+    39, review.go 308, tilekey.go 27 and api.go 265, 338, 451 and 479.
+    - Here it returns the catalog App, or else a waiting Draft, with the catalog always winning. 1.3 extends
+      it to installed drafts.
     - `catalog.Apps` stays where it means the hand-made catalog: api.go 286 (`/v1/catalog`, which stays
-      hand-made only) and main.go 140, 190 and 317. The page process keeps its own `catalog.Get`
-      (`flow.go`), since drafts have no first login.
+      hand-made only) and main.go 140, 190 and 317.
+    - The command line's `catalog.Get` (main.go 293) stays too. Review and install of a draft are the
+      page's (D2), so `aurora-store review` or `install` of a draft, and `stack review` of one, say to use
+      the Store page.
+    - The page process keeps its own `catalog.Get` (`flow.go`), since drafts have no first login.
   - **Commands.** Root-only `aurora-store propose <file>`, `drafts` and `discard <draft id>`. Discard
     refuses a draft that is installing or installed. No listing shows who discarded a draft.
     - The command line's `-no-kuma` only ever turns Kuma off. It never turns it on over an app's default.
@@ -183,13 +186,16 @@ Verified when, at step 1.8 on the server:
   - restart persistence (a new engine reads the drafts back);
   - a draft with duplicate keys, mixed-case keys, and a key Go folds (`ſummary`), stored re-encoded;
   - an 11th draft and a second live draft for one ID, both refused;
-  - a discard racing an install.
+  - the command line refusing to review a draft.
 - Blocked by: 1.1
 
 #### Step 1.3: a draft's review (Size: M)
 - Acceptance criteria:
-  - **The record.** `Record` (journal.go) and `Op` gain a draft's id, its host port and its choices. A
-    draft's install op also records "made the settings folder" (1.4 writes them). `App` gains a field for
+  - **The record and the lookup.** `Record` (journal.go) and `Op` gain a draft's id, its host port and its
+    choices. A draft's install op also records "made the settings folder" (1.4 writes them). The lookup
+    then also returns an installed draft with its record's port and choices, so callers build the App with
+    `Draft.App`. Undo's sites (remove.go 39 and api.go 338 and 479) accept a record that names a draft id
+    even when the draft's file is gone. `App` gains a field for
     Lumi's own words (summary, version, build date, left-out items), kept out of `Notes`, so the review can
     set them apart.
   - **What the review refuses.** It re-runs `CheckDraft`, since `Taken` can grow. It refuses a draft that
@@ -219,8 +225,9 @@ Verified when, at step 1.8 on the server:
 #### Step 1.4: installing and undoing a draft (Size: M)
 - Acceptance criteria:
   - **Install.** It re-runs `CheckDraft` and refuses a draft that isn't waiting. It writes 1.3's fields
-    into the op and the record, plus the pulled image's digest (held to `sha256:<hex>`) and version label
-    (held to the draft version's rule). The front-page check
+    into the op and the record, plus the pulled image's digest (held to `sha256:<hex>`) and its
+    `org.opencontainers.image.version` label (held to the draft version's rule; a label that fails it is
+    recorded as absent, not a failed install). The front-page check
     (D9) passes on 2xx, 3xx, 401 and 403. Hand-made apps keep exact-200.
   - **State.** A draft's installing, installed and undone states are read from the journal's ops that name
     it, never written separately, so a crash leaves nothing to reconcile.
@@ -237,6 +244,7 @@ Verified when, at step 1.8 on the server:
   - the probe's status table: 200, 302, 401 and 403 pass; 400, 404 and 500 fail;
   - a crash between steps, recovered;
   - a failed install retried;
+  - a discard racing an install;
   - undo with the draft file removed.
 - Blocked by: 1.3
 
@@ -249,8 +257,9 @@ Verified when, at step 1.8 on the server:
     - It has a positive route list, read timeouts and a connection cap.
     - Only the proposer's uid is answered; root has the main socket. As the proposer, every route the main
       socket has, iterated from its own list so later routes are covered too, is refused except those four.
-    - Callers with uid 0 or 65532 are refused. The proposer's uid belongs to its own system user, which
-      install.sh makes.
+    - Callers with uid 0 or 65532 are refused. The proposer is its own system user and group, both named
+      `aurora-store-propose`, which install.sh makes. The engine doesn't open this socket when either is
+      missing.
     - The catalog answer here carries IDs and taken names only, none of `CatalogApp`'s login names, hints,
       notes or risks.
   - **The folder.** `/etc/tmpfiles.d/aurora-store-propose.conf` makes it: `d /run/aurora-store-propose 0750
@@ -280,8 +289,8 @@ Verified when, at step 1.8 on the server:
   - **Routes.**
     - The drafts list is marked for the page, and the page's client sends the review a draft id and the
       two choices.
-    - In CLAUDE.md, the page route list ("catalog, groups, installed, …") gains drafts, and drafts leave
-      the root-only sentence.
+    - In CLAUDE.md, the page route list ("catalog, groups, installed, …") gains drafts, the first invariant's
+      "to read status and activity" gains drafts, and drafts leave the root-only sentence.
 - Verification command: `go vet ./... && go test -count=1 ./...` (the browser test runs in CI's Chromium)
 - Files likely touched: `store/page/{flow,lists,page,client}.go`, `store/page/templates/*`, `store/api/api.go`, `CLAUDE.md`
 - Test seams: the page's e2e and browser tests, with a waiting draft in the fake engine.
@@ -294,7 +303,13 @@ Verified when, at step 1.8 on the server:
     image, path or compose text.
   - **Tabs.** The Installed and Activity tabs show an installed draft, found by its record's draft id, with
     its page and undo.
-  - **CLAUDE.md.** "The Store page can ask the engine only to…" and the route list gain Discard.
+  - **CLAUDE.md.**
+    - "The Store page can ask the engine only to…", the route list, "with each review, install, remove or
+      tile key it passes the signed-in Tinyauth name" and "right before a page install, remove or tile key"
+      gain Discard.
+    - Discard leaves the root-only sentence.
+    - Beside "`aurora-store status <op>` … is the one place it's shown", a line says the discarder's name is
+      kept in the draft's file, shown nowhere.
 - Verification command: `go vet ./... && go test -count=1 ./...`, with `TestARealBrowsersFormsAreTaken` (CI's
   Chromium) covering the new install and Discard forms
 - Files likely touched: `store/page/{flow,lists}.go`, `store/page/templates/*`, `store/api/api.go`, `CLAUDE.md`
@@ -323,6 +338,10 @@ Verified when, at step 1.8 on the server:
 - Blocked by: 1.5, 1.7
 
 ### Phase 2: Lumi finds and proposes (lumi)
+
+Each Lumi PR gets the independent Opus 5.5 review (extra effort) before it ships, as in Phase 1; Lumi has no
+CLAUDE.md to carry that rule. Steps 2.1 to 2.6 have no deploy of their own. Step 2.7 deploys merged `master`,
+and its runbook lives in Lumi's README (Deploy, "Store drafts"), written at 2.7.
 
 Verified when (2.7): in Ronnie's DMs, "find me an RSS reader" suggests FreshRSS with a card, and his press puts
 a draft on the Store page.
@@ -359,7 +378,8 @@ a draft on the Store page.
     - Like mcp-ops: read-only, every capability dropped, no new privileges.
     - Behind its own `MCP_STORE_TOKEN`, which only `lumi` holds.
   - **Tools.**
-    - `store.installed`: the Store's apps and drafts, plus the taken names.
+    - `store.installed`: the Store's apps and drafts, plus the taken names. It returns IDs, names, states and
+      dates only, never a draft's summary or left-out items.
     - `store.search`, `store.inspect` and `store.status`.
     - `store.propose {image}`: mcp-store builds the draft itself from LinuxServer's data, so even a
       misnamed internal server can only propose LinuxServer-built drafts. It is internal through config
@@ -385,10 +405,9 @@ a draft on the Store page.
       ride along): at most five, each a plain name passed through `plainTitle` and labelled as not in the
       Store, with an https link button. A link is kept only on the configured domains, as a bare
       `/owner/repo`-style path with no query or fragment.
-  - **What others wrote.** `lumi.find_app`, `store.search` and `store.inspect` count as reading what others
-    wrote (`readOthers`). After one, only read tools run for the rest of the turn, except
-    `lumi.suggest_app`, which only raises an owner-only card for an image code checks against LinuxServer's
-    list.
+  - **What others wrote.** `lumi.find_app` and every `store.` tool count as reading what others wrote (in
+    `readsOthers`, agent.go). After one, only read tools run for the rest of the turn. `lumi.find_app` itself
+    may run after one, since the flow searches LinuxServer's list first; its own caps bound its cost.
   - **A searcher of its own.** `cmd/lumi/main.go` builds a second web searcher, on Sonnet, beside the film
     one (Haiku), and `bot.Engine` holds both.
   - **Caps.** In lumi.yaml: 3 searches a look-up and 10 look-ups a day, on Sonnet. Answers are cached by the
@@ -397,7 +416,7 @@ a draft on the Store page.
 - Files likely touched: `internal/bot/{findapp,bot}.go`, `internal/agent/agent.go`, `internal/config/config.go`, `cmd/lumi/main.go`, `deploy/lumi.yaml`
 - Test seams: the find_title tests' fakes; a page whose name or link carries instructions; a turn that tries
   `sab.pause` after `lumi.find_app`, refused.
-- Blocked by: 2.1
+- Blocked by: 2.2
 
 #### Step 2.4: only the owner, only in DMs (Size: S)
 - Acceptance criteria: `store.*`, `lumi.find_app` and `lumi.suggest_app` are filtered out of the offered set
@@ -413,17 +432,20 @@ a draft on the Store page.
 #### Step 2.5: the storedraft card (Size: M)
 - Acceptance criteria:
   - **The kind.** A new approval kind, `storedraft`:
-    - `Bind` is the image, so each suggestion gets its own card, and LinuxServer's weekly rebuilds don't
-      make it stale. The version seen rides in the arguments;
+    - `Bind` is the image plus a hash of the draft's port, volumes and left-out items. Each suggestion gets
+      its own card, and LinuxServer's weekly rebuilds don't make it stale, but a change in what would be
+      proposed does. The version seen rides in the arguments;
     - the card shows everything Run acts on: the image, version, port, volumes and what was left out, with
-      the summary passed through `inertLine`;
+      the summary and each left-out item passed through `inertLine`;
     - a new `PressOwner` policy (the owner only), checked in `mayPress` before its admin shortcut, and named
       in the policy words;
     - 24 h, as tool approvals.
   - **Placement.** The card goes in the DM it was asked in, through a new branch in `proposeAction`, which
     tries the desk first today. It pings no one else, and its expiry and recovery lines go to the same DM,
     not the desk's approvals thread. `lumi.approvals` and the nightly digest list it like any card.
-  - **Raising and running.** The builtin `lumi.suggest_app {image}` only raises the card. The press runs
+  - **Raising and running.** The builtin `lumi.suggest_app {image}` only raises the card. It is a read-tier
+    tool, exempt from `readOthers` (it may run after a Store look-up), since it changes nothing and the card
+    is the owner's to press. The press runs
     `store.propose` from code. Run is safe to repeat: the `draft_live` reason code counts as done. Recover
     settles the outcome from `store.status`.
 - Verification command: `go vet ./... && go test -count=1 ./...`
@@ -475,8 +497,8 @@ a draft on the Store page.
 | D11. Look-up limits | 3 searches a look-up, 10 look-ups a day, Sonnet, in lumi.yaml (Ronnie, Nov 30) | At most 30 searches a day, about $0.30 plus tokens. |
 | D12. Settings | None in v1 (Ronnie, Nov 30) | Closes every route through a setting, at the cost of about three apps. |
 | D13. Names and storage | The ID is LinuxServer's name. It is refused when taken; its settings folder must be new or the draft's own; at most one live draft per ID | `sonarr` and friends are draftable on LinuxServer, and their live settings folders would be mounted and re-owned. |
-| D14. Draft state | Waiting, discarded and expired live in the draft's file. Installing, installed, failed and undone come from the journal; a failed or abandoned install leaves the draft waiting | One source per state, so a crash leaves nothing to reconcile. |
-| D15. What the model sees | LinuxServer names and code-cut LinuxServer text, under `readOthers` (only read tools afterwards, `lumi.suggest_app` excepted); other projects' names and links go to the reply by code, never to the model | `find_title`'s rule: nothing from the web reaches the conversation as written. The admin lane has write tools that need no card. |
+| D14. Draft state | Waiting and discarded live in the draft's file, and expired is worked out from it. Installing, installed and undone come from the journal; a failed or abandoned install leaves the draft waiting | One source per state, so a crash leaves nothing to reconcile. |
+| D15. What the model sees | LinuxServer names and code-cut LinuxServer text, under `readOthers` for every `store.` tool and `lumi.find_app` (only read tools afterwards; `lumi.suggest_app` and `lumi.find_app` may still run); other projects' names and links go to the reply by code, never to the model | `find_title`'s rule: nothing from the web reaches the conversation as written. The admin lane has write tools that need no card. |
 | D16. Re-installing a draft | A settings folder that a draft install of the same App ID made is admitted | Undo keeps the folder, as for any app; a new draft for that ID must be able to use it. |
 
 Assumptions (they stand unless Ronnie changes them):
