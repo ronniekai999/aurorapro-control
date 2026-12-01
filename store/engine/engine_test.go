@@ -32,6 +32,9 @@ type fakeRunner struct {
 	onUp      func()                 // runs on every "up -d"
 	onRun     func(cmd string) error // when it returns an error, the command fails
 	proxyNets string                 // the networks socket-proxy is set to join; "" means there's none
+	projects  string                 // docker ps -a's compose project labels, one a line
+	networks  string                 // docker network ls's names
+	ports     string                 // docker ps's published ports, one container a line
 	upCount   int
 	reloads   int
 	downCount int
@@ -59,6 +62,12 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		}
 	}
 	switch {
+	case strings.Contains(cmd, "com.docker.compose.project"):
+		return f.projects, nil
+	case strings.HasPrefix(cmd, "docker network ls"):
+		return f.networks, nil
+	case strings.HasPrefix(cmd, "docker ps --format {{.Ports}}"):
+		return f.ports, nil
 	case strings.HasPrefix(cmd, "docker ps -a"):
 		return f.names, nil
 	case strings.HasPrefix(cmd, "docker ps --filter name=^caddy$"):

@@ -32,6 +32,28 @@ type Draft struct {
 	LeftOut  []string `json:"left_out"` // what LinuxServer lists as optional that the draft leaves out, for the review
 }
 
+// Who proposed a draft, as the engine records it in the draft's file.
+const (
+	ProposerLumi = "lumi" // Lumi, through its socket (Store drafts 1.5)
+	ProposerRoot = "root" // root, on the command line
+)
+
+// ProposerLabel is what the review calls a draft's proposer's words.
+func ProposerLabel(by string) string {
+	switch by {
+	case ProposerLumi:
+		return "Suggested by Lumi"
+	case ProposerRoot:
+		return "Proposed from the command line"
+	}
+	return "Proposed (who proposed it isn't recorded)"
+}
+
+// ValidID says whether id is an App ID as the catalog takes one: lowercase
+// letters, digits and dashes, 2 to 31, starting with a letter. Nothing that
+// fails it is ever made into a path.
+func ValidID(id string) bool { return idRE.MatchString(id) }
+
 // Choices are what Ronnie may turn on for a draft in its review; both start
 // off.
 type Choices struct {
@@ -143,14 +165,18 @@ var draftGroups = map[string]string{
 }
 
 // App builds the catalog entry a draft installs as, at hostPort (the
-// engine's choice) and with Ronnie's choices. Everything not taken from the
+// engine's choice), with Ronnie's choices, proposed by by (ProposerLumi or
+// ProposerRoot, as the engine recorded it). Everything not taken from the
 // draft is fixed here: LinuxServer's image path and tag, the Store's own
 // PUID, PGID, TZ and UMASK and no other setting, the read-only library, no
 // stack network unless chosen, a health check of the app's front page, and
 // no login assumed. Its ID and name are LinuxServer's name for the image
-// (LinuxServer has no display name). It assumes a draft CheckDraft passed:
-// the engine never builds one it hasn't checked.
-func (d Draft) App(hostPort int, c Choices) App {
+// (LinuxServer has no display name). The proposer's own words (summary,
+// categories, version, build date, what was left out) are in Proposed, and
+// none of them in Notes or Risks, which are the Store's; the summary is also
+// the tile's text. It assumes a draft CheckDraft passed: the engine never
+// builds one it hasn't checked.
+func (d Draft) App(hostPort int, c Choices, by string) App {
 	a := App{
 		ID:          d.Image,
 		Name:        d.Image,
@@ -163,8 +189,11 @@ func (d Draft) App(hostPort int, c Choices) App {
 		LinuxServer: true,
 		Health:      Health{Path: "/", FrontPage: true},
 		Login:       "none",
+		Proposed: &Proposed{By: by, Label: ProposerLabel(by), Summary: d.Summary, Category: d.Category,
+			Version: d.Version, Built: d.Built, LeftOut: append([]string(nil), d.LeftOut...)},
 		Notes: []string{
-			fmt.Sprintf("Suggested by Lumi from LinuxServer's list: %s, version %s, built %s. Nobody has written a Store entry for it, so check its own setup steps once it's running.", DraftImage(d.Image), d.Version, d.Built),
+			ProposerLabel(by) + " from LinuxServer's list (" + DraftImage(d.Image) + "). Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+			"The install pulls whatever " + DraftImage(d.Image) + " is when you install it, which may be newer than the version proposed.",
 		},
 		Risks: []string{
 			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
@@ -192,9 +221,6 @@ func (d Draft) App(hostPort int, c Choices) App {
 	if c.StackNetwork {
 		a.StackNetwork = true
 		a.StackNetworkFor = "you turned it on in the review, to reach the stack's apps by name"
-	}
-	for _, s := range d.LeftOut {
-		a.Notes = append(a.Notes, "Left out: "+s)
 	}
 	return a
 }
@@ -295,7 +321,7 @@ func CheckDraft(d Draft) error {
 	if len(bad) == 0 {
 		// Checked with every choice on: no choice makes an App Check refuses
 		// today, and this keeps it so if one ever could.
-		if err := d.App(DraftPortExample, Choices{LibraryWrite: true, StackNetwork: true}).Check(); err != nil {
+		if err := d.App(DraftPortExample, Choices{LibraryWrite: true, StackNetwork: true}, ProposerLumi).Check(); err != nil {
 			bad = append(bad, err.Error())
 		}
 	}

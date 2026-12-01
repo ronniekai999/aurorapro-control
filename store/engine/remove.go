@@ -2,10 +2,11 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // Remove takes out an app the Store installed: its route, its container, its
@@ -23,18 +24,8 @@ func (e *Engine) Remove(ctx context.Context, id string, by Who, started func(opI
 		return Op{}, err
 	}
 
-	b, err := os.ReadFile(e.recordPath(id))
-	if os.IsNotExist(err) {
-		return Op{}, fmt.Errorf("%s isn't installed by the Store", id)
-	}
+	rec, err := e.Removable(id)
 	if err != nil {
-		return Op{}, err
-	}
-	var rec Record
-	if err := json.Unmarshal(b, &rec); err != nil {
-		return Op{}, fmt.Errorf("%s: %v", e.recordPath(id), err)
-	}
-	if _, err := e.App(id); err != nil {
 		return Op{}, err
 	}
 	op, err := e.newOp("remove", id, rec.Settings, by)
@@ -53,6 +44,35 @@ func (e *Engine) Remove(ctx context.Context, id string, by Who, started func(opI
 	}
 	e.logf(op.ID, "done: %s is removed; its settings folder and .env are kept", id)
 	return *op, e.finish(op)
+}
+
+// Removable is App ID id's record when the Store can undo it: a catalog
+// app it installed, or a draft it installed, from the record alone (the
+// draft's file may be gone). Anything else is refused: an app it didn't
+// install, or one whose record names no draft and the catalog no longer has
+// (an older engine can't undo an app it doesn't know).
+func (e *Engine) Removable(id string) (Record, error) {
+	if !catalog.ValidID(id) {
+		return Record{}, fmt.Errorf("%s isn't installed by the Store", clipID(id))
+	}
+	rec, ok, err := e.record(id)
+	switch {
+	case err != nil:
+		return Record{}, err
+	case !ok:
+		return Record{}, fmt.Errorf("%s isn't installed by the Store", id)
+	case rec.App != id:
+		return Record{}, fmt.Errorf("%s names app %q", e.recordPath(id), rec.App)
+	case rec.Draft != "":
+		if !draftIDRE.MatchString(rec.Draft) {
+			return Record{}, fmt.Errorf("%s names draft %q", e.recordPath(id), rec.Draft)
+		}
+		return rec, nil
+	}
+	if _, ok := catalog.Get(id); !ok {
+		return Record{}, fmt.Errorf("%s isn't in the Store's catalog", id)
+	}
+	return rec, nil
 }
 
 func (e *Engine) remove(ctx context.Context, op *Op, id string) error {

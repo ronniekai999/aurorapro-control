@@ -309,14 +309,15 @@ func TestLookupFindsCatalogAppsThenWaitingDrafts(t *testing.T) {
 		t.Errorf("grocy: %v %v", ok, err)
 	}
 	// A draft is reviewed and installed on the Store page only (D2): the
-	// command line's review and install, and a tile key, are refused.
+	// command line's review and install are refused, and a draft's tile
+	// takes no key.
 	if _, err := w.e.App("freshrss"); err == nil || !strings.Contains(err.Error(), "Store page") {
 		t.Errorf("App(freshrss): %v", err)
 	}
 	if _, err := w.e.Review(t.Context(), "freshrss", catalog.Settings{Subdomain: "freshrss", Group: "Run the server"}); err == nil || !strings.Contains(err.Error(), "Store page") {
 		t.Errorf("review: %v", err)
 	}
-	if _, err := w.e.SaveTileKey(t.Context(), "freshrss", "x", Root, nil); err == nil || !strings.Contains(err.Error(), "Store page") {
+	if _, err := w.e.SaveTileKey(t.Context(), "freshrss", "x", Root, nil); err == nil || !strings.Contains(err.Error(), "is a draft, whose tile takes no key") {
 		t.Errorf("tile key: %v", err)
 	}
 	if _, err := w.e.App("grocy"); err == nil || !strings.Contains(err.Error(), "isn't in the Store's catalog") {
@@ -372,13 +373,18 @@ func TestADraftIsWrittenWhole(t *testing.T) {
 	if len(tmps) != 0 {
 		t.Errorf("temporary files left: %v", tmps)
 	}
-	// What a crash between the write and the link leaves.
-	must(t, os.WriteFile(filepath.Join(w.e.draftsDir(), "."+filepath.Base(w.e.draftPath(sd.ID))+".tmp-1"), []byte(`{"id":`), 0o600))
+	// What a crash between the write and the link leaves: read by nothing,
+	// and cleaned up by the next write.
+	leftover := filepath.Join(w.e.draftsDir(), "."+filepath.Base(w.e.draftPath(sd.ID))+".tmp-1")
+	must(t, os.WriteFile(leftover, []byte(`{"id":`), 0o600))
 	if ds, err := w.e.Drafts(); err != nil || len(ds) != 1 {
 		t.Fatalf("drafts: %v %+v", err, ds)
 	}
 	if _, err := w.e.Propose(draftOf("grocy"), ProposerRoot); err != nil {
 		t.Fatal(err)
+	}
+	if w.exists(leftover) {
+		t.Error("a crash's temporary file is still there")
 	}
 }
 

@@ -616,10 +616,10 @@ Assumptions (they stand unless Ronnie changes them):
 ## Not yet specified
 
 - Phase 2: the exact prompt wording, settled at its pickup against the try suite.
-- Checked on the server at 1.3's pickup, and again at 1.5, each with its fallback already chosen:
-  - whether Docker remaps user namespaces. If so, mcp-store gets `userns_mode: host` (2.2), so its uid
-    stays the proposer's.
-  - whether the userland proxy is off. If so, the free-port check also reads `docker ps` (1.3).
+- Checked on the server at 1.5's pickup, with its fallback already chosen: whether Docker remaps user
+  namespaces. If so, mcp-store gets `userns_mode: host` (2.2), so its uid stays the proposer's.
+- (Settled at 1.3's pickup, Dec 1: the free-port check reads `docker ps` whether or not the userland proxy
+  is off, so that needs no check on the server.)
 - Later, out of v1:
   - other publishers;
   - settings;
@@ -647,9 +647,9 @@ Assumptions (they stand unless Ronnie changes them):
 
 | Step | Status |
 | --- | --- |
-| 1.1 The draft type and its rules | written, in review |
-| 1.2 Drafts kept, proposed, discarded | planned |
-| 1.3 A draft's review | planned |
+| 1.1 The draft type and its rules | merged (#20, Dec 1) |
+| 1.2 Drafts kept, proposed, discarded | merged (#21, Dec 1) |
+| 1.3 A draft's review | written, in review |
 | 1.4 Installing and undoing a draft | planned |
 | 1.5 The proposer's socket | planned |
 | 1.6 Drafts listed and reviewed on the page | planned |

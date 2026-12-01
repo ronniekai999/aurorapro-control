@@ -24,7 +24,7 @@ func (e *Engine) SaveTileKey(ctx context.Context, id, key string, by Who, starte
 	if err := by.Check(); err != nil {
 		return Op{}, err
 	}
-	a, err := e.App(id)
+	a, err := e.TileKeyApp(id)
 	if err != nil {
 		return Op{}, err
 	}
@@ -153,4 +153,19 @@ func (e *Engine) saveTileKey(ctx context.Context, op *Op, a catalog.App, rec Rec
 		return fmt.Errorf("after the restart, the key didn't open %s's API at %s: %v", a.Name, check, err)
 	}
 	return e.step(op, "Tile numbers on: "+rec.Settings.Group+" / "+a.Name+" (the key opens "+check+")")
+}
+
+// TileKeyApp is the catalog app whose tile key may be saved: a draft's tile
+// shows no numbers, so it has none.
+func (e *Engine) TileKeyApp(id string) (catalog.App, error) {
+	f, ok, err := e.Lookup(id)
+	switch {
+	case err != nil:
+		return catalog.App{}, err
+	case !ok:
+		return catalog.App{}, fmt.Errorf("%s isn't in the Store's catalog", clipID(id))
+	case f.IsDraft():
+		return catalog.App{}, fmt.Errorf("%s is a draft, whose tile takes no key", id)
+	}
+	return f.App, nil
 }

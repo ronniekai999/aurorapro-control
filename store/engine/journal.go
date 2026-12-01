@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,6 +24,29 @@ type Record struct {
 	Installed time.Time        `json:"installed"`
 	Op        string           `json:"op"`   // the install's journal ID
 	Tile      bool             `json:"tile"` // its tile shows numbers (the key is in its .env)
+	// For a draft (Store drafts 1.4 writes them): its draft id, and the host
+	// port and choices it was installed with, which with the draft rebuild
+	// its App (Draft.App). Undo needs only these, never the draft's file.
+	Draft    string          `json:"draft,omitempty"`
+	HostPort int             `json:"host_port,omitempty"`
+	Choices  catalog.Choices `json:"choices,omitzero"`
+}
+
+// record reads App ID id's record (id already a valid App ID); ok is false
+// when it isn't installed by the Store.
+func (e *Engine) record(id string) (Record, bool, error) {
+	b, err := os.ReadFile(e.recordPath(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return Record{}, false, nil
+	}
+	if err != nil {
+		return Record{}, false, err
+	}
+	var r Record
+	if err := json.Unmarshal(b, &r); err != nil {
+		return Record{}, false, fmt.Errorf("%s: %v", e.recordPath(id), err)
+	}
+	return r, true, nil
 }
 
 // records lists the Store's installed apps.
@@ -132,6 +156,15 @@ type Op struct {
 	// asked again over a database already there (FirstAdmin.Again): if that
 	// database held its admin, the app kept that account's password.
 	AdminAgain bool `json:"admin_again,omitempty"`
+	// For an install of a draft (Store drafts 1.4 writes them): its draft
+	// id, host port and choices, as the record has them, and MadeAppData,
+	// that this install made the app's settings folder (APPDATA/<id>), which
+	// is then the Store's own for that App ID: a later draft of the same ID
+	// may use it (the review's folder check).
+	Draft       string          `json:"draft,omitempty"`
+	HostPort    int             `json:"host_port,omitempty"`
+	Choices     catalog.Choices `json:"choices,omitzero"`
+	MadeAppData bool            `json:"made_appdata,omitempty"`
 }
 
 // Step is one finished step.
@@ -379,7 +412,7 @@ func (e *Engine) keyInUse(id string) bool {
 	if err != nil {
 		return true // can't tell: keep the key, the safe side
 	}
-	if !ok || f.Draft != nil {
+	if !ok || f.IsDraft() {
 		return false // a draft has no first login, so no key made with a database
 	}
 	a := f.App

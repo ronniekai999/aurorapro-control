@@ -60,7 +60,7 @@ func TestADraftPasses(t *testing.T) {
 // choices, below); a new field in App or Health fails the field counts, so
 // it gets a look before it can reach a draft's App unseen.
 func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
-	got := freshRSS().App(9105, Choices{})
+	got := freshRSS().App(9105, Choices{}, ProposerLumi)
 	want := App{
 		ID:          "freshrss",
 		Name:        "freshrss",
@@ -74,8 +74,11 @@ func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 		Volumes:     []Volume{{Kind: "appdata", Target: "/config"}},
 		Health:      Health{Path: "/", FrontPage: true},
 		Login:       "none",
+		Proposed: &Proposed{By: "lumi", Label: "Suggested by Lumi", Summary: "A free, self-hostable aggregator for RSS feeds.",
+			Category: "RSS", Version: "1.30.4-ls331", Built: "2026-11-15"},
 		Notes: []string{
-			"Suggested by Lumi from LinuxServer's list: lscr.io/linuxserver/freshrss:latest, version 1.30.4-ls331, built 2026-11-15. Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+			"Suggested by Lumi from LinuxServer's list (lscr.io/linuxserver/freshrss:latest). Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+			"The install pulls whatever lscr.io/linuxserver/freshrss:latest is when you install it, which may be newer than the version proposed.",
 		},
 		Risks: []string{
 			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
@@ -103,10 +106,11 @@ func TestALibraryDraftsAppUnderEachChoice(t *testing.T) {
 		Image: "lscr.io/linuxserver/lidarr:latest", Port: 8686, HostPort: 9101,
 		Group: "Download", LinuxServer: true,
 		Health: Health{Path: "/", FrontPage: true}, Login: "none",
+		Proposed: &Proposed{By: "lumi", Label: "Suggested by Lumi", Summary: d.Summary, Category: d.Category,
+			Version: "1.30.4-ls331", Built: "2026-11-15", LeftOut: []string{"port 9898 (optional): metrics", "/books (optional)"}},
 		Notes: []string{
-			"Suggested by Lumi from LinuxServer's list: lscr.io/linuxserver/lidarr:latest, version 1.30.4-ls331, built 2026-11-15. Nobody has written a Store entry for it, so check its own setup steps once it's running.",
-			"Left out: port 9898 (optional): metrics",
-			"Left out: /books (optional)",
+			"Suggested by Lumi from LinuxServer's list (lscr.io/linuxserver/lidarr:latest). Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+			"The install pulls whatever lscr.io/linuxserver/lidarr:latest is when you install it, which may be newer than the version proposed.",
 		},
 	}
 	login := "Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it."
@@ -135,7 +139,7 @@ func TestALibraryDraftsAppUnderEachChoice(t *testing.T) {
 		if err := CheckDraft(d); err != nil {
 			t.Fatal(err)
 		}
-		got := d.App(9101, c.choices)
+		got := d.App(9101, c.choices, ProposerLumi)
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("choices %+v:\n got %+v\nwant %+v", c.choices, got, c.want)
 		}
@@ -150,7 +154,7 @@ func TestADraftsLibraryIsReadOnlyUnlessChosen(t *testing.T) {
 	d.Category = "Downloaders"
 	d.Volumes = []string{"/config", "/tv", "/downloads"}
 	for _, c := range []Choices{{}, {LibraryWrite: true}} {
-		a := d.App(9100, c)
+		a := d.App(9100, c, ProposerLumi)
 		for _, v := range a.Volumes {
 			want := v.Kind != "appdata" && !c.LibraryWrite
 			if v.ReadOnly != want {
@@ -162,7 +166,7 @@ func TestADraftsLibraryIsReadOnlyUnlessChosen(t *testing.T) {
 		}
 	}
 	kinds := map[string]string{}
-	for _, v := range d.App(9100, Choices{}).Volumes {
+	for _, v := range d.App(9100, Choices{}, ProposerLumi).Volumes {
 		kinds[v.Target] = v.Kind
 	}
 	if want := map[string]string{"/config": "appdata", "/tv": "media", "/downloads": "data"}; !reflect.DeepEqual(kinds, want) {
@@ -171,10 +175,10 @@ func TestADraftsLibraryIsReadOnlyUnlessChosen(t *testing.T) {
 }
 
 func TestADraftJoinsTheStackNetworkOnlyWhenChosen(t *testing.T) {
-	if a := freshRSS().App(9100, Choices{}); a.StackNetwork || a.StackNetworkFor != "" {
+	if a := freshRSS().App(9100, Choices{}, ProposerLumi); a.StackNetwork || a.StackNetworkFor != "" {
 		t.Errorf("stack network without the choice: %v %q", a.StackNetwork, a.StackNetworkFor)
 	}
-	a := freshRSS().App(9100, Choices{StackNetwork: true})
+	a := freshRSS().App(9100, Choices{StackNetwork: true}, ProposerLumi)
 	if !a.StackNetwork || a.StackNetworkFor == "" {
 		t.Errorf("chosen stack network: %v %q", a.StackNetwork, a.StackNetworkFor)
 	}
@@ -192,7 +196,7 @@ func TestADraftsGroupFollowsItsCategory(t *testing.T) {
 	} {
 		d := freshRSS()
 		d.Category = cat
-		if got := d.App(9100, Choices{}).Group; got != want {
+		if got := d.App(9100, Choices{}, ProposerLumi).Group; got != want {
 			t.Errorf("%s: group %q, want %q", cat, got, want)
 		}
 	}
@@ -241,7 +245,7 @@ func TestLinuxServersDraftsPass(t *testing.T) {
 			t.Error(err)
 			continue
 		}
-		if err := d.App(DraftPortMin, Choices{}).Check(); err != nil {
+		if err := d.App(DraftPortMin, Choices{}, ProposerLumi).Check(); err != nil {
 			t.Error(err)
 		}
 	}
@@ -328,8 +332,8 @@ func TestDraftGroupsAreDashboardGroups(t *testing.T) {
 // look at Draft.App and TestADraftsAppIsOnlyWhatTheEngineFixes, then change
 // the count.
 func TestAppsFieldsAreTheOnesDraftsWereCheckedAgainst(t *testing.T) {
-	if n := reflect.TypeOf(App{}).NumField(); n != 23 {
-		t.Errorf("App has %d fields; drafts were checked against 23", n)
+	if n := reflect.TypeOf(App{}).NumField(); n != 24 {
+		t.Errorf("App has %d fields; drafts were checked against 24", n)
 	}
 	if n := reflect.TypeOf(Health{}).NumField(); n != 3 {
 		t.Errorf("Health has %d fields; drafts were checked against 3", n)
@@ -337,11 +341,46 @@ func TestAppsFieldsAreTheOnesDraftsWereCheckedAgainst(t *testing.T) {
 	if n := reflect.TypeOf(Volume{}).NumField(); n != 3 {
 		t.Errorf("Volume has %d fields; drafts were checked against 3", n)
 	}
+	if n := reflect.TypeOf(Proposed{}).NumField(); n != 7 {
+		t.Errorf("Proposed has %d fields; drafts were checked against 7", n)
+	}
+}
+
+// The proposer's words are labelled with who proposed it, as the engine
+// recorded it, and the Store's own notes say the same; none of the
+// proposer's words reach Notes or Risks, and a hand-made entry has none.
+func TestADraftsWordsAreSetApartAndLabelled(t *testing.T) {
+	d := freshRSS()
+	d.LeftOut = []string{"port 9898 (optional): metrics"}
+	for by, label := range map[string]string{
+		ProposerLumi: "Suggested by Lumi",
+		ProposerRoot: "Proposed from the command line",
+		"":           "Proposed (who proposed it isn't recorded)",
+	} {
+		a := d.App(9100, Choices{}, by)
+		if a.Proposed == nil || a.Proposed.By != by || a.Proposed.Label != label {
+			t.Errorf("%q: %+v", by, a.Proposed)
+		}
+		if !strings.HasPrefix(a.Notes[0], label+" from LinuxServer's list") {
+			t.Errorf("%q: note %q", by, a.Notes[0])
+		}
+		all := strings.Join(append(append([]string{}, a.Notes...), a.Risks...), "\n")
+		for _, w := range []string{d.Summary, d.Version, d.Built, d.LeftOut[0], d.Category} {
+			if strings.Contains(all, w) {
+				t.Errorf("%q: the proposer's %q is in the Store's notes or risks", by, w)
+			}
+		}
+	}
+	for _, a := range Apps {
+		if a.Proposed != nil {
+			t.Errorf("%s has proposer's words", a.ID)
+		}
+	}
 }
 
 // A draft's default settings add no Uptime Kuma check; a hand-made app's do.
 func TestADraftGetsNoKumaCheckByDefault(t *testing.T) {
-	if freshRSS().App(9100, Choices{}).Defaults().Kuma {
+	if freshRSS().App(9100, Choices{}, ProposerLumi).Defaults().Kuma {
 		t.Error("a draft's defaults add a Kuma check")
 	}
 	for _, a := range Apps {
@@ -594,7 +633,7 @@ func TestCheckRefusesHomepageVariablesInLabels(t *testing.T) {
 
 func TestCheckRefusesAFrontPageCheckOfAPathOrInPublic(t *testing.T) {
 	for _, h := range []Health{{Path: "/api", FrontPage: true}, {Path: "/", Public: true, FrontPage: true}} {
-		a := freshRSS().App(9100, Choices{})
+		a := freshRSS().App(9100, Choices{}, ProposerLumi)
 		a.Health = h
 		if err := a.Check(); err == nil || !strings.Contains(err.Error(), "front-page check") {
 			t.Errorf("health %+v: got %v", h, err)
