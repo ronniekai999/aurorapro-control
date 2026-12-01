@@ -175,10 +175,11 @@ type Health struct {
 	Path   string
 	Public bool
 	// FrontPage is a draft's check, which knows no health path: Path ("/")
-	// answering 2xx, 3xx, 401 or 403 counts as up, as an app that sends its
-	// front page to its login does. A 400 (plain HTTP to an HTTPS-only
-	// port), a 404 (something else listening) or a 5xx doesn't. Hand-made
-	// entries name a path that answers 200.
+	// answering 2xx, 3xx, 401 or 403 is to count as up, as an app that sends
+	// its front page to its login does. A 400 (plain HTTP to an HTTPS-only
+	// port), a 404 (something else listening) or a 5xx is not. The engine's
+	// probe honours it from Store drafts step 1.4; until then it wants 200,
+	// as for hand-made entries, which name a path that answers 200.
 	FrontPage bool
 }
 

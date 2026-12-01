@@ -61,7 +61,7 @@ var (
 	draftImageRE    = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 	draftCategoryRE = regexp.MustCompile(`^[A-Za-z0-9 ]+(,[A-Za-z0-9 ]+)*$`)
 	draftVersionRE  = regexp.MustCompile(`^[A-Za-z0-9._+~-]{1,64}$`)
-	draftBuiltRE    = regexp.MustCompile(`^20[0-9]{2}-[01][0-9]-[0-3][0-9]$`) // the form; time.Parse checks it's a date
+	draftBuiltRE    = regexp.MustCompile(`^20[0-9]{2}-`) // a year this century; time.Parse checks the date
 )
 
 // draftVolumes maps the container paths a draft may mount to the volume
@@ -94,7 +94,8 @@ var draftVolumes = map[string]string{
 // category is the proposer's word, so it keeps an honest proposer's draft
 // from being a broken app, not a hostile one from the library. What keeps
 // the library safe is that it's read-only until Ronnie turns writes on.
-// /downloads is the downloads wherever it's asked for.
+// /downloads is allowed wherever it's asked for: it mounts DATA_ROOT, the
+// downloads and the library together, as its risk line says.
 var libraryCategories = map[string]bool{
 	"Media Management": true,
 	"Downloaders":      true,
@@ -263,6 +264,13 @@ func CheckDraft(d Draft) error {
 		}
 		seen[p] = true
 		config = config || p == "/config"
+	}
+	for _, p := range d.Volumes {
+		for _, q := range d.Volumes {
+			if p != q && strings.HasPrefix(p, q+"/") {
+				bad = append(bad, fmt.Sprintf("volume %q is inside %q", p, q))
+			}
+		}
 	}
 	if !config {
 		bad = append(bad, "a draft mounts /config, LinuxServer's settings folder")

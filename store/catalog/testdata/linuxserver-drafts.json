@@ -1,0 +1,410 @@
+[
+ {
+  "image": "adguardhome-sync",
+  "summary": "adguardhome-sync is a tool to synchronize AdGuardHome config to replica instances.",
+  "category": "Network,DNS",
+  "version": "v0.9.6-ls182",
+  "built": "2026-11-11",
+  "port": 8080,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "apprise-api",
+  "summary": "apprise-api Takes advantage of [Apprise](https://github.com/caronc/apprise) through your network with a user-friendly API.",
+  "category": "Monitoring",
+  "version": "v2.1.0-ls270",
+  "built": "2026-11-16",
+  "port": 8000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "/attachments (optional)"
+  ]
+ },
+ {
+  "image": "beets",
+  "summary": "beets is a music library manager and not, for the most part, a music player.",
+  "category": "Music",
+  "version": "2.14.1-ls360",
+  "built": "2026-11-14",
+  "port": 8337,
+  "volumes": [
+   "/config",
+   "/music",
+   "/downloads"
+  ]
+ },
+ {
+  "image": "calibre-web",
+  "summary": "calibre-web is a web app providing a clean interface for browsing, reading and downloading eBooks using an existing Calibre database.",
+  "category": "Books",
+  "version": "0.6.27-ls410",
+  "built": "2026-11-15",
+  "port": 8083,
+  "volumes": [
+   "/config",
+   "/books"
+  ]
+ },
+ {
+  "image": "code-server",
+  "summary": "code-server is VS Code running on a remote server, accessible through the browser.",
+  "category": "Programming",
+  "version": "4.145.2-ls377",
+  "built": "2026-11-15",
+  "port": 8443,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "dokuwiki",
+  "summary": "dokuwiki is a simple to use and highly versatile Open Source wiki software that doesn't require a database.",
+  "category": "Content Management",
+  "version": "2026-07-14c-ls334",
+  "built": "2026-11-13",
+  "port": 80,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "port 443 (optional)"
+  ]
+ },
+ {
+  "image": "faster-whisper",
+  "summary": "faster-whisper is a reimplementation of OpenAI's Whisper model using CTranslate2, which is a fast inference engine for Transformer models.",
+  "category": "Machine Learning",
+  "version": "v3.8.1-ls14",
+  "built": "2026-11-15",
+  "port": 10300,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "freshrss",
+  "summary": "freshrss is a free, self-hostable aggregator for rss feeds.",
+  "category": "RSS",
+  "version": "1.30.4-ls331",
+  "built": "2026-11-15",
+  "port": 80,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "grav",
+  "summary": "grav is a Fast, Simple, and Flexible, file-based Web-platform.",
+  "category": "Content Management",
+  "version": "2.2.30-ls299",
+  "built": "2026-11-16",
+  "port": 80,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "grocy",
+  "summary": "grocy is an ERP system for your kitchen!",
+  "category": "Recipes",
+  "version": "v4.7.1-ls350",
+  "built": "2026-11-15",
+  "port": 80,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "htpcmanager",
+  "summary": "htpcmanager is a front end for many htpc related applications.",
+  "category": "Media Tools",
+  "version": "26a641bf-ls305",
+  "built": "2026-11-11",
+  "port": 8085,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "jackett",
+  "summary": "jackett works as a proxy server: it translates queries from apps (Sonarr, SickRage, CouchPotato, Mylar, etc) into tracker-site-specific http queries, parses the html response, then sends results back",
+  "category": "Indexers",
+  "version": "v0.24.3073-ls38",
+  "built": "2026-11-16",
+  "port": 9117,
+  "volumes": [
+   "/config",
+   "/downloads"
+  ]
+ },
+ {
+  "image": "jellyfin",
+  "summary": "jellyfin is a Free Software Media System that puts you in control of managing and streaming your media.",
+  "category": "Media Servers,Music,Audiobooks",
+  "version": "12.4ubu2604-ls59",
+  "built": "2026-11-10",
+  "port": 8096,
+  "volumes": [
+   "/config",
+   "/data/tvshows",
+   "/data/movies"
+  ],
+  "left_out": [
+   "port 8920 (optional)",
+   "port 7359/udp (optional)",
+   "port 1900/udp (optional)"
+  ]
+ },
+ {
+  "image": "kavita",
+  "summary": "kavita is a fast, feature rich, cross platform reading server.",
+  "category": "Books",
+  "version": "v0.9.1.4-ls132",
+  "built": "2026-11-10",
+  "port": 5000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "/data (optional)"
+  ]
+ },
+ {
+  "image": "lazylibrarian",
+  "summary": "lazylibrarian is a program to follow authors and grab metadata for all your digital reading needs.",
+  "category": "Books",
+  "version": "c7d6bc6b-ls400",
+  "built": "2026-11-16",
+  "port": 5299,
+  "volumes": [
+   "/config",
+   "/downloads"
+  ],
+  "left_out": [
+   "/books (optional)"
+  ]
+ },
+ {
+  "image": "lidarr",
+  "summary": "lidarr is a music collection manager for Usenet and BitTorrent users.",
+  "category": "Media Management,Music",
+  "version": "3.1.6.5079-ls48",
+  "built": "2026-11-11",
+  "port": 8686,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "/music (optional)",
+   "/downloads (optional)"
+  ]
+ },
+ {
+  "image": "limnoria",
+  "summary": "limnoria A robust, full-featured, and user/programmer-friendly Python IRC bot, with many existing plugins.",
+  "category": "IRC",
+  "version": "2026.10.4-ls279",
+  "built": "2026-11-14",
+  "port": 8080,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "medusa",
+  "summary": "medusa is an automatic Video Library Manager for TV Shows.",
+  "category": "Media Management",
+  "version": "v1.0.27-ls298",
+  "built": "2026-11-12",
+  "port": 8081,
+  "volumes": [
+   "/config",
+   "/downloads",
+   "/tv"
+  ]
+ },
+ {
+  "image": "mstream",
+  "summary": "mstream is a personal music streaming server.",
+  "category": "Media Servers,Music",
+  "version": "v6.33.1-ls44",
+  "built": "2026-11-11",
+  "port": 3000,
+  "volumes": [
+   "/config",
+   "/music"
+  ]
+ },
+ {
+  "image": "mylar3",
+  "summary": "mylar3 is an automated Comic Book downloader (cbr/cbz) for use with NZB and torrents written in python.",
+  "category": "Books,Media Management",
+  "version": "v0.11.0-ls280",
+  "built": "2026-11-13",
+  "port": 8090,
+  "volumes": [
+   "/config",
+   "/comics",
+   "/downloads"
+  ]
+ },
+ {
+  "image": "ngircd",
+  "summary": "ngircd is a free, portable and lightweight Internet Relay Chat server for small or private networks, developed under the GNU General Public License (GPL).",
+  "category": "IRC",
+  "version": "27-r1-ls170",
+  "built": "2026-11-07",
+  "port": 6667,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "nzbget",
+  "summary": "nzbget is a usenet downloader, written in C++ and designed with performance in mind to achieve maximum download speed by using very little system resources.",
+  "category": "Downloaders",
+  "version": "v26.3-ls272",
+  "built": "2026-11-13",
+  "port": 6789,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "/downloads (optional)"
+  ]
+ },
+ {
+  "image": "nzbhydra2",
+  "summary": "nzbhydra2 is a meta search application for NZB indexers, the spiritual successor to NZBmegasearcH, and an evolution of the original application [NZBHydra](https://github.com/theotherp/nzbhydra).",
+  "category": "Indexers",
+  "version": "v9.3.1-ls115",
+  "built": "2026-11-11",
+  "port": 5076,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "/downloads (optional)"
+  ]
+ },
+ {
+  "image": "ombi",
+  "summary": "ombi allows you to host your own Plex Request and user management system.",
+  "category": "Media Requesters",
+  "version": "v4.53.10-ls277",
+  "built": "2026-11-15",
+  "port": 3579,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "phpmyadmin",
+  "summary": "phpmyadmin is a free software tool written in PHP, intended to handle the administration of MySQL over the Web.",
+  "category": "Databases",
+  "version": "5.2.3-ls260",
+  "built": "2026-11-14",
+  "port": 80,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "pwndrop",
+  "summary": "pwndrop is a self-deployable file hosting service for sending out red teaming payloads or securely sharing your private files over HTTP and WebDAV.",
+  "category": "File Sharing,Security",
+  "version": "1.0.1-ls170",
+  "built": "2026-11-17",
+  "port": 8080,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "pyload-ng",
+  "summary": "[pyLoad] is a Free and Open Source download manager written in Python and designed to be extremely lightweight, easily extensible and fully manageable via web.",
+  "category": "Downloaders",
+  "version": "0.5.0b3.dev102-ls263",
+  "built": "2026-11-14",
+  "port": 8000,
+  "volumes": [
+   "/config",
+   "/downloads"
+  ],
+  "left_out": [
+   "port 9666 (optional)"
+  ]
+ },
+ {
+  "image": "raneto",
+  "summary": "raneto - is an open source Knowledgebase platform that uses static Markdown files to power your Knowledgebase.",
+  "category": "Content Management",
+  "version": "0.18.1-ls216",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "sickgear",
+  "summary": "[SickGear] provides management of TV shows and/or Anime, it detects new episodes, links downloader apps, and more..",
+  "category": "Media Management",
+  "version": "release_3.36.12-ls351",
+  "built": "2026-11-17",
+  "port": 8081,
+  "volumes": [
+   "/config",
+   "/tv",
+   "/downloads"
+  ]
+ },
+ {
+  "image": "tautulli",
+  "summary": "tautulli is a python based web application for monitoring, analytics and notifications for Plex Media Server.",
+  "category": "Media Tools",
+  "version": "v2.19.1-ls252",
+  "built": "2026-11-10",
+  "port": 8181,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "thelounge",
+  "summary": "thelounge (a fork of shoutIRC) is a web IRC client that you host on your own server.",
+  "category": "IRC,Chat",
+  "version": "v4.5.2-ls235",
+  "built": "2026-11-10",
+  "port": 9000,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "vscodium-web",
+  "summary": "vscodium-web is a community-driven, freely-licensed binary distribution of the remote host web component of Microsoft's editor VS Code.",
+  "category": "Programming",
+  "version": "1.143.17232-ls48",
+  "built": "2026-11-13",
+  "port": 8000,
+  "volumes": [
+   "/config"
+  ]
+ },
+ {
+  "image": "znc",
+  "summary": "znc is an IRC network bouncer or BNC.",
+  "category": "IRC",
+  "version": "znc-1.10.3-ls191",
+  "built": "2026-11-13",
+  "port": 6501,
+  "volumes": [
+   "/config"
+  ]
+ }
+]

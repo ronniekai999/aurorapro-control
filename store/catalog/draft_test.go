@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"reflect"
@@ -181,6 +183,7 @@ func TestADraftsGroupFollowsItsCategory(t *testing.T) {
 		"Media Servers": "Watch", "Media Management": "Find and add", "Downloaders": "Download",
 		"RSS": "Run the server", "Games": "Run the server",
 		"Storage,Downloaders": "Download", "Media Servers,Music": "Watch", "Cloud,Documents": "Run the server",
+		"Storage, Downloaders": "Download",
 	} {
 		d := freshRSS()
 		d.Category = cat
@@ -190,20 +193,50 @@ func TestADraftsGroupFollowsItsCategory(t *testing.T) {
 	}
 }
 
-// The volume table never hands a draft the Docker socket, LinuxServer's
-// start-up hooks or a system folder, whatever an image asks for.
+// The volume table is pinned whole: a new path a draft may mount gets a
+// look here first. It never hands a draft the Docker socket, LinuxServer's
+// start-up hooks or a system folder.
 func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
-	for p, kind := range draftVolumes {
-		switch {
-		case kind != "appdata" && kind != "data" && kind != "media":
-			t.Errorf("%s: kind %q", p, kind)
-		case (kind == "appdata") != (p == "/config"):
-			t.Errorf("%s: kind %q; only /config is the app's own folder", p, kind)
-		}
+	want := map[string]string{
+		"/config": "appdata",
+		"/data":   "data", "/downloads": "data",
+		"/tv": "media", "/movies": "media", "/music": "media", "/books": "media", "/comics": "media",
+		"/audiobooks": "media", "/podcasts": "media", "/photos": "media", "/pictures": "media",
+		"/data/tvshows": "media", "/data/movies": "media",
+	}
+	if !reflect.DeepEqual(draftVolumes, want) {
+		t.Errorf("volume table %v, want %v", draftVolumes, want)
 	}
 	for _, p := range []string{"/var/run/docker.sock", "/run/docker.sock", "/custom-cont-init.d", "/custom-services.d", "/etc", "/run/store-secrets", "/"} {
 		if _, ok := draftVolumes[p]; ok {
 			t.Errorf("the table maps %s", p)
+		}
+	}
+}
+
+// LinuxServer's Nov 17 list gives 33 drafts (built from its data as
+// mcp-store will, step 2.1, which regenerates this file): each decodes,
+// passes and builds an App that passes.
+func TestLinuxServersDraftsPass(t *testing.T) {
+	b, err := os.ReadFile("testdata/linuxserver-drafts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drafts []json.RawMessage
+	if err := json.Unmarshal(b, &drafts); err != nil {
+		t.Fatal(err)
+	}
+	if len(drafts) != 33 {
+		t.Fatalf("%d drafts, want LinuxServer's 33", len(drafts))
+	}
+	for _, raw := range drafts {
+		d, err := DecodeDraft(bytes.NewReader(raw))
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		if err := d.App(DraftPortMin, Choices{}).Check(); err != nil {
+			t.Error(err)
 		}
 	}
 }
@@ -361,12 +394,17 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"a version with a space", func(d *Draft) { d.Version = "1 2" }, "version"},
 		{"a build time", func(d *Draft) { d.Built = "2026-11-15 19:19:43" }, "built"},
 		{"a date that isn't one", func(d *Draft) { d.Built = "2026-19-39" }, "built"},
+		{"a date last century", func(d *Draft) { d.Built = "1999-12-31" }, "built"},
 		{"the Docker socket", func(d *Draft) { d.Volumes = []string{"/config", "/var/run/docker.sock"} }, `"/var/run/docker.sock" isn't one`},
 		{"a system folder", func(d *Draft) { d.Volumes = []string{"/config", "/etc"} }, `"/etc" isn't one`},
 		{"a path climbing out", func(d *Draft) { d.Volumes = []string{"/config", "/tv/../etc"} }, `isn't one`},
 		{"a read-only marker", func(d *Draft) { d.Volumes = []string{"/config", "/tv:ro"} }, `isn't one`},
 		{"a secrets folder", func(d *Draft) { d.Volumes = []string{"/config", "/run/store-secrets"} }, `isn't one`},
 		{"a volume twice", func(d *Draft) { d.Volumes = []string{"/config", "/tv", "/tv"} }, `volume "/tv" twice`},
+		{"a volume inside another", func(d *Draft) {
+			d.Category = "Downloaders"
+			d.Volumes = []string{"/config", "/data", "/data/movies"}
+		}, `"/data/movies" is inside "/data"`},
 		{"too many volumes", func(d *Draft) {
 			d.Volumes = append([]string{"/config"}, strings.Split(strings.Repeat("/tv,", len(draftVolumes)), ",")[:len(draftVolumes)]...)
 		}, " volumes; "},
