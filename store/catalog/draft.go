@@ -61,7 +61,7 @@ var (
 	draftImageRE    = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 	draftCategoryRE = regexp.MustCompile(`^[A-Za-z0-9 ]+(,[A-Za-z0-9 ]+)*$`)
 	draftVersionRE  = regexp.MustCompile(`^[A-Za-z0-9._+~-]{1,64}$`)
-	draftBuiltRE    = regexp.MustCompile(`^20[0-9]{2}-[01][0-9]-[0-3][0-9]$`)
+	draftBuiltRE    = regexp.MustCompile(`^20[0-9]{2}-[01][0-9]-[0-3][0-9]$`) // the form; time.Parse checks it's a date
 )
 
 // draftVolumes maps the container paths a draft may mount to the volume
@@ -106,8 +106,9 @@ var libraryCategories = map[string]bool{
 // project's and Lumi's containers, the apps the stack command installs
 // itself, and the server's other services. Each has its container, its
 // settings folder (APPDATA/<name>) or its stack command already; a draft
-// with the name would collide with them (the engine also refuses a draft
-// whose settings folder it didn't make).
+// with the name would collide with them. The engine's review (step 1.3)
+// also refuses a draft whose settings folder it didn't make, which covers
+// the server's services no list here knows.
 var Taken = []string{
 	// server/docker-compose.yml (a test holds this to it)
 	"sabnzbd", "prowlarr", "sonarr", "sonarr4k", "radarr", "radarr4k", "emby", "plex",
@@ -146,8 +147,8 @@ var draftGroups = map[string]string{
 // PUID, PGID, TZ and UMASK and no other setting, the read-only library, no
 // stack network unless chosen, a health check of the app's front page, and
 // no login assumed. Its ID and name are LinuxServer's name for the image
-// (LinuxServer has no display name). It assumes a draft CheckDraft passed: the engine never
-// builds one it hasn't checked.
+// (LinuxServer has no display name). It assumes a draft CheckDraft passed:
+// the engine never builds one it hasn't checked.
 func (d Draft) App(hostPort int, c Choices) App {
 	a := App{
 		ID:          d.Image,
@@ -247,7 +248,7 @@ func CheckDraft(d Draft) error {
 	}
 	if len(d.Volumes) > len(draftVolumes) {
 		bad = append(bad, fmt.Sprintf("at most %d volumes", len(draftVolumes)))
-		d.Volumes = nil
+		d.Volumes = nil // and no line per entry, which would make the error as big as the draft
 	}
 	seen := map[string]bool{}
 	config := false
@@ -282,6 +283,8 @@ func CheckDraft(d Draft) error {
 		bad = append(bad, fmt.Sprintf("%s is the name of something the server already runs", d.Image))
 	}
 	if len(bad) == 0 {
+		// Checked with every choice on: no choice makes an App Check refuses
+		// today, and this keeps it so if one ever could.
 		if err := d.App(DraftPortExample, Choices{LibraryWrite: true, StackNetwork: true}).Check(); err != nil {
 			bad = append(bad, err.Error())
 		}
@@ -328,8 +331,6 @@ const (
 	DraftPortExample = DraftPortMin
 )
 
-// oneLine: set, valid text, at most max characters, one line, none of the
-// characters a compose label or the review would need to escape.
 // oneLine: set, valid text, at most max characters, every one printable
 // (unicode.IsPrint: no control, format, line or paragraph separator,
 // private-use or unassigned character; space is the one space allowed), and
@@ -337,15 +338,33 @@ const (
 // text: quotes, backslashes, $ and backticks, and braces, since Homepage
 // replaces {{HOMEPAGE_VAR_...}} and {{HOMEPAGE_FILE_...}} in every label
 // with its own settings, the stack's API keys among them.
+//
+// It also refuses what prints as nothing or paints over other text: variation
+// selectors and the other default-ignorable characters (Hangul fillers and
+// the like), the braille blank, enclosing marks, and more than two marks in
+// a row; and it wants at least one letter or digit.
 func oneLine(s string, max int) bool {
 	if strings.TrimSpace(s) == "" || !utf8.ValidString(s) || utf8.RuneCountInString(s) > max ||
 		strings.ContainsAny(s, "\"\\`${}") {
 		return false
 	}
+	marks, seen := 0, false
 	for _, r := range s {
-		if !unicode.IsPrint(r) {
+		switch {
+		case !unicode.IsPrint(r),
+			unicode.Is(unicode.Variation_Selector, r),
+			unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r),
+			unicode.Is(unicode.Me, r),
+			r == '\u2800':
 			return false
+		case unicode.IsMark(r):
+			if marks++; marks > 2 {
+				return false
+			}
+		default:
+			marks = 0
 		}
+		seen = seen || unicode.IsLetter(r) || unicode.IsDigit(r)
 	}
-	return true
+	return seen
 }

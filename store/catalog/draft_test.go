@@ -49,8 +49,9 @@ func TestADraftPasses(t *testing.T) {
 	}
 }
 
-// The App a draft builds is pinned whole: a new App field a draft could set
-// would fail here, so nothing reaches a draft's App unseen.
+// The App a draft builds is pinned whole (a library app's, under both
+// choices, below); a new field in App or Health fails the field counts, so
+// it gets a look before it can reach a draft's App unseen.
 func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 	got := freshRSS().App(9105, Choices{})
 	want := App{
@@ -78,6 +79,62 @@ func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 	}
 	if err := got.Check(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A library app's draft is pinned whole under both choices: the group (the
+// first category the table knows), each volume's kind and read-only flag,
+// the risk lines Ronnie reads before turning writes on, the stack network,
+// and the left-out notes.
+func TestALibraryDraftsAppUnderEachChoice(t *testing.T) {
+	d := freshRSS()
+	d.Image, d.Category, d.Port = "lidarr", "Storage,Downloaders,Media Servers", 8686
+	d.Volumes = []string{"/config", "/music", "/downloads", "/data"}
+	d.LeftOut = []string{"port 9898 (optional): metrics", "/books (optional)"}
+	base := App{
+		ID: "lidarr", Name: "lidarr", Summary: d.Summary, Icon: "mdi-package-variant",
+		Image: "lscr.io/linuxserver/lidarr:latest", Port: 8686, HostPort: 9101,
+		Group: "Download", LinuxServer: true,
+		Health: Health{Path: "/", FrontPage: true}, Login: "none",
+		Notes: []string{
+			"Suggested by Lumi from LinuxServer's list: lscr.io/linuxserver/lidarr:latest, version 1.30.4-ls331, built 2026-11-15. Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+			"Left out: port 9898 (optional): metrics",
+			"Left out: /books (optional)",
+		},
+	}
+	login := "Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it."
+
+	off := base
+	off.Volumes = []Volume{{"appdata", "/config", false}, {"media", "/music", true}, {"data", "/downloads", true}, {"data", "/data", true}}
+	off.Risks = []string{login,
+		"It can read everything under /music (the library folder), but not change it.",
+		"It can read everything under /downloads (the downloads and library folder), but not change it.",
+		"It can read everything under /data (the downloads and library folder), but not change it.",
+	}
+	on := base
+	on.Volumes = []Volume{{"appdata", "/config", false}, {"media", "/music", false}, {"data", "/downloads", false}, {"data", "/data", false}}
+	on.Risks = []string{login,
+		"It can read and change everything under /music (the library folder).",
+		"It can read and change everything under /downloads (the downloads and library folder).",
+		"It can read and change everything under /data (the downloads and library folder).",
+	}
+	on.StackNetwork = true
+	on.StackNetworkFor = "you turned it on in the review, to reach the stack's apps by name"
+
+	for _, c := range []struct {
+		choices Choices
+		want    App
+	}{{Choices{}, off}, {Choices{LibraryWrite: true, StackNetwork: true}, on}} {
+		if err := CheckDraft(d); err != nil {
+			t.Fatal(err)
+		}
+		got := d.App(9101, c.choices)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("choices %+v:\n got %+v\nwant %+v", c.choices, got, c.want)
+		}
+		if err := got.Check(); err != nil {
+			t.Error(err)
+		}
 	}
 }
 
@@ -157,7 +214,8 @@ func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
 func TestTakenHoldsTheStacksContainers(t *testing.T) {
 	line := regexp.MustCompile(`(?m)^.*container_name:.*$`)
 	name := regexp.MustCompile(`^\s+container_name:\s*([a-z0-9][a-z0-9_.-]*)\s*(#.*)?$`)
-	project := regexp.MustCompile(`(?m)^name:\s*([a-z0-9][a-z0-9_-]*)\s*$`)
+	projectLine := regexp.MustCompile(`(?m)^name:.*$`)
+	project := regexp.MustCompile(`^name:\s*([a-z0-9][a-z0-9_-]*)\s*(#.*)?$`)
 	for _, f := range []string{"../../server/docker-compose.yml", "../../server/monitoring/compose.yaml", "../../server/stack"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -172,7 +230,12 @@ func TestTakenHoldsTheStacksContainers(t *testing.T) {
 			}
 			found = append(found, m[1])
 		}
-		for _, m := range project.FindAllStringSubmatch(string(b), -1) {
+		for _, l := range projectLine.FindAllString(string(b), -1) {
+			m := project.FindStringSubmatch(l)
+			if m == nil {
+				t.Errorf("%s: can't read %q", f, l)
+				continue
+			}
 			found = append(found, m[1])
 		}
 		if len(found) == 0 {
@@ -182,6 +245,33 @@ func TestTakenHoldsTheStacksContainers(t *testing.T) {
 			if !contains(Taken, n) {
 				t.Errorf("%s has %s, which Taken lacks", f, n)
 			}
+		}
+	}
+}
+
+// The names Taken holds with no file here to hold them to: Lumi's
+// containers, the stack command's own apps and the server's other services.
+func TestTakenHoldsTheNamesNoFileHereLists(t *testing.T) {
+	for _, n := range []string{
+		"lumi", "mcp-seerr", "mcp-accounts", "mcp-github", "mcp-merge", "mcp-review", "mcp-arr",
+		"mcp-ops", "mcp-sab", "mcp-store", "ollama-lumi",
+		"aurora", "dockge", "vpn", "seerr", "tinyauth", "uptime-kuma", "beszel", "ntfy", "aurora-store",
+	} {
+		d := freshRSS()
+		d.Image = n
+		if err := CheckDraft(d); err == nil || !strings.Contains(err.Error(), "already runs") {
+			t.Errorf("%s: got %v", n, err)
+		}
+	}
+}
+
+// Downloaders and Indexers, like Media Management, may mount /data.
+func TestLibraryCategoriesMayMountData(t *testing.T) {
+	for _, cat := range []string{"Media Management", "Downloaders", "Indexers", "Media Requesters"} {
+		d := freshRSS()
+		d.Category, d.Volumes = cat, []string{"/config", "/data"}
+		if err := CheckDraft(d); err != nil {
+			t.Errorf("%s: %v", cat, err)
 		}
 	}
 }
@@ -204,6 +294,9 @@ func TestAppsFieldsAreTheOnesDraftsWereCheckedAgainst(t *testing.T) {
 	}
 	if n := reflect.TypeOf(Health{}).NumField(); n != 3 {
 		t.Errorf("Health has %d fields; drafts were checked against 3", n)
+	}
+	if n := reflect.TypeOf(Volume{}).NumField(); n != 3 {
+		t.Errorf("Volume has %d fields; drafts were checked against 3", n)
 	}
 }
 
@@ -237,7 +330,17 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"a leading digit", func(d *Draft) { d.Image = "2fa" }, "LinuxServer's names"},
 		{"capitals", func(d *Draft) { d.Image = "FreshRSS" }, "LinuxServer's names"},
 		{"no image", func(d *Draft) { d.Image = "" }, "LinuxServer's names"},
-		{"a summary with $", func(d *Draft) { d.Summary = "costs $0" }, "summary must be"},
+		{"a summary with $", func(d *Draft) { d.Summary = "costs $0" }, "at most 200 characters"},
+		{"a summary with a no-break space", func(d *Draft) { d.Summary = "an RSS\u00a0reader" }, "at most 200 characters"},
+		{"a summary with an ideographic space", func(d *Draft) { d.Summary = "an RSS\u3000reader" }, "at most 200 characters"},
+		{"a summary with a variation selector", func(d *Draft) { d.Summary = "an RSS reader\ufe0f" }, "at most 200 characters"},
+		{"a summary with a supplementary variation selector", func(d *Draft) { d.Summary = "an RSS reader\U000e0100" }, "at most 200 characters"},
+		{"a summary with a Hangul filler", func(d *Draft) { d.Summary = "an RSS\u3164reader" }, "at most 200 characters"},
+		{"a summary with a combining grapheme joiner", func(d *Draft) { d.Summary = "an RSS\u034freader" }, "at most 200 characters"},
+		{"a summary with a braille blank", func(d *Draft) { d.Summary = "an RSS\u2800reader" }, "at most 200 characters"},
+		{"a summary with an enclosing mark", func(d *Draft) { d.Summary = "an RSS reader\u20dd" }, "at most 200 characters"},
+		{"a summary with three marks in a row", func(d *Draft) { d.Summary = "an RSS re\u0301\u0301\u0301ader" }, "at most 200 characters"},
+		{"a summary of punctuation only", func(d *Draft) { d.Summary = "... !" }, "at most 200 characters"},
 		{"a summary with a control character", func(d *Draft) { d.Summary = "a\x1b[31m" }, "summary must be"},
 		{"a summary naming Homepage's settings", func(d *Draft) { d.Summary = "An RSS reader {{HOMEPAGE_VAR_SONARR_KEY}}{{HOMEPAGE_VAR_EMBY_KEY}}" }, "summary must be"},
 		{"a summary naming Homepage's files", func(d *Draft) { d.Summary = "{{HOMEPAGE_FILE_KEY}}" }, "summary must be"},
@@ -275,10 +378,13 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"a left-out item with a backslash", func(d *Draft) { d.LeftOut = []string{`a\b`} }, "each left-out item"},
 		{"a left-out item with a backtick", func(d *Draft) { d.LeftOut = []string{"a`b"} }, "each left-out item"},
 		{"a left-out item with braces", func(d *Draft) { d.LeftOut = []string{"{{HOMEPAGE_VAR_SONARR_KEY}}"} }, "each left-out item"},
+		{"a left-out item with an opening brace", func(d *Draft) { d.LeftOut = []string{"a {{ b"} }, "each left-out item"},
+		{"a left-out item with $", func(d *Draft) { d.LeftOut = []string{"costs $0"} }, "each left-out item"},
 		{"a built-in app's name", func(d *Draft) { d.Image = "bazarr" }, "in the Store already"},
 		{"a stack app's name", func(d *Draft) { d.Image = "sonarr" }, "already runs"},
 		{"a stack command's app", func(d *Draft) { d.Image = "dockge" }, "already runs"},
 		{"the stack's compose project", func(d *Draft) { d.Image = "mediastack" }, "already runs"},
+		{"monitoring's compose project", func(d *Draft) { d.Image = "monitoring" }, "already runs"},
 		{"the library as an app's own /data", func(d *Draft) { d.Volumes = []string{"/config", "/data"} }, "own storage"},
 		{"the library as /data beside a non-library category", func(d *Draft) { d.Category = "Cloud,Documents"; d.Volumes = []string{"/config", "/data"} }, "own storage"},
 		{"an empty category in a list", func(d *Draft) { d.Category = "RSS,,Books" }, "category"},
