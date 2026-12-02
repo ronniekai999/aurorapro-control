@@ -2,7 +2,10 @@
 
 The AuroraPro server's stack scripts (`server/`) and the Store (`store/`, `cmd/`,
 `deploy/`). One Go module at the repo root. Plan: `plans/archive/store-plan.md` (S0 to
-S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickUp
+S3, done and deployed by Nov 29; its follow-ups are in ClickUp); Store drafts:
+`plans/pending/store-drafts.md` (Phase 1 deployed Dec 2; Phase 2's code is in the lumi
+repo, and here it brings `store/catalog/testdata/linuxserver-drafts.json` (step 2.1, and
+any later refresh of LinuxServer's snapshot) and this plan's progress); tracker: ClickUp
 (AuroraPro › Lumi › Server).
 
 ## Workflow
@@ -222,6 +225,19 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   or reinstall an app with a public health path until 3.2's engine is back.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
+- A started app gets up to 10 minutes to answer its health check (Store drafts, step 1.8a;
+  D18: a LinuxServer container's start hands its app's files to its user, copying each
+  into the new container's layer, and FreshRSS's first start took four minutes on the
+  server's busy disk), and the wait ends early when its container has
+  exited or died, or restarted three times since the wait began. A stop of the engine ends
+  a wait at once, or when the check under way returns (a wait begun after the stop runs
+  one check first), and cuts an image's pull short; the op then puts itself back. A check
+  that passes ends its wait as passed, so an op whose next checks pass at once can still
+  finish, and a step under way (a container's start, S3.4's admin check) finishes first.
+  No new op starts once it's stopping. An engine from before 1.8a waits 3 minutes, and a
+  stop waits for its op. Either way the unit's 15 minutes bound a stop: then systemd kills
+  the engine, and the next start's recover (by an engine at least as new as the one that
+  started the op) puts it back.
 - The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
   steps 2.0b and 3.2a): GET and HEAD only, for the paths their callers use, pinned by
   `server/proxies_test.go`, which also allows no service but Homepage and socket-proxy
@@ -264,7 +280,9 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
-  Nov 29, 2026: every step through 3.3 is deployed. The live Caddyfile is also edited in
+  Dec 2, 2026: every step through 3.4 is deployed, and Store drafts' Phase 1 (1.1 to 1.8a:
+  the engine and page, `stack` `0d240f31…`, and the proposer's user, group and tmpfiles
+  entry). The live Caddyfile is also edited in
   place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -363,13 +381,24 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   - The Store's programs, put back by hand (a rollback): install.sh keeps no copy of
     them (it backs up only `stack`), so each deploy's steps copy both first
     (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
+    Store drafts' deploys use the same scheme with a `d` and the step's dot dropped
+    (`.bak-d18` for 1.8, named for the deploy that made the copy): `.bak-d18` holds the
+    programs 1.8's deploy replaced (S3.4's, which can't undo a draft), `.bak-d18a` those
+    1.8a's replaced (1.8's). Both, with `/root/d18-backup` (the sha256 records and the
+    source, `install.sh` and `stack` copies the rollbacks read) and install.sh's
+    `/opt/mediastack/stack.bak.<date>` from 1.8, are kept until Store drafts' step 2.7.
+    Roll them back with `docs/store-drafts-deploy.md`: 8.8 puts back 1.8's programs and
+    source (1.8a changed nothing else); R puts back S3.4's programs and `stack`
+    (`b44351e5…`, unchanged since S3.3), and the source and `install.sh` from before 1.8.
+    Each checks the programs it puts back against the sha256 recorded before its deploy;
+    R checks `stack` by its fingerprint.
     Undo first any app the older engine's catalog lacks (it can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
-    files didn't change in between (S3 changed none); and see above: an older engine
-    writes public health routes with `path` alone.
+    files didn't change in between (neither S3 nor Store drafts changed any); and see
+    above: an older engine writes public health routes with `path` alone.
   - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
     file and the new one, the new one kept elsewhere and read with `--project-directory
     /opt/mediastack -f <new> -f docker-compose.override.yml` (so `.env` and relative
