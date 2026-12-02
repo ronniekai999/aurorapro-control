@@ -77,6 +77,9 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 	if err != nil {
 		return Op{}, err
 	}
+	if e.stopping() {
+		return Op{}, errNotNow
+	}
 	op, err := e.newOp("install", id, s, by)
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
@@ -105,15 +108,6 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 	}
 	e.logf(op.ID, "done: %s is running at %s", a.Name, r.Address)
 	return *op, e.finish(op)
-}
-
-// health is the app's health check: a draft's front page (D9), or its
-// catalog health path's exact 200.
-func (e *Engine) health(ctx context.Context, a catalog.App) error {
-	if a.Health.FrontPage {
-		return e.Probe.FrontPage(ctx, a.HostPort)
-	}
-	return e.Probe.Health(ctx, a.HostPort, a.Health.Path)
 }
 
 // makeDraftData makes a draft's settings folder (the media user's, 0755)
@@ -280,8 +274,16 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 
 	// 5. Pull and start. The container is removed again if anything after
 	// this fails.
+	// A stop cuts the pull short: nothing but files has changed yet, and
+	// the op puts them back.
 	e.logf(op.ID, "→ pulling %s", a.Image)
-	if out, err := e.compose(ctx, a.ID, "pull", "--quiet"); err != nil {
+	pctx, cancelPull := e.untilStopping(ctx)
+	out, err := e.compose(pctx, a.ID, "pull", "--quiet")
+	cancelPull()
+	if err != nil {
+		if e.stopping() {
+			return fmt.Errorf("pulling %s: cut short, since the Store engine is stopping", a.Image)
+		}
 		return fmt.Errorf("pulling %s: %s", a.Image, lastLine(out, err))
 	}
 	if op.Draft != "" {
@@ -302,9 +304,9 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	}
 
 	// 6. It answers on its own port.
-	e.logf(op.ID, "→ waiting for %s to answer on 127.0.0.1:%d%s", a.Name, a.HostPort, a.Health.Path)
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
-		return fmt.Errorf("%s didn't answer its health check in %s: %v", a.Name, e.HealthTimeout, err)
+	e.logWait(op, a, "a first start can take several minutes; ")
+	if err := e.waitAnswers(ctx, a); err != nil {
+		return fmt.Errorf("%s didn't answer its health check: %v", a.Name, err)
 	}
 	if err := e.step(op, fmt.Sprintf("Health check passed: 127.0.0.1:%d%s", a.HostPort, a.Health.Path)); err != nil {
 		return err
@@ -353,6 +355,9 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	if err := e.wait(ctx, e.AddressTimeout, func(c context.Context) error {
 		return e.Probe.Address(c, host, a.Health.Path, a.Health.Public)
 	}); err != nil {
+		if errors.Is(err, errStopping) {
+			return fmt.Errorf("https://%s: %v", host, err)
+		}
 		return fmt.Errorf("https://%s didn't answer behind Tinyauth in %s: %v", host, e.AddressTimeout, err)
 	}
 	if err := e.step(op, "https://"+host+" answers, behind Tinyauth"); err != nil {
@@ -387,6 +392,10 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		switch {
 		case err == nil:
 			return e.tileOn(ctx, op, a, s, st, rec, key, ask && !users) // its restart leaves the password's file out too
+		case errors.Is(err, errStopping):
+			// A stop ends the key's wait too: the op is put back, not
+			// finished without its tile.
+			return fmt.Errorf("%s's tile key: %w", a.Name, err)
 		case !errors.Is(err, errNoTileKey):
 			op.Warnings = append(op.Warnings, "Tile numbers: "+err.Error())
 			e.logf(op.ID, "! tile numbers: %v", err)
@@ -431,7 +440,8 @@ func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
 		return fmt.Errorf("starting %s again without its first admin's password: %s", a.ID, lastLine(out, err))
 	}
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
+	e.logWait(op, a, "its new container's start can take several minutes; ")
+	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer after it started again without its first admin's password: %v", a.Name, err)
 	}
 	return e.step(op, "Started container "+a.ID+" again without its first admin's password (it said its admin is made)")
@@ -525,6 +535,9 @@ func (e *Engine) keptTileKey(ctx context.Context, a catalog.App) (string, error)
 		return "", fmt.Errorf("the tile key kept in apps/%s/.env doesn't look like one; save a new one on its Store page", a.ID)
 	}
 	if err := e.waitKey(ctx, a, key); err != nil {
+		if errors.Is(err, errStopping) {
+			return "", err
+		}
 		return "", fmt.Errorf("the tile key kept from before didn't open %s's API (%v); save a new one on its Store page", a.Name, err)
 	}
 	return key, nil
@@ -582,6 +595,9 @@ func (e *Engine) readTileKey(ctx context.Context, a catalog.App, st stack.Stack)
 		return err
 	})
 	if err != nil {
+		if errors.Is(err, errStopping) {
+			return "", err
+		}
 		return "", fmt.Errorf("couldn't read the API key from %s: %v", file, err)
 	}
 	if !keyRE.MatchString(key) {
@@ -613,7 +629,8 @@ func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Se
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
 		return fmt.Errorf("restarting %s with the tile's widget: %s", a.ID, lastLine(out, err))
 	}
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
+	e.logWait(op, a, "its new container's start can take several minutes; ")
+	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer after the restart with the tile's widget: %v", a.Name, err)
 	}
 	rec.Tile = true

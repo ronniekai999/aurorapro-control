@@ -205,7 +205,9 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    G="$(id -g aurora-store-propose)"
    IMG="$(docker inspect --type container -f '{{.Image}}' bazarr)"
    # --mount (not -v): it fails rather than make the folder if it's missing.
-   probe() { local user="$1"; shift
+   # Named psock: in a shell without it, "command not found" says so, where
+   # "probe" ran another program the server has (the deploy, Dec 2).
+   psock() { local user="$1"; shift
      docker run --rm --network none --user "$user" --entrypoint curl \
        --mount type=bind,src=/run/aurora-store-propose,dst=/run/aurora-store-propose,readonly "$IMG" \
        -q -s --max-time 10 --unix-socket /run/aurora-store-propose/propose.sock "$@"; }
@@ -214,13 +216,14 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    # one waiting draft at most, so a try that left one would stop the next.
    waiting() { aurora-store drafts | awk '$2 == "freshrss" && $3 == "waiting" {print $1}'; }
    waiting_off() { for id in $(waiting); do aurora-store discard "$id" -y; done; }
-   probe "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
-   probe "$P" -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://store/v1/install
-   probe "65532:$G" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
-   probe "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/installed
-   probe "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/drafts
+   type psock waiting_off | grep -c 'is a function'
+   psock "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
+   psock "$P" -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://store/v1/install
+   psock "65532:$G" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
+   psock "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/installed
+   psock "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/drafts
    ```
-   It prints:
+   It prints `2` (both functions are this shell's), then:
    - `200`: the proposer reads the catalog.
    - `403`: an install isn't a route the proposer's socket answers.
    - `403`: uid 65532 gets past the folder and the socket's mode with the proposer's group, and
@@ -229,7 +232,7 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
 4. **The proposer proposes FreshRSS's draft, and root discards it:**
    ```
    waiting_off
-   probe "$P" -w '%{http_code}\n' -H 'Content-Type: application/json' -d "$DRAFT" http://store/v1/propose
+   psock "$P" -w '%{http_code}\n' -H 'Content-Type: application/json' -d "$DRAFT" http://store/v1/propose
    aurora-store drafts | grep -c 'freshrss .*waiting .*(lumi)'
    waiting_off
    aurora-store drafts | grep -c discarded
@@ -246,19 +249,19 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    systemctl restart aurora-store
    SECONDS=0; ok=no
    while [ "$SECONDS" -lt 60 ]; do
-     [ "$(probe "$P" -o /dev/null -w '%{http_code}' http://store/v1/catalog 2>/dev/null)" = 200 ] && { ok=yes; break; }
+     [ "$(psock "$P" -o /dev/null -w '%{http_code}' http://store/v1/catalog 2>/dev/null)" = 200 ] && { ok=yes; break; }
      sleep 1
    done; echo "answered: $ok, after $SECONDS s"
    stat -c '%a %U:%G %F' /run/aurora-store-propose /run/aurora-store-propose/propose.sock
-   probe "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
-   probe "$P" -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://store/v1/install
-   probe "65532:$G" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
+   psock "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
+   psock "$P" -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://store/v1/install
+   psock "65532:$G" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
    ```
    It prints `answered: yes, after <n> s`, then the same as 4.1 and 4.3: the two modes, then
    `200`, `403`, `403`. Then the proposal and its discard again, as in 4.4:
    ```
    waiting_off
-   probe "$P" -w '%{http_code}\n' -H 'Content-Type: application/json' -d "$DRAFT" http://store/v1/propose
+   psock "$P" -w '%{http_code}\n' -H 'Content-Type: application/json' -d "$DRAFT" http://store/v1/propose
    aurora-store drafts | grep -c 'freshrss .*waiting .*(lumi)'
    waiting_off
    aurora-store drafts | grep -c discarded
@@ -403,9 +406,149 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
 
 - Send me what each step printed. I'll record the deploy in the plan and on the ClickUp
   ticket.
-- Keep the backups (`/usr/local/sbin/*.bak-d18`, `/root/d18-backup`, and `stack.bak.<date>`)
-  until Phase 2 is deployed (step 2.7). Then they can go. (`.bak-d18`: "drafts 1.8", where
-  earlier deploys used `.bak-s<step>`.)
+- Keep the backups (`/usr/local/sbin/*.bak-d18` and, after section 8, `*.bak-d18a`;
+  `/root/d18-backup`; and `stack.bak.<date>`) until Phase 2 is deployed (step 2.7). Then they
+  can go. (`.bak-d18`: "drafts 1.8", where earlier deploys used `.bak-s<step>`.)
+
+## 8. Step 1.8a: a slow first start is waited for
+
+At 1.8's deploy (Dec 2), FreshRSS's install was put back: its first start took about four minutes
+on this server, and the engine waited three. (LinuxServer's start-up hands every file of the
+image's app to its user, which copies each into the container's own layer, and the disk was
+already busy.) Steps 5.2 to 5.5 were done with LinuxServer's nginx instead, and FreshRSS's
+draft was kept waiting for this section. Step 1.8a's engine gives every app up to 10 minutes to
+answer, and lets it go at once when its container has stopped or has restarted three times
+(plan D18). The op's log says so while it waits. A stop of the engine (`systemctl stop` or
+`restart`, a reboot) now ends any wait at once and cuts an image's pull short, and the op puts
+itself back rather than holding the stop; a step already under way (a container's start, or
+S3.4's admin check, up to 2 minutes) still finishes first. No new op starts once it's stopping.
+
+This deploys 1.8a's programs over 1.8's, then installs and undoes FreshRSS's waiting draft on
+the page. It changes only the two programs: `stack`, the units, the route, the tile and the
+proposer's user are 1.8's, and `install.sh` says so. Run it as root, in bash, like the steps
+above. Every part can be run again.
+
+1. **Before:**
+   ```
+   grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
+   sha256sum /opt/mediastack/stack | cut -c1-16
+   grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store
+   aurora-store drafts | awk '$2 == "freshrss" && $3 == "waiting"' | wc -l
+   if [ ! -e /root/d18-backup/programs-d18a.sha256 ] && [ "$(grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store)" = 0 ]; then
+     t="$(mktemp /root/d18-backup/.programs-d18a.XXXXXX)" &&
+       sha256sum /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page > "$t" &&
+       mv "$t" /root/d18-backup/programs-d18a.sha256
+   fi
+   wc -l < /root/d18-backup/programs-d18a.sha256
+   ```
+   It prints:
+   - `0`: no op is running or waiting to be put back;
+   - `0d240f3177d3b8ca`: 1.8's `stack`;
+   - `0`: 1.8's engine (on a second try, after 8.4, `1` or more);
+   - `1`: FreshRSS's draft still waits. `0` means it expired (Dec 9) or was discarded, and 8.6
+     proposes it again; or, on a second try, that FreshRSS is still installed from the first,
+     and then undo it first (8.7);
+   - `2`: the record of 1.8's two programs, as they are now, which 8.3 checks the backups
+     against and 8.8 a rollback. It's written once, and only while 1.8's engine is the live
+     one (a second try keeps the first's).
+2. **The source.** The tarball is `aurorapro-control-src-d18a.tar.gz`, built from `main` once
+   1.8a is merged, as in step 1. I send its fingerprint with it.
+   ```
+   sha256sum /root/aurorapro-control-src-d18a.tar.gz | cut -c1-16
+   tar -tzf /root/aurorapro-control-src-d18a.tar.gz | cut -d/ -f1 | sort -u
+   cd /opt/mediastack/store
+   rm -rf src.new && mkdir src.new && tar -xzf /root/aurorapro-control-src-d18a.tar.gz -C src.new --strip-components=1
+   grep -c 'a first start can take several minutes' src.new/store/engine/install.go
+   old=src; [ -e /root/d18-backup/src.before-d18a ] && old=/root/d18-backup/src.before-d18a
+   diff -rq "$old/deploy" src.new/deploy >/dev/null && cmp -s "$old/server/stack" src.new/server/stack && echo "deploy files and stack same"
+   ```
+   It prints the fingerprint I sent, `aurorapro-control`, `1`, then `deploy files and stack same`:
+   `install.sh`, the units, the route, the tmpfiles entry and `stack` are 1.8's, so only the
+   programs change. (On a second try it compares with 1.8's source, kept aside.) Only
+   then put 1.8's source aside (once: a second try keeps the first's, which is 1.8's) and the
+   new one in place:
+   ```
+   cd /opt/mediastack/store
+   [ -d src.new ] || { echo "no src.new: run the block above first"; false; } &&
+   if [ -e /root/d18-backup/src.before-d18a ]; then rm -rf src; else mv src /root/d18-backup/src.before-d18a; fi &&
+   mv src.new src
+   grep -c 'a first start can take several minutes' src/store/engine/install.go
+   ```
+   It prints `1`.
+3. **Back up 1.8's programs**, as step 2 did (a backup that's there already is kept):
+   ```
+   for f in /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page; do
+     if [ -e "$f.bak-d18a" ]; then echo "$f.bak-d18a kept from before"
+     else cp -p "$f" "$f.bak-d18a.new" && cmp -s "$f" "$f.bak-d18a.new" && mv "$f.bak-d18a.new" "$f.bak-d18a" && echo "$f backed up"; fi
+   done
+   awk '{print $1 "  " $2 ".bak-d18a"}' /root/d18-backup/programs-d18a.sha256 | sha256sum -c
+   grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store.bak-d18a
+   ```
+   It prints `… backed up` for both (or `kept from before`), `OK` for both (the copies match
+   8.1's record of the live programs), then `0`: they are 1.8's engine and page. A copy is
+   named `.bak-d18a` only once it's whole.
+4. **Install:**
+   ```
+   cd /opt/mediastack/store && cp src/deploy/install.sh . && bash install.sh
+   grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store
+   ```
+   `install.sh` prints what step 3 listed, but `group aurora-store-propose` and
+   `user aurora-store-propose` in place of the "made" lines and `/opt/mediastack/stack unchanged`
+   in place of the backup and "updated" lines, and ends `Done.` The last line prints `1` or more:
+   1.8a's engine is live. On a `FAIL` line, stop and send it to me; under `== the engine` or
+   later, roll back first (8.8).
+5. **The proposer's socket, still.** In this shell, run step 4.3's block down to the
+   `type psock waiting_off` line first if it isn't defined here (that line prints `2` when it is):
+   ```
+   psock "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
+   psock "$P" -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://store/v1/install
+   psock "65532:$G" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
+   ```
+   It prints `200`, `403`, `403`.
+6. **FreshRSS on the page.** If 8.1 printed `0` for its draft (and FreshRSS isn't installed),
+   propose it again first, from the file step 5.1 wrote, once it shows it's FreshRSS's:
+   ```
+   if grep -q '"image":"freshrss"' /root/d18-backup/freshrss-draft.json; then
+     aurora-store propose /root/d18-backup/freshrss-draft.json
+   else
+     echo "not FreshRSS's draft: stop and tell me"
+   fi
+   ```
+   It prints `Kept as draft <id>. …`. Then on the Store page, as in step 5.2: open
+   freshrss's draft, leave the stack network off, press Review, then Install freshrss. While it
+   waits, the op's log says
+   `→ waiting for freshrss to answer on 127.0.0.1:9100/ (a first start can take several minutes; the Store waits up to 10 minutes)`
+   (with the port the review showed). It answers about four minutes later (longer when the disk
+   is busier), and the op's page ends with "freshrss is running". Then run step 5.3's block: it
+   prints what 5.3 says.
+7. **Undo it on the page,** as in step 5.4, and run 5.4's block: it prints what 5.4 says (the
+   activity's two newest lines are FreshRSS's undo and install; on a second try of this section,
+   its `undone` count is `2`). Then step 6's two checks: they
+   print what step 6 says (`list same`, and Speedtest Tracker as step 0.2's answer says).
+8. **Rollback to 1.8's programs** (only if a step above says to). Section R goes back further,
+   to before 1.8, and still works after this. Undo freshrss first if it's installed (on the page,
+   or `stack undo freshrss`), and check that 8.1's first line prints `0`. Then:
+   ```
+   systemctl stop aurora-store-page.socket aurora-store-page aurora-store
+   for f in aurora-store aurora-store-page; do
+     cp -p /usr/local/sbin/$f.bak-d18a /usr/local/sbin/$f.new && mv -f /usr/local/sbin/$f.new /usr/local/sbin/$f
+     cmp -s /usr/local/sbin/$f /usr/local/sbin/$f.bak-d18a && echo "$f put back" || echo "$f NOT put back"
+   done
+   cd /opt/mediastack/store && rm -rf src && cp -a /root/d18-backup/src.before-d18a src
+   systemctl reset-failed aurora-store aurora-store-page.service aurora-store-page.socket 2>/dev/null
+   systemctl start aurora-store
+   SECONDS=0; while [ "$SECONDS" -lt 60 ] && ! aurora-store list >/dev/null 2>&1; do sleep 1; done
+   systemctl start aurora-store-page.socket aurora-store-page.service
+   systemctl is-active aurora-store aurora-store-page.socket aurora-store-page.service
+   sha256sum -c /root/d18-backup/programs-d18a.sha256
+   grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store
+   curl -q -s -o /dev/null -m 10 -w '%{http_code}\n' --unix-socket /var/lib/aurora-store-page/sock/page.sock http://store.aurorapro.app/
+   ```
+   It prints `aurora-store put back` and `aurora-store-page put back`, `active` three times,
+   `OK` for both programs, `0`, then `403` (the page answers, and refuses a request with no
+   name).
+
+Keep `/usr/local/sbin/*.bak-d18a` with the other backups, until step 2.7.
 
 ## R. Rollback
 

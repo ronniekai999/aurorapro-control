@@ -694,3 +694,33 @@ func TestShutdownStopsBothSocketsAtOnce(t *testing.T) {
 	// No proposer's socket (it wasn't opened): the main one alone.
 	shutdownBoth(context.Background(), &http.Server{}, nil)
 }
+
+// The engine's Stopping closes with the stop signal's context, and not
+// before: a stop ends the waits of an op under way (step 1.8a).
+func TestStoppingClosesWithTheSignal(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := closedWhenDone(ctx)
+	select {
+	case <-ch:
+		t.Fatal("closed before the signal")
+	case <-time.After(20 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-ch:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not closed after the signal")
+	}
+}
+
+// serve hands the engine the signal's channel (a source check: serve runs
+// the whole engine and isn't called from a test).
+func TestServeHandsTheEngineItsStop(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), "eng.Stopping = closedWhenDone(ctx)") != 1 {
+		t.Error("serve doesn't set eng.Stopping from the signal's context")
+	}
+}

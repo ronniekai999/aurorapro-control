@@ -64,10 +64,15 @@ type Engine struct {
 	// files, steps and commands, never secret values.
 	Log func(op, line string)
 
-	HealthTimeout  time.Duration // how long a started app gets to answer
+	HealthTimeout  time.Duration // how long a started app gets to answer (healthTimeout; a stopped or crash-looping container is let go early)
 	AddressTimeout time.Duration // how long Caddy gets to serve the address (certificate included)
 	KeyTimeout     time.Duration // how long the app gets to write its API key
 	Poll           time.Duration // between health, address and key checks
+	// Stopping, once closed, ends every wait at once (errStopping), so an
+	// op a stop finds waiting on the app puts itself back rather than
+	// holding the stop for up to HealthTimeout. The server closes it on
+	// SIGTERM; nil never ends a wait.
+	Stopping <-chan struct{}
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's
@@ -124,6 +129,9 @@ var errCrash = errors.New("simulated crash")
 // ready says whether a new op may start: the journal must hold no op that
 // wasn't finished or put back fully. Called with mu held.
 func (e *Engine) ready() error {
+	if e.stopping() {
+		return errNotNow
+	}
 	if e.broken != nil {
 		return fmt.Errorf("the journal couldn't record how the last operation ended (%v); fix that (disk space?), then run aurora-store recover to record it", e.broken)
 	}
@@ -148,7 +156,7 @@ func New(stackDir, stateDir string, run Runner, probe Prober) *Engine {
 		// itself, never through a link something put in its place.
 		Run: run, Probe: probe, Now: time.Now, Chown: os.Lchown,
 		Log:           func(string, string) {},
-		HealthTimeout: 3 * time.Minute, AddressTimeout: 3 * time.Minute,
+		HealthTimeout: healthTimeout, AddressTimeout: 3 * time.Minute,
 		KeyTimeout: 90 * time.Second, Poll: 2 * time.Second,
 	}
 }
@@ -200,7 +208,8 @@ func (e *Engine) compose(ctx context.Context, id string, args ...string) (string
 }
 
 // wait polls check until it succeeds or the timeout passes, returning the
-// last error.
+// last error. A check's *stopWait ends it at once, and so does the engine
+// stopping (a *stopWait wrapping errStopping, with the last error).
 func (e *Engine) wait(ctx context.Context, timeout time.Duration, check func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -209,9 +218,15 @@ func (e *Engine) wait(ctx context.Context, timeout time.Duration, check func(con
 		if last = check(ctx); last == nil {
 			return nil
 		}
+		var stop *stopWait
+		if errors.As(last, &stop) {
+			return last
+		}
 		select {
 		case <-ctx.Done():
 			return last
+		case <-e.Stopping:
+			return &stopWait{fmt.Errorf("%w (the last check: %v)", errStopping, last)}
 		case <-time.After(e.Poll):
 		}
 	}
