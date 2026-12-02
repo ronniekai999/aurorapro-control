@@ -274,6 +274,7 @@ func TestADraftsReviewRefused(t *testing.T) {
 		"another draft of the same app": func(rv *engine.Review) { rv.Draft.ID = "20261120T110000123456789-freshrss" },
 		"this draft, another app":       func(rv *engine.Review) { rv.App = "lidarr" },
 		"no draft at all":               func(rv *engine.Review) { rv.Draft = nil },
+		"other choices":                 func(rv *engine.Review) { rv.Draft.Choices.StackNetwork = true },
 	} {
 		eng := draftsEngine(freshRSSDraft(), lidarrDraft())
 		rv := passingDraftReview(eng.drafts, draftFresh, catalog.Choices{}, catalog.Settings{Subdomain: "freshrss", Group: "Run the server"})
@@ -424,4 +425,26 @@ func TestADraftsPageWhenTheDraftsCantBeRead(t *testing.T) {
 	if w := hs.do("GET", "/drafts/"+draftFresh, "", as(allowed)); w.Code != 503 || !strings.Contains(text(w), "switched off") {
 		t.Errorf("page off: %d", w.Code)
 	}
+}
+
+// A draft whose App ID isn't one (an engine edited by hand) is shown
+// nowhere: not on the catalog, and its page is a 404.
+func TestADraftWithABadAppIDIsShownNowhere(t *testing.T) {
+	d := freshRSSDraft()
+	d.App = "Fresh RSS"
+	hs := newHarness(t, draftsEngine(d))
+	mustNotHave(t, "the catalog", hs.do("GET", "/", "", as(allowed)).Body.String(), `id="drafts"`, draftFresh)
+	if w := hs.do("GET", "/drafts/"+draftFresh, "", as(allowed)); w.Code != 404 {
+		t.Errorf("its page: %d", w.Code)
+	}
+}
+
+// "Try again" after a draft's review the engine didn't answer goes back to
+// the draft's page.
+func TestTryAgainGoesBackToTheDraft(t *testing.T) {
+	eng := draftsEngine(freshRSSDraft())
+	eng.stepErr = errors.New("dial unix: no such file")
+	hs := newHarness(t, eng)
+	page := body(hs.post("/drafts/"+draftFresh+"/review", draftForm("freshrss", "Run the server")))
+	mustHave(t, "the engine down", page, `href="/drafts/`+draftFresh+`">Try again`)
 }

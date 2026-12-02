@@ -13,7 +13,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -21,11 +20,6 @@ import (
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
-
-// draftIDRE is the engine's draft ids: the time it was proposed, its App ID,
-// and "-2" and so on when two are proposed in the same instant. Nothing else
-// is sent to the engine as one.
-var draftIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}-[a-z][a-z0-9-]{1,30}(-[0-9]{1,4})?$`)
 
 // The most of a proposer's words the page draws. The engine's rules
 // (catalog.CheckDraft) hold them under these already; the page clips them
@@ -107,7 +101,9 @@ func (p *Page) waitingDrafts(ctx context.Context) ([]draftCard, *notice) {
 	}
 	var out []draftCard
 	for i := len(ds) - 1; i >= 0; i-- {
-		if ds[i].State != engine.DraftWaiting || !draftIDRE.MatchString(ds[i].ID) || !catalog.ValidID(ds[i].App) {
+		// Only an id the engine makes is put in a link or a form (or sent
+		// back), and only a valid App ID shown as an app.
+		if ds[i].State != engine.DraftWaiting || !engine.ValidDraftID(ds[i].ID) || !catalog.ValidID(ds[i].App) {
 			continue
 		}
 		out = append(out, newDraftCard(ds[i]))
@@ -136,7 +132,7 @@ func (p *Page) findDraft(w http.ResponseWriter, r *http.Request) (engine.DraftVi
 		return engine.DraftView{}, noCounts, false
 	}
 	id := r.PathValue("draft")
-	if draftIDRE.MatchString(id) {
+	if engine.ValidDraftID(id) {
 		ds, err := p.Engine.Drafts(r.Context())
 		var ae *api.Error
 		switch {
@@ -156,10 +152,10 @@ func (p *Page) findDraft(w http.ResponseWriter, r *http.Request) (engine.DraftVi
 			return engine.DraftView{}, noCounts, false
 		}
 		for _, d := range ds {
-			if d.ID != id {
-				continue
+			if d.ID != id || !catalog.ValidID(d.App) {
+				continue // a draft whose App ID isn't one is shown nowhere
 			}
-			if d.State == engine.DraftWaiting && catalog.ValidID(d.App) {
+			if d.State == engine.DraftWaiting {
 				return d, nav, true
 			}
 			st, ok := draftStates[d.State]
@@ -297,11 +293,11 @@ func (p *Page) reviewDraft(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if rv.Draft == nil || rv.Draft.ID != d.ID || rv.App != a.ID {
+	if rv.Draft == nil || rv.Draft.ID != d.ID || rv.App != a.ID || rv.Draft.Choices != c {
 		// Not the review asked for: nothing of it is shown.
 		p.logf("engine: a draft's review named another draft or app")
 		v.Notices = append(v.Notices, notice{Tone: "bad", Title: "The engine didn't review it",
-			Message: "Its answer was for another draft, so it isn't shown. Nothing was changed."})
+			Message: "Its answer was for another draft, or other choices, so it isn't shown. Nothing was changed."})
 		p.render(w, r, http.StatusOK, "draft", v)
 		return
 	}

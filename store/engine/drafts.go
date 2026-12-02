@@ -95,6 +95,11 @@ func (e *Engine) draftsDir() string { return filepath.Join(e.StateDir, "drafts")
 
 var draftIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}-[a-z][a-z0-9-]{1,30}(-[0-9]{1,4})?$`)
 
+// ValidDraftID says whether id is a draft id as the engine makes them: the
+// time it was proposed, its App ID, and "-2" and so on when two are proposed
+// in the same instant. Nothing that fails it is ever made into a path.
+func ValidDraftID(id string) bool { return draftIDRE.MatchString(id) }
+
 func (e *Engine) draftPath(id string) string {
 	return filepath.Join(e.draftsDir(), id+".json")
 }

@@ -474,7 +474,7 @@ table.activity { width: 100%; border-collapse: collapse; font-size: 14px; }
    paints over another line. */
 .words { overflow-wrap: anywhere; word-break: break-word; unicode-bidi: isolate; overflow: hidden; min-width: 0; }
 .words-quote { margin: 0; padding: 12px 16px; border-left: 3px solid rgba(177, 140, 255, 0.6); border-radius: 0 10px 10px 0; background: rgba(177, 140, 255, 0.06); font-size: 15px; line-height: 1.55; }
-.words-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
+.words-clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .proposed { border-color: rgba(177, 140, 255, 0.4); background: linear-gradient(160deg, rgba(20, 14, 36, 0.85), rgba(8, 8, 20, 0.85)); }
 .draft-card .summary { flex: none; }
 .draft-meta { color: var(--muted); font-size: 13px; line-height: 1.6; flex: 1; }

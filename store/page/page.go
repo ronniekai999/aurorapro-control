@@ -530,6 +530,9 @@ func again(r *http.Request) string {
 	if id := r.PathValue("id"); id != "" {
 		return "/apps/" + url.PathEscape(id)
 	}
+	if d := r.PathValue("draft"); engine.ValidDraftID(d) {
+		return "/drafts/" + d
+	}
 	return "/"
 }
 
