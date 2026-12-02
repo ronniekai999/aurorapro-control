@@ -271,8 +271,16 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 
 	// 5. Pull and start. The container is removed again if anything after
 	// this fails.
+	// A stop cuts the pull short: nothing but files has changed yet, and
+	// the op puts them back.
 	e.logf(op.ID, "→ pulling %s", a.Image)
-	if out, err := e.compose(ctx, a.ID, "pull", "--quiet"); err != nil {
+	pctx, cancelPull := e.untilStopping(ctx)
+	out, err := e.compose(pctx, a.ID, "pull", "--quiet")
+	cancelPull()
+	if err != nil {
+		if e.stopping() {
+			return fmt.Errorf("pulling %s: %w", a.Image, errStopping)
+		}
 		return fmt.Errorf("pulling %s: %s", a.Image, lastLine(out, err))
 	}
 	if op.Draft != "" {
@@ -293,7 +301,7 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	}
 
 	// 6. It answers on its own port.
-	e.logf(op.ID, "→ waiting for %s to answer on 127.0.0.1:%d%s (a first start can take several minutes; the Store waits up to %s)", a.Name, a.HostPort, a.Health.Path, waitWords(e.HealthTimeout))
+	e.logWait(op, a, "a first start can take several minutes; ")
 	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer its health check: %v", a.Name, err)
 	}
@@ -381,6 +389,10 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		switch {
 		case err == nil:
 			return e.tileOn(ctx, op, a, s, st, rec, key, ask && !users) // its restart leaves the password's file out too
+		case errors.Is(err, errStopping):
+			// A stop ends the key's wait too: the op is put back, not
+			// finished without its tile.
+			return fmt.Errorf("%s's tile key: %w", a.Name, err)
 		case !errors.Is(err, errNoTileKey):
 			op.Warnings = append(op.Warnings, "Tile numbers: "+err.Error())
 			e.logf(op.ID, "! tile numbers: %v", err)
@@ -425,6 +437,7 @@ func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
 		return fmt.Errorf("starting %s again without its first admin's password: %s", a.ID, lastLine(out, err))
 	}
+	e.logWait(op, a, "its new container's start can take several minutes; ")
 	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer after it started again without its first admin's password: %v", a.Name, err)
 	}
@@ -519,6 +532,9 @@ func (e *Engine) keptTileKey(ctx context.Context, a catalog.App) (string, error)
 		return "", fmt.Errorf("the tile key kept in apps/%s/.env doesn't look like one; save a new one on its Store page", a.ID)
 	}
 	if err := e.waitKey(ctx, a, key); err != nil {
+		if errors.Is(err, errStopping) {
+			return "", err
+		}
 		return "", fmt.Errorf("the tile key kept from before didn't open %s's API (%v); save a new one on its Store page", a.Name, err)
 	}
 	return key, nil
@@ -576,6 +592,9 @@ func (e *Engine) readTileKey(ctx context.Context, a catalog.App, st stack.Stack)
 		return err
 	})
 	if err != nil {
+		if errors.Is(err, errStopping) {
+			return "", err
+		}
 		return "", fmt.Errorf("couldn't read the API key from %s: %v", file, err)
 	}
 	if !keyRE.MatchString(key) {
@@ -607,6 +626,7 @@ func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Se
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
 		return fmt.Errorf("restarting %s with the tile's widget: %s", a.ID, lastLine(out, err))
 	}
+	e.logWait(op, a, "its new container's start can take several minutes; ")
 	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer after the restart with the tile's widget: %v", a.Name, err)
 	}

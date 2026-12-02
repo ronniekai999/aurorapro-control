@@ -57,9 +57,10 @@ func (e *Engine) health(ctx context.Context, a catalog.App) error {
 // or has restarted crashLoop times since the wait began. Its error says
 // which, or that the wait ran out, with the check's last error.
 func (e *Engine) waitAnswers(ctx context.Context, a catalog.App) error {
-	// Restarts are counted from the first read that answers, so a
-	// container compose didn't recreate isn't judged by its past ones.
-	base, _, _, based := e.containerState(ctx, a.ID)
+	// Restarts are counted from the first read that answers (after the
+	// first check that fails: an app that answers at once is never read),
+	// so a container compose didn't recreate isn't judged by its past ones.
+	base, based := 0, false
 	// The exit code of the last read that caught the container down: Docker
 	// sets it to 0 again at every start, the restart policy's included.
 	crashCode := -1
@@ -109,7 +110,10 @@ func (e *Engine) containerState(ctx context.Context, name string) (restarts int,
 	if err != nil {
 		return 0, "", 0, false
 	}
-	f := strings.Fields(out)
+	// The last line: the output is stdout and stderr together, and a
+	// warning on stderr mustn't turn the early stop off.
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	f := strings.Fields(lines[len(lines)-1])
 	if len(f) != 3 {
 		return 0, "", 0, false
 	}
@@ -119,6 +123,38 @@ func (e *Engine) containerState(ctx context.Context, name string) (restarts int,
 		return 0, "", 0, false
 	}
 	return r, f[1], c, true
+}
+
+// stopping says whether the engine is stopping (Stopping closed).
+func (e *Engine) stopping() bool {
+	select {
+	case <-e.Stopping:
+		return true
+	default:
+		return false
+	}
+}
+
+// untilStopping is ctx, cancelled too once the engine is stopping: for a
+// step that may run long (an image's pull) and that a stop can cut short,
+// since the op then puts itself back.
+func (e *Engine) untilStopping(ctx context.Context) (context.Context, context.CancelFunc) {
+	c, cancel := context.WithCancel(ctx)
+	if e.Stopping != nil {
+		go func() {
+			select {
+			case <-e.Stopping:
+				cancel()
+			case <-c.Done():
+			}
+		}()
+	}
+	return c, cancel
+}
+
+// logWait says in the op's log what the app is waited for, and how long.
+func (e *Engine) logWait(op *Op, a catalog.App, note string) {
+	e.logf(op.ID, "→ waiting for %s to answer on 127.0.0.1:%d%s (%sthe Store waits up to %s)", a.Name, a.HostPort, a.Health.Path, note, waitWords(e.HealthTimeout))
 }
 
 // waitWords is a wait's length as the op's log says it: "10 minutes",

@@ -87,6 +87,9 @@ func (e *Engine) saveTileKey(ctx context.Context, op *Op, a catalog.App, rec Rec
 	// nothing.
 	e.logf(op.ID, "→ checking the key opens %s's API (127.0.0.1:%d%s)", a.Name, a.HostPort, check)
 	if err := e.waitKey(ctx, a, key); err != nil {
+		if errors.Is(err, errStopping) {
+			return fmt.Errorf("checking the key on %s's API: %v", a.Name, err)
+		}
 		return fmt.Errorf("the key didn't open %s's API at %s: %v", a.Name, check, err)
 	}
 	if err := e.step(op, "The key opens "+a.Name+"'s API: "+check); err != nil {
@@ -140,7 +143,7 @@ func (e *Engine) saveTileKey(ctx context.Context, op *Op, a catalog.App, rec Rec
 	if err := e.step(op, "Restarted container "+a.ID+" with the tile's key"); err != nil {
 		return err
 	}
-	e.logf(op.ID, "→ waiting for %s to answer on 127.0.0.1:%d%s (the Store waits up to %s)", a.Name, a.HostPort, a.Health.Path, waitWords(e.HealthTimeout))
+	e.logWait(op, a, "its new container's start can take several minutes; ")
 	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer after the restart: %v", a.Name, err)
 	}
@@ -151,6 +154,9 @@ func (e *Engine) saveTileKey(ctx context.Context, op *Op, a catalog.App, rec Rec
 	// 4. The widget's read answers: the key opens the API of the app as it
 	// now runs.
 	if err := e.waitKey(ctx, a, key); err != nil {
+		if errors.Is(err, errStopping) {
+			return fmt.Errorf("after the restart, checking the key on %s's API: %v", a.Name, err)
+		}
 		return fmt.Errorf("after the restart, the key didn't open %s's API at %s: %v", a.Name, check, err)
 	}
 	return e.step(op, "Tile numbers on: "+rec.Settings.Group+" / "+a.Name+" (the key opens "+check+")")

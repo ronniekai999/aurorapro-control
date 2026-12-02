@@ -42,7 +42,7 @@ func TestAStoppedContainerEndsTheWait(t *testing.T) {
 	w := newWorld(t)
 	w.run.state = func(n int) (string, error) {
 		if n == 1 {
-			return "0 running 0\n", nil // as the wait begins
+			return "0 running 0\n", nil // after the first check that fails
 		}
 		return "0 exited 1\n", nil
 	}
@@ -53,7 +53,7 @@ func TestAStoppedContainerEndsTheWait(t *testing.T) {
 	if !strings.Contains(err.Error(), "freshrss didn't answer its health check: its container stopped (exit code 1) before it answered; its last answer: connection reset by peer") {
 		t.Errorf("error: %v", err)
 	}
-	if took > 10*time.Second || w.probe.healthCalls != 1 {
+	if took > 10*time.Second || w.probe.healthCalls != 2 {
 		t.Errorf("let go after %s and %d health checks", took, w.probe.healthCalls)
 	}
 	// A dead one too.
@@ -71,7 +71,8 @@ func TestAStoppedContainerEndsTheWait(t *testing.T) {
 func TestACrashLoopEndsTheWait(t *testing.T) {
 	for _, base := range []int{0, 5} {
 		w := newWorld(t)
-		// The wait reads it first (n 1), then after each failed check.
+		// The wait reads it after each failed check: the first read sets the
+		// count to start from.
 		states := []string{"running 0", "restarting 2", "running 0", "running 0"}
 		w.run.state = func(n int) (string, error) {
 			return strconv.Itoa(base+n-1) + " " + states[min(n, len(states))-1] + "\n", nil
@@ -83,7 +84,7 @@ func TestACrashLoopEndsTheWait(t *testing.T) {
 		if !strings.Contains(err.Error(), "its container restarted 3 times without answering (last exit code 2), so it stops as it starts; its last answer: connection reset by peer") || took > 10*time.Second {
 			t.Errorf("base %d: %v after %s", base, err, took)
 		}
-		if w.probe.healthCalls != 3 {
+		if w.probe.healthCalls != 4 {
 			t.Errorf("base %d: %d health checks", base, w.probe.healthCalls)
 		}
 	}
@@ -95,9 +96,9 @@ func TestACrashLoopEndsTheWait(t *testing.T) {
 	}
 }
 
-// When the read as the wait begins fails, restarts are counted from the
-// first read that answers, so a container compose didn't recreate isn't
-// judged by restarts from before the wait.
+// When the first read fails, restarts are counted from the first read that
+// answers, so a container compose didn't recreate isn't judged by restarts
+// from before the wait.
 func TestRestartsCountFromTheFirstReadThatAnswers(t *testing.T) {
 	w := newWorld(t)
 	w.run.state = func(n int) (string, error) {
@@ -110,8 +111,8 @@ func TestRestartsCountFromTheFirstReadThatAnswers(t *testing.T) {
 	if err == nil || op.State != "rolled_back" || !strings.Contains(err.Error(), "restarted 3 times") || took > 10*time.Second {
 		t.Fatalf("%v %+v after %s", err, op, took)
 	}
-	if w.probe.healthCalls != 4 {
-		t.Errorf("%d health checks, not 4 (the read that set the count, then three restarts)", w.probe.healthCalls)
+	if w.probe.healthCalls != 5 {
+		t.Errorf("%d health checks, not 5 (the read that failed, the one that set the count, then three restarts)", w.probe.healthCalls)
 	}
 }
 
@@ -234,8 +235,8 @@ func TestAContainerThatCantBeReadIsWaitedFor(t *testing.T) {
 	}
 }
 
-// An app that answers at once is never asked about its container but as
-// the wait begins, and the op's log says the wait can be long.
+// An app that answers at once is never asked about its container, and the
+// op's log says the wait can be long.
 func TestTheWaitSaysAFirstStartCanBeSlow(t *testing.T) {
 	w := newWorld(t)
 	sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
@@ -245,7 +246,7 @@ func TestTheWaitSaysAFirstStartCanBeSlow(t *testing.T) {
 	if err != nil || op.State != "done" {
 		t.Fatalf("install: %v %+v", err, op)
 	}
-	if w.run.stateCalls != 1 {
+	if w.run.stateCalls != 0 {
 		t.Errorf("the container was read %d times", w.run.stateCalls)
 	}
 	want := "→ waiting for freshrss to answer on 127.0.0.1:9100/ (a first start can take several minutes; the Store waits up to 10 minutes)"
@@ -296,5 +297,103 @@ func TestEveryHealthWaitCanStopEarly(t *testing.T) {
 	}
 	if uses != 4 {
 		t.Errorf("waitAnswers used %d times, not 4 (install, firstOver, tileOn, SaveTileKey)", uses)
+	}
+}
+
+// A stop during the tile key's wait puts the install back, rather than
+// finishing it without its tile (Bazarr's key is read only at install).
+func TestAStopDuringTheTileKeysWaitPutsTheInstallBack(t *testing.T) {
+	w := newWorld(t)
+	w.run.onUp = nil // Bazarr hasn't written its key
+	stopping := make(chan struct{})
+	w.e.Stopping = stopping
+	w.probe.onAddress = func() { close(stopping); w.probe.onAddress = nil }
+	w.e.KeyTimeout = time.Minute
+	start := time.Now()
+	op, err := w.install()
+	if err == nil || op.State != "rolled_back" || len(op.Warnings) != 0 || time.Since(start) > 10*time.Second {
+		t.Fatalf("%v %+v after %s", err, op, time.Since(start))
+	}
+	if !strings.Contains(err.Error(), "Bazarr's tile key: the Store engine is stopping, so it stopped waiting") {
+		t.Errorf("error: %v", err)
+	}
+}
+
+// A stop during a saved tile key's first check says so, not that the key
+// didn't open the API.
+func TestAStopDuringATileKeysCheckSaysSo(t *testing.T) {
+	w := newWorld(t)
+	w.installedSpeedtest()
+	stopping := make(chan struct{})
+	w.e.Stopping = stopping
+	w.probe.onKey = func(int, string) error {
+		close(stopping)
+		w.probe.onKey = func(int, string) error { return errors.New("connection refused") }
+		return errors.New("connection refused")
+	}
+	w.e.KeyTimeout = time.Minute
+	op, err := w.e.SaveTileKey(t.Context(), "speedtest-tracker", fakeTileKey, Root, nil)
+	if err == nil || op.State != "rolled_back" || !strings.Contains(err.Error(), "checking the key on Speedtest Tracker's API: the Store engine is stopping") || strings.Contains(err.Error(), "didn't open") {
+		t.Fatalf("%v %+v", err, op)
+	}
+}
+
+// A stop cuts the image's pull short (its context is cancelled), and the
+// op says the engine is stopping.
+func TestAStopCutsThePullShort(t *testing.T) {
+	w := newWorld(t)
+	stopping := make(chan struct{})
+	w.e.Stopping = stopping
+	w.run.onRun = func(cmd string) error {
+		if strings.HasSuffix(cmd, " pull --quiet") {
+			close(stopping)
+			return errors.New("signal: killed")
+		}
+		return nil
+	}
+	op, err := w.install()
+	if err == nil || op.State != "rolled_back" || !strings.Contains(err.Error(), "pulling lscr.io/linuxserver/bazarr:latest: the Store engine is stopping") {
+		t.Fatalf("%v %+v", err, op)
+	}
+	// untilStopping's context is cancelled by the stop.
+	e := &Engine{Stopping: stopping}
+	c, cancel := e.untilStopping(t.Context())
+	defer cancel()
+	select {
+	case <-c.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pull's context wasn't cancelled by the stop")
+	}
+	if c, cancel := (&Engine{}).untilStopping(t.Context()); c.Err() != nil {
+		t.Error("cancelled without a stop")
+	} else {
+		cancel()
+	}
+}
+
+// Once the engine is stopping, no new op starts.
+func TestNoOpStartsOnceStopping(t *testing.T) {
+	w := newWorld(t)
+	r := w.review()
+	stopping := make(chan struct{})
+	close(stopping)
+	w.e.Stopping = stopping
+	if _, err := w.e.Install(t.Context(), "bazarr", defaults(), r.Hash, Root, nil); err == nil || !strings.Contains(err.Error(), "the Store engine is stopping; try again") {
+		t.Fatalf("install while stopping: %v", err)
+	}
+	if w.exists(w.path("apps/bazarr")) {
+		t.Error("it began anyway")
+	}
+}
+
+// A warning Docker prints before the answer doesn't hide the answer.
+func TestTheContainersStateIsItsLastLine(t *testing.T) {
+	w := newWorld(t)
+	w.run.state = func(int) (string, error) {
+		return "WARNING: something Docker wants said\n3 restarting 1\n", nil
+	}
+	r, st, code, ok := w.e.containerState(t.Context(), "freshrss")
+	if !ok || r != 3 || st != "restarting" || code != 1 {
+		t.Errorf("%d %q %d %v", r, st, code, ok)
 	}
 }

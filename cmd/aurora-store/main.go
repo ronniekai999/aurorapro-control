@@ -166,8 +166,7 @@ func serve(args []string) error {
 	// itself back (step 1.8a), so the stop fits the unit's TimeoutStopSec.
 	opCtx, cancelOps := context.WithCancel(context.Background())
 	defer cancelOps()
-	stopping := make(chan struct{})
-	eng.Stopping = stopping
+	eng.Stopping = closedWhenDone(ctx)
 
 	for _, err := range eng.Recover(opCtx) {
 		fmt.Fprintln(os.Stderr, "recover:", err)
@@ -208,7 +207,6 @@ func serve(args []string) error {
 	go func() {
 		defer close(shutDone)
 		<-ctx.Done()
-		close(stopping)
 		fmt.Println("stopping: finishing any running operation first (one waiting on its app puts itself back)")
 		shut, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -223,6 +221,17 @@ func serve(args []string) error {
 	<-shutDone
 	srv.Wait()
 	return nil
+}
+
+// closedWhenDone is a channel closed once ctx is done: the engine's
+// Stopping, closed by the stop signal.
+func closedWhenDone(ctx context.Context) <-chan struct{} {
+	ch := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		close(ch)
+	}()
+	return ch
 }
 
 // listen makes the engine's socket: root:<group> 0660, so the Store page

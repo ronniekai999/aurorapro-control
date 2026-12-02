@@ -367,8 +367,9 @@ the image's app to its user, which copies each into the container's own layer, o
   - **The early stop.** The wait ends at once when the app's container has exited or died, or has restarted three
     times since the wait began, and the op's error says which, with the last check's answer. When Docker can't say
     how the container is, the wait goes on as before.
-  - **A stop.** Stopping the engine ends any wait at once, and the op puts itself back, so the unit's 15-minute
-    `TimeoutStopSec` still covers a stop. (Otherwise an install with two health waits could outlast it.)
+  - **A stop.** Stopping the engine ends any wait at once and cuts an image's pull short, the op puts itself back,
+    and no new op starts, so a stop no longer waits out an app's start (an install with two health waits could
+    outlast the unit's 15-minute `TimeoutStopSec`). A step already under way still finishes first.
   - **On the op's page.** The install's log says that a first start can take several minutes, and how long the Store
     waits.
 - Verification command: `go vet ./... && go test -count=1 ./...`; on the server, the runbook's 1.8a section installs

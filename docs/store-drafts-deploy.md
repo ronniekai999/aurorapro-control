@@ -419,8 +419,9 @@ already busy.) Steps 5.2 to 5.5 were done with LinuxServer's nginx instead, and 
 draft was kept waiting for this section. Step 1.8a's engine gives every app up to 10 minutes to
 answer, and lets it go at once when its container has stopped or has restarted three times
 (plan D18). The op's log says so while it waits. A stop of the engine (`systemctl stop` or
-`restart`, a reboot) now ends any wait at once: the op puts itself back rather than holding the
-stop, so the unit's 15-minute stop timeout still fits.
+`restart`, a reboot) now ends any wait at once and cuts an image's pull short, and the op puts
+itself back rather than holding the stop; a step already under way (a container's start, or
+S3.4's admin check, up to 2 minutes) still finishes first. No new op starts once it's stopping.
 
 This deploys 1.8a's programs over 1.8's, then installs and undoes FreshRSS's waiting draft on
 the page. It changes only the two programs: `stack`, the units, the route, the tile and the
@@ -467,12 +468,17 @@ above. Every part can be run again.
      if [ -e "$f.bak-d18a" ]; then echo "$f.bak-d18a kept from before"
      else cp -p "$f" "$f.bak-d18a" && cmp -s "$f" "$f.bak-d18a" && echo "$f backed up"; fi
    done
-   [ -e /root/d18-backup/programs-d18a.sha256 ] || sha256sum /usr/local/sbin/aurora-store.bak-d18a /usr/local/sbin/aurora-store-page.bak-d18a > /root/d18-backup/programs-d18a.sha256
-   sha256sum -c /root/d18-backup/programs-d18a.sha256
+   if [ ! -e /root/d18-backup/programs-d18a.sha256 ] && [ -e /usr/local/sbin/aurora-store.bak-d18a ] && [ -e /usr/local/sbin/aurora-store-page.bak-d18a ]; then
+     t="$(mktemp /root/d18-backup/.programs-d18a.XXXXXX)" &&
+       sha256sum /usr/local/sbin/aurora-store.bak-d18a /usr/local/sbin/aurora-store-page.bak-d18a | sed 's/\.bak-d18a$//' > "$t" &&
+       mv "$t" /root/d18-backup/programs-d18a.sha256
+   fi
+   awk '{print $1 "  " $2 ".bak-d18a"}' /root/d18-backup/programs-d18a.sha256 | sha256sum -c
    grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store.bak-d18a
    ```
    It prints `… backed up` for both (or `kept from before`), `OK` for both, then `0`: the
-   copies are 1.8's engine and page.
+   copies are 1.8's engine and page. The record (`programs-d18a.sha256`, written once, when both
+   copies are there) names the programs themselves, so 8.8 can check a rollback against it.
 4. **Install:**
    ```
    cd /opt/mediastack/store && cp src/deploy/install.sh . && bash install.sh
@@ -494,10 +500,9 @@ above. Every part can be run again.
 6. **FreshRSS on the page.** If 8.1 printed `0` for its draft (and FreshRSS isn't installed),
    propose it again first, from the file step 5.1 wrote, once it shows it's FreshRSS's:
    ```
-   grep -c '"image":"freshrss"' /root/d18-backup/freshrss-draft.json
-   aurora-store propose /root/d18-backup/freshrss-draft.json
+   grep -q '"image":"freshrss"' /root/d18-backup/freshrss-draft.json && aurora-store propose /root/d18-backup/freshrss-draft.json || echo "not FreshRSS's draft: stop and tell me"
    ```
-   It prints `1`, then `Kept as draft <id>. …`. Then on the Store page, as in step 5.2: open
+   It prints `Kept as draft <id>. …`. Then on the Store page, as in step 5.2: open
    freshrss's draft, leave the stack network off, press Review, then Install freshrss. While it
    waits, the op's log says
    `→ waiting for freshrss to answer on 127.0.0.1:9100/ (a first start can take several minutes; the Store waits up to 10 minutes)`
@@ -505,7 +510,8 @@ above. Every part can be run again.
    is busier), and the op's page ends with "freshrss is running". Then run step 5.3's block: it
    prints what 5.3 says.
 7. **Undo it on the page,** as in step 5.4, and run 5.4's block: it prints what 5.4 says (the
-   activity's two newest lines are FreshRSS's undo and install). Then step 6's two checks: they
+   activity's two newest lines are FreshRSS's undo and install; on a second try of this section,
+   its `undone` count is `2`). Then step 6's two checks: they
    print what step 6 says (`list same`, and Speedtest Tracker as step 0.2's answer says).
 8. **Rollback to 1.8's programs** (only if a step above says to). Section R goes back further,
    to before 1.8, and still works after this. Undo freshrss first if it's installed (on the page,
@@ -522,10 +528,13 @@ above. Every part can be run again.
    SECONDS=0; while [ "$SECONDS" -lt 60 ] && ! aurora-store list >/dev/null 2>&1; do sleep 1; done
    systemctl start aurora-store-page.socket aurora-store-page.service
    systemctl is-active aurora-store aurora-store-page.socket aurora-store-page.service
+   sha256sum -c /root/d18-backup/programs-d18a.sha256
    grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store
+   curl -q -s -o /dev/null -m 10 -w '%{http_code}\n' --unix-socket /var/lib/aurora-store-page/sock/page.sock http://store.aurorapro.app/
    ```
    It prints `aurora-store put back` and `aurora-store-page put back`, `active` three times,
-   then `0`.
+   `OK` for both programs, `0`, then `403` (the page answers, and refuses a request with no
+   name).
 
 Keep `/usr/local/sbin/*.bak-d18a` with the other backups, until step 2.7.
 

@@ -129,6 +129,9 @@ var errCrash = errors.New("simulated crash")
 // ready says whether a new op may start: the journal must hold no op that
 // wasn't finished or put back fully. Called with mu held.
 func (e *Engine) ready() error {
+	if e.stopping() {
+		return errors.New("the Store engine is stopping; try again once it has started again")
+	}
 	if e.broken != nil {
 		return fmt.Errorf("the journal couldn't record how the last operation ended (%v); fix that (disk space?), then run aurora-store recover to record it", e.broken)
 	}
