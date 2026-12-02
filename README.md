@@ -52,7 +52,7 @@ Drafts, as root:
 aurora-store propose <file>     keep a draft: one LinuxServer image, as JSON
 aurora-store drafts             the drafts and their states (waiting, discarded,
                                 expired, installing, installed, undone)
-aurora-store discard <id> [-y]  set one aside that isn't installing or installed
+aurora-store discard <id> [-y]  set aside one that's waiting, expired or undone
                                 (nothing else changes)
 ```
 
