@@ -43,6 +43,11 @@ func (s *stopWait) Unwrap() error { return s.err }
 // the op then puts itself back, so a stop doesn't wait out a long wait.
 var errStopping = errors.New("the Store engine is stopping, so it stopped waiting")
 
+// errNotNow refuses an op once the engine is stopping: checked before the
+// review and again right before the op is journaled, since a review takes
+// seconds.
+var errNotNow = errors.New("the Store engine is stopping; try again once it has started again")
+
 // health is the app's health check: a draft's front page (D9), or its
 // catalog health path's exact 200. Only waitAnswers calls it.
 func (e *Engine) health(ctx context.Context, a catalog.App) error {

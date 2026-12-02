@@ -712,3 +712,15 @@ func TestStoppingClosesWithTheSignal(t *testing.T) {
 		t.Fatal("not closed after the signal")
 	}
 }
+
+// serve hands the engine the signal's channel (a source check: serve runs
+// the whole engine and isn't called from a test).
+func TestServeHandsTheEngineItsStop(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), "eng.Stopping = closedWhenDone(ctx)") != 1 {
+		t.Error("serve doesn't set eng.Stopping from the signal's context")
+	}
+}

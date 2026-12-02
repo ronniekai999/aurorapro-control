@@ -130,7 +130,7 @@ var errCrash = errors.New("simulated crash")
 // wasn't finished or put back fully. Called with mu held.
 func (e *Engine) ready() error {
 	if e.stopping() {
-		return errors.New("the Store engine is stopping; try again once it has started again")
+		return errNotNow
 	}
 	if e.broken != nil {
 		return fmt.Errorf("the journal couldn't record how the last operation ended (%v); fix that (disk space?), then run aurora-store recover to record it", e.broken)

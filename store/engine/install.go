@@ -77,6 +77,9 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 	if err != nil {
 		return Op{}, err
 	}
+	if e.stopping() {
+		return Op{}, errNotNow
+	}
 	op, err := e.newOp("install", id, s, by)
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
@@ -279,7 +282,7 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	cancelPull()
 	if err != nil {
 		if e.stopping() {
-			return fmt.Errorf("pulling %s: %w", a.Image, errStopping)
+			return fmt.Errorf("pulling %s: cut short, since the Store engine is stopping", a.Image)
 		}
 		return fmt.Errorf("pulling %s: %s", a.Image, lastLine(out, err))
 	}

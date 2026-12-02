@@ -339,35 +339,49 @@ func TestAStopDuringATileKeysCheckSaysSo(t *testing.T) {
 }
 
 // A stop cuts the image's pull short (its context is cancelled), and the
-// op says the engine is stopping.
+// op says so.
 func TestAStopCutsThePullShort(t *testing.T) {
 	w := newWorld(t)
 	stopping := make(chan struct{})
 	w.e.Stopping = stopping
-	w.run.onRun = func(cmd string) error {
-		if strings.HasSuffix(cmd, " pull --quiet") {
-			close(stopping)
-			return errors.New("signal: killed")
-		}
-		return nil
-	}
+	w.run.pulling = make(chan struct{})
+	go func() { <-w.run.pulling; close(stopping) }()
+	start := time.Now()
 	op, err := w.install()
-	if err == nil || op.State != "rolled_back" || !strings.Contains(err.Error(), "pulling lscr.io/linuxserver/bazarr:latest: the Store engine is stopping") {
-		t.Fatalf("%v %+v", err, op)
-	}
-	// untilStopping's context is cancelled by the stop.
-	e := &Engine{Stopping: stopping}
-	c, cancel := e.untilStopping(t.Context())
-	defer cancel()
-	select {
-	case <-c.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("the pull's context wasn't cancelled by the stop")
+	if err == nil || op.State != "rolled_back" || !strings.Contains(err.Error(), "pulling lscr.io/linuxserver/bazarr:latest: cut short, since the Store engine is stopping") || time.Since(start) > 5*time.Second {
+		t.Fatalf("%v %+v after %s", err, op, time.Since(start))
 	}
 	if c, cancel := (&Engine{}).untilStopping(t.Context()); c.Err() != nil {
 		t.Error("cancelled without a stop")
 	} else {
 		cancel()
+	}
+}
+
+// A stop during a reinstall's check of the tile key kept from before puts
+// the install back: not a warning that the key didn't open the API, and
+// not an install finished without its tile.
+func TestAStopDuringAKeptKeysCheckPutsTheInstallBack(t *testing.T) {
+	w := newWorld(t)
+	w.installedSpeedtest()
+	if _, err := w.e.SaveTileKey(t.Context(), "speedtest-tracker", fakeTileKey, Root, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.e.Remove(t.Context(), "speedtest-tracker", Root, nil); err != nil {
+		t.Fatal(err)
+	}
+	stopping := make(chan struct{})
+	w.e.Stopping = stopping
+	w.probe.onKey = func(int, string) error {
+		close(stopping)
+		w.probe.onKey = func(int, string) error { return errors.New("connection refused") }
+		return errors.New("connection refused")
+	}
+	w.e.KeyTimeout = time.Minute
+	r := w.speedtestReview()
+	op, err := w.e.InstallWithPassword(t.Context(), "speedtest-tracker", speedtestDefaults(), r.Hash, "", Root, nil)
+	if err == nil || op.State != "rolled_back" || len(op.Warnings) != 0 || !strings.Contains(err.Error(), "Speedtest Tracker's tile key: the Store engine is stopping") {
+		t.Fatalf("%v %+v", err, op)
 	}
 }
 
@@ -383,6 +397,47 @@ func TestNoOpStartsOnceStopping(t *testing.T) {
 	}
 	if w.exists(w.path("apps/bazarr")) {
 		t.Error("it began anyway")
+	}
+	// A stop during the install's own review: no op is journaled.
+	for _, draft := range []bool{false, true} {
+		w := newWorld(t)
+		stopping := make(chan struct{})
+		w.e.Stopping = stopping
+		var id string
+		if draft {
+			sd, err := w.e.Propose(freshRSSDraft(), ProposerRoot)
+			must(t, err)
+			id = sd.ID
+		}
+		r := w.review()
+		var rd Review
+		if draft {
+			var err error
+			rd, err = w.e.ReviewDraft(t.Context(), id, catalog.Choices{}, nil)
+			must(t, err)
+		}
+		w.run.onRun = func(cmd string) error {
+			if strings.Contains(cmd, "caddy validate") {
+				select {
+				case <-stopping:
+				default:
+					close(stopping)
+				}
+			}
+			return nil
+		}
+		var err error
+		if draft {
+			_, err = w.e.InstallDraft(t.Context(), id, catalog.Choices{}, nil, rd.Hash, ronnie, nil)
+		} else {
+			_, err = w.e.Install(t.Context(), "bazarr", defaults(), r.Hash, Root, nil)
+		}
+		if !errors.Is(err, errNotNow) {
+			t.Errorf("draft %v: a stop during the review: %v", draft, err)
+		}
+		if ops, _ := w.e.ops(); len(ops) != 0 {
+			t.Errorf("draft %v: %d ops journaled", draft, len(ops))
+		}
 	}
 }
 

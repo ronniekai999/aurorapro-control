@@ -49,6 +49,9 @@ func (e *Engine) InstallDraft(ctx context.Context, draftID string, c catalog.Cho
 	if err != nil {
 		return Op{}, err
 	}
+	if e.stopping() {
+		return Op{}, errNotNow
+	}
 	op, err := e.newOp("install", a.ID, r.Settings, by)
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)

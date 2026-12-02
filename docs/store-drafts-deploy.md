@@ -434,6 +434,12 @@ above. Every part can be run again.
    sha256sum /opt/mediastack/stack | cut -c1-16
    grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store
    aurora-store drafts | awk '$2 == "freshrss" && $3 == "waiting"' | wc -l
+   if [ ! -e /root/d18-backup/programs-d18a.sha256 ] && [ "$(grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store)" = 0 ]; then
+     t="$(mktemp /root/d18-backup/.programs-d18a.XXXXXX)" &&
+       sha256sum /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page > "$t" &&
+       mv "$t" /root/d18-backup/programs-d18a.sha256
+   fi
+   wc -l < /root/d18-backup/programs-d18a.sha256
    ```
    It prints:
    - `0`: no op is running or waiting to be put back;
@@ -441,7 +447,10 @@ above. Every part can be run again.
    - `0`: 1.8's engine (on a second try, after 8.4, `1` or more);
    - `1`: FreshRSS's draft still waits. `0` means it expired (Dec 9) or was discarded, and 8.6
      proposes it again; or, on a second try, that FreshRSS is still installed from the first,
-     and then undo it first (8.7).
+     and then undo it first (8.7);
+   - `2`: the record of 1.8's two programs, as they are now, which 8.3 checks the backups
+     against and 8.8 a rollback. It's written once, and only while 1.8's engine is the live
+     one (a second try keeps the first's).
 2. **The source.** The tarball is `aurorapro-control-src-d18a.tar.gz`, built from `main` once
    1.8a is merged, as in step 1. I send its fingerprint with it.
    ```
@@ -450,9 +459,12 @@ above. Every part can be run again.
    cd /opt/mediastack/store
    rm -rf src.new && mkdir src.new && tar -xzf /root/aurorapro-control-src-d18a.tar.gz -C src.new --strip-components=1
    grep -c 'a first start can take several minutes' src.new/store/engine/install.go
-   cmp -s src.new/deploy/install.sh src/deploy/install.sh && echo "install.sh same"
+   diff -rq src/deploy src.new/deploy >/dev/null && cmp -s src/server/stack src.new/server/stack && echo "deploy files and stack same"
    ```
-   It prints the fingerprint I sent, `aurorapro-control`, `1`, then `install.sh same`. Only
+   It prints the fingerprint I sent, `aurorapro-control`, `1`, then `deploy files and stack same`:
+   `install.sh`, the units, the route, the tmpfiles entry and `stack` are 1.8's, so only the
+   programs change. (On a second try, after the source moved, compare with `src.before-d18a`
+   in place of `src`.) Only
    then put 1.8's source aside (once: a second try keeps the first's, which is 1.8's) and the
    new one in place:
    ```
@@ -466,19 +478,14 @@ above. Every part can be run again.
    ```
    for f in /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page; do
      if [ -e "$f.bak-d18a" ]; then echo "$f.bak-d18a kept from before"
-     else cp -p "$f" "$f.bak-d18a" && cmp -s "$f" "$f.bak-d18a" && echo "$f backed up"; fi
+     else cp -p "$f" "$f.bak-d18a.new" && cmp -s "$f" "$f.bak-d18a.new" && mv "$f.bak-d18a.new" "$f.bak-d18a" && echo "$f backed up"; fi
    done
-   if [ ! -e /root/d18-backup/programs-d18a.sha256 ] && [ -e /usr/local/sbin/aurora-store.bak-d18a ] && [ -e /usr/local/sbin/aurora-store-page.bak-d18a ]; then
-     t="$(mktemp /root/d18-backup/.programs-d18a.XXXXXX)" &&
-       sha256sum /usr/local/sbin/aurora-store.bak-d18a /usr/local/sbin/aurora-store-page.bak-d18a | sed 's/\.bak-d18a$//' > "$t" &&
-       mv "$t" /root/d18-backup/programs-d18a.sha256
-   fi
    awk '{print $1 "  " $2 ".bak-d18a"}' /root/d18-backup/programs-d18a.sha256 | sha256sum -c
    grep -ac 'a first start can take several minutes' /usr/local/sbin/aurora-store.bak-d18a
    ```
-   It prints `… backed up` for both (or `kept from before`), `OK` for both, then `0`: the
-   copies are 1.8's engine and page. The record (`programs-d18a.sha256`, written once, when both
-   copies are there) names the programs themselves, so 8.8 can check a rollback against it.
+   It prints `… backed up` for both (or `kept from before`), `OK` for both (the copies match
+   8.1's record of the live programs), then `0`: they are 1.8's engine and page. A copy is
+   named `.bak-d18a` only once it's whole.
 4. **Install:**
    ```
    cd /opt/mediastack/store && cp src/deploy/install.sh . && bash install.sh
@@ -500,7 +507,11 @@ above. Every part can be run again.
 6. **FreshRSS on the page.** If 8.1 printed `0` for its draft (and FreshRSS isn't installed),
    propose it again first, from the file step 5.1 wrote, once it shows it's FreshRSS's:
    ```
-   grep -q '"image":"freshrss"' /root/d18-backup/freshrss-draft.json && aurora-store propose /root/d18-backup/freshrss-draft.json || echo "not FreshRSS's draft: stop and tell me"
+   if grep -q '"image":"freshrss"' /root/d18-backup/freshrss-draft.json; then
+     aurora-store propose /root/d18-backup/freshrss-draft.json
+   else
+     echo "not FreshRSS's draft: stop and tell me"
+   fi
    ```
    It prints `Kept as draft <id>. …`. Then on the Store page, as in step 5.2: open
    freshrss's draft, leave the stack network off, press Review, then Install freshrss. While it

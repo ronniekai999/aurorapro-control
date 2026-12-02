@@ -42,15 +42,27 @@ type fakeRunner struct {
 	// health wait goes on as if it couldn't tell).
 	state      func(n int) (string, error)
 	stateCalls int
-	upCount    int
-	reloads    int
-	downCount  int
+	// pulling, when set, makes the image's pull wait for its context (or
+	// 10 s) as a real one would, after closing pulling: a stop's cut shows.
+	pulling   chan struct{}
+	upCount   int
+	reloads   int
+	downCount int
 }
 
-func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
+func (f *fakeRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	cmd := name + " " + strings.Join(args, " ")
+	if f.pulling != nil && strings.HasSuffix(cmd, " pull --quiet") {
+		close(f.pulling)
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(10 * time.Second):
+			return "", errors.New("the pull wasn't cut short")
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	cmd := name + " " + strings.Join(args, " ")
 	f.calls = append(f.calls, cmd)
 	if strings.Contains(cmd, "caddy reload") {
 		f.reloads++ // every attempt, failed ones too
