@@ -10,7 +10,10 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   `docker-compose.override.yml` (the HUD theme) is managed by its own install script and
   stays on the server.
 - `plans/`: the plans this work follows; finished ones move to `plans/archive/`
-  (`store-plan.md`: the Store, S0 to S3, done by Nov 29).
+  (`store-plan.md`: the Store, S0 to S3, done by Nov 29; `pending/store-drafts.md`:
+  Store drafts, in progress).
+- `docs/`: runbooks for deploying on the server (`store-drafts-deploy.md`: Store drafts'
+  Phase 1).
 - The Store (`store/`, `cmd/`, `deploy/`): a root engine on the server
   (`cmd/aurora-store`) that reviews, installs and removes apps from a built-in catalog
   (Bazarr, Speedtest Tracker and Dozzle), and the Store page (`cmd/aurora-store-page`,
@@ -18,6 +21,17 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   settings only. The page reviews, installs and undoes a catalog app with its live
   steps, as `stack` does on the server; either way, each operation is recorded with who
   started it (`aurora-store activity`).
+- Drafts (Store drafts): an app from LinuxServer's list that nobody has written a Store
+  entry for, proposed by Lumi or by root on the command line. A draft waits a week to be
+  installed, and the engine builds everything it would install from the draft itself. The Store page
+  lists the waiting drafts with the proposer's words set apart, and reviews, installs or
+  discards one; once installed, a draft is an app like the catalog's (its page, its undo,
+  `stack undo`). A draft is installed on the page only, never from the command line.
+- The proposer's socket: `/run/aurora-store-propose/propose.sock`, for Lumi's mcp-store.
+  It answers the `aurora-store-propose` system user alone (its own group only), and only
+  the catalog's App IDs, what's installed, the drafts list and a proposal, which it
+  records as Lumi's. `deploy/install.sh` makes the user and group and the tmpfiles entry
+  for the socket's folder.
 
 ## The Store on the server
 
@@ -30,6 +44,18 @@ stack undo bazarr       take it out again (its settings folder and .env are kept
 
 Settings: `--subdomain <name>` (its address is `<name>.<DOMAIN>`), `--group <dashboard
 group>`, `--no-kuma` (no Uptime Kuma check), `-y` or `--yes` (don't ask first).
+
+Drafts, as root:
+
+```
+aurora-store propose <file>        keep a draft: one LinuxServer image, as JSON
+aurora-store drafts                the drafts and their states (waiting, discarded, expired,
+                                   installing, installed, undone)
+aurora-store discard <draft id>    set a waiting one aside (nothing else changes)
+```
+
+A draft is reviewed and installed on the Store page only. Once installed, `stack list`
+shows it and `stack undo <app>` takes it out, as for a catalog app.
 
 An install writes `apps/<app>/` and `caddy-apps/<app>.caddy` in `/opt/mediastack`, and
 `APPDATA/<app>` for its settings. It checks each step (the app answers, Caddy serves
