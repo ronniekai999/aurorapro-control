@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"os"
@@ -223,15 +225,24 @@ func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
 	}
 }
 
+// sharedDraftsSHA256 is the fixture's sha256. Lumi's internal/store test
+// pins the same sum for its copy, so a change to either copy fails a test
+// until both repos have it.
+const sharedDraftsSHA256 = "d32329d10c9e7d86457377e8be49267de0d9d756f142947e974981baa41ada45"
+
 // LinuxServer's Nov 17 list gives 36 drafts, with the optional folders
 // the engine accepts: each decodes, passes and builds an App that passes.
-// Lumi's builder made the file (internal/store, Store drafts 2.1), and its
-// own test holds its copy to this one byte for byte: a change there is
-// made with that test's -update flag and copied here.
+// Lumi's builder made the file (internal/store, Store drafts 2.1): its test
+// checks its copy against what the builder makes, and both tests pin the
+// same sha256. A change is made there with that test's -update flag, then
+// the file and the new sum are copied here.
 func TestLinuxServersDraftsPass(t *testing.T) {
 	b, err := os.ReadFile("testdata/linuxserver-drafts.json")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != sharedDraftsSHA256 {
+		t.Errorf("testdata/linuxserver-drafts.json's sha256 is %x, not the one Lumi's copy pins: copy the file from Lumi's internal/store/testdata, and its sum", sum)
 	}
 	var drafts []json.RawMessage
 	if err := json.Unmarshal(b, &drafts); err != nil {

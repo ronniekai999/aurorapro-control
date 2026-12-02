@@ -413,14 +413,29 @@ a draft on the Store page.
     - This step regenerates both copies from its builder, with an aurorapro-control PR for that file.
     - A later refresh of the snapshot does the same.
   - **As built (lumi #68).**
-    - A clipped summary ends with "…".
-    - Past 20 left-out items, the 20th says how many more.
-    - The fit rules also apply the engine's own rules early: the name as an app ID; a plain version, build date and
-      categories; required folders that don't nest; `/config` in any folder list.
-    - Two refusals fail closed:
+    - The summary: markdown links are reduced to their text; a clipped one ends with "…"; one with no letter or
+      digit makes the image no draft.
+    - Left-out items: each keeps its kind (`(optional)`, `(optional setting)`) whole, its name clipped to fit
+      the engine's 120 characters ("unnamed" when nothing is left). Past 20 items, the 20th says how many more.
+    - The fit rules check the engine's names first (Store app, taken, reserved). They refuse every image when
+      the catalog answer has no taken names (a failed read). They also apply the engine's own rules early:
+      - the name as an app ID;
+      - a plain version, build date and categories;
+      - required folders that don't nest;
+      - `/config` in any folder list.
+    - Three refusals fail closed:
       - one required port that is UDP, which can't serve a page;
-      - any config key LinuxServer adds that the Store doesn't know.
+      - any network mode;
+      - any config key, or field of a setting, folder or port, that the Store doesn't know.
+    - The client's fetch runs on its own, bounded by 30 s. A caller that gives up doesn't end it, and one that
+      can't wait gets the expired list, marked stale.
+    - `store.inspect`'s JSON carries how many items are left out, not the items. The draft rides for code
+      (`Inspection.Draft`), for 2.5's card through structured content. 2.2 keeps a text answer, since Lumi's
+      registry sends the model the structured content when there's no text.
     - The bind is `image@` and 128 bits of SHA-256 over length-prefixed fields.
+    - The snapshot is LinuxServer's Nov 17 list as `DefaultURL` fetches it: 224 images, 22 of them
+      deprecated (fetched Dec 2; the 202 others are byte for byte the earlier copy).
+    - Both repos' tests pin the shared fixture's sha256.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `internal/store/`, `internal/store/testdata/`
 - Test seams: Kavita's optional `/data` left out; a synthetic nested pair; the snapshot's real shapes
