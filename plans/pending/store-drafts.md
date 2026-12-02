@@ -502,15 +502,24 @@ a draft on the Store page.
 - Blocked by: 1.5, 2.1
 - **As built (lumi #69).**
   - Kinds are `store_app`, `draft`, `draftable`, `taken`, `refused` (listed, but not draftable for another
-    reason) and `unknown` (not listed). A live draft's kind wins over the rest, so an image refused now with a
-    live draft from before reads as that draft.
+    reason), `unknown` (not listed) and `installed` (installed by the Store, but neither a catalog app nor a
+    live draft now: a draft whose file is gone, or a catalog app an older engine lacks). A live draft's kind
+    wins over the rest, so an image refused now with a live draft from before reads as that draft.
   - Each tool's model text is its own smaller answer: `store.inspect`'s holds no card (the draft is in the
     structured content only), and `store.status` keeps a live draft's id and its same or other to the
     structured content.
-  - `store.propose` refuses a name that can't be an image's, or isn't listed, as `not_listed`, and a listed
-    image that can't be a draft as `not_draftable`, before the engine is called. `drafts_full` and
-    `draft_invalid` pass on as reasons; an answer that names no id, a failure, or no answer is an error in
-    code's words (a lost answer whose draft was kept answers `draft_live_same` when asked again).
+  - `store.propose` answers `draft_live_same` first when the app's live draft binds as the card did, so a
+    press asked again after a lost answer is done even if LinuxServer's entry changed meanwhile. Then it
+    refuses a name that can't be an image's, or isn't listed, as `not_listed`, and a listed image that can't
+    be a draft as `not_draftable`, before the engine is called. `drafts_full` and `draft_invalid` pass on as
+    reasons (a `draft_invalid` is logged: the engine and Lumi's copy of its rules disagree). An answer that
+    doesn't settle whether the draft was kept (none, a 5xx, no draft id) is an `UNKNOWN:` error, for 2.5 to
+    settle with `store.status` and the card's bind; a refusal is a plain one.
+  - After any store tool (and `lumi.find_app`, `lumi.suggest_app`), only reads run for the rest of the turn,
+    as after the download lookups (`readsOthers`): LinuxServer's summaries are its words. install.sh's hint
+    says to wire the tools only at this plan's deploy (2.7).
+  - A list that keeps 100 images is taken however many it lost: refusing a large drop would keep a real one
+    stale until mcp-store restarts (the 2.1 and 2.2 reviews weighed both; carried as a low).
   - install.sh reads the proposer with `getent` on every run, refusing root, 65532 or a primary group
     other than its own, and starts mcp-store only when `/run/aurora-store-propose` is a folder. Compose
     mounts it with `create_host_path: false`.
