@@ -43,7 +43,7 @@ check() { # check <name> <condition...>
 }
 last_call() { tail -n 1 "$FAKE_LOG" 2>/dev/null; }
 
-out="$(run list 2>&1)"
+out="$(run list 2>&1)" || true
 check "list shows the Store's apps" grep -q "bazarr   off" <<<"$out"
 check "list keeps the built-ins" grep -q "^plex " <<<"$out"
 check "list shows an installed draft" grep -q "^freshrss on " <<<"$out"
@@ -104,7 +104,7 @@ check "an install of a draft is the engine's to refuse" test "$(last_call)" = "i
 rm "$tmp/bin/aurora-store"
 if run install bazarr >/dev/null 2>&1; then r=passed; else r=refused; fi
 check "without the Store, bazarr is unknown" test "$r" = refused
-out="$(run list 2>&1)"
+out="$(run list 2>&1)" || true
 check "without the Store, list still works" bash -c "grep -q '^plex ' <<<\"\$1\" && ! grep -q 'Store apps' <<<\"\$1\"" _ "$out"
 
 if ((fails)); then echo "$fails failed"; exit 1; fi
