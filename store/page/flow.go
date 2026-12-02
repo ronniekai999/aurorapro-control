@@ -432,10 +432,14 @@ func (p *Page) maybeStarted(w http.ResponseWriter, r *http.Request, a *appView, 
 	v.quiet = true
 	v.Title = "No answer from the engine"
 	shows, back, backText := a.Name+"'s page shows its live steps if it did.", "/apps/"+a.ID, "Go to "+a.Name+"'s page"
-	if a.DraftID != "" && !a.Installed {
+	switch {
+	case a.DraftID != "" && !a.Installed:
 		// No page of the app's until its record is written: the draft's says
 		// it's being installed, with the way to its steps.
 		shows, back, backText = "The draft's page says so if it did.", "/drafts/"+a.DraftID, "Go to the draft's page"
+	case a.DraftID != "":
+		// An installed draft's page goes once it's undone.
+		shows, back, backText = "The Activity tab shows it if it did.", "/activity", "See the activity"
 	}
 	v.Problem = &problem{Code: 504, Kind: "No answer", Title: "The engine didn't say whether the " + what + " started",
 		Message: "Its answer didn't come back, so the " + what + " may have started anyway, or not at all. " + shows + " Nothing more was sent from here.",

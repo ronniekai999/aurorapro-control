@@ -120,7 +120,7 @@ var draftStates = map[string]struct{ title, message, link, linkText string }{
 	engine.DraftDiscarded:  {"This draft was discarded", "It was discarded, so it can't be reviewed or installed. A new draft of the same app can be proposed.", "/", "Back to the catalog"},
 	engine.DraftExpired:    {"This draft has expired", "A draft waits a week to be installed, and this one's week is over. A new draft of the same app can be proposed.", "/", "Back to the catalog"},
 	engine.DraftInstalling: {"This draft is being installed", "An install of it is running, or one that failed couldn't be put back. The Activity tab shows it.", "/activity", "See the activity"},
-	engine.DraftInstalled:  {"This draft is installed", "It's installed, so there's nothing to review. The Installed tab shows it.", "/installed", "See what's installed"},
+	engine.DraftInstalled:  {"This draft is installed", "It's installed, so there's nothing to review. Its page shows it, with its undo.", "/apps/", "Go to its page"},
 	engine.DraftUndone:     {"This draft was installed and undone", "It was installed and undone since, so it can't be installed again as it is. A new draft of the same app can be proposed.", "/", "Back to the catalog"},
 }
 
@@ -165,6 +165,9 @@ func (p *Page) findDraft(w http.ResponseWriter, r *http.Request) (engine.DraftVi
 			if !ok {
 				st.title, st.message, st.link, st.linkText = "This draft can't be reviewed", "The engine says it's "+clipWords(d.State, 40)+".", "/", "Back to the catalog"
 			}
+			if st.link == "/apps/" {
+				st.link += d.App // a valid App ID: checked above
+			}
 			v := p.base(r, "Draft "+d.App)
 			v.Current, v.Nav = "catalog", nav
 			v.Problem = &problem{Code: http.StatusGone, Kind: "Not waiting", Title: st.title, Message: st.message,
@@ -206,9 +209,14 @@ func draftViews(d engine.DraftView, c catalog.Choices, domain string) (*appView,
 		}
 		dp.LeftOut = append(dp.LeftOut, clipWords(item, maxShownItem))
 	}
-	a := &appView{ID: built.ID, DraftID: d.ID, PageURL: "/drafts/" + d.ID, Name: built.Name, Image: built.Image, Login: built.Login,
+	a := &appView{ID: built.ID, DraftID: d.ID, Name: built.Name, Image: built.Image, Login: built.Login,
 		Group: built.Group, Defaults: built.Defaults(), Notes: built.Notes, Risks: built.Risks,
 		Badge: dp.Badge, Tone: dp.Tone}
+	if d.State == engine.DraftWaiting {
+		// Its page is the draft's only while it waits: once installing,
+		// installed, undone, discarded or expired, that page is a 410.
+		a.PageURL = "/drafts/" + d.ID
+	}
 	a.Host = a.Defaults.Subdomain + "." + domain
 	a.Address = "https://" + a.Host
 	return a, dp
@@ -396,8 +404,14 @@ func (p *Page) discardDraft(w http.ResponseWriter, r *http.Request) {
 		p.render(w, r, http.StatusGatewayTimeout, "problem", v)
 		return
 	}
-	// Refused (an op running, or the draft no longer waiting): its page
-	// again, with why.
+	// No longer a draft to discard (installed, discarded or gone since its
+	// page was drawn): its page says what it is now.
+	if strings.HasPrefix(ae.Reason, "draft_") {
+		p.logf("engine refused: %d %s", ae.Status, ae.Reason)
+		http.Redirect(w, r, "/drafts/"+d.ID, http.StatusSeeOther)
+		return
+	}
+	// Refused otherwise (an op running): its page again, with why.
 	if !p.engineRefused(w, r, &v, err, "The draft wasn't discarded") {
 		return
 	}
@@ -449,10 +463,18 @@ func (p *Page) installedDraftView(ctx context.Context, rec api.InstalledApp, ds 
 	a.Summary = "Installed from a draft: an app from LinuxServer's list that nobody has written a Store entry for."
 	a.Notes = []string{"Its draft isn't listed by the engine any more, so this page shows what the Store's record of the install says."}
 	a.Risks = []string{"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it."}
+	if rec.Choices.LibraryWrite {
+		a.Risks = append(a.Risks, "It can read and change everything in the library and downloads folders it mounts, as you chose.")
+	}
 	for _, d := range ds {
 		if d.ID == rec.Draft && d.App == rec.App {
 			built := d.Draft.App(rec.HostPort, rec.Choices, d.By)
-			a.Notes, a.Risks = built.Notes, built.Risks
+			a.Notes, a.Risks = nil, built.Risks
+			for _, n := range built.Notes {
+				if !strings.HasPrefix(n, "The install pulls") { // said before an install, not after
+					a.Notes = append(a.Notes, n)
+				}
+			}
 			break
 		}
 	}

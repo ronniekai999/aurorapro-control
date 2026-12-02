@@ -534,7 +534,8 @@ func TestAnInstalledDraftOnTheTileAndTheInstalledTab(t *testing.T) {
 		`href="/apps/freshrss/undo"`)
 	// Installed, it's no longer a draft waiting to be reviewed.
 	mustNotHave(t, "the catalog", x.do("GET", "/", "", as(allowed)).Body.String(), `id="drafts"`, sd.ID)
-	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft is installed") {
+	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft is installed") ||
+		!strings.Contains(w.Body.String(), `href="/apps/freshrss"`) {
 		t.Fatalf("the installed draft's page: %d", w.Code)
 	}
 }
@@ -633,13 +634,13 @@ func TestADraftOnThePageThroughTheRealEngine(t *testing.T) {
 		t.Fatalf("the review's Install form: %v", install)
 	}
 	op := installed(sd.ID, install)
-	if c := compose(); !strings.Contains(c, "/music:ro") || strings.Contains(c, "networks:") || !strings.Contains(c, `Undo on its Store page (or "aurora-store remove lidarr")`) {
+	if c := compose(); !strings.Contains(c, "/music:ro") || strings.Contains(c, "networks:") {
 		t.Errorf("the compose file with both off:\n%s", c)
 	}
 	page = x.do("GET", "/apps/lidarr/ops/"+op, "", as(allowed)).Body.String()
 	mustHave(t, "the installed screen", page, "lidarr is running", "Nobody has written a Store entry for it", "Open lidarr", `href="/apps/lidarr/undo"`)
 	page = x.do("GET", "/apps/lidarr", "", as(allowed)).Body.String()
-	mustHave(t, "the installed draft's page", page, "Installed from a draft", "aurora-store remove lidarr", filepath.Join(x.appdata, "lidarr"))
+	mustHave(t, "the installed draft's page", page, "Installed from a draft", "stack undo lidarr", filepath.Join(x.appdata, "lidarr"))
 	mustHave(t, "the Installed tab", x.do("GET", "/installed", "", as(allowed)).Body.String(), `<a href="/apps/lidarr">lidarr</a>`, "from a draft", `href="/apps/lidarr/undo"`)
 	mustHave(t, "the Activity tab", x.do("GET", "/activity", "", as(allowed)).Body.String(), "Install lidarr, from a draft", `href="/apps/lidarr/ops/`+op+`"`)
 	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft is installed") {

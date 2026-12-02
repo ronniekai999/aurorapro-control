@@ -64,8 +64,8 @@ type Request struct {
 	Draft   string           `json:"draft,omitempty"`
 	Choices *catalog.Choices `json:"choices,omitempty"`
 	// User is the Tinyauth name of the person signed in to the Store page,
-	// passed by the page for the record only (engine.Who). An install or
-	// remove from the page must carry one. Root's requests (the command
+	// passed by the page for the record only (engine.Who). An install, remove
+	// or discard from the page must carry one. Root's requests (the command
 	// line) are root's: a name in one is checked but not recorded.
 	User string `json:"user,omitempty"`
 	// Password is an install's first admin's password, typed at install,
@@ -227,7 +227,8 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 }
 
 // who is who a request comes from, for the record: root, or the page with
-// the name it passed. Only a page's install or remove (need) must name one.
+// the name it passed. Only a page's install, remove, discard or tile key
+// (need) must name one.
 func who(r *http.Request, user string, need bool) (engine.Who, error) {
 	if user != "" && !engine.ValidName(user) {
 		return engine.Who{}, errors.New("the user name must be 1 to 64 letters, digits and ._@-")
@@ -619,17 +620,17 @@ func (s *Server) undoable(id string) error {
 	return err
 }
 
-// preOpCheck bounds the check right before a page's install, remove or
-// tile key.
+// preOpCheck bounds the check right before a page's install, remove,
+// discard or tile key.
 const preOpCheck = time.Minute
 
 // pageMayChange checks Tinyauth's settings again, right before the page's
-// install, remove or tile key runs, rather than trusting a check up to an hour old. It
-// answers 503 page_off (and says no) when the check finds an OAuth or LDAP
-// setting, can't tell, or doesn't finish. The check runs on the engine's
-// lifetime, with its own bound, so a caller that leaves can't cut it short;
-// and only a check that found local users only lets the op run. Root's ops
-// don't wait on it.
+// install, remove, discard or tile key runs, rather than trusting a check up
+// to an hour old. It answers 503 page_off (and says no) when the check finds
+// an OAuth or LDAP setting, can't tell, or doesn't finish. The check runs on
+// the engine's lifetime, with its own bound, so a caller that leaves can't
+// cut it short; and only a check that found local users only lets the change
+// run. Root's don't wait on it.
 func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine.Who) bool {
 	if by.Via != "page" {
 		return true

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -605,8 +606,6 @@ func TestADraftsDiscard(t *testing.T) {
 		want []string
 	}{
 		{"an op running", &api.Error{Status: 409, Message: "busy"}, 200, []string{"Another Store operation is running", `id="proposed"`, "Discard the draft"}},
-		{"installed meanwhile", &api.Error{Status: 409, Reason: engine.ReasonDraftInstalled, Message: "draft " + draftLidarr + " is installed: undo it first"},
-			200, []string{"The draft wasn't discarded", "undo it first"}},
 		{"no answer", errors.New("read unix: i/o timeout"), 504,
 			[]string{"The engine didn't say whether the draft was discarded", `href="/drafts/` + draftLidarr + `">Go to the draft's page`, "aurora-store drafts"}},
 		{"a failure on its side", &api.Error{Status: 500, Message: "/var/lib/aurora-store/drafts: no space"}, 504, []string{"may have been discarded anyway"}},
@@ -622,6 +621,17 @@ func TestADraftsDiscard(t *testing.T) {
 		}
 		mustHave(t, c.name, page, c.want...)
 		mustNotHave(t, c.name, page, "/var/lib", "no space")
+	}
+
+	// No longer a draft to discard (installed, or discarded on the command
+	// line, since its page was drawn): its page, which says what it is now.
+	for _, reason := range []string{engine.ReasonDraftInstalled, engine.ReasonDraftDiscarded, engine.ReasonDraftUnknown} {
+		eng := draftsEngine(lidarrDraft())
+		eng.stepErr = &api.Error{Status: 409, Reason: reason, Message: "draft " + draftLidarr + ": no"}
+		r := newHarness(t, eng).post("/drafts/"+draftLidarr+"/discard", url.Values{})
+		if r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != "/drafts/"+draftLidarr {
+			t.Errorf("%s: %d %q", reason, r.StatusCode, r.Header.Get("Location"))
+		}
 	}
 
 	// While an op runs, Discard waits, as Review does.
@@ -644,10 +654,11 @@ func TestAnInstalledDraftsPages(t *testing.T) {
 		t.Fatalf("its page: %d\n%s", w.Code, page)
 	}
 	mustHave(t, "its page", page, "<h1>lidarr</h1>", "Installed from a draft: an app from LinuxServer's list", "Its own login: not known",
-		`href="https://music.example.org"`, "Open lidarr", `href="/apps/lidarr/undo"`, "aurora-store remove lidarr", "What to know",
+		`href="https://music.example.org"`, "Open lidarr", `href="/apps/lidarr/undo"`, "stack undo lidarr", "What to know",
 		"Proposed from the command line from LinuxServer's list", "It can read everything under /music (the library folder), but not change it.",
 		"It's on the stack's network (mediastack_default), as you chose")
-	mustNotHave(t, "its page", page, "A music collection manager", "stack undo lidarr", "No login of its own", `action="/drafts/`, `name="subdomain"`)
+	mustNotHave(t, "its page", page, "A music collection manager", "No login of its own", `action="/drafts/`, `name="subdomain"`,
+		"The install pulls whatever", "Uptime Kuma check</dt><dd>Yes", "tile and check")
 
 	page = text(hs.do("GET", "/apps/lidarr/undo", "", as(allowed)))
 	mustHave(t, "its undo", page, "Take lidarr out?", `action="/apps/lidarr/remove"`, `name="install" value="`+opDraftInstall+`"`,
@@ -680,14 +691,16 @@ func TestAnInstalledDraftsPages(t *testing.T) {
 		"drafts refused": func(e *fakeEngine) { e.draftErr = &api.Error{Status: 403, Message: "only root can do that"} },
 	} {
 		eng := installedDraftEngine()
+		eng.recs[0].Choices.LibraryWrite = true
 		edit(eng)
 		hs := newHarness(t, eng)
 		w := hs.do("GET", "/apps/lidarr", "", as(allowed))
 		if w.Code != 200 {
 			t.Fatalf("%s: %d", name, w.Code)
 		}
+		// What its record says it can reach: both choices.
 		mustHave(t, name, text(w), "Its draft isn't listed by the engine any more", "Whether it has a login of its own is unknown",
-			"It's on the stack's network", `href="/apps/lidarr/undo"`)
+			"It's on the stack's network", "It can read and change everything in the library and downloads folders it mounts", `href="/apps/lidarr/undo"`)
 		mustHave(t, name+": the Installed tab", text(hs.do("GET", "/installed", "", as(allowed))), `<a href="/apps/lidarr">lidarr</a>`, "from a draft")
 		for _, l := range hs.logs {
 			if strings.Contains(l, "only root") {
@@ -710,11 +723,11 @@ func TestADraftsOpPagesWithoutItsRecord(t *testing.T) {
 		not   []string
 	}{
 		{"installing", engine.DraftInstalling, draftOp(opDraftInstall, "install", "running", both, "Image pulled"),
-			[]string{"Installing lidarr", `<a href="/drafts/` + draftLidarr + `">lidarr</a>`, "data-running"}, nil},
+			[]string{"Installing lidarr", "<span>lidarr</span>", "data-running"}, []string{`href="/drafts/`}},
 		{"failed", engine.DraftWaiting, draftOp(opDraftInstall, "install", "rolled_back", both, "Image pulled"),
 			[]string{"The install didn't finish", "The draft is still waiting", `href="/drafts/` + draftLidarr + `">Back to the draft`}, []string{"Open lidarr"}},
 		{"undone", engine.DraftUndone, draftOp(opDraftRemove, "remove", "done", catalog.Choices{}, "Container removed"),
-			[]string{"lidarr is removed", "This draft can't be installed again", "Back to the catalog"}, []string{"Install it again", "Uptime Kuma check are gone"}},
+			[]string{"lidarr is removed", "This draft can't be installed again", "Back to the catalog"}, []string{"Install it again", "Uptime Kuma check are gone", `href="/drafts/`}},
 	} {
 		d := lidarrDraft()
 		d.State = c.state
@@ -820,4 +833,29 @@ func TestADraftsBuildDateIsClipped(t *testing.T) {
 	page := text(newHarness(t, draftsEngine(d)).do("GET", "/", "", as(allowed)))
 	mustHave(t, "the catalog", page, "2026-11-15…")
 	mustNotHave(t, "the catalog", page, "23:59:59", "and-more")
+}
+
+// A draft's Install waits while an op needs the server, as an app's does.
+func TestADraftsInstallWaitsForAnOpThatNeedsTheServer(t *testing.T) {
+	eng := draftsEngine(lidarrDraft())
+	eng.activity = []engine.Op{fakeOp(opOther, "install", "interrupted").Op}
+	page := body(newHarness(t, eng).post("/drafts/"+draftLidarr+"/review", draftForm("lidarr", "Find and add")))
+	mustHave(t, "the review", page, "An earlier operation didn't end cleanly", "Every check passed",
+		`data-install data-busy="Starting…">`)
+	if !regexp.MustCompile(`<button class="[^"]*" type="submit" disabled data-install`).MatchString(page) {
+		t.Error("its Install isn't disabled")
+	}
+}
+
+// An installed draft's undo that got no answer points to the Activity tab:
+// its own page goes once it's undone.
+func TestAnInstalledDraftsUndoWithNoAnswer(t *testing.T) {
+	eng := installedDraftEngine()
+	eng.stepErr = errors.New("read unix: i/o timeout")
+	r := newHarness(t, eng).post("/apps/lidarr/remove", url.Values{"install": {opDraftInstall}})
+	page := body(r)
+	if r.StatusCode != http.StatusGatewayTimeout {
+		t.Fatalf("%d", r.StatusCode)
+	}
+	mustHave(t, "the undo with no answer", page, "The engine didn't say whether the undo started", "The Activity tab shows it if it did", `href="/activity">See the activity`)
 }

@@ -44,7 +44,8 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   app with validated settings, or to review or install a waiting draft, named by its
   draft id, with validated settings and its two choices (library writes, the stack
   network; Store drafts, steps 1.3 and 1.7: the engine maps the draft id to its App ID),
-  or to discard a waiting draft by its draft id (step 1.7), or to undo an installed draft
+  or to discard a draft by its draft id (step 1.7: the page offers it for a waiting
+  one, and the engine refuses an installed one), or to undo an installed draft
   by its App ID (from its record alone; step 1.4), and, for an app that needs it, its
   first admin's password, typed at install; to read status, activity and the drafts
   (their list, with each one's proposer: Lumi or the command line, never a Tinyauth name;

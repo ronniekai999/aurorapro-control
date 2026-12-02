@@ -29,7 +29,7 @@
 <h2 class="list-head list-head-green">{{template "icon-check"}}What stays</h2>
 <ul class="facts">
 <li class="fact fact-stays">{{template "icon-folder"}}<span><strong>Its settings folder</strong>{{if $u.AppData}}, <span class="mono">{{$u.AppData}}</span>{{end}}: the Store never deletes an app's data</span></li>
-<li class="fact fact-stays">{{template "icon-key"}}<span><strong>Its <span class="mono">.env</span></strong> (<span class="mono">{{$u.Env}}</span>): its keys</span></li>
+<li class="fact fact-stays">{{template "icon-key"}}<span><strong>Its <span class="mono">.env</span></strong> (<span class="mono">{{$u.Env}}</span>){{if not .DraftID}}: its keys{{end}}</span></li>
 </ul>
 {{if .DraftID}}<p class="note">It was installed from a draft, which can't be installed again once undone. A new draft of {{.Name}}, once proposed and installed, starts with this settings folder.</p>{{else}}<p class="note">So installing {{.Name}} again picks up where it was, with its settings and keys.</p>{{end}}
 </div>

@@ -518,7 +518,7 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 
 	review := "/post/drafts/" + odd.ID + "/review?" + url.Values{"subdomain": {long}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}}.Encode()
 	for path, want := range map[string]string{"/": `id="drafts"`, "/drafts/" + odd.ID: `id="proposed"`, review: `action="/drafts/` + odd.ID + `/install"`,
-		"/apps/" + long2: "aurora-store remove " + long2, "/apps/" + long2 + "/ops/" + opLong: "Open " + long2, "/apps/" + long2 + "/undo": "Take " + long2 + " out?",
+		"/apps/" + long2: "stack undo " + long2, "/apps/" + long2 + "/ops/" + opLong: "Open " + long2, "/apps/" + long2 + "/undo": "Take " + long2 + " out?",
 		"/installed": "from a draft", "/activity": "Undo " + long3 + ", from a draft", "/drafts/" + gone.ID: "This draft was discarded",
 		"/busy/drafts/" + odd.ID: "installing " + long3, "/busy/apps/" + long2 + "/undo": "installing " + long3,
 		"/nodrafts/drafts/" + odd.ID: "Drafts unreadable", "/nodrafts/": "aurora-store drafts"} {

@@ -124,7 +124,9 @@ func (c Client) InstallDraft(ctx context.Context, draft string, ch catalog.Choic
 
 // Discard marks waiting draft draft (its draft id) discarded.
 func (c Client) Discard(ctx context.Context, draft, user string) error {
-	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	// checkTimeout, as an install's: the engine checks Tinyauth's settings
+	// first, behind any check already running.
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	return c.API.Do(ctx, "POST", "/v1/discard", api.DiscardRequest{ID: draft, User: user}, nil)
 }

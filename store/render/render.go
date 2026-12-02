@@ -81,24 +81,13 @@ func SecretsFolder(a catalog.App, st stack.Stack) string {
 	return path.Join(st.Dir, "apps", a.ID, "secrets")
 }
 
-// removeHow is what takes an app out, for its files' first line: stack's
-// remove, which knows the catalog's apps; for a draft (a.Proposed), its Undo
-// on the Store page or aurora-store's remove, since stack lists the catalog
-// only.
-func removeHow(a catalog.App) string {
-	if a.Proposed != nil {
-		return "Undo on its Store page (or \"aurora-store remove " + a.ID + "\")"
-	}
-	return "\"stack remove " + a.ID + "\""
-}
-
 // ComposeParts renders the app's compose file with the parts p names.
 func ComposeParts(a catalog.App, s catalog.Settings, st stack.Stack, p Parts) string {
 	tile := p.Tile
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 
-	w("# %s. Written by the Store (aurora-store); %s takes it out.\n", a.Name, removeHow(a))
+	w("# %s. Written by the Store (aurora-store); \"stack remove %s\" takes it out.\n", a.Name, a.ID)
 	w("# Its settings and data are in %s, kept when it's removed.\n", AppDataDir(a, st))
 	w("name: %s\n", q(a.ID))
 	w("services:\n")
@@ -224,7 +213,7 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
 	upstream := "127.0.0.1:" + strconv.Itoa(a.HostPort)
-	w("# %s. Written by the Store (aurora-store); %s takes it out.\n", a.Name, removeHow(a))
+	w("# %s. Written by the Store (aurora-store); \"stack remove %s\" takes it out.\n", a.Name, a.ID)
 	w("%s.{$DOMAIN} {\n", s.Subdomain)
 	strip := func() {
 		for _, l := range NoTinyauthCookie {
