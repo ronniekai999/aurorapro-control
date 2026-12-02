@@ -224,9 +224,10 @@ func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
 }
 
 // LinuxServer's Nov 17 list gives 36 drafts, with the optional folders
-// the engine accepts (built from its data as
-// mcp-store will, step 2.1, which regenerates this file): each decodes,
-// passes and builds an App that passes.
+// the engine accepts: each decodes, passes and builds an App that passes.
+// Lumi's builder made the file (internal/store, Store drafts 2.1), and its
+// own test holds its copy to this one byte for byte: a change there is
+// made with that test's -update flag and copied here.
 func TestLinuxServersDraftsPass(t *testing.T) {
 	b, err := os.ReadFile("testdata/linuxserver-drafts.json")
 	if err != nil {

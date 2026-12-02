@@ -412,6 +412,15 @@ a draft on the Store page.
     `linuxserver-drafts.json`, which the engine's own test decodes.
     - This step regenerates both copies from its builder, with an aurorapro-control PR for that file.
     - A later refresh of the snapshot does the same.
+  - **As built (lumi #68).**
+    - A clipped summary ends with "…".
+    - Past 20 left-out items, the 20th says how many more.
+    - The fit rules also apply the engine's own rules early: the name as an app ID; a plain version, build date and
+      categories; required folders that don't nest; `/config` in any folder list.
+    - Two refusals fail closed:
+      - one required port that is UDP, which can't serve a page;
+      - any config key LinuxServer adds that the Store doesn't know.
+    - The bind is `image@` and 128 bits of SHA-256 over length-prefixed fields.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `internal/store/`, `internal/store/testdata/`
 - Test seams: Kavita's optional `/data` left out; a synthetic nested pair; the snapshot's real shapes
@@ -688,7 +697,7 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.7 Installing, discarding and undoing on the page | merged (#26, Dec 2) |
 | 1.8 Phase 1 on the server | deployed (Dec 2; runbook #27): every check passed, the page try with LinuxServer's nginx, since FreshRSS's first start outlasted the 3-minute wait (FreshRSS's try is 1.8a's) |
 | 1.8a A slow first start is waited for | merged (#28, Dec 2); deployed (Dec 2): FreshRSS's draft installed on the page, answering within the 10-minute wait, and undone; every check in runbook section 8 passed. The tries left, as any undo does, `APPDATA/freshrss` and `APPDATA/nginx`, their `apps/<id>/.env` and images (a later draft of either ID reuses its folder, D16) |
-| 2.1 internal/store | planned |
+| 2.1 internal/store | written, in review (lumi #68; the shared fixture here) |
 | 2.2 mcp-store and its wiring | planned |
 | 2.3 find_app | planned |
 | 2.4 Only the owner, only in DMs | planned |
