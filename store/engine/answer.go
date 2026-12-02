@@ -18,15 +18,20 @@ import (
 // the server, on a disk already busy (Dec 2, step 1.8a). A healthy app isn't
 // held up by a long one, since the wait ends at its first answer; only a
 // container that has stopped or keeps restarting is let go early
-// (crashLoop).
+// (crashLoop), and every wait ends when the engine is stopping (Stopping).
 const healthTimeout = 10 * time.Minute
 
 // crashLoop is how many restarts, since the wait began, show a container
 // that stops as it starts: waiting longer for it can't help. One or two are
 // waited out (an image may restart itself once after writing its settings);
-// Docker's restart policy brings a crashing one round three times within a
-// second or two.
+// Docker's restart policy brings a crashing one round again within a second
+// at first, so three come within the time its start-up takes to fail three
+// times.
 const crashLoop = 3
+
+// stateTimeout bounds one read of the container's state: a read that hangs
+// counts as one that couldn't tell.
+const stateTimeout = 15 * time.Second
 
 // stopWait is a check's error that ends a wait at once (wait returns it).
 type stopWait struct{ err error }
@@ -34,12 +39,30 @@ type stopWait struct{ err error }
 func (s *stopWait) Error() string { return s.err.Error() }
 func (s *stopWait) Unwrap() error { return s.err }
 
+// errStopping ends a wait when the engine is stopping (Engine.Stopping):
+// the op then puts itself back, so a stop doesn't wait out a long wait.
+var errStopping = errors.New("the Store engine is stopping, so it stopped waiting")
+
+// health is the app's health check: a draft's front page (D9), or its
+// catalog health path's exact 200. Only waitAnswers calls it.
+func (e *Engine) health(ctx context.Context, a catalog.App) error {
+	if a.Health.FrontPage {
+		return e.Probe.FrontPage(ctx, a.HostPort)
+	}
+	return e.Probe.Health(ctx, a.HostPort, a.Health.Path)
+}
+
 // waitAnswers waits for the app's health check, up to HealthTimeout, and
 // lets the app go early once its container has stopped (exited, or dead)
 // or has restarted crashLoop times since the wait began. Its error says
 // which, or that the wait ran out, with the check's last error.
 func (e *Engine) waitAnswers(ctx context.Context, a catalog.App) error {
-	base, _, _, _ := e.containerState(ctx, a.ID)
+	// Restarts are counted from the first read that answers, so a
+	// container compose didn't recreate isn't judged by its past ones.
+	base, _, _, based := e.containerState(ctx, a.ID)
+	// The exit code of the last read that caught the container down: Docker
+	// sets it to 0 again at every start, the restart policy's included.
+	crashCode := -1
 	err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error {
 		herr := e.health(c, a)
 		if herr == nil {
@@ -49,11 +72,22 @@ func (e *Engine) waitAnswers(ctx context.Context, a catalog.App) error {
 		if !ok {
 			return herr // can't tell: the wait goes on
 		}
+		down := status == "exited" || status == "dead"
+		if down || status == "restarting" {
+			crashCode = code
+		}
+		if !based {
+			base, based = restarts, true
+		}
 		switch {
-		case status == "exited" || status == "dead":
+		case down:
 			return &stopWait{fmt.Errorf("its container stopped (exit code %d) before it answered; its last answer: %v", code, herr)}
 		case restarts-base >= crashLoop:
-			return &stopWait{fmt.Errorf("its container restarted %d times without answering (last exit code %d), so it stops as it starts; its last answer: %v", restarts-base, code, herr)}
+			last := ""
+			if crashCode >= 0 {
+				last = fmt.Sprintf(" (last exit code %d)", crashCode)
+			}
+			return &stopWait{fmt.Errorf("its container restarted %d times without answering%s, so it stops as it starts; its last answer: %v", restarts-base, last, herr)}
 		}
 		return herr
 	})
@@ -66,9 +100,11 @@ func (e *Engine) waitAnswers(ctx context.Context, a catalog.App) error {
 
 // containerState reads the app's container (named for the app): how often
 // Docker's restart policy has restarted it, its status, and its last exit
-// code. ok is false when it can't be read (no container yet, or Docker
-// didn't answer), and the wait then goes on as before.
+// code. ok is false when it can't be read (no container yet, Docker didn't
+// answer, or not within stateTimeout), and the wait then goes on as before.
 func (e *Engine) containerState(ctx context.Context, name string) (restarts int, status string, code int, ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
+	defer cancel()
 	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format", "{{.RestartCount}} {{.State.Status}} {{.State.ExitCode}}", name)
 	if err != nil {
 		return 0, "", 0, false

@@ -367,11 +367,14 @@ the image's app to its user, which copies each into the container's own layer, o
   - **The early stop.** The wait ends at once when the app's container has exited or died, or has restarted three
     times since the wait began, and the op's error says which, with the last check's answer. When Docker can't say
     how the container is, the wait goes on as before.
+  - **A stop.** Stopping the engine ends any wait at once, and the op puts itself back, so the unit's 15-minute
+    `TimeoutStopSec` still covers a stop. (Otherwise an install with two health waits could outlast it.)
   - **On the op's page.** The install's log says that a first start can take several minutes, and how long the Store
     waits.
 - Verification command: `go vet ./... && go test -count=1 ./...`; on the server, the runbook's 1.8a section installs
   and undoes FreshRSS's draft on the page.
-- Files likely touched: `store/engine/{answer,engine,install,tilekey}.go`, `docs/store-drafts-deploy.md`
+- Files likely touched: `store/engine/{answer,engine,install,tilekey}.go`, `cmd/aurora-store/main.go`,
+  `docs/store-drafts-deploy.md`
 - Test seams: the engine's fake Docker answers the container's restart count, status and exit code.
 - Blocked by: none (1.8's deploy goes on with a faster-starting app meanwhile)
 

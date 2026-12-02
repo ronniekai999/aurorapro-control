@@ -406,19 +406,21 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
 
 - Send me what each step printed. I'll record the deploy in the plan and on the ClickUp
   ticket.
-- Keep the backups (`/usr/local/sbin/*.bak-d18` and, after section 8, `*.bak-d18a`,
-  `/root/d18-backup`, and `stack.bak.<date>`) until Phase 2 is deployed (step 2.7). Then they can go. (`.bak-d18`: "drafts 1.8", where
-  earlier deploys used `.bak-s<step>`.)
+- Keep the backups (`/usr/local/sbin/*.bak-d18` and, after section 8, `*.bak-d18a`;
+  `/root/d18-backup`; and `stack.bak.<date>`) until Phase 2 is deployed (step 2.7). Then they
+  can go. (`.bak-d18`: "drafts 1.8", where earlier deploys used `.bak-s<step>`.)
 
 ## 8. Step 1.8a: a slow first start is waited for
 
 At 1.8's deploy (Dec 2), FreshRSS's install was put back: its first start took about four minutes
 on this server, and the engine waited three. (LinuxServer's start-up hands every file of the
 image's app to its user, which copies each into the container's own layer, and the disk was
-already busy.) Steps 5.2 to 5.5 were then done with LinuxServer's nginx, and FreshRSS's draft
-was kept waiting for this section. Step 1.8a's engine gives every app up to 10 minutes to
+already busy.) Steps 5.2 to 5.5 were done with LinuxServer's nginx instead, and FreshRSS's
+draft was kept waiting for this section. Step 1.8a's engine gives every app up to 10 minutes to
 answer, and lets it go at once when its container has stopped or has restarted three times
-(plan D18). The op's log says so while it waits.
+(plan D18). The op's log says so while it waits. A stop of the engine (`systemctl stop` or
+`restart`, a reboot) now ends any wait at once: the op puts itself back rather than holding the
+stop, so the unit's 15-minute stop timeout still fits.
 
 This deploys 1.8a's programs over 1.8's, then installs and undoes FreshRSS's waiting draft on
 the page. It changes only the two programs: `stack`, the units, the route, the tile and the
@@ -436,8 +438,9 @@ above. Every part can be run again.
    - `0`: no op is running or waiting to be put back;
    - `0d240f3177d3b8ca`: 1.8's `stack`;
    - `0`: 1.8's engine (on a second try, after 8.4, `1` or more);
-   - `1`: FreshRSS's draft still waits. `0` means it expired (Dec 9) or was discarded: 8.6
-     proposes it again.
+   - `1`: FreshRSS's draft still waits. `0` means it expired (Dec 9) or was discarded, and 8.6
+     proposes it again; or, on a second try, that FreshRSS is still installed from the first,
+     and then undo it first (8.7).
 2. **The source.** The tarball is `aurorapro-control-src-d18a.tar.gz`, built from `main` once
    1.8a is merged, as in step 1. I send its fingerprint with it.
    ```
@@ -447,11 +450,17 @@ above. Every part can be run again.
    rm -rf src.new && mkdir src.new && tar -xzf /root/aurorapro-control-src-d18a.tar.gz -C src.new --strip-components=1
    grep -c 'a first start can take several minutes' src.new/store/engine/install.go
    cmp -s src.new/deploy/install.sh src/deploy/install.sh && echo "install.sh same"
-   if [ -e /root/d18-backup/src.d18 ]; then rm -rf src; else mv src /root/d18-backup/src.d18; fi
-   mv src.new src
    ```
-   It prints the fingerprint I sent, `aurorapro-control`, `1`, then `install.sh same`. 1.8's
-   source is kept as `/root/d18-backup/src.d18` (once: a second try keeps the first's).
+   It prints the fingerprint I sent, `aurorapro-control`, `1`, then `install.sh same`. Only
+   then put 1.8's source aside (once: a second try keeps the first's, which is 1.8's) and the
+   new one in place:
+   ```
+   cd /opt/mediastack/store
+   if [ -e /root/d18-backup/src.before-d18a ]; then rm -rf src; else mv src /root/d18-backup/src.before-d18a; fi
+   mv src.new src
+   grep -c 'a first start can take several minutes' src/store/engine/install.go
+   ```
+   It prints `1`.
 3. **Back up 1.8's programs**, as step 2 did (a backup that's there already is kept):
    ```
    for f in /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page; do
@@ -482,16 +491,22 @@ above. Every part can be run again.
    psock "65532:$G" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
    ```
    It prints `200`, `403`, `403`.
-6. **FreshRSS on the page.** If 8.1 printed `0` for its draft, propose it again first
-   (`aurora-store propose /root/d18-backup/freshrss-draft.json`). Then on the Store page, as in
-   step 5.2: open freshrss's draft, leave the stack network off, press Review, then Install
-   freshrss. While it waits, the op's log says
-   `→ waiting for freshrss to answer on 127.0.0.1:9100/ (a first start can take several minutes; the Store waits up to 10 minutes)`.
-   It answers about four minutes later (longer when the disk is busier), and the op's page ends
-   with "freshrss is running". Then run step 5.3's block: it prints what 5.3 says.
+6. **FreshRSS on the page.** If 8.1 printed `0` for its draft (and FreshRSS isn't installed),
+   propose it again first, from the file step 5.1 wrote, once it shows it's FreshRSS's:
+   ```
+   grep -c '"image":"freshrss"' /root/d18-backup/freshrss-draft.json
+   aurora-store propose /root/d18-backup/freshrss-draft.json
+   ```
+   It prints `1`, then `Kept as draft <id>. …`. Then on the Store page, as in step 5.2: open
+   freshrss's draft, leave the stack network off, press Review, then Install freshrss. While it
+   waits, the op's log says
+   `→ waiting for freshrss to answer on 127.0.0.1:9100/ (a first start can take several minutes; the Store waits up to 10 minutes)`
+   (with the port the review showed). It answers about four minutes later (longer when the disk
+   is busier), and the op's page ends with "freshrss is running". Then run step 5.3's block: it
+   prints what 5.3 says.
 7. **Undo it on the page,** as in step 5.4, and run 5.4's block: it prints what 5.4 says (the
-   activity's two newest lines are FreshRSS's undo and install). Then step 6's two checks:
-   `list same` and the three `same` lines.
+   activity's two newest lines are FreshRSS's undo and install). Then step 6's two checks: they
+   print what step 6 says (`list same`, and Speedtest Tracker as step 0.2's answer says).
 8. **Rollback to 1.8's programs** (only if a step above says to). Section R goes back further,
    to before 1.8, and still works after this. Undo freshrss first if it's installed (on the page,
    or `stack undo freshrss`), and check that 8.1's first line prints `0`. Then:
@@ -501,7 +516,7 @@ above. Every part can be run again.
      cp -p /usr/local/sbin/$f.bak-d18a /usr/local/sbin/$f.new && mv -f /usr/local/sbin/$f.new /usr/local/sbin/$f
      cmp -s /usr/local/sbin/$f /usr/local/sbin/$f.bak-d18a && echo "$f put back" || echo "$f NOT put back"
    done
-   cd /opt/mediastack/store && rm -rf src && cp -a /root/d18-backup/src.d18 src
+   cd /opt/mediastack/store && rm -rf src && cp -a /root/d18-backup/src.before-d18a src
    systemctl reset-failed aurora-store aurora-store-page.service aurora-store-page.socket 2>/dev/null
    systemctl start aurora-store
    SECONDS=0; while [ "$SECONDS" -lt 60 ] && ! aurora-store list >/dev/null 2>&1; do sleep 1; done

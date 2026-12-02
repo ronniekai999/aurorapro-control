@@ -162,8 +162,12 @@ func serve(args []string) error {
 	defer stop()
 	// Ops run on their own context, not the signal's: a stop waits for the
 	// one running to finish (or put itself back) before the engine exits.
+	// One waiting on its app (up to 10 minutes) stops waiting and puts
+	// itself back (step 1.8a), so the stop fits the unit's TimeoutStopSec.
 	opCtx, cancelOps := context.WithCancel(context.Background())
 	defer cancelOps()
+	stopping := make(chan struct{})
+	eng.Stopping = stopping
 
 	for _, err := range eng.Recover(opCtx) {
 		fmt.Fprintln(os.Stderr, "recover:", err)
@@ -204,7 +208,8 @@ func serve(args []string) error {
 	go func() {
 		defer close(shutDone)
 		<-ctx.Done()
-		fmt.Println("stopping: finishing any running operation first")
+		close(stopping)
+		fmt.Println("stopping: finishing any running operation first (one waiting on its app puts itself back)")
 		shut, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		shutdownBoth(shut, hs, stopPropose)

@@ -68,6 +68,11 @@ type Engine struct {
 	AddressTimeout time.Duration // how long Caddy gets to serve the address (certificate included)
 	KeyTimeout     time.Duration // how long the app gets to write its API key
 	Poll           time.Duration // between health, address and key checks
+	// Stopping, once closed, ends every wait at once (errStopping), so an
+	// op a stop finds waiting on the app puts itself back rather than
+	// holding the stop for up to HealthTimeout. The server closes it on
+	// SIGTERM; nil never ends a wait.
+	Stopping <-chan struct{}
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's
@@ -200,7 +205,8 @@ func (e *Engine) compose(ctx context.Context, id string, args ...string) (string
 }
 
 // wait polls check until it succeeds or the timeout passes, returning the
-// last error. A check's *stopWait ends it at once.
+// last error. A check's *stopWait ends it at once, and so does the engine
+// stopping (a *stopWait wrapping errStopping, with the last error).
 func (e *Engine) wait(ctx context.Context, timeout time.Duration, check func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -216,6 +222,8 @@ func (e *Engine) wait(ctx context.Context, timeout time.Duration, check func(con
 		select {
 		case <-ctx.Done():
 			return last
+		case <-e.Stopping:
+			return &stopWait{fmt.Errorf("%w (the last check: %v)", errStopping, last)}
 		case <-time.After(e.Poll):
 		}
 	}

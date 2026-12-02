@@ -137,7 +137,7 @@ func TestScreenshots(t *testing.T) {
 		"21:04:11 → pulling lscr.io/linuxserver/bazarr:latest",
 		"21:04:29 ✓ Image ready: lscr.io/linuxserver/bazarr:latest",
 		"21:04:31 ✓ Started container bazarr",
-		"21:04:31 → waiting for Bazarr to answer on 127.0.0.1:6767/api/system/ping",
+		"21:04:31 → waiting for Bazarr to answer on 127.0.0.1:6767/api/system/ping (a first start can take several minutes; the Store waits up to 10 minutes)",
 	}
 	installDone := append(append([]string(nil), installLog...),
 		"21:04:39 ✓ Health check passed: 127.0.0.1:6767/api/system/ping",
@@ -148,12 +148,12 @@ func TestScreenshots(t *testing.T) {
 		"21:04:45 done: Bazarr is running at https://bazarr.aurorapro.app",
 	)
 	installFailed := append(append([]string(nil), installLog...),
-		"21:07:31 ✗ Bazarr didn't answer its health check in 3m0s: connection refused",
-		"21:07:31 → putting things back",
-		"21:07:33 ✓ compose down bazarr",
-		"21:07:33 ✓ remove file /opt/mediastack/apps/bazarr/compose.yaml",
-		"21:07:33 ✓ remove file /opt/mediastack/apps/bazarr/.env",
-		"21:07:33 ✓ remove dir /opt/mediastack/apps/bazarr",
+		"21:14:31 ✗ Bazarr didn't answer its health check: no answer in 10 minutes; the last: connection refused",
+		"21:14:31 → putting things back",
+		"21:14:33 ✓ compose down bazarr",
+		"21:14:33 ✓ remove file /opt/mediastack/apps/bazarr/compose.yaml",
+		"21:14:33 ✓ remove file /opt/mediastack/apps/bazarr/.env",
+		"21:14:33 ✓ remove dir /opt/mediastack/apps/bazarr",
 	)
 	op := func(id, kind, state string, log []string, errText string) api.OpStatus {
 		o := engine.Op{ID: id, Kind: kind, App: "bazarr", Settings: settings, State: state, Started: at(log[0][:8]), Error: errText}
@@ -165,7 +165,7 @@ func TestScreenshots(t *testing.T) {
 		return api.OpStatus{Op: o, Log: log}
 	}
 	running := op(installID, "install", "running", installLog, "")
-	failedInstall := op(installID, "install", "rolled_back", installFailed, "Bazarr didn't answer its health check in 3m0s: connection refused")
+	failedInstall := op(installID, "install", "rolled_back", installFailed, "Bazarr didn't answer its health check: no answer in 10 minutes; the last: connection refused")
 	failedInstall.Undo = installUndo(true)
 	opsEngine := func(e *fakeEngine, sts ...api.OpStatus) *fakeEngine {
 		e.ops = map[string]api.OpStatus{}
@@ -199,8 +199,8 @@ func TestScreenshots(t *testing.T) {
 	// (A copy: appending to installFailed's own array would overwrite its
 	// last line.)
 	stuckLog := append(append([]string(nil), installFailed[:len(installFailed)-1]...),
-		"21:07:33 ✗ couldn't remove dir /opt/mediastack/apps/bazarr: directory not empty")
-	rollbackFailed := op(installID, "install", "rollback_failed", stuckLog, "Bazarr didn't answer its health check in 3m0s: connection refused")
+		"21:14:33 ✗ couldn't remove dir /opt/mediastack/apps/bazarr: directory not empty")
+	rollbackFailed := op(installID, "install", "rollback_failed", stuckLog, "Bazarr didn't answer its health check: no answer in 10 minutes; the last: connection refused")
 	rollbackFailed.Left = []string{"remove_dir /opt/mediastack/apps/bazarr: directory not empty"}
 	rollbackFailed.Undo = installUndo(false)
 

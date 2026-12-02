@@ -140,6 +140,7 @@ func (e *Engine) saveTileKey(ctx context.Context, op *Op, a catalog.App, rec Rec
 	if err := e.step(op, "Restarted container "+a.ID+" with the tile's key"); err != nil {
 		return err
 	}
+	e.logf(op.ID, "→ waiting for %s to answer on 127.0.0.1:%d%s (the Store waits up to %s)", a.Name, a.HostPort, a.Health.Path, waitWords(e.HealthTimeout))
 	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer after the restart: %v", a.Name, err)
 	}

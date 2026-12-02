@@ -107,15 +107,6 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 	return *op, e.finish(op)
 }
 
-// health is the app's health check: a draft's front page (D9), or its
-// catalog health path's exact 200.
-func (e *Engine) health(ctx context.Context, a catalog.App) error {
-	if a.Health.FrontPage {
-		return e.Probe.FrontPage(ctx, a.HostPort)
-	}
-	return e.Probe.Health(ctx, a.HostPort, a.Health.Path)
-}
-
 // makeDraftData makes a draft's settings folder (the media user's, 0755)
 // when it isn't there, then records that this install made it. One that is
 // there must still be one a draft install of this App ID made (the review's
@@ -353,6 +344,9 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	if err := e.wait(ctx, e.AddressTimeout, func(c context.Context) error {
 		return e.Probe.Address(c, host, a.Health.Path, a.Health.Public)
 	}); err != nil {
+		if errors.Is(err, errStopping) {
+			return fmt.Errorf("https://%s: %v", host, err)
+		}
 		return fmt.Errorf("https://%s didn't answer behind Tinyauth in %s: %v", host, e.AddressTimeout, err)
 	}
 	if err := e.step(op, "https://"+host+" answers, behind Tinyauth"); err != nil {
