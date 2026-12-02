@@ -687,7 +687,7 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.6 Drafts listed and reviewed on the page | merged (#25, Dec 2) |
 | 1.7 Installing, discarding and undoing on the page | merged (#26, Dec 2) |
 | 1.8 Phase 1 on the server | deployed (Dec 2; runbook #27): every check passed, the page try with LinuxServer's nginx, since FreshRSS's first start outlasted the 3-minute wait (FreshRSS's try is 1.8a's) |
-| 1.8a A slow first start is waited for | PR #28 (four Opus reviews; lows only); then its deploy (runbook section 8) |
+| 1.8a A slow first start is waited for | merged (#28, Dec 2); deployed (Dec 2): FreshRSS's draft installed on the page with the 10-minute wait and undone, and every check in runbook section 8 passed |
 | 2.1 internal/store | planned |
 | 2.2 mcp-store and its wiring | planned |
 | 2.3 find_app | planned |

@@ -222,6 +222,13 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
   or reinstall an app with a public health path until 3.2's engine is back.
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
+- A started app gets up to 10 minutes to answer its health check (Store drafts 1.8a, D18:
+  a LinuxServer image's first start re-owns its app's files, which took FreshRSS four
+  minutes on the server's busy disk), and the wait ends early when its container has
+  exited, died or restarted three times. A stop of the engine ends any wait and cuts an
+  image's pull short, and the op puts itself back (a step under way finishes first), so a
+  stop doesn't wait out an install; no new op starts once it's stopping. An engine from
+  before 1.8a waits 3 minutes, and a stop waits for its op.
 - The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
   steps 2.0b and 3.2a): GET and HEAD only, for the paths their callers use, pinned by
   `server/proxies_test.go`, which also allows no service but Homepage and socket-proxy
@@ -264,7 +271,8 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
 
 - `server/` holds the live server's `/opt/mediastack` copies of `setup.sh`, `stack`,
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
-  Nov 29, 2026: every step through 3.3 is deployed. The live Caddyfile is also edited in
+  Dec 2, 2026: every step through 3.4 is deployed, and Store drafts' Phase 1 (1.1 to 1.8a;
+  the engine, page and proposer's socket and user). The live Caddyfile is also edited in
   place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -362,7 +370,8 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); tracker: ClickU
     (`caddy reload --config /etc/caddy/Caddyfile`, as `stack` does).
   - The Store's programs, put back by hand (a rollback): install.sh keeps no copy of
     them (it backs up only `stack`), so each deploy's steps copy both first
-    (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
+    (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`;
+    Store drafts' deploys: `.bak-d18`, then `.bak-d18a`).
     Undo first any app the older engine's catalog lacks (it can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
