@@ -417,8 +417,8 @@ a draft on the Store page.
       digit makes the image no draft.
     - Left-out items: each keeps its kind (`(optional)`, `(optional setting)`) whole, its name clipped to fit
       the engine's 120 characters ("unnamed" when nothing is left). Past 20 items, the 20th says how many more.
-    - The fit rules check the engine's names first (Store app, taken, reserved). They refuse every image when
-      the catalog answer has no taken names (a failed read). They also apply the engine's own rules early:
+    - The fit rules check the engine's names first (Store app, taken, reserved). They also apply the engine's
+      own rules early:
       - the name as an app ID;
       - a plain version, build date and categories;
       - required folders that don't nest;
@@ -434,11 +434,22 @@ a draft on the Store page.
       structured content, and keeps a text answer, since Lumi's registry sends the model the structured
       content when there's no text.
     - An image whose entry doesn't say whether it's deprecated is read as deprecated.
-    - `Search` takes any of the query's words: runs of letters and digits, with filler ("an", "for", "me", "you",
-      "something") left out. It ranks name over categories over summary over description, adds a little for
-      holding every word, and lists deprecated images last. So "find me an RSS reader" gives FreshRSS first.
-    - The client's errors are code's words alone, never LinuxServer's text, and a list of more than 5000
-      images is refused.
+    - `Search` takes any of the query's words (runs of letters and digits, at most 16), with filler ("an",
+      "for", "me", "you", "something") left out.
+      - A word matches inside a name (`rss` in freshrss), and elsewhere at the start of a word (`feed` in
+        "feeds", never `ebook` in "notebook").
+      - It is weighted by field (name, categories, summary, the rest of the description) and by how rare it is
+        across the list (squared), so generic words in names ("server", "manager") don't push out the app meant.
+      - Deprecated images come last.
+      - For "find me an RSS reader" FreshRSS is the first draft (Thunderbird, which needs more shared memory,
+        can come first, refused).
+    - A catalog answer missing any of its three lists is a failed read. Search and Inspect answer
+      `ErrIncompleteCatalog`, an error and not a refusal, so 2.5's card stays up. `Judge` refuses every image
+      as a backstop.
+    - `Inspect` finds a name in any case.
+    - The client's errors are code's words alone, never LinuxServer's text. `List.Updated` keeps only a
+      timestamp, a list of more than 5000 images is refused, and the default client's redirects stay on https
+      and the same host.
     - The bind is `image@` and 128 bits of SHA-256 over length-prefixed fields.
     - The snapshot is LinuxServer's Nov 17 list as `DefaultURL` fetches it: 224 images, 22 of them
       deprecated (fetched Dec 2; the 202 others are byte for byte the earlier copy).
