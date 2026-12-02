@@ -429,8 +429,9 @@ a draft on the Store page.
       - any config key, or field of a setting, folder or port, that the Store doesn't know;
       - no `latest` tag, which the Store runs.
     - The client's fetch runs on its own, bounded by 30 s. A caller that gives up doesn't end it, and one that
-      can't wait gets the expired list, marked stale. A fetched list that has lost half its images or more
-      counts as a failed fetch, so the last list stays and cards don't end as "gone".
+      can't wait gets the expired list, marked stale. A fetched list of fewer than 100 images counts as a
+      failed fetch, so the last list stays and cards don't end as "gone" (2.2: it replaced a rule that
+      refused a list half the size of the last, which a run of fetches could step past).
     - `store.inspect`'s JSON carries how many items are left out (all of them, past 20 too), not the items. The
       draft is kept for code (`Inspection.Draft`, outside the JSON): 2.2 puts what 2.5's card needs of it in
       structured content, and keeps a text answer, since Lumi's registry sends the model the structured
@@ -499,6 +500,32 @@ a draft on the Store page.
 - Test seams: a fake engine socket; config validation refusing `store.propose` in a lane and `store.*` in a
   member lane.
 - Blocked by: 1.5, 2.1
+- **As built (lumi #69).**
+  - Kinds are `store_app`, `draft`, `draftable`, `taken`, `refused` (listed, but not draftable for another
+    reason), `unknown` (not listed) and `installed` (installed by the Store, but neither a catalog app nor a
+    live draft now: a draft whose file is gone, or a catalog app an older engine lacks). A live draft's kind
+    wins over the rest, so an image refused now with a live draft from before reads as that draft.
+  - Each tool's model text is its own smaller answer: `store.inspect`'s holds no card (the draft is in the
+    structured content only), and `store.status` keeps a live draft's id and its same or other to the
+    structured content.
+  - `store.propose` answers `draft_live_same` first when the app's live draft binds as the card did, so a
+    press asked again after a lost answer is done even if LinuxServer's entry changed meanwhile. Then it
+    refuses a name that can't be an image's, or isn't listed, as `not_listed`, and a listed image that can't
+    be a draft as `not_draftable`, before the engine is called. `drafts_full` and `draft_invalid` pass on as
+    reasons (a `draft_invalid` is logged: the engine and Lumi's copy of its rules disagree). An answer that
+    doesn't settle whether the draft was kept (none, a 5xx, no draft id) is an `UNKNOWN:` error, for 2.5 to
+    settle with `store.status` and the card's bind; a refusal is a plain one.
+  - After any store tool (and `lumi.find_app`, `lumi.suggest_app`), only reads run for the rest of the turn,
+    as after the download lookups (`readsOthers`): LinuxServer's summaries are its words. install.sh's hint
+    says to wire the tools only at this plan's deploy (2.7).
+  - A list that keeps 100 images is taken however many it lost: refusing a large drop would keep a real one
+    stale until mcp-store restarts (the 2.1 and 2.2 reviews weighed both; carried as a low).
+  - install.sh reads the proposer with `getent` on every run, refusing root, 65532 or a primary group
+    other than its own, and starts mcp-store only when `/run/aurora-store-propose` is a folder. Compose
+    mounts it with `create_host_path: false`.
+  - 2.1's carried lows are in the same PR: a floor of 100 images (above), the list streamed up to 5000,
+    name matches from 3 letters, a singular tried in names only from 5, and optional capabilities, devices,
+    container and security options and the MAC address listed as left out.
 
 #### Step 2.3: `lumi.find_app`, the web look-up (Size: M)
 - Acceptance criteria:
@@ -734,8 +761,8 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.7 Installing, discarding and undoing on the page | merged (#26, Dec 2) |
 | 1.8 Phase 1 on the server | deployed (Dec 2; runbook #27): every check passed, the page try with LinuxServer's nginx, since FreshRSS's first start outlasted the 3-minute wait (FreshRSS's try is 1.8a's) |
 | 1.8a A slow first start is waited for | merged (#28, Dec 2); deployed (Dec 2): FreshRSS's draft installed on the page, answering within the 10-minute wait, and undone; every check in runbook section 8 passed. The tries left, as any undo does, `APPDATA/freshrss` and `APPDATA/nginx`, their `apps/<id>/.env` and images (a later draft of either ID reuses its folder, D16) |
-| 2.1 internal/store | written, in review (lumi #68; the shared fixture here) |
-| 2.2 mcp-store and its wiring | planned |
+| 2.1 internal/store | merged (lumi #68, here #30; Dec 2) |
+| 2.2 mcp-store and its wiring | written, in review (lumi #69) |
 | 2.3 find_app | planned |
 | 2.4 Only the owner, only in DMs | planned |
 | 2.5 The storedraft card | planned |
