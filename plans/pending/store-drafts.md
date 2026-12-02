@@ -412,6 +412,52 @@ a draft on the Store page.
     `linuxserver-drafts.json`, which the engine's own test decodes.
     - This step regenerates both copies from its builder, with an aurorapro-control PR for that file.
     - A later refresh of the snapshot does the same.
+  - **As built (lumi #68).**
+    - The summary: markdown links are reduced to their text; a clipped one ends with "…"; one with no letter or
+      digit makes the image no draft.
+    - Left-out items: each keeps its kind (`(optional)`, `(optional setting)`) whole, its name clipped to fit
+      the engine's 120 characters ("unnamed" when nothing is left). Past 20 items, the 20th says how many more.
+    - The fit rules check the engine's names first (Store app, taken, reserved). They also apply the engine's
+      own rules early:
+      - the name as an app ID;
+      - a plain version, build date and categories;
+      - required folders that don't nest;
+      - `/config` in any folder list.
+    - Four refusals fail closed:
+      - one required port that is UDP, which can't serve a page;
+      - any network mode;
+      - any config key, or field of a setting, folder or port, that the Store doesn't know;
+      - no `latest` tag, which the Store runs.
+    - The client's fetch runs on its own, bounded by 30 s. A caller that gives up doesn't end it, and one that
+      can't wait gets the expired list, marked stale. A fetched list that has lost half its images or more
+      counts as a failed fetch, so the last list stays and cards don't end as "gone".
+    - `store.inspect`'s JSON carries how many items are left out (all of them, past 20 too), not the items. The
+      draft is kept for code (`Inspection.Draft`, outside the JSON): 2.2 puts what 2.5's card needs of it in
+      structured content, and keeps a text answer, since Lumi's registry sends the model the structured
+      content when there's no text.
+    - An image whose entry doesn't say whether it's deprecated is read as deprecated.
+    - `Search` takes any of the query's words (runs of letters and digits, at most 16), with filler ("an",
+      "for", "me", "you", "something") left out.
+      - A word of 3 letters or more matches inside a name (`rss` in freshrss), and any word at the start of a
+        word elsewhere (`feed` in "feeds", never `ebook` in "notebook"). A plural of 5 letters or more matches
+        its singular too, at the start of a word ("wikis", "libraries").
+      - It is weighted by field (name, categories, summary, the rest of the description) and by how rare it is
+        across the list (squared), so generic words in names ("server", "manager") don't push out the app meant.
+      - Deprecated images come last.
+      - For "find me an RSS reader" FreshRSS is the first draft (Thunderbird, which needs more shared memory,
+        can come first, refused).
+    - A catalog answer missing any of its three lists is a failed read. Search and Inspect answer
+      `ErrIncompleteCatalog`, an error and not a refusal, so 2.5's card stays up. `Judge` refuses every image
+      as a backstop. A list with no images is `ErrEmptyList` the same way.
+    - `Inspect` finds a name in any case.
+    - The client's errors are code's words alone, never LinuxServer's text. `List.Updated` keeps only a
+      timestamp, a list of more than 5000 images is refused, and the default client's redirects stay on https
+      and the same host.
+    - The bind is `image@` and 128 bits of SHA-256 over length-prefixed fields.
+    - The snapshot is LinuxServer's Nov 17 list as `DefaultURL` fetches it: 224 images, 22 of them
+      deprecated (fetched Dec 2; the 202 others are byte for byte the earlier copy).
+    - Both repos' tests pin the shared fixture's sha256, so changing a copy means changing its sum, which
+      says to copy both. Only Lumi's test with `AURORAPRO_CONTROL` set compares the two files themselves.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `internal/store/`, `internal/store/testdata/`
 - Test seams: Kavita's optional `/data` left out; a synthetic nested pair; the snapshot's real shapes
@@ -688,7 +734,7 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.7 Installing, discarding and undoing on the page | merged (#26, Dec 2) |
 | 1.8 Phase 1 on the server | deployed (Dec 2; runbook #27): every check passed, the page try with LinuxServer's nginx, since FreshRSS's first start outlasted the 3-minute wait (FreshRSS's try is 1.8a's) |
 | 1.8a A slow first start is waited for | merged (#28, Dec 2); deployed (Dec 2): FreshRSS's draft installed on the page, answering within the 10-minute wait, and undone; every check in runbook section 8 passed. The tries left, as any undo does, `APPDATA/freshrss` and `APPDATA/nginx`, their `apps/<id>/.env` and images (a later draft of either ID reuses its folder, D16) |
-| 2.1 internal/store | planned |
+| 2.1 internal/store | written, in review (lumi #68; the shared fixture here) |
 | 2.2 mcp-store and its wiring | planned |
 | 2.3 find_app | planned |
 | 2.4 Only the owner, only in DMs | planned |
