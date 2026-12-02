@@ -434,9 +434,11 @@ a draft on the Store page.
       structured content, and keeps a text answer, since Lumi's registry sends the model the structured
       content when there's no text.
     - An image whose entry doesn't say whether it's deprecated is read as deprecated.
-    - `Search` takes any of the query's words, the little ones ("an", "for", "me") left out. It ranks name over
-      categories over summary over description, adds a little for holding every word, and lists deprecated
-      images last. So "find me an RSS reader" gives FreshRSS first.
+    - `Search` takes any of the query's words: runs of letters and digits, with filler ("an", "for", "me", "you",
+      "something") left out. It ranks name over categories over summary over description, adds a little for
+      holding every word, and lists deprecated images last. So "find me an RSS reader" gives FreshRSS first.
+    - The client's errors are code's words alone, never LinuxServer's text, and a list of more than 5000
+      images is refused.
     - The bind is `image@` and 128 bits of SHA-256 over length-prefixed fields.
     - The snapshot is LinuxServer's Nov 17 list as `DefaultURL` fetches it: 224 images, 22 of them
       deprecated (fetched Dec 2; the 202 others are byte for byte the earlier copy).
