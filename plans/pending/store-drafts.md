@@ -429,8 +429,8 @@ a draft on the Store page.
       - any config key, or field of a setting, folder or port, that the Store doesn't know;
       - no `latest` tag, which the Store runs.
     - The client's fetch runs on its own, bounded by 30 s. A caller that gives up doesn't end it, and one that
-      can't wait gets the expired list, marked stale. A fetched list that has lost half its images or more counts as
-      a failed fetch, so the last list stays and cards don't end as "gone".
+      can't wait gets the expired list, marked stale. A fetched list that has lost half its images or more
+      counts as a failed fetch, so the last list stays and cards don't end as "gone".
     - `store.inspect`'s JSON carries how many items are left out (all of them, past 20 too), not the items. The
       draft is kept for code (`Inspection.Draft`, outside the JSON): 2.2 puts what 2.5's card needs of it in
       structured content, and keeps a text answer, since Lumi's registry sends the model the structured
