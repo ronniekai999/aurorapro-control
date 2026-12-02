@@ -22,16 +22,17 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   steps, as `stack` does on the server; either way, each operation is recorded with who
   started it (`aurora-store activity`).
 - Drafts (Store drafts): an app from LinuxServer's list that nobody has written a Store
-  entry for, proposed by root on the command line, or by Lumi once Phase 2 wires it up. A draft waits a week to be
-  installed, and the engine builds everything it would install from the draft itself. The Store page
-  lists the waiting drafts with the proposer's words set apart, and reviews, installs or
-  discards one; once installed, a draft is an app like the catalog's (its page, its undo,
-  `stack undo`). A draft is installed on the page only, never from the command line.
+  entry for, proposed by root on the command line, or by Lumi once Phase 2 wires it up.
+  A draft waits a week to be installed, and the engine builds everything it would
+  install from the draft itself. The Store page lists the waiting drafts with the
+  proposer's words set apart, and reviews, installs or discards one; once installed, a
+  draft is an app like the catalog's (its page, its undo, `stack undo`). A draft is
+  installed on the page only, never from the command line.
 - The proposer's socket: `/run/aurora-store-propose/propose.sock`, for Lumi's mcp-store.
   It answers the `aurora-store-propose` system user alone (its own group only), and only
   the catalog's App IDs and the names a draft can't take, what's installed (App IDs only),
-  the drafts list and a proposal, which it records as Lumi's. `deploy/install.sh` makes the user and group and the tmpfiles entry
-  for the socket's folder.
+  the drafts list and a proposal, which it records as Lumi's. `deploy/install.sh` makes
+  the user and group and the tmpfiles entry for the socket's folder.
 
 ## The Store on the server
 
@@ -48,11 +49,11 @@ group>`, `--no-kuma` (no Uptime Kuma check), `-y` or `--yes` (don't ask first).
 Drafts, as root:
 
 ```
-aurora-store propose <file>        keep a draft: one LinuxServer image, as JSON
-aurora-store drafts                the drafts and their states (waiting, discarded, expired,
-                                   installing, installed, undone)
-aurora-store discard <draft id> [-y]
-                                   set one aside that isn't installed (nothing else changes)
+aurora-store propose <file>     keep a draft: one LinuxServer image, as JSON
+aurora-store drafts             the drafts and their states (waiting, discarded,
+                                expired, installing, installed, undone)
+aurora-store discard <id> [-y]  set one aside that isn't installed (nothing else
+                                changes)
 ```
 
 A draft is reviewed and installed on the Store page only. Once installed, `stack list`
