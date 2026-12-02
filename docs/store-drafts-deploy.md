@@ -459,17 +459,18 @@ above. Every part can be run again.
    cd /opt/mediastack/store
    rm -rf src.new && mkdir src.new && tar -xzf /root/aurorapro-control-src-d18a.tar.gz -C src.new --strip-components=1
    grep -c 'a first start can take several minutes' src.new/store/engine/install.go
-   diff -rq src/deploy src.new/deploy >/dev/null && cmp -s src/server/stack src.new/server/stack && echo "deploy files and stack same"
+   old=src; [ -e /root/d18-backup/src.before-d18a ] && old=/root/d18-backup/src.before-d18a
+   diff -rq "$old/deploy" src.new/deploy >/dev/null && cmp -s "$old/server/stack" src.new/server/stack && echo "deploy files and stack same"
    ```
    It prints the fingerprint I sent, `aurorapro-control`, `1`, then `deploy files and stack same`:
    `install.sh`, the units, the route, the tmpfiles entry and `stack` are 1.8's, so only the
-   programs change. (On a second try, after the source moved, compare with `src.before-d18a`
-   in place of `src`.) Only
+   programs change. (On a second try it compares with 1.8's source, kept aside.) Only
    then put 1.8's source aside (once: a second try keeps the first's, which is 1.8's) and the
    new one in place:
    ```
    cd /opt/mediastack/store
-   if [ -e /root/d18-backup/src.before-d18a ]; then rm -rf src; else mv src /root/d18-backup/src.before-d18a; fi
+   [ -d src.new ] || { echo "no src.new: run the block above first"; false; } &&
+   if [ -e /root/d18-backup/src.before-d18a ]; then rm -rf src; else mv src /root/d18-backup/src.before-d18a; fi &&
    mv src.new src
    grep -c 'a first start can take several minutes' src/store/engine/install.go
    ```
