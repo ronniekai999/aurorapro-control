@@ -13,19 +13,27 @@ to undo.
 - `/etc/tmpfiles.d/aurora-store-propose.conf`, which makes `/run/aurora-store-propose` (750
   root:aurora-store-propose) at every boot. The engine makes its socket there.
 
-**What doesn't change:** the unit files (unchanged since S2.3), the page's route (`store.caddy`),
-the compose files, the Caddyfile, `setup.sh`, and every app's container.
+**What doesn't change:** the unit files (unchanged since S2.1), the page's route (`store.caddy`),
+the dashboard's Store tile, the compose files, the Caddyfile, `setup.sh`, and every app's
+container. Step 3 checks the first four from `install.sh`'s own lines.
 
 **What restarts:** the engine and the page, each for a few seconds. The engine's restart waits
 for a running install or undo to finish, and step 0 checks that none is running.
 
-Run everything as root on the server. Every command prints names, modes, states and counts
-only: no secret, no Tinyauth name. If any check doesn't match, stop there and send me what it
-printed.
+Run everything as root on the server, in one shell: steps 4 and 5 use the shell variables
+step 4.3 sets. (In a new shell, run 4.3's `P=`, `G=`, `IMG=` and `probe` lines again.) Every command prints names,
+modes, states and counts only: no secret, no Tinyauth name. If any check doesn't match, stop
+there and send me what it printed.
 
 ## 0. Before
 
-1. **Is S3.4's engine live?** S3.4 is the Speedtest admin check, PR #18. It's in `main`, so
+1. **A folder for this deploy's backups, and when it started** (step 5.5 reads its logs from
+   then):
+   ```
+   install -d -m 0700 /root/d18-backup
+   [ -e /root/d18-backup/started ] || date '+%F %T' > /root/d18-backup/started
+   ```
+2. **Is S3.4's engine live?** S3.4 is the Speedtest admin check, PR #18. It's in `main`, so
    this deploy carries it if it isn't live yet.
    ```
    grep -ac admin_confirmed /usr/local/sbin/aurora-store
@@ -34,12 +42,19 @@ printed.
    - `0`: S3.4 isn't deployed. This deploy brings it, and step 6.3 is S3.4's own check.
 
    Either way, note the number.
-2. **No operation is running or waiting to be put back:**
+3. **No operation is running or waiting to be put back.** This reads the journal itself, so it
+   answers whether the engine is up or not (an op cut off by a stop is still `running` there):
    ```
-   aurora-store activity | grep -cE ' (running|interrupted|rollback_failed) '
+   grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
    ```
    It must print `0`. If not, finish or put that one back first (`aurora-store recover`).
-3. **The proposer's user doesn't exist yet:**
+4. **The live `stack` is S3.3's:**
+   ```
+   sha256sum /opt/mediastack/stack | cut -c1-16
+   ```
+   It prints `b44351e56d85e8e9`. (Anything else: stop and tell me; `install.sh` would refuse a
+   `stack` it doesn't know anyway.)
+5. **The proposer's user doesn't exist yet:**
    ```
    getent passwd aurora-store-propose | wc -l; getent group aurora-store-propose | wc -l
    ```
@@ -49,46 +64,57 @@ printed.
 ## 1. The source
 
 The tarball is `aurorapro-control-src-d18.tar.gz`, built from `main` once this runbook's PR is
-merged. I send its fingerprint (the first 16 hex of its sha256) with it.
+merged, with `git archive --prefix=aurorapro-control/`: everything is in one top folder,
+`aurorapro-control/`. I send its fingerprint (the first 16 hex of its sha256) with it.
 ```
 sha256sum /root/aurorapro-control-src-d18.tar.gz | cut -c1-16
+tar -tzf /root/aurorapro-control-src-d18.tar.gz | cut -d/ -f1 | sort -u
 ```
-It must print the fingerprint I sent. Then put the old source aside and unpack the new one:
+It prints the fingerprint I sent, then `aurorapro-control`. Unpack it beside the old source and
+check it there, before anything moves:
 ```
-install -d -m 0700 /root/d18-backup
 cd /opt/mediastack/store
-mv src /root/d18-backup/src.before
-mkdir src && tar -xzf /root/aurorapro-control-src-d18.tar.gz -C src --strip-components=1
-sha256sum src/server/stack | cut -c1-16
-grep -c 0d240f3177d3b8ca src/deploy/stack.known.sha256
+rm -rf src.new && mkdir src.new && tar -xzf /root/aurorapro-control-src-d18.tar.gz -C src.new --strip-components=1
+sha256sum src.new/server/stack | cut -c1-16
+grep -c 0d240f3177d3b8ca src.new/deploy/stack.known.sha256
 ```
-It prints `0d240f3177d3b8ca`, then `1`.
+It prints `0d240f3177d3b8ca`, then `1`. Then put the old source and `install.sh` aside, and the
+new source in place:
+```
+cp -p install.sh /root/d18-backup/install.sh.before
+mv src /root/d18-backup/src.before && mv src.new src
+```
 
 ## 2. Backups and the "before" record
 
-Back up both programs, so a rollback can put them back. `install.sh` backs up `stack` itself.
+Back up both programs and `stack`, so a rollback can put them back. A backup that's there
+already (from an earlier try of these steps) is kept as it is: it holds the programs from
+before that try.
 ```
-cp -p /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store.bak-d18
-cp -p /usr/local/sbin/aurora-store-page /usr/local/sbin/aurora-store-page.bak-d18
-for f in aurora-store aurora-store-page; do
-  cmp -s /usr/local/sbin/$f /usr/local/sbin/$f.bak-d18 && echo "$f backed up"
+for f in /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page; do
+  if [ -e "$f.bak-d18" ]; then echo "$f.bak-d18 kept from before"
+  else cp -p "$f" "$f.bak-d18" && cmp -s "$f" "$f.bak-d18" && echo "$f backed up"; fi
 done
+[ -e /root/d18-backup/stack.before ] || cp -p /opt/mediastack/stack /root/d18-backup/stack.before
+sha256sum /root/d18-backup/stack.before | cut -c1-16
 ```
-It prints `aurora-store backed up` and `aurora-store-page backed up`.
+It prints `… backed up` for both (or `kept from before`), then `b44351e56d85e8e9`.
 
 Then record what the hand-made apps' reviews and the catalog say now. Step 6 compares them. The
 files stay root's (umask 077). A review changes nothing: it renders the files in a scratch
-folder and runs its checks. Each review ends with a failed "Not installed yet" check (they're
-installed), so `aurora-store review` exits non-zero; that's expected.
+folder and runs its checks. Its "Not installed yet" and port checks fail (they're installed),
+so each review ends `a check failed, so it can't be installed as it is` and exits non-zero;
+that's expected.
 ```
 (umask 077
  for app in bazarr speedtest-tracker dozzle; do
    aurora-store review "$app" > /root/d18-backup/review-$app.before 2>&1
  done
  aurora-store list > /root/d18-backup/list.before
- wc -l /root/d18-backup/review-*.before /root/d18-backup/list.before)
+ grep -c '^Checks:' /root/d18-backup/review-*.before
+ awk '$2 == "on"' /root/d18-backup/list.before | wc -l)
 ```
-It prints each file's line count. None may be 0 lines.
+It prints `1` for each review (each is a whole review, not an error), then `3`.
 
 ## 3. Install
 
@@ -101,10 +127,14 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
   - `made user aurora-store-propose`
   - `aurora-store-propose is in its own group only, and alone in it`
   - `/run/aurora-store-propose (750 root:aurora-store-propose, from /etc/tmpfiles.d/aurora-store-propose.conf)`
+- `/etc/systemd/system/aurora-store.service unchanged`
 - `aurora-store is running` and `the engine's socket is 660 root:aurora-store`
+- `/etc/systemd/system/aurora-store-page.service unchanged` and
+  `/etc/systemd/system/aurora-store-page.socket unchanged`
 - `aurora-store-page is running`, `no name: 403`, `an allowed name: 200, with the catalog from the engine`
 - `/opt/mediastack/caddy-apps/store.caddy unchanged`
 - `backed up the old one to /opt/mediastack/stack.bak.<date>` and `updated /opt/mediastack/stack`
+- a line ending `the Store tile unchanged`
 - under `== the catalog`, the three apps, `on`
 - under `== the proposer's socket`:
   - `the proposer's socket is 660 root:aurora-store-propose`
@@ -116,8 +146,8 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
   entry may be made already; they're harmless. Send me the `FAIL` line.
 - **Under `== the proposer's socket`, at the very end:** everything else is installed and
   working. Nothing uses that socket until Phase 2. Run
-  `journalctl -u aurora-store -n 20 --no-pager | grep -ci propose` and send me the count and
-  the `FAIL` line.
+  `journalctl -u aurora-store -n 50 --no-pager | grep "proposer's socket"` (its lines hold
+  names, a uid and a path only) and send me what it prints with the `FAIL` line.
 - **Anywhere else:** roll back (section R), then send me the `FAIL` line.
 
 ## 4. The proposer's socket
@@ -170,16 +200,30 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    aurora-store drafts | grep -c discarded
    ```
    It prints `Discarded.` and `1`.
-5. **After a restart.** None of this may depend on the engine having just been installed:
+5. **After a restart.** None of this may depend on the engine having just been installed. The
+   engine opens the proposer's socket once it has put back anything left over and checked
+   Tinyauth, so wait until the proposer gets its answer (at most a minute):
    ```
    systemctl restart aurora-store
-   sleep 3
+   for i in $(seq 1 60); do
+     [ "$(probe "$P" -o /dev/null -w '%{http_code}' http://store/v1/catalog 2>/dev/null)" = 200 ] && break
+     sleep 1
+   done; echo "answered after about $i s"
    stat -c '%a %U:%G %F' /run/aurora-store-propose /run/aurora-store-propose/propose.sock
    probe "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
    probe "$P" -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://store/v1/install
    probe "65532:$G" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
    ```
-   It prints the same as 4.1 and 4.3: the two modes, then `200`, `403`, `403`.
+   It prints the time it took (under 60 s), then the same as 4.1 and 4.3: the two modes, then
+   `200`, `403`, `403`. Then the proposal and its discard again, as in 4.4:
+   ```
+   probe "$P" -w '\n%{http_code}\n' -H 'Content-Type: application/json' \
+     -d '{"image":"freshrss","summary":"freshrss is a free, self-hostable aggregator for rss feeds.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"],"left_out":[]}' \
+     http://store/v1/propose
+   aurora-store discard <that draft id> -y
+   aurora-store drafts | grep -c discarded
+   ```
+   It prints `{"id":"<a new draft id>"}` and `200`, `Discarded.`, then `2`.
 
 ## 5. A draft on the Store page, from proposal to undo
 
@@ -236,29 +280,30 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    - `0`: no container;
    - `0`: no route;
    - `1`;
-   - the undo and the install, newest first, both `Store page`;
+   - the undo (`remove`) and the install (`install`), newest first, both `done` and `Store page`;
    - `{"installed":3,"catalog":3}` (again after 30 s if it still shows 4).
 
-   Its settings folder (`APPDATA/freshrss`) and `apps/freshrss/.env` stay, as for every app.
-   Removing them is your call: they're only this test's.
+   Its settings folder (`APPDATA/freshrss`), `apps/freshrss/.env` and the pulled FreshRSS image
+   stay, as for every app. Removing them is your call: they're only this test's.
 5. **Discard on the page, and the name stays out of the logs:**
    ```
    aurora-store propose /root/d18-backup/freshrss-draft.json
    ```
    - On the page, open the new draft and press Discard the draft. It lands on its page, saying
      "This draft was discarded".
-   - Then on the server, type your Tinyauth name at the prompt. It isn't shown.
+   - Then on the server, type your Tinyauth name at the prompt. It isn't shown, and it reaches
+     `grep` through a pipe, never on a command line.
    ```
    aurora-store drafts | grep -c discarded
    read -rsp 'Tinyauth name (not shown): ' NAME; echo
-   grep -cHF -- "$NAME" /var/lib/aurora-store/drafts/*.json | awk -F: '{n+=$NF} END {print n}'
-   journalctl -u aurora-store -u aurora-store-page --since '-2h' --no-pager | grep -cF -- "$NAME"
+   grep -cHF -f <(printf '%s\n' "$NAME") /var/lib/aurora-store/drafts/*.json | awk -F: '{n+=$NF} END {print n}'
+   journalctl -u aurora-store -u aurora-store-page --since "$(cat /root/d18-backup/started)" --no-pager | grep -cF -f <(printf '%s\n' "$NAME")
    unset NAME
    ```
    It prints:
-   - `2`: the draft from 4.4 and this one;
+   - `3`: the drafts from 4.4 and 4.5, and this one;
    - `1`: the name is in this draft's file alone (`discarded_by`, root's 0600);
-   - `0`: no log line has it.
+   - `0`: no log line since the deploy began has it.
 
 ## 6. The hand-made apps are as they were
 
@@ -274,8 +319,8 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    done
    ```
    It prints `bazarr same` and `dozzle same`.
-   - Speedtest Tracker prints `same` if step 0.1 printed `1` or more.
-   - If 0.1 printed `0`, it prints `DIFFERS`. That's S3.4's change: its review now asks for its
+   - Speedtest Tracker prints `same` if step 0.2 printed `1` or more.
+   - If 0.2 printed `0`, it prints `DIFFERS`. That's S3.4's change: its review now asks for its
      first admin's password again, which these two counts show:
      ```
      grep -c 'its password typed at install' /root/d18-backup/review-speedtest-tracker.before
@@ -287,7 +332,7 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
      `diff /root/d18-backup/review-<app>.before <(aurora-store review <app> 2>&1)` on the
      server. It can quote the stack's settings, so don't paste it in a chat: tell me which lines
      differ, by their first words.
-3. **S3.4's own check** (only if step 0.1 printed `0`). The command the new engine runs in
+3. **S3.4's own check** (only if step 0.2 printed `0`). The command the new engine runs in
    Speedtest Tracker's container after a first start: whether a migration is still to run. It
    changes nothing.
    ```
@@ -301,46 +346,61 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
 - Send me what each step printed. I'll record the deploy in the plan and on the ClickUp
   ticket.
 - Keep the backups (`/usr/local/sbin/*.bak-d18`, `/root/d18-backup`, and `stack.bak.<date>`)
-  until Phase 2 is deployed (step 2.7). Then they can go.
+  until Phase 2 is deployed (step 2.7). Then they can go. (`.bak-d18`: "drafts 1.8", where
+  earlier deploys used `.bak-s<step>`.)
 
 ## R. Rollback
 
-Use this only if a step above says to. It puts the S3.3 or S3.4 programs and `stack` back.
+Use this only if a step above says to. It puts back the programs, `stack`, the source and
+`install.sh` from before this deploy (S3.3's or S3.4's). It reads the records and the journal
+from their files, so it works whether the engine answers or not.
 1. **Undo every installed draft first,** on the page (Undo install) or with `stack undo <app>`.
    The older engine's catalog lacks them, so it couldn't undo them.
    ```
-   aurora-store list | grep -c 'Installed from a draft'
+   grep -l '"draft"' /opt/mediastack/apps/*/store.json 2>/dev/null | wc -l
    ```
-   It must print `0`.
+   It must print `0`. (If install.sh stopped before the engine answered, no draft was
+   installed, and it prints `0`.)
 2. **Nothing running or waiting** (an older engine can't finish or put back an op a newer one
    started):
    ```
-   aurora-store activity | grep -cE ' (running|interrupted|rollback_failed) '
+   grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
    ```
    It must print `0`.
-3. **Put the programs and `stack` back.** Stop the page's socket, the page and the engine. Copy
-   each file back through a `.new` file and `mv`, so nothing running reads a half-written
-   file. Then start the engine before the socket.
+3. **Put the programs back.** Stop the page's socket, the page and the engine, and copy each
+   program back through a `.new` file and `mv`, so nothing running reads a half-written file:
    ```
    systemctl stop aurora-store-page.socket aurora-store-page aurora-store
    for f in aurora-store aurora-store-page; do
      cp -p /usr/local/sbin/$f.bak-d18 /usr/local/sbin/$f.new && mv -f /usr/local/sbin/$f.new /usr/local/sbin/$f
    done
-   ls -1t /opt/mediastack/stack.bak.* | head -1
    ```
-   That last line prints the backup `install.sh` made in step 3. Put it back:
+4. **Put `stack` back**, from step 2's copy, and only if `install.sh` got as far as changing it.
+   Then the source and `install.sh` from before, so a later `bash install.sh` doesn't put this
+   deploy back in:
    ```
-   b="$(ls -1t /opt/mediastack/stack.bak.* | head -1)"
-   t="$(mktemp /opt/mediastack/.stack.new.XXXXXX)" && cat "$b" > "$t" && chmod 0755 "$t" && mv -f "$t" /opt/mediastack/stack
-   systemctl start aurora-store && sleep 3 && systemctl start aurora-store-page.socket
+   if [ "$(sha256sum /opt/mediastack/stack | cut -c1-16)" != b44351e56d85e8e9 ]; then
+     t="$(mktemp /opt/mediastack/.stack.new.XXXXXX)" && cat /root/d18-backup/stack.before > "$t" && chmod 0755 "$t" && mv -f "$t" /opt/mediastack/stack
+   fi
+   cd /opt/mediastack/store
+   mv src /root/d18-backup/src.d18 && mv /root/d18-backup/src.before src
+   cp -p /root/d18-backup/install.sh.before install.sh
    ```
-4. **Check:**
+5. **Start the engine before the page's socket:**
+   ```
+   systemctl start aurora-store
+   for i in $(seq 1 60); do aurora-store list >/dev/null 2>&1 && break; sleep 1; done
+   systemctl start aurora-store-page.socket
+   ```
+6. **Check:**
    ```
    stat -c '%a %U:%G' /run/aurora-store/store.sock
    aurora-store list | cmp -s - /root/d18-backup/list.before && echo "list same"
    sha256sum /opt/mediastack/stack | cut -c1-16
+   sha256sum /opt/mediastack/store/src/server/stack | cut -c1-16
    ```
-   It prints `660 root:aurora-store`, `list same`, and `b44351e56d85e8e9` (S3.3's `stack`).
+   It prints `660 root:aurora-store`, `list same`, then `b44351e56d85e8e9` twice (S3.3's
+   `stack`, live and in the source).
 
 What stays after a rollback, all harmless:
 - The proposer's user and group, and the tmpfiles entry (with its empty folder in `/run`). The
