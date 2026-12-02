@@ -146,27 +146,49 @@ type opStatus struct {
 	Log     []logLine  `json:"log"`
 }
 
-// findApp reads the catalog and finds the app the path names, with the
-// nav's counts. When it can't, it has answered already (404, or the engine
-// down).
+// lookupApp finds App ID id, with the nav's counts: a catalog app, or an
+// installed draft (found by its record's draft id; installedDraftView). nil:
+// neither.
+func (p *Page) lookupApp(ctx context.Context, id string) (*appView, navCounts, error) {
+	apps, recs, nav, err := p.apps(ctx)
+	if err != nil {
+		return nil, noCounts, err
+	}
+	for i := range apps {
+		if apps[i].ID == id {
+			return &apps[i], nav, nil
+		}
+	}
+	for _, rec := range recs {
+		if rec.App == id && isDraftRecord(rec) {
+			a := p.installedDraftView(ctx, rec, nil)
+			return &a, nav, nil
+		}
+	}
+	return nil, nav, nil
+}
+
+// findApp finds the app the path names (lookupApp). When it can't, it has
+// answered already (404, or the engine down).
 func (p *Page) findApp(w http.ResponseWriter, r *http.Request) (*appView, navCounts, bool) {
-	apps, _, nav, err := p.apps(r.Context())
+	a, nav, err := p.lookupApp(r.Context(), r.PathValue("id"))
 	if err != nil {
 		p.engineDown(w, r, err)
 		return nil, noCounts, false
 	}
-	id := r.PathValue("id")
-	for i := range apps {
-		if apps[i].ID == id {
-			return &apps[i], nav, true
-		}
+	if a == nil {
+		p.notInCatalog(w, r, nav)
+		return nil, noCounts, false
 	}
+	return a, nav, true
+}
+
+func (p *Page) notInCatalog(w http.ResponseWriter, r *http.Request, nav navCounts) {
 	v := p.base(r, "Not in the catalog")
 	v.Current, v.Nav = "catalog", nav
 	v.Problem = &problem{Code: 404, Kind: "Not in the catalog", Title: "That app isn't in the catalog",
-		Message: "The Store installs the apps in its own catalog only. This one isn't there, or its name is spelled differently."}
+		Message: "The Store installs the apps in its own catalog, and the drafts on its catalog's page. This one is neither, or its name is spelled differently."}
 	p.render(w, r, http.StatusNotFound, "problem", v)
-	return nil, noCounts, false
 }
 
 // state is what the engine is doing: the op running now (the engine shows
@@ -409,10 +431,16 @@ func (p *Page) maybeStarted(w http.ResponseWriter, r *http.Request, a *appView, 
 	v := p.appBase(r, a, nav)
 	v.quiet = true
 	v.Title = "No answer from the engine"
+	shows, back, backText := a.Name+"'s page shows its live steps if it did.", "/apps/"+a.ID, "Go to "+a.Name+"'s page"
+	if a.DraftID != "" && !a.Installed {
+		// No page of the app's until its record is written: the draft's says
+		// it's being installed, with the way to its steps.
+		shows, back, backText = "The draft's page says so if it did.", "/drafts/"+a.DraftID, "Go to the draft's page"
+	}
 	v.Problem = &problem{Code: 504, Kind: "No answer", Title: "The engine didn't say whether the " + what + " started",
-		Message: "Its answer didn't come back, so the " + what + " may have started anyway, or not at all. " + a.Name + "'s page shows its live steps if it did. Nothing more was sent from here.",
+		Message: "Its answer didn't come back, so the " + what + " may have started anyway, or not at all. " + shows + " Nothing more was sent from here.",
 		Hint:    "aurora-store activity", HintSays: "On the server, the latest operations",
-		Back: "/apps/" + a.ID, BackText: "Go to " + a.Name + "'s page"}
+		Back: back, BackText: backText}
 	p.render(w, r, http.StatusGatewayTimeout, "problem", v)
 	return true
 }
@@ -547,7 +575,6 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 	if a.Schedule != "" {
 		out.Rows = append(out.Rows, reviewRow{Icon: "clock", Title: "Its schedule", Detail: sentence(a.Schedule)})
 	}
-
 	tile := rv.Settings.Group + " → " + a.Name + ", from its labels"
 	if a.TileKey != "" {
 		tile += "; its numbers once you save its Tile key"
@@ -778,13 +805,24 @@ func (p *Page) remove(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/apps/"+a.ID+"/ops/"+op, http.StatusSeeOther)
 }
 
-// opPage shows an op: live while it runs, its result once it has ended.
+// opPage shows an op: live while it runs, its result once it has ended. A
+// draft's op whose app nothing else knows now (an install before its record
+// is written, or one that failed; an undo once it's done) is found by the op
+// itself (draftOpApp).
 func (p *Page) opPage(w http.ResponseWriter, r *http.Request) {
-	a, nav, ok := p.findApp(w, r)
-	if !ok {
-		return
+	id, op := r.PathValue("id"), r.PathValue("op")
+	a, nav, err := p.lookupApp(r.Context(), id)
+	if err == nil && a == nil {
+		a, err = p.draftOpApp(r.Context(), id, op)
 	}
-	p.showOp(w, r, a, nav, r.PathValue("op"))
+	switch {
+	case err != nil:
+		p.engineDown(w, r, err)
+	case a == nil:
+		p.notInCatalog(w, r, nav)
+	default:
+		p.showOp(w, r, a, nav, op)
+	}
 }
 
 // showOp draws an op's page, under the nav's Activity (as the mockup has
@@ -966,10 +1004,17 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		v.Lede = "Each step and the log show here as it goes. You can leave this page: it carries on, and " + a.Name + "'s page shows it until it ends."
 	case "done":
 		v.Tone = "ok"
-		if install {
+		switch {
+		case install && a.DraftID != "":
+			v.Eyebrow, v.Headline = "Installed", a.Name+" is running"
+			v.Next = []string{"Nobody has written a Store entry for it, so check its own setup steps, on LinuxServer's page for it. Whether it has a login of its own is unknown: until it has one, Tinyauth may be the only thing in front of it."}
+		case install:
 			v.Eyebrow, v.Headline = "Installed", a.Name+" is running"
 			v.Next, v.TileKey = installNext(st, a, v.Address)
-		} else {
+		case a.DraftID != "":
+			v.Eyebrow, v.Headline = "Undone", a.Name+" is removed"
+			v.Lede = "Its container, address and dashboard tile are gone. Its settings folder and its .env are kept. This draft can't be installed again: a new draft of it, once proposed and installed, starts with that settings folder."
+		default:
 			v.Eyebrow, v.Headline = "Undone", a.Name+" is removed"
 			v.Lede = "Its container, address, dashboard tile and Uptime Kuma check are gone. Its settings folder and its keys (its .env, and its secrets folder when it has one) are kept, so installing it again picks up where it was."
 		}
@@ -978,6 +1023,9 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		if install {
 			v.Eyebrow, v.Headline = "Not installed", "The install didn't finish"
 			v.Lede = "A step failed, so everything the install had changed was put back: nothing of " + a.Name + " is left running. What failed is below."
+			if a.DraftID != "" {
+				v.Lede += " The draft is still waiting, if its week isn't over: its page can review it again."
+			}
 		} else {
 			v.Eyebrow, v.Headline = "Still installed", "The undo didn't finish"
 			v.Lede = "A step failed, so everything the undo had changed was put back: " + a.Name + " is installed and running as before. What failed is below."

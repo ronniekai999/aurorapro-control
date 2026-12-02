@@ -15,11 +15,12 @@ import (
 // the stack's time zone), the drafts, an op's status and the recent
 // activity; it asks for a review, an install or a remove (undo) of a catalog
 // app by ID with its settings, and, for an app that needs it, its first
-// admin's password, typed at install; it asks for a review of a waiting
-// draft by its draft id, with its settings and the two choices; and it saves
-// a key an app's tile needs. Each of those passes the signed-in Tinyauth
-// name for the record. Never an image, a path or compose text, and never
-// recover, abandon, propose or discard, which the engine answers root only.
+// admin's password, typed at install; it asks for a review or an install of
+// a waiting draft by its draft id, with its settings and the two choices, or
+// for its discard, and for the undo of an installed draft by its App ID; and
+// it saves a key an app's tile needs. Each of those passes the signed-in
+// Tinyauth name for the record. Never an image, a path or compose text, and
+// never recover, abandon or propose, which the engine answers root only.
 // The password and the tile key go to the engine only: the page never shows,
 // logs or keeps them.
 type Engine interface {
@@ -30,6 +31,8 @@ type Engine interface {
 	Review(ctx context.Context, app string, s catalog.Settings, user string) (engine.Review, error)
 	ReviewDraft(ctx context.Context, draft string, c catalog.Choices, s catalog.Settings, user string) (engine.Review, error)
 	Install(ctx context.Context, app string, s catalog.Settings, hash, password, user string) (op string, err error)
+	InstallDraft(ctx context.Context, draft string, c catalog.Choices, s catalog.Settings, hash, user string) (op string, err error)
+	Discard(ctx context.Context, draft, user string) error
 	Remove(ctx context.Context, app, user string) (op string, err error)
 	SaveTileKey(ctx context.Context, app, key, user string) (op string, err error)
 	Op(ctx context.Context, id string) (api.OpStatus, error)
@@ -107,6 +110,23 @@ func (c Client) Install(ctx context.Context, app string, s catalog.Settings, has
 	defer cancel()
 	var out api.Started
 	return out.Op, c.API.Do(ctx, "POST", "/v1/install", api.Request{App: app, Settings: &s, Hash: hash, Password: password, User: user}, &out)
+}
+
+// InstallDraft starts the install of waiting draft draft (its draft id), as
+// reviewed (hash), with Ronnie's choices and settings s, and returns its
+// op's ID.
+func (c Client) InstallDraft(ctx context.Context, draft string, ch catalog.Choices, s catalog.Settings, hash, user string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	var out api.Started
+	return out.Op, c.API.Do(ctx, "POST", "/v1/install", api.Request{Draft: draft, Choices: &ch, Settings: &s, Hash: hash, User: user}, &out)
+}
+
+// Discard marks waiting draft draft (its draft id) discarded.
+func (c Client) Discard(ctx context.Context, draft, user string) error {
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	return c.API.Do(ctx, "POST", "/v1/discard", api.DiscardRequest{ID: draft, User: user}, nil)
 }
 
 // SaveTileKey starts the op that saves an installed app's tile key, and

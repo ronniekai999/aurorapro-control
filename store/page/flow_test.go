@@ -20,7 +20,10 @@ const (
 	opInstall = "20261128T120000123456789-install-bazarr"
 	opRemove  = "20261128T121000123456789-remove-bazarr"
 	opOther   = "20261128T115900123456789-install-dozzle"
-	fakeHash  = "abababababababababababababababababababababababababababababababab"
+	// A draft's ops (lidarr's, from draftLidarr).
+	opDraftInstall = "20261128T120500123456789-install-lidarr"
+	opDraftRemove  = "20261128T121500123456789-remove-lidarr"
+	fakeHash       = "abababababababababababababababababababababababababababababababab"
 )
 
 // passingReview is a review whose checks all pass, as the engine draws one.

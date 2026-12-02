@@ -15,7 +15,7 @@
 <div class="badge tone-{{.Tone}}" aria-hidden="true">{{.Badge}}</div>
 <div class="card-title">
 <h2>{{if .Known}}<a href="/apps/{{.ID}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</h2>
-<span class="kicker">{{if .Group}}{{.Group}}{{else}}No dashboard group{{end}}</span>
+<span class="kicker">{{if .Group}}{{.Group}}{{else}}No dashboard group{{end}}{{if .Draft}} · from a draft{{end}}</span>
 </div>
 </div>
 {{if .Summary}}<p class="summary">{{.Summary}}</p>{{end}}

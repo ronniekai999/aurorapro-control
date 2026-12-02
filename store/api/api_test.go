@@ -407,7 +407,7 @@ func TestAbandon(t *testing.T) {
 // every route, any other caller only those.
 func TestTheCallerCheck(t *testing.T) {
 	c, _, srv, uid := setupAs(t, slowProbe{})
-	want := "GET /v1/catalog GET /v1/groups GET /v1/installed POST /v1/review POST /v1/install POST /v1/remove POST /v1/tilekey GET /v1/ops/{id} GET /v1/activity GET /v1/drafts"
+	want := "GET /v1/catalog GET /v1/groups GET /v1/installed POST /v1/review POST /v1/install POST /v1/remove POST /v1/tilekey GET /v1/ops/{id} GET /v1/activity GET /v1/drafts POST /v1/discard"
 	var page []string
 	for _, rt := range srv.routes() {
 		if rt.page {
@@ -1014,16 +1014,41 @@ func TestThePagesOpsRecheckTinyauth(t *testing.T) {
 	if !errors.As(err, &ae) || ae.Reason != ReasonPageOff || probes != 3 {
 		t.Fatalf("a tile key from the page: %v (probes %d)", err, probes)
 	}
+	// A draft's install and discard from the page, likewise (Store drafts
+	// 1.7).
+	sd, err := e.Propose(freshRSS(), engine.ProposerRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid.Store(0)
+	var drv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{Draft: sd.ID}, &drv); err != nil {
+		t.Fatal(err)
+	}
+	uid.Store(pageUID)
+	srv.Gate.Set(nil)
+	err = c.Do(ctx, "POST", "/v1/install", Request{Draft: sd.ID, Settings: &drv.Settings, Hash: drv.Hash, User: "tester"}, nil)
+	if !errors.As(err, &ae) || ae.Reason != ReasonPageOff || probes != 4 {
+		t.Fatalf("a draft's install from the page: %v (probes %d)", err, probes)
+	}
+	srv.Gate.Set(nil)
+	err = c.Do(ctx, "POST", "/v1/discard", DiscardRequest{ID: sd.ID, User: "tester"}, nil)
+	if !errors.As(err, &ae) || ae.Reason != ReasonPageOff || probes != 5 {
+		t.Fatalf("a discard from the page: %v (probes %d)", err, probes)
+	}
+	if ds, _ := e.Drafts(); len(ds) != 1 || ds[0].State != engine.DraftWaiting {
+		t.Fatalf("the draft: %+v", ds)
+	}
 	if ops, _ := e.Activity(10); len(ops) != 0 {
 		t.Fatalf("journaled: %+v", ops)
 	}
-	// Root installs whatever the check says.
 	uid.Store(0)
+	// Root installs whatever the check says.
 	var st Started
 	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash}, &st); err != nil {
 		t.Fatal(err)
 	}
-	if s := waitOp(t, c, st.Op); s.State != "done" || probes != 3 {
+	if s := waitOp(t, c, st.Op); s.State != "done" || probes != 5 {
 		t.Fatalf("root's install: %s (probes %d)", s.State, probes)
 	}
 }

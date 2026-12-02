@@ -5,14 +5,17 @@ package page
 // lists the waiting ones, newest first; a draft's page sets its proposer's
 // words apart from the Store's, and reviews it the usual way, by its draft
 // id, with its settings and two choices (library writes and the stack
-// network, both off unless turned on). The engine builds everything it
-// reviews from the draft itself (catalog.Draft.App): the page sends no image,
-// path or compose text. Installing a draft is Store drafts 1.7's.
+// network, both off unless turned on), installs it as reviewed, or discards
+// it. The engine builds everything it reviews and installs from the draft
+// itself (catalog.Draft.App): the page sends no image, path or compose text.
+// Once installed, a draft is an app like the catalog's on the page (its page,
+// its undo, the Installed and Activity tabs), found by its record's draft id.
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -203,7 +206,7 @@ func draftViews(d engine.DraftView, c catalog.Choices, domain string) (*appView,
 		}
 		dp.LeftOut = append(dp.LeftOut, clipWords(item, maxShownItem))
 	}
-	a := &appView{ID: built.ID, DraftID: d.ID, Name: built.Name, Image: built.Image, Login: built.Login,
+	a := &appView{ID: built.ID, DraftID: d.ID, PageURL: "/drafts/" + d.ID, Name: built.Name, Image: built.Image, Login: built.Login,
 		Group: built.Group, Defaults: built.Defaults(), Notes: built.Notes, Risks: built.Risks,
 		Badge: dp.Badge, Tone: dp.Tone}
 	a.Host = a.Defaults.Subdomain + "." + domain
@@ -325,4 +328,165 @@ func draftRows(c catalog.Choices, dp *draftPage) []reviewRow {
 		row.Detail = "Joined (mediastack_default): you turned it on. It can reach the stack's apps' web ports, and they can reach it"
 	}
 	return append(rows, row)
+}
+
+// installDraft starts the install of a waiting draft, as reviewed (its
+// hash), with the form's settings and two choices, and goes to its op's page.
+func (p *Page) installDraft(w http.ResponseWriter, r *http.Request) {
+	d, nav, ok := p.findDraft(w, r)
+	if !ok {
+		return
+	}
+	s, c, form, err := p.readDraftForm(r.Context(), r, d)
+	if err != nil {
+		p.engineDown(w, r, err)
+		return
+	}
+	a, dp := draftViews(d, c, p.Settings.Domain)
+	hash := r.PostFormValue("hash")
+	if len(form.Errors) > 0 || !hashRE.MatchString(hash) {
+		v := p.draftBase(r, a, dp, nav)
+		v.Form = form
+		v.Notices = append(v.Notices, notice{Tone: "bad", Title: "That install didn't come from a review", Message: "Review the settings first; Install starts only what a review showed. Nothing was changed."})
+		p.render(w, r, http.StatusOK, "draft", v)
+		return
+	}
+	op, err := p.Engine.InstallDraft(r.Context(), d.ID, c, s, hash, signedIn(r))
+	if err != nil {
+		if p.maybeStarted(w, r, a, nav, err, "install") {
+			return
+		}
+		v := p.draftBase(r, a, dp, nav)
+		v.Form = form
+		if p.engineRefused(w, r, &v, err, "The install didn't start") {
+			p.render(w, r, http.StatusOK, "draft", v)
+		}
+		return
+	}
+	p.logf("draft install started: %q", op)
+	http.Redirect(w, r, "/apps/"+a.ID+"/ops/"+url.PathEscape(op), http.StatusSeeOther)
+}
+
+// discardDraft marks a waiting draft discarded, and goes to its page, which
+// says so. Nothing on the server changes but the draft's own file.
+func (p *Page) discardDraft(w http.ResponseWriter, r *http.Request) {
+	d, nav, ok := p.findDraft(w, r)
+	if !ok {
+		return
+	}
+	err := p.Engine.Discard(r.Context(), d.ID, signedIn(r))
+	if err == nil {
+		p.logf("draft discarded: %q", d.ID)
+		http.Redirect(w, r, "/drafts/"+d.ID, http.StatusSeeOther)
+		return
+	}
+	a, dp := draftViews(d, catalog.Choices{}, p.Settings.Domain)
+	v := p.draftBase(r, a, dp, nav)
+	var ae *api.Error
+	if !errors.As(err, &ae) || (ae.Status >= 500 && ae.Reason != api.ReasonPageOff) {
+		// No answer, or a failure on the engine's side: the mark may have
+		// been saved all the same.
+		p.logEngine(err)
+		v.quiet = true
+		v.Title = "No answer from the engine"
+		v.Problem = &problem{Code: 504, Kind: "No answer", Title: "The engine didn't say whether the draft was discarded",
+			Message: "Its answer didn't come back, so the draft may have been discarded anyway, or not. Its page says which. Nothing more was sent from here.",
+			Hint:    "aurora-store drafts", HintSays: "On the server, the drafts and their states",
+			Back: "/drafts/" + d.ID, BackText: "Go to the draft's page"}
+		p.render(w, r, http.StatusGatewayTimeout, "problem", v)
+		return
+	}
+	// Refused (an op running, or the draft no longer waiting): its page
+	// again, with why.
+	if !p.engineRefused(w, r, &v, err, "The draft wasn't discarded") {
+		return
+	}
+	if v.Form, err = p.defaultForm(r.Context(), a); err != nil {
+		p.engineDown(w, r, err)
+		return
+	}
+	running, attention, err := p.state(r.Context())
+	if err != nil {
+		p.engineDown(w, r, err)
+		return
+	}
+	p.withState(r.Context(), &v, running, attention)
+	p.render(w, r, http.StatusOK, "draft", v)
+}
+
+// draftList is the engine's drafts, or none when it doesn't list them (an
+// installed draft is then shown from its record alone).
+func (p *Page) draftList(ctx context.Context) []engine.DraftView {
+	ds, err := p.Engine.Drafts(ctx)
+	if err != nil {
+		p.logEngine(err)
+		return nil
+	}
+	return ds
+}
+
+// isDraftRecord says whether an installed record is a draft's: the engine
+// undoes it from its record alone (engine.Removable), and the page shows it
+// as an app of its own.
+func isDraftRecord(rec api.InstalledApp) bool {
+	return rec.Draft != "" && engine.ValidDraftID(rec.Draft) && catalog.ValidID(rec.App)
+}
+
+// installedDraftView is an installed draft as the page shows it: from its
+// record, with what its draft (in ds, when the engine lists it) says of what
+// it can reach. Its summary is the Store's words, never the proposer's,
+// which stay on the draft's page.
+func (p *Page) installedDraftView(ctx context.Context, rec api.InstalledApp, ds []engine.DraftView) appView {
+	if ds == nil {
+		ds = p.draftList(ctx)
+	}
+	a := appView{ID: rec.App, DraftID: rec.Draft, PageURL: "/apps/" + rec.App, Name: rec.App, Image: rec.Image,
+		Login: "none", Badge: initials(rec.App), Tone: draftTone(rec.App), Installed: true,
+		Group: rec.Settings.Group, Kuma: rec.Settings.Kuma, InstalledAt: rec.Installed, AppData: rec.AppData,
+		InstallOp: rec.Op, Tile: rec.Tile, Defaults: rec.Settings}
+	a.Host = rec.Settings.Subdomain + "." + p.Settings.Domain
+	a.Address = "https://" + a.Host
+	a.Summary = "Installed from a draft: an app from LinuxServer's list that nobody has written a Store entry for."
+	a.Notes = []string{"Its draft isn't listed by the engine any more, so this page shows what the Store's record of the install says."}
+	a.Risks = []string{"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it."}
+	for _, d := range ds {
+		if d.ID == rec.Draft && d.App == rec.App {
+			built := d.Draft.App(rec.HostPort, rec.Choices, d.By)
+			a.Notes, a.Risks = built.Notes, built.Risks
+			break
+		}
+	}
+	if rec.Choices.StackNetwork {
+		a.Risks = append(a.Risks, "It's on the stack's network (mediastack_default), as you chose: it can reach the stack's apps' web ports, and they can reach it.")
+	}
+	a.Search = strings.ToLower(strings.Join([]string{a.Name, a.ID, a.Group}, " "))
+	return a
+}
+
+// draftOpApp is the app of a draft's op the page can't find otherwise (an
+// install before its record is written, or one that failed; an undo once
+// it's done): built from its draft when the engine lists it, else from the
+// op alone. nil: op isn't a draft's op of App ID id.
+func (p *Page) draftOpApp(ctx context.Context, id, op string) (*appView, error) {
+	if !opIDRE.MatchString(op) {
+		return nil, nil
+	}
+	st, err := p.Engine.Op(ctx, op)
+	var ae *api.Error
+	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case st.App != id || !engine.ValidDraftID(st.Draft) || !catalog.ValidID(st.App):
+		return nil, nil
+	}
+	for _, d := range p.draftList(ctx) {
+		if d.ID == st.Draft && d.App == id {
+			a, _ := draftViews(d, st.Choices, p.Settings.Domain)
+			return a, nil
+		}
+	}
+	return &appView{ID: id, DraftID: st.Draft, Name: id, Login: "none", Badge: initials(id), Tone: draftTone(id),
+		Group: st.Settings.Group}, nil
 }

@@ -225,7 +225,7 @@ func (d Draft) App(hostPort int, c Choices, by string) App {
 	}
 	if c.StackNetwork {
 		a.StackNetwork = true
-		a.StackNetworkFor = "you turned it on in the review, to reach the stack's apps by name"
+		a.StackNetworkFor = "as you chose in the review, to reach the stack's apps by name"
 	}
 	return a
 }

@@ -65,10 +65,9 @@ func TestADraftIsReviewedByItsDraftID(t *testing.T) {
 	if err := c.Do(ctx, "POST", "/v1/review", Request{Draft: p.ID}, nil); apiStatus(err) != 409 || apiReason(err) != engine.ReasonDraftDiscarded {
 		t.Errorf("a discarded draft: %v", err)
 	}
-	// Installing a draft is step 1.4's: refused for now, whatever else the
-	// request says.
-	if err := c.Do(ctx, "POST", "/v1/install", Request{Draft: p.ID, Hash: "x"}, nil); apiStatus(err) != 400 || !strings.Contains(err.Error(), "can't be installed yet") {
-		t.Errorf("a draft's install: %v", err)
+	// Root never installs a draft: the page does (D2).
+	if err := c.Do(ctx, "POST", "/v1/install", Request{Draft: p.ID, Hash: "x"}, nil); apiStatus(err) != 400 || !strings.Contains(err.Error(), "on the Store page only") {
+		t.Errorf("root's install of a draft: %v", err)
 	}
 }
 

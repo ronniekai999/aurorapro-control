@@ -100,8 +100,14 @@ func TestADraftIsInstalledAndUndone(t *testing.T) {
 	}
 	// Undo, from the record alone.
 	must(t, os.Remove(w.e.draftPath(sd.ID)))
-	if op, err := w.e.Remove(context.Background(), "freshrss", ronnie, nil); err != nil || op.State != "done" {
-		t.Fatalf("undo: %v %+v", err, op)
+	undo, err := w.e.Remove(context.Background(), "freshrss", ronnie, nil)
+	if err != nil || undo.State != "done" {
+		t.Fatalf("undo: %v %+v", err, undo)
+	}
+	// The undo names the draft it undid (its op's page finds it by that,
+	// once the record is gone), and is saved so.
+	if saved, ok, err := w.e.OpByID(undo.ID); err != nil || !ok || undo.Draft != sd.ID || saved.Draft != sd.ID {
+		t.Errorf("the undo's draft: %q, saved %q (%v)", undo.Draft, saved.Draft, err)
 	}
 	// The file back (as from a backup): undone, not waiting.
 	b0, _ := json.Marshal(sd)

@@ -157,7 +157,8 @@ type Op struct {
 	// database held its admin, the app kept that account's password.
 	AdminAgain bool `json:"admin_again,omitempty"`
 	// For an install of a draft (Store drafts 1.4 writes them): its draft
-	// id, host port and choices, as the record has them, and MadeAppData,
+	// id, host port and choices, as the record has them (an undo of a draft
+	// writes its draft id only, since 1.7), and MadeAppData,
 	// that this install made the app's settings folder (APPDATA/<id>), which
 	// is then the Store's own for that App ID: a later draft of the same ID
 	// may use it (the review's folder check).

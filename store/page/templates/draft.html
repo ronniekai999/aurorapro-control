@@ -43,18 +43,34 @@
 {{else}}
 <section class="card card-glow stack review-wait">
 <div class="panel-head"><h2 id="panel-title">Review</h2><span class="chip chip-amber">Nothing has run yet</span></div>
-<p class="lede">Choose its settings and the two choices, then press <strong>Review</strong>. The engine builds the app from the draft, works out every file the install writes and runs its checks: you see all of it here, and nothing changes on the server.</p>
+<p class="lede">Choose its settings and the two choices, then press <strong>Review</strong>. The engine builds the app from the draft, works out every file the install writes and runs its checks: you see all of it here, and nothing changes on the server until you press Install.</p>
 <ul class="facts">
 <li class="fact">{{template "icon-file"}}<span>Its compose file and Caddy route, line by line</span></li>
 <li class="fact">{{template "icon-check"}}<span>The checks: the name, the address and a port are free, Caddy takes the route, the compose file is valid</span></li>
 <li class="fact">{{template "icon-shield"}}<span>What it can reach, with the choices you made</span></li>
 </ul>
-<p class="note">A draft is reviewed on this page only, never from the command line.</p>
+<p class="note">A draft is reviewed and installed on this page only, never from the command line.</p>
 </section>
 {{end}}
+{{template "discard" $v}}
 </aside>
 </div>
 {{end}}
+{{end}}
+
+{{/* Discard: the draft leaves the catalog's drafts, and nothing else on the
+server changes. Like an install, it waits while another operation runs. */}}
+{{define "discard"}}
+{{$a := .App}}{{$locked := and .Form .Form.Locked}}
+<section class="card stack" aria-labelledby="discard-title">
+<h2 id="discard-title">Not wanted?</h2>
+<p class="note">Discard it, and it leaves the catalog's drafts. Nothing else on the server changes. It can't be taken back, but the app can be proposed again.</p>
+<form class="actions" method="post" action="/drafts/{{$a.DraftID}}/discard" data-once>
+<input type="hidden" name="token" value="{{.Token}}">
+<button class="btn btn-danger" type="submit"{{if $locked}} disabled aria-describedby="discard-locked"{{end}} data-busy="Discarding…">{{template "icon-x"}}Discard the draft</button>
+{{if $locked}}<span class="note" id="discard-locked">Discarding waits until the operation above has ended.</span>{{end}}
+</form>
+</section>
 {{end}}
 
 {{/* The proposer's words, set apart from the Store's: what Lumi (or root,
