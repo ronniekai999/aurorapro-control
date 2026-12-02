@@ -423,12 +423,14 @@ a draft on the Store page.
       - a plain version, build date and categories;
       - required folders that don't nest;
       - `/config` in any folder list.
-    - Three refusals fail closed:
+    - Four refusals fail closed:
       - one required port that is UDP, which can't serve a page;
       - any network mode;
-      - any config key, or field of a setting, folder or port, that the Store doesn't know.
+      - any config key, or field of a setting, folder or port, that the Store doesn't know;
+      - no `latest` tag, which the Store runs.
     - The client's fetch runs on its own, bounded by 30 s. A caller that gives up doesn't end it, and one that
-      can't wait gets the expired list, marked stale.
+      can't wait gets the expired list, marked stale. A fetched list that has lost half its images counts as a
+      failed fetch, so the last list stays and cards don't end as "gone".
     - `store.inspect`'s JSON carries how many items are left out (all of them, past 20 too), not the items. The
       draft is kept for code (`Inspection.Draft`, outside the JSON): 2.2 puts what 2.5's card needs of it in
       structured content, and keeps a text answer, since Lumi's registry sends the model the structured
@@ -437,7 +439,8 @@ a draft on the Store page.
     - `Search` takes any of the query's words (runs of letters and digits, at most 16), with filler ("an",
       "for", "me", "you", "something") left out.
       - A word matches inside a name (`rss` in freshrss), and elsewhere at the start of a word (`feed` in
-        "feeds", never `ebook` in "notebook").
+        "feeds", never `ebook` in "notebook"). A plural of 5 letters or more matches its singular too
+        ("wikis", "libraries").
       - It is weighted by field (name, categories, summary, the rest of the description) and by how rare it is
         across the list (squared), so generic words in names ("server", "manager") don't push out the app meant.
       - Deprecated images come last.
