@@ -64,7 +64,7 @@ type Engine struct {
 	// files, steps and commands, never secret values.
 	Log func(op, line string)
 
-	HealthTimeout  time.Duration // how long a started app gets to answer
+	HealthTimeout  time.Duration // how long a started app gets to answer (healthTimeout; a stopped or crash-looping container is let go early)
 	AddressTimeout time.Duration // how long Caddy gets to serve the address (certificate included)
 	KeyTimeout     time.Duration // how long the app gets to write its API key
 	Poll           time.Duration // between health, address and key checks
@@ -148,7 +148,7 @@ func New(stackDir, stateDir string, run Runner, probe Prober) *Engine {
 		// itself, never through a link something put in its place.
 		Run: run, Probe: probe, Now: time.Now, Chown: os.Lchown,
 		Log:           func(string, string) {},
-		HealthTimeout: 3 * time.Minute, AddressTimeout: 3 * time.Minute,
+		HealthTimeout: healthTimeout, AddressTimeout: 3 * time.Minute,
 		KeyTimeout: 90 * time.Second, Poll: 2 * time.Second,
 	}
 }
@@ -200,7 +200,7 @@ func (e *Engine) compose(ctx context.Context, id string, args ...string) (string
 }
 
 // wait polls check until it succeeds or the timeout passes, returning the
-// last error.
+// last error. A check's *stopWait ends it at once.
 func (e *Engine) wait(ctx context.Context, timeout time.Duration, check func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -208,6 +208,10 @@ func (e *Engine) wait(ctx context.Context, timeout time.Duration, check func(con
 	for {
 		if last = check(ctx); last == nil {
 			return nil
+		}
+		var stop *stopWait
+		if errors.As(last, &stop) {
+			return last
 		}
 		select {
 		case <-ctx.Done():

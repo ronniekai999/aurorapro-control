@@ -302,9 +302,9 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	}
 
 	// 6. It answers on its own port.
-	e.logf(op.ID, "→ waiting for %s to answer on 127.0.0.1:%d%s", a.Name, a.HostPort, a.Health.Path)
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
-		return fmt.Errorf("%s didn't answer its health check in %s: %v", a.Name, e.HealthTimeout, err)
+	e.logf(op.ID, "→ waiting for %s to answer on 127.0.0.1:%d%s (a first start can take several minutes; the Store waits up to %s)", a.Name, a.HostPort, a.Health.Path, waitWords(e.HealthTimeout))
+	if err := e.waitAnswers(ctx, a); err != nil {
+		return fmt.Errorf("%s didn't answer its health check: %v", a.Name, err)
 	}
 	if err := e.step(op, fmt.Sprintf("Health check passed: 127.0.0.1:%d%s", a.HostPort, a.Health.Path)); err != nil {
 		return err
@@ -431,7 +431,7 @@ func (e *Engine) firstOver(ctx context.Context, op *Op, a catalog.App, s catalog
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
 		return fmt.Errorf("starting %s again without its first admin's password: %s", a.ID, lastLine(out, err))
 	}
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
+	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer after it started again without its first admin's password: %v", a.Name, err)
 	}
 	return e.step(op, "Started container "+a.ID+" again without its first admin's password (it said its admin is made)")
@@ -613,7 +613,7 @@ func (e *Engine) tileOn(ctx context.Context, op *Op, a catalog.App, s catalog.Se
 	if out, err := e.compose(ctx, a.ID, "up", "-d"); err != nil {
 		return fmt.Errorf("restarting %s with the tile's widget: %s", a.ID, lastLine(out, err))
 	}
-	if err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error { return e.health(c, a) }); err != nil {
+	if err := e.waitAnswers(ctx, a); err != nil {
 		return fmt.Errorf("%s didn't answer after the restart with the tile's widget: %v", a.Name, err)
 	}
 	rec.Tile = true

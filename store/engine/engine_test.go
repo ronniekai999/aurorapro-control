@@ -37,9 +37,14 @@ type fakeRunner struct {
 	bindings  string                 // docker inspect's HostConfig.PortBindings, one container a line
 	ids       string                 // docker ps -aq's container ids ("" in newWorld: two fake ids)
 	image     string                 // docker image inspect's digests and labels (a draft's install)
-	upCount   int
-	reloads   int
-	downCount int
+	// state answers docker inspect's restart count, status and exit code for
+	// an app's container, the nth time it's asked (nil: no answer, so a
+	// health wait goes on as if it couldn't tell).
+	state      func(n int) (string, error)
+	stateCalls int
+	upCount    int
+	reloads    int
+	downCount  int
 }
 
 func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string, error) {
@@ -64,6 +69,12 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) (string
 		}
 	}
 	switch {
+	case strings.HasPrefix(cmd, "docker inspect --type container --format {{.RestartCount}} "):
+		f.stateCalls++
+		if f.state == nil {
+			return "", nil
+		}
+		return f.state(f.stateCalls)
 	case strings.Contains(cmd, "com.docker.compose.project"):
 		if strings.HasPrefix(cmd, "docker ps -a ") {
 			return f.projects, nil // stopped containers are only listed with -a

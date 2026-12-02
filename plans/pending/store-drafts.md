@@ -117,7 +117,8 @@ The first category the group table knows sets the default group.
 
 ## Phases
 
-Steps 1.1 to 1.7 have no deploy of their own. Step 1.8 deploys merged `main`.
+Steps 1.1 to 1.7 have no deploy of their own. Step 1.8 deploys merged `main`, and 1.8a (added at 1.8's deploy)
+deploys its fix the same way.
 
 ### Phase 1: the Store takes drafts (aurorapro-control)
 
@@ -355,6 +356,25 @@ Verified when, at step 1.8 on the server:
   and user, and the propose, drafts and discard commands.
 - Blocked by: 1.5, 1.7
 
+#### Step 1.8a: a slow first start is waited for (Size: S)
+Added at 1.8's deploy (Dec 2). FreshRSS's draft was put back because it didn't answer in the engine's 3 minutes.
+Its first start took 4 minutes on the server, measured outside the Store: LinuxServer's start-up hands every file of
+the image's app to its user, which copies each into the container's own layer, on a disk already busy.
+- Acceptance criteria:
+  - **The wait.** Every app gets up to 10 minutes to answer its health check: a draft's or catalog app's first start,
+    the start again without the first admin's password, and the restarts for a tile's key (D18). A healthy app isn't
+    held up, since the wait ends at its first answer.
+  - **The early stop.** The wait ends at once when the app's container has exited or died, or has restarted three
+    times since the wait began, and the op's error says which, with the last check's answer. When Docker can't say
+    how the container is, the wait goes on as before.
+  - **On the op's page.** The install's log says that a first start can take several minutes, and how long the Store
+    waits.
+- Verification command: `go vet ./... && go test -count=1 ./...`; on the server, the runbook's 1.8a section installs
+  and undoes FreshRSS's draft on the page.
+- Files likely touched: `store/engine/{answer,engine,install,tilekey}.go`, `docs/store-drafts-deploy.md`
+- Test seams: the engine's fake Docker answers the container's restart count, status and exit code.
+- Blocked by: none (1.8's deploy goes on with a faster-starting app meanwhile)
+
 ### Phase 2: Lumi finds and proposes (lumi)
 
 Each Lumi PR gets the independent Opus 5.5 review (extra effort) before it ships, as in Phase 1; Lumi has no
@@ -590,7 +610,7 @@ a draft on the Store page.
   - **Try.** Ronnie's DM test as above, then a draft installed and undone from the page.
 - Verification command: Lumi README's "Store drafts" deploy section, written in this step (`mcp-store check`,
   `lumi check-config`, the containers' states, `aurora-store drafts`).
-- Blocked by: 1.8, 2.6
+- Blocked by: 1.8, 1.8a, 2.6
 
 ## Decision log
 
@@ -613,6 +633,7 @@ a draft on the Store page.
 | D15. What the model sees | LinuxServer names and code-cut LinuxServer text, under `readOthers` for every `store.` tool and `lumi.find_app` (only read tools afterwards; `lumi.suggest_app` and `lumi.find_app` may still run); other projects' names and links go to the reply by code, never to the model | `find_title`'s rule: nothing from the web reaches the conversation as written. The admin lane has write tools that need no card. |
 | D16. Re-installing a draft | A settings folder that a draft install of the same App ID made is admitted | Undo keeps the folder, as for any app; a new draft for that ID must be able to use it. |
 | D17. Optional folders | A draft mounts the optional folders the engine would accept, read-only unless chosen (Nov 30, Claude's call while Ronnie was away; reversible) | Otherwise the library apps' drafts (Lidarr, NZBGet, NZBHydra2, LazyLibrarian) see no library; the engine's rules are unchanged. |
+| D18. How long a started app gets | Up to 10 minutes to answer, for every app; the wait ends early once its container has exited or died, or restarted three times since the wait began (Ronnie, Dec 2) | FreshRSS's first start took 4 minutes on the server's busy disk. A healthy app is never held up (the wait ends at its first answer), and a crashing one is let go at once; one or two restarts are waited out, since an image may restart itself once after writing its settings. |
 
 Assumptions (they stand unless Ronnie changes them):
 - A draft's tile icon is a generic one (`mdi-package-variant`).
@@ -661,7 +682,8 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.5 The proposer's socket | merged (#24, Dec 1) |
 | 1.6 Drafts listed and reviewed on the page | merged (#25, Dec 2) |
 | 1.7 Installing, discarding and undoing on the page | merged (#26, Dec 2) |
-| 1.8 Phase 1 on the server | runbook written (`docs/store-drafts-deploy.md`), in review; then the deploy |
+| 1.8 Phase 1 on the server | runbook merged (#27, Dec 2); deploying (Dec 2): steps 0 to 4 and 6 passed; FreshRSS's install outlasted the 3-minute wait (1.8a), so the page try goes on with LinuxServer's nginx |
+| 1.8a A slow first start is waited for | in review |
 | 2.1 internal/store | planned |
 | 2.2 mcp-store and its wiring | planned |
 | 2.3 find_app | planned |
