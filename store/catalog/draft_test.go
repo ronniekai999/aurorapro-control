@@ -225,9 +225,12 @@ func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
 	}
 }
 
-// sharedDraftsSHA256 is the fixture's sha256. Lumi's internal/store test
-// pins the same sum for its copy, so a change to either copy fails a test
-// until both repos have it.
+// sharedDraftsSHA256 is the fixture's sha256, and Lumi's internal/store
+// test pins the same sum for its copy. Each test reads only its own repo,
+// so the pin doesn't compare the copies: it makes whoever changes one
+// change the sum, and the failure says to copy both from the other repo.
+// Lumi's test compares the two files when AURORAPRO_CONTROL names a
+// checkout of this repo.
 const sharedDraftsSHA256 = "d32329d10c9e7d86457377e8be49267de0d9d756f142947e974981baa41ada45"
 
 // LinuxServer's Nov 17 list gives 36 drafts, with the optional folders

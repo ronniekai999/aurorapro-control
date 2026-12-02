@@ -429,13 +429,19 @@ a draft on the Store page.
       - any config key, or field of a setting, folder or port, that the Store doesn't know.
     - The client's fetch runs on its own, bounded by 30 s. A caller that gives up doesn't end it, and one that
       can't wait gets the expired list, marked stale.
-    - `store.inspect`'s JSON carries how many items are left out, not the items. The draft rides for code
-      (`Inspection.Draft`), for 2.5's card through structured content. 2.2 keeps a text answer, since Lumi's
-      registry sends the model the structured content when there's no text.
+    - `store.inspect`'s JSON carries how many items are left out (all of them, past 20 too), not the items. The
+      draft is kept for code (`Inspection.Draft`, outside the JSON): 2.2 puts what 2.5's card needs of it in
+      structured content, and keeps a text answer, since Lumi's registry sends the model the structured
+      content when there's no text.
+    - An image whose entry doesn't say whether it's deprecated is read as deprecated.
+    - `Search` takes any of the query's words, the little ones ("an", "for", "me") left out. It ranks name over
+      categories over summary over description, adds a little for holding every word, and lists deprecated
+      images last. So "find me an RSS reader" gives FreshRSS first.
     - The bind is `image@` and 128 bits of SHA-256 over length-prefixed fields.
     - The snapshot is LinuxServer's Nov 17 list as `DefaultURL` fetches it: 224 images, 22 of them
       deprecated (fetched Dec 2; the 202 others are byte for byte the earlier copy).
-    - Both repos' tests pin the shared fixture's sha256.
+    - Both repos' tests pin the shared fixture's sha256, so changing a copy means changing its sum, which
+      says to copy both. Only Lumi's test with `AURORAPRO_CONTROL` set compares the two files themselves.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `internal/store/`, `internal/store/testdata/`
 - Test seams: Kavita's optional `/data` left out; a synthetic nested pair; the snapshot's real shapes
