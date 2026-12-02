@@ -760,7 +760,10 @@ usage() {
 # Settings: --subdomain <name>, --group <dashboard group>, --no-kuma, --yes.
 
 store_on()  { command -v aurora-store >/dev/null 2>&1; }
-store_has() { store_on && aurora-store list --plain 2>/dev/null | awk '{print $1}' | grep -qx -- "$1"; }
+# awk reads the whole list, so nothing in the pipe stops early: under
+# pipefail, "grep -q" leaving at its first match made the writer before it
+# die of SIGPIPE whenever more lines followed, and the app read as unknown.
+store_has() { store_on && aurora-store list --plain 2>/dev/null | awk -v a="$1" '$1 == a { found = 1 } END { exit !found }'; }
 # "|| exit": the engine says what went wrong; the ERR trap needn't add a line.
 store()     { store_on || die "The Store isn't installed (aurora-store)."; aurora-store "$@" || exit $?; }
 
