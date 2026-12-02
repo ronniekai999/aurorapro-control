@@ -194,7 +194,7 @@ func serve(args []string) error {
 	// may call every route, the page's group only the page's.
 	hs := &http.Server{Handler: srv.Handler(), ConnContext: api.ConnContext, ReadHeaderTimeout: 10 * time.Second}
 	// The proposer's socket, when its user, group and folder are there.
-	stopPropose, note, err := startPropose(*proposeSock, *proposer, lookupUser, lookupGroup, srv, pageUID)
+	stopPropose, note, err := startPropose(*proposeSock, *proposer, lookupUser, lookupGroup, srv)
 	if err != nil {
 		fmt.Println(err)
 	} else {
@@ -207,15 +207,7 @@ func serve(args []string) error {
 		fmt.Println("stopping: finishing any running operation first")
 		shut, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		// Both at once, so a proposer's request can't spend the main
-		// socket's time to finish what it's starting.
-		var wg sync.WaitGroup
-		if stopPropose != nil {
-			wg.Add(1)
-			go func() { defer wg.Done(); _ = stopPropose(shut) }()
-		}
-		_ = hs.Shutdown(shut)
-		wg.Wait()
+		shutdownBoth(shut, hs, stopPropose)
 	}()
 	fmt.Printf("aurora-store serving on %s (%d catalog apps)\n", *sock, len(catalog.Apps))
 	if err := hs.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -259,10 +251,25 @@ func listen(sock, group string, lookup func(string) (int, error)) (net.Listener,
 	return ln, fmt.Sprintf("socket %s: root and the %s group (the Store page's routes only)", sock, group), nil
 }
 
-// startPropose opens the proposer's socket (listenPropose) and serves it
+// shutdownBoth shuts down the main socket's server and the proposer's
+// (stop; nil when it isn't open) at once, within shut, so a proposer's
+// request can't spend the main socket's time to finish what it's starting,
+// nor the other way round.
+func shutdownBoth(shut context.Context, main *http.Server, stop func(context.Context) error) {
+	var wg sync.WaitGroup
+	if stop != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); _ = stop(shut) }()
+	}
+	_ = main.Shutdown(shut)
+	wg.Wait()
+}
+
+// startPropose opens the proposer's socket (listenPropose), refusing the
+// main socket's page user (srv.PageUID) as its proposer, and serves it
 // through the connection cap; stop shuts it down, which removes the socket.
-func startPropose(sock, proposer string, lookupUser, lookupGroup func(string) (int, error), srv *api.Server, pageUID int) (stop func(context.Context) error, note string, err error) {
-	ln, uid, note, err := listenPropose(sock, proposer, lookupUser, lookupGroup, pageUID)
+func startPropose(sock, proposer string, lookupUser, lookupGroup func(string) (int, error), srv *api.Server) (stop func(context.Context) error, note string, err error) {
+	ln, uid, note, err := listenPropose(sock, proposer, lookupUser, lookupGroup, srv.PageUID)
 	if err != nil {
 		return nil, "", err
 	}

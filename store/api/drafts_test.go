@@ -79,8 +79,9 @@ func TestRootProposesListsAndDiscardsDrafts(t *testing.T) {
 	}
 }
 
-// The draft routes are root's: the page gets none of them yet (Store
-// drafts 1.6 opens the list, 1.7 discard), and nobody else any.
+// Propose and discard are root's on this socket: the page gets the drafts
+// list only (Store drafts 1.6; discard is 1.7's), and nobody else any of
+// them.
 func TestTheDraftRoutesAreRootsOnly(t *testing.T) {
 	c, _, _, uid := setupAs(t, slowProbe{})
 	ctx := context.Background()
@@ -95,7 +96,14 @@ func TestTheDraftRoutesAreRootsOnly(t *testing.T) {
 			{"POST", "/v1/discard", DiscardRequest{ID: "x"}},
 		} {
 			var e *Error
-			if err := c.Do(ctx, rq.method, rq.path, rq.body, nil); !errors.As(err, &e) || e.Status != 403 {
+			err := c.Do(ctx, rq.method, rq.path, rq.body, nil)
+			if caller == pageUID && rq.path == "/v1/drafts" {
+				if err != nil {
+					t.Errorf("the page %s %s: %v", rq.method, rq.path, err)
+				}
+				continue
+			}
+			if !errors.As(err, &e) || e.Status != 403 {
 				t.Errorf("uid %d %s %s: %v", caller, rq.method, rq.path, err)
 			}
 		}

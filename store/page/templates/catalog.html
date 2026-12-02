@@ -3,9 +3,40 @@
 <div class="hero-text">
 <span class="eyebrow">Catalog · {{.Nav.Catalog}} {{plural .Nav.Catalog "app" "apps"}}</span>
 <h1>Install an app</h1>
-<p class="lede">Every app here is made for your stack. Each install gets its own address behind your Tinyauth login, its dashboard tile and its uptime check, and you see every change before it runs.</p>
+<p class="lede">Every app in the catalog is made for your stack. Each install gets its own address behind your Tinyauth login, its dashboard tile and its uptime check, and you see every change before it runs.</p>
 </div>
 </section>
+{{template "notices" .Notices}}
+{{if .Drafts}}
+<section class="section" id="drafts" aria-labelledby="drafts-title">
+<div class="section-head">
+<h2 id="drafts-title">Drafts</h2>
+<span class="muted">{{len .Drafts}} waiting to be reviewed</span>
+</div>
+<p class="note">Apps proposed from LinuxServer's list that nobody has written a Store entry for. Their words are the proposer's; the Store builds the rest, and you review each before anything is installed.</p>
+<div class="grid">
+{{$z := .Zone}}
+{{range .Drafts}}
+<article class="card app-card app-card-open draft-card">
+<div class="card-top">
+<div class="badge tone-{{.Tone}}" aria-hidden="true">{{.Badge}}</div>
+<div class="card-title">
+<h3><a href="/drafts/{{.ID}}">{{.App}}</a></h3>
+<span class="kicker">{{.Group}}</span>
+</div>
+</div>
+<div class="chips"><span class="chip {{if .Lumi}}chip-lilac{{else}}chip-blue{{end}}">{{.Label}}</span></div>
+<p class="summary words words-clamp">{{.Summary}}</p>
+<p class="draft-meta">LinuxServer <span class="words mono">{{.Version}}</span> · built <span class="words">{{.Built}}</span><br>Proposed {{$z.Date .Proposed}} · waits until {{$z.Date .Until}}</p>
+<div class="card-foot">
+<span class="host">lscr.io/linuxserver/{{.App}}</span>
+<a class="btn btn-primary" href="/drafts/{{.ID}}">Review{{template "icon-arrow"}}</a>
+</div>
+</article>
+{{end}}
+</div>
+</section>
+{{end}}
 {{if .Apps}}
 <label class="search" hidden data-search-box>
 {{template "icon-search"}}

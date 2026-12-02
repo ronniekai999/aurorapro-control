@@ -134,6 +134,8 @@ func (p *Page) Handler() (http.Handler, error) {
 	mux.HandleFunc("POST /apps/{id}/tilekey", p.tileKey)
 	mux.HandleFunc("GET /apps/{id}/ops/{op}", p.opPage)
 	mux.HandleFunc("GET /apps/{id}/ops/{op}/status", p.opStatusJSON)
+	mux.HandleFunc("GET /drafts/{draft}", p.draft)
+	mux.HandleFunc("POST /drafts/{draft}/review", p.reviewDraft)
 	mux.HandleFunc("GET /static/{file...}", p.staticFile)
 	mux.HandleFunc("/", p.notFound)
 	if p.extra != nil {
@@ -322,6 +324,8 @@ type view struct {
 	Installed []installedView // the Installed tab's apps
 	Activity  []activityView  // the Activity tab's ops
 
+	Drafts  []draftCard   // the catalog's waiting drafts, newest first
+	Draft   *draftPage    // a draft's page: its proposer's words and its choices
 	Form    *settingsForm // an app's settings, before an install
 	Review  *reviewView   // what an install would do
 	Notices []notice      // an op running, one that needs the server, a refusal
@@ -352,19 +356,22 @@ var noCounts = navCounts{-1, -1, -1}
 // appView is one catalog app as the page shows it.
 type appView struct {
 	ID, Name, Summary, Image string
-	Group                    string // its dashboard group: the install's, else its default
-	Badge, Tone              string // its initials and colour
-	Login                    string // "none" or "own"
-	Installed                bool
-	Address                  string // https://<subdomain>.<domain>: the install's, else the default
-	Host                     string // the address without https://
-	Kuma                     bool
-	InstalledAt              time.Time
-	AppData                  string // its settings folder, once installed
-	InstallOp                string // the install's journal ID, once installed (an undo names it)
-	Defaults                 catalog.Settings
-	Notes, Risks             []string
-	Search                   string // what the catalog's search matches
+	// DraftID is set for a draft (drafts.go): its draft id, which its forms
+	// name in place of its App ID.
+	DraftID      string
+	Group        string // its dashboard group: the install's, else its default
+	Badge, Tone  string // its initials and colour
+	Login        string // "none" or "own"
+	Installed    bool
+	Address      string // https://<subdomain>.<domain>: the install's, else the default
+	Host         string // the address without https://
+	Kuma         bool
+	InstalledAt  time.Time
+	AppData      string // its settings folder, once installed
+	InstallOp    string // the install's journal ID, once installed (an undo names it)
+	Defaults     catalog.Settings
+	Notes, Risks []string
+	Search       string // what the catalog's search matches
 	// TileKey, for an app whose tile's key is typed here, says where to
 	// make it; Tile says its tile shows numbers (its key is saved).
 	TileKey string
@@ -480,6 +487,14 @@ func (p *Page) catalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.Apps, v.Nav = apps, nav
+	drafts, n := p.waitingDrafts(r.Context())
+	v.Drafts = drafts
+	if n != nil {
+		v.Notices = append(v.Notices, *n)
+	}
+	if len(drafts) > 0 {
+		v.Zone = p.zone(r.Context()) // their dates
+	}
 	p.render(w, r, http.StatusOK, "catalog", v)
 }
 
@@ -487,7 +502,7 @@ func (p *Page) catalog(w http.ResponseWriter, r *http.Request) {
 // its nav has no counts.
 func (p *Page) notFound(w http.ResponseWriter, r *http.Request) {
 	v := p.base(r, "Not found")
-	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog, what's installed, the activity, each app's page and its installs and undos; nothing else lives at this address."}
+	v.Problem = &problem{Code: 404, Kind: "Not found", Title: "There's no page here", Message: "The Store page has the catalog, its drafts, what's installed, the activity, each app's page and its installs and undos; nothing else lives at this address."}
 	p.render(w, r, http.StatusNotFound, "problem", v)
 }
 
@@ -514,6 +529,9 @@ func again(r *http.Request) string {
 	}
 	if id := r.PathValue("id"); id != "" {
 		return "/apps/" + url.PathEscape(id)
+	}
+	if d := r.PathValue("draft"); engine.ValidDraftID(d) {
+		return "/drafts/" + d
 	}
 	return "/"
 }
@@ -575,7 +593,7 @@ func (p *Page) render(w http.ResponseWriter, r *http.Request, code int, name str
 }
 
 // timed are the pages that show a time, so render reads the zone for them.
-var timed = map[string]bool{"installed": true, "activity": true, "app": true, "undo": true, "op": true}
+var timed = map[string]bool{"installed": true, "activity": true, "app": true, "undo": true, "op": true, "draft": true}
 
 // refusal is what a 403 says, by reason.
 type refusal struct {
@@ -708,8 +726,8 @@ func (p *Page) load() error {
 		"args":     func(v ...any) []any { return v },
 	}
 	p.pages = map[string]*template.Template{}
-	for _, name := range []string{"catalog", "installed", "activity", "app", "undo", "op", "problem"} {
-		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/parts.html", "templates/"+name+".html")
+	for _, name := range []string{"catalog", "installed", "activity", "app", "draft", "undo", "op", "problem"} {
+		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/parts.html", "templates/forms.html", "templates/"+name+".html")
 		if err != nil {
 			return err
 		}

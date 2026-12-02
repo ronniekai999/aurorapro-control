@@ -407,7 +407,7 @@ func TestAbandon(t *testing.T) {
 // every route, any other caller only those.
 func TestTheCallerCheck(t *testing.T) {
 	c, _, srv, uid := setupAs(t, slowProbe{})
-	want := "GET /v1/catalog GET /v1/groups GET /v1/installed POST /v1/review POST /v1/install POST /v1/remove POST /v1/tilekey GET /v1/ops/{id} GET /v1/activity"
+	want := "GET /v1/catalog GET /v1/groups GET /v1/installed POST /v1/review POST /v1/install POST /v1/remove POST /v1/tilekey GET /v1/ops/{id} GET /v1/activity GET /v1/drafts"
 	var page []string
 	for _, rt := range srv.routes() {
 		if rt.page {

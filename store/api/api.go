@@ -156,7 +156,7 @@ func (s *Server) routes() []route {
 		{"POST /v1/recover", false, s.recover}, // the command line's; the page never offers it
 		{"POST /v1/abandon", false, s.abandon}, // likewise
 		{"POST /v1/propose", false, s.propose}, // root's; Lumi's comes over the proposer's socket (propose.go)
-		{"GET /v1/drafts", false, s.drafts},
+		{"GET /v1/drafts", true, s.drafts},     // the page lists the waiting ones (Store drafts 1.6)
 		{"POST /v1/discard", false, s.discard},
 	}
 }

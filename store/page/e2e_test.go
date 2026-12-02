@@ -531,4 +531,64 @@ func TestAnInstalledDraftOnTheTileAndTheInstalledTab(t *testing.T) {
 		t.Fatalf("the Installed tab: %d", w.Code)
 	}
 	mustHave(t, "the Installed tab", w.Body.String(), "freshrss", `href="https://freshrss.example.org"`, `>Installed<span class="count">1</span>`)
+	// Installed, it's no longer a draft waiting to be reviewed.
+	mustNotHave(t, "the catalog", x.do("GET", "/", "", as(allowed)).Body.String(), `id="drafts"`, sd.ID)
+	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft is installed") {
+		t.Fatalf("the installed draft's page: %d", w.Code)
+	}
+}
+
+// A draft through the page and the real engine: listed in the catalog,
+// its page, and its review by draft id with each choice; once discarded,
+// gone from the catalog and its page says so.
+func TestADraftOnThePageThroughTheRealEngine(t *testing.T) {
+	x := newE2E(t)
+	sd, err := x.eng.Propose(catalog.Draft{Image: "lidarr", Summary: "A music collection manager for Usenet and BitTorrent users.",
+		Category: "Media Management, Music", Version: "2.13.3.4711-ls52", Built: "2026-11-20", Port: 8686,
+		Volumes: []string{"/config", "/music", "/downloads"}, LeftOut: []string{"port 6881: torrent"}}, engine.ProposerLumi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := x.do("GET", "/", "", as(allowed)).Body.String()
+	mustHave(t, "the catalog", page, `id="drafts"`, `href="/drafts/`+sd.ID+`"`, "Suggested by Lumi", "A music collection manager")
+
+	w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed))
+	if w.Code != 200 {
+		t.Fatalf("the draft's page: %d\n%s", w.Code, w.Body.String())
+	}
+	mustHave(t, "the draft's page", w.Body.String(), "<h1>lidarr</h1>", "port 6881: torrent", `action="/drafts/`+sd.ID+`/review"`,
+		`name="library_write">`, "<option selected>Find and add</option>")
+
+	review := func(form url.Values) string {
+		t.Helper()
+		form.Set("token", Token(testKey, allowed, noon))
+		r := x.do("POST", "/drafts/"+sd.ID+"/review", form.Encode(), as(allowed), "Origin: "+origin, "Sec-Fetch-Site: same-origin")
+		if r.Code != 200 {
+			t.Fatalf("review: %d\n%s", r.Code, r.Body.String())
+		}
+		return r.Body.String()
+	}
+	// Both choices off: the library read-only, no stack network.
+	page = review(url.Values{"subdomain": {"lidarr"}, "group": {"Find and add"}})
+	mustHave(t, "the review", page, "Every check passed", "apps/lidarr/compose.yaml", "lscr.io/linuxserver/lidarr:latest",
+		"No compose project lidarr yet", "No network lidarr_default yet", "Port 127.0.0.1:9100 free", "127.0.0.1:9100:8686",
+		"/music:ro&#34;", "/downloads:ro&#34;", "Read-only: it can read them", "Not joined")
+	mustNotHave(t, "the review", page, "networks: [stack]", `action="/drafts/`+sd.ID+`/install"`, `name="hash"`)
+
+	// Both on: read-write, and the stack network (with its check).
+	page = review(url.Values{"subdomain": {"music"}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}})
+	mustHave(t, "the review with both on", page, "Every check passed", "networks: [stack]", "/music&#34;", "Address free: music.example.org",
+		"Stack network there", "Read and write: you turned writes on", "Joined (mediastack_default)",
+		"It can read and change everything under /music (the library folder).")
+	mustNotHave(t, "the review with both on", page, "/music:ro")
+
+	// Discarded (root, on the command line): the catalog no longer lists
+	// it, and its page says why.
+	if err := x.eng.Discard(sd.ID, engine.Root); err != nil {
+		t.Fatal(err)
+	}
+	mustNotHave(t, "the catalog", x.do("GET", "/", "", as(allowed)).Body.String(), `id="drafts"`)
+	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft was discarded") {
+		t.Fatalf("the discarded draft's page: %d", w.Code)
+	}
 }

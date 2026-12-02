@@ -3,10 +3,14 @@ package page
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"html"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -16,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // TestARealBrowsersFormsAreTaken sends the page's own forms from headless
@@ -32,7 +37,8 @@ import (
 //
 // It also checks that the page's script, on the op's page each run ends on,
 // polled the op's status (/apps/<app>/ops/<op>/status) and got a 200 at
-// least once.
+// least once. A draft's run ends on its review (a draft's install is Store
+// drafts 1.7's), so it polls nothing.
 //
 // It runs when STORE_PAGE_CHROME names a browser (CI installs Chromium for
 // it), or /usr/bin/google-chrome exists; it fails if STORE_PAGE_CHROME names
@@ -71,7 +77,7 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		start string   // the page the browser opens
 		posts []string // the forms it sends, in turn: "<path> <status>"
 		asked []string // what they ask the engine, in turn
-		polls string   // the op's status the page's script polls
+		polls string   // the op's status the page's script polls ("": none, the run ends on a review)
 	}{
 		// The settings form, then the review's Install, then the op's page
 		// (which has no form).
@@ -93,6 +99,10 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		}(), "/apps/speedtest-tracker",
 			[]string{"/apps/speedtest-tracker/review 200", "/apps/speedtest-tracker/install 303"}, []string{"Review", "Install"},
 			"/apps/speedtest-tracker/ops/" + stInstall + "/status"},
+		// A draft's settings form, with its two choices turned on: the
+		// review by its draft id, which ends the run.
+		{"a draft's settings and review", draftsEngine(lidarrDraft()), "/drafts/" + draftLidarr,
+			[]string{"/drafts/" + draftLidarr + "/review 200"}, []string{"ReviewDraft"}, ""},
 		// Its Tile key, on its page.
 		{"the tile key", func() *fakeEngine {
 			eng := speedtestInstalled(false)
@@ -150,6 +160,19 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			if strings.Contains(dom, "didn't come from the Store") || strings.Contains(dom, "out of date") {
 				t.Errorf("the browser ended on a refusal")
 			}
+			// What a draft's review was sent: the switches the browser
+			// ticked, as the browser sent them.
+			for _, s := range c.eng.sentNow() {
+				if s.Method == "ReviewDraft" && (s.Draft != draftLidarr || s.Choices != (catalog.Choices{LibraryWrite: true, StackNetwork: true}) || s.Settings.Kuma) {
+					t.Errorf("the draft's review was sent %+v", s)
+				}
+			}
+			if c.polls == "" {
+				if !strings.Contains(dom, "Every check passed") || !strings.Contains(dom, "Installing a draft from this page comes with") {
+					t.Error("the run didn't end on the draft's review")
+				}
+				return
+			}
 			// The op's page each run ends on is live: its script polled the
 			// op's status, and got it.
 			ok := 0
@@ -186,14 +209,21 @@ var statusPathRE = regexp.MustCompile(`^/apps/[^/]+/ops/[^/]+/status$`)
 
 // pressScript presses the page's form button once the page has loaded:
 // Install's, the undo's or the Tile key's when the page has one, else the
-// settings form's (the review page has both Install and "Review again").
-// It first types browserSecret in the form's password fields (the first
-// admin's password, twice, or the tile key), as a person would.
+// settings form's (the review page has both Install and "Review again"),
+// unless the page shows a review already (a draft's, which has no Install
+// yet). It first types browserSecret in the form's password fields (the
+// first admin's password, twice, or the tile key), and ticks a draft's two
+// choices, as a person would.
 const pressScript = `window.addEventListener("load", function () {
   var keys = ["install", "remove", "tilekey", "review"];
   for (var i = 0; i < keys.length; i++) {
     var f = document.querySelector('form[method="post"][action$="/' + keys[i] + '"]');
     if (!f) continue;
+    if (keys[i] === "review" && document.querySelector("[data-review]")) return;
+    ["library_write", "stack_network"].forEach(function (n) {
+      var c = f.querySelector('input[type="checkbox"][name="' + n + '"]');
+      if (c && !c.disabled) c.checked = true;
+    });
     f.querySelectorAll('input[type="password"]').forEach(function (p) { p.value = "` + browserSecret + `"; });
     f.querySelector('button[type="submit"]').click();
     return;
@@ -294,4 +324,178 @@ func (b *browserServer) open(t *testing.T, chrome, path string) string {
 		t.Fatalf("chrome: %v\n%s", err, stderr.String())
 	}
 	return string(out)
+}
+
+// layoutScript measures the page once it and its fonts have loaded, and
+// writes what it found into the top page, for --dump-dom: the width it was
+// laid out at, and its problems. The page must not scroll sideways; no
+// element in a card or notice may run past its box (its content wider, or
+// taller, than its box, or the element outside its card); and no two cards
+// may overlap. Form fields, code blocks (which scroll on their own) and chips
+// cut with "…" are left out.
+const layoutScript = `window.addEventListener("load", function () {
+  document.fonts.ready.then(function () {
+    var problems = [];
+    var root = document.documentElement;
+    if (root.scrollWidth > root.clientWidth + 1) problems.push("the page scrolls sideways: " + root.scrollWidth + " > " + root.clientWidth);
+    function name(el) { return el.tagName.toLowerCase() + "." + (typeof el.className === "string" ? el.className : "") + " " + JSON.stringify((el.textContent || "").trim().slice(0, 40)); }
+    var cards = Array.prototype.slice.call(document.querySelectorAll(".card, .notice"));
+    cards.forEach(function (card) {
+      var cr = card.getBoundingClientRect();
+      if (cr.width === 0) return;
+      card.querySelectorAll("*").forEach(function (el) {
+        if (el.closest("pre, svg, select") || /^(INPUT|SELECT|TEXTAREA|OPTION)$/.test(el.tagName)) return;
+        var cs = getComputedStyle(el);
+        var r = el.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) return;
+        if (r.right > cr.right + 1 || r.left < cr.left - 1) problems.push(name(el) + " runs outside its card");
+        if (cs.textOverflow !== "ellipsis" && cs.overflowX !== "auto" && cs.overflowX !== "scroll" && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1)
+          problems.push(name(el) + " is wider inside than its box: " + el.scrollWidth + " > " + el.clientWidth);
+        if (cs.overflowY === "visible" && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 1)
+          problems.push(name(el) + " is taller inside than its box: " + el.scrollHeight + " > " + el.clientHeight);
+      });
+    });
+    for (var i = 0; i < cards.length; i++) for (var j = i + 1; j < cards.length; j++) {
+      var a = cards[i].getBoundingClientRect(), b = cards[j].getBoundingClientRect();
+      if (a.width === 0 || b.width === 0 || cards[i].contains(cards[j]) || cards[j].contains(cards[i])) continue;
+      if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) problems.push("two cards overlap: " + name(cards[i]) + " and " + name(cards[j]));
+    }
+    var top = window.parent !== window ? window.parent.document : document;
+    var out = top.createElement("pre");
+    out.textContent = "LAYOUT" + JSON.stringify({width: root.clientWidth, problems: problems}) + "LAYOUT";
+    top.body.appendChild(out);
+  });
+});`
+
+var layoutResultRE = regexp.MustCompile(`LAYOUT(\{.*?\})LAYOUT`)
+
+// TestADraftsTextStaysInItsBoxes draws the catalog, a draft's page and its
+// review in Chrome, at a desktop's width and two phones', with the longest
+// App ID a draft may have and a proposer's words at their longest and
+// oddest, and checks with layoutScript that nothing runs past its box: no
+// line of it is drawn over another. Headless Chrome lays a window out no
+// narrower than 500 px, so each page is drawn in a frame of the width
+// (served here without the page's no-framing headers, which this test alone
+// drops), and the width it was laid out at is checked. It runs where
+// TestARealBrowsersFormsAreTaken does.
+func TestADraftsTextStaysInItsBoxes(t *testing.T) {
+	chrome := os.Getenv("STORE_PAGE_CHROME")
+	if chrome == "" {
+		chrome = "/usr/bin/google-chrome"
+		if _, err := os.Stat(chrome); err != nil {
+			t.Skip("no Chrome here: set STORE_PAGE_CHROME to a browser to run this")
+		}
+	} else if _, err := exec.LookPath(chrome); err != nil {
+		t.Fatalf("STORE_PAGE_CHROME=%s: %v", chrome, err)
+	}
+	const long = "abcdefghijklmnopqrstuvwxyzabcde" // 31: the longest App ID
+	if len(long) != 31 || !catalog.ValidID(long) {
+		t.Fatal("the test's App ID isn't a draft's longest")
+	}
+	odd := lidarrDraft()
+	odd.ID, odd.App, odd.Draft.Image = "20261128T113000123456789-"+long+"-2", long, long
+	odd.Draft.Summary = strings.Repeat("W", 150) + " مرحبا بالعالم ﷽﷽ ẍ̈"
+	odd.Draft.Category = strings.Repeat("Category", 10)
+	odd.Draft.Version = strings.Repeat("9", 64)
+	for i := 0; i < 20; i++ {
+		odd.Draft.LeftOut = append(odd.Draft.LeftOut, strings.Repeat("y", 120))
+	}
+	eng := draftsEngine(freshRSSDraft(), lidarrDraft(), odd)
+	rv := passingDraftReview(eng.drafts, odd.ID, catalog.Choices{LibraryWrite: true, StackNetwork: true}, catalog.Settings{Subdomain: long, Group: "Find and add"})
+	eng.review = &rv
+
+	p := &Page{Settings: Settings{Domain: "aurorapro.test", Allow: []string{allowed}, TokenKey: testKey}, Engine: eng}
+	h, err := p.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/test-layout/measure.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprint(w, layoutScript)
+			return
+		case "/test-layout/frame":
+			// The page, in a frame of the width asked for.
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprintf(w, `<!doctype html><html><head><style>body{margin:0}iframe{display:block;border:0;height:12000px}</style></head><body><iframe scrolling="no" style="width:%spx" src="%s"></iframe></body></html>`,
+				html.EscapeString(r.URL.Query().Get("w")), html.EscapeString(r.URL.Query().Get("src")))
+			return
+		}
+		r.Header.Set("Remote-User", allowed)
+		if strings.HasPrefix(r.URL.Path, "/post/") { // a form, as the page's own would come
+			form := r.URL.Query()
+			form.Set("token", Token(testKey, allowed, time.Now()))
+			r.Method, r.URL.Path, r.URL.RawQuery = "POST", strings.TrimPrefix(r.URL.Path, "/post"), ""
+			r.Body = io.NopCloser(strings.NewReader(form.Encode()))
+			r.ContentLength = int64(len(form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Origin", p.Settings.Origin())
+			r.Header.Set("Sec-Fetch-Site", "same-origin")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		body := bytes.Replace(rec.Body.Bytes(), []byte("</body>"), []byte(`<script src="/test-layout/measure.js"></script></body>`), 1)
+		for k, v := range rec.Header() {
+			if k != "Content-Length" {
+				w.Header()[k] = v
+			}
+		}
+		// Framed by this test's own page, on the same origin.
+		w.Header().Del("X-Frame-Options")
+		w.Header().Set("Content-Security-Policy", strings.Replace(rec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'", "frame-ancestors 'self'", 1))
+		w.WriteHeader(rec.Code)
+		w.Write(body)
+	}))
+	defer srv.Close()
+
+	review := "/post/drafts/" + odd.ID + "/review?" + url.Values{"subdomain": {long}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}}.Encode()
+	for path, want := range map[string]string{"/": `id="drafts"`, "/drafts/" + odd.ID: `id="proposed"`, review: "Every check passed"} {
+		// The page alone, to check it's the one meant.
+		if w := httptestGet(t, srv.URL+path); !strings.Contains(w, want) {
+			t.Fatalf("%s: not the page meant (no %s)", path, want)
+		}
+		for _, width := range []int{1440, 390, 320} {
+			frame := srv.URL + "/test-layout/frame?" + url.Values{"w": {fmt.Sprint(width)}, "src": {path}}.Encode()
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			cmd := exec.CommandContext(ctx, chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage", "--hide-scrollbars",
+				"--no-first-run", "--user-data-dir="+t.TempDir(), "--force-device-scale-factor=1", "--window-size=1600,1600",
+				"--virtual-time-budget=6000", "--dump-dom", frame)
+			cmd.WaitDelay = 10 * time.Second
+			out, err := cmd.Output()
+			cancel()
+			if err != nil {
+				t.Fatalf("chrome: %v", err)
+			}
+			m := layoutResultRE.FindSubmatch(out)
+			if m == nil {
+				t.Fatalf("%s at %d: the layout wasn't measured", path, width)
+			}
+			var got struct {
+				Width    int      `json:"width"`
+				Problems []string `json:"problems"`
+			}
+			if err := json.Unmarshal([]byte(html.UnescapeString(string(m[1]))), &got); err != nil {
+				t.Fatalf("%s at %d: %v", path, width, err)
+			}
+			if got.Width != width {
+				t.Fatalf("%s: laid out at %d px, not %d", path, got.Width, width)
+			}
+			for _, pr := range got.Problems {
+				t.Errorf("%s at %d px: %s", strings.SplitN(path, "?", 2)[0], width, pr)
+			}
+		}
+	}
+}
+
+// httptestGet is a GET's body, read whole.
+func httptestGet(t *testing.T, u string) string {
+	t.Helper()
+	r, err := http.Get(u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	b, _ := io.ReadAll(r.Body)
+	return string(b)
 }

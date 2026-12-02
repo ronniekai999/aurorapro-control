@@ -405,3 +405,27 @@ func TestKeyInUseKeepsTheKeyWhenItCantTell(t *testing.T) {
 		t.Error("with the drafts unreadable, the key isn't kept")
 	}
 }
+
+// ValidDraftID is the engine's own draft-id check, which the page uses: an
+// id the engine makes, with or without its "-N" suffix, even with the
+// longest App ID, and nothing else.
+func TestValidDraftID(t *testing.T) {
+	long := strings.Repeat("a", 31)
+	for id, want := range map[string]bool{
+		"20261128T090000000000000-freshrss":          true,
+		"20261128T090000000000000-freshrss-2":        true,
+		"20261128T090000000000000-" + long:           true,
+		"20261128T090000000000000-" + long + "-9999": true,
+		"20261128T090000000000000-" + long + "a":     false,
+		"20261128T090000000000000-freshrss-99999":    true, // the App ID "freshrss-99999"
+		"20261128T090000000000000-Freshrss":          false,
+		"2026112xT090000000000000-freshrss":          false,
+		"20261128T090000000000000-../x":              false,
+		"20261128T090000000000000-freshrss\n":        false,
+		"":                                           false,
+	} {
+		if got := ValidDraftID(id); got != want {
+			t.Errorf("ValidDraftID(%q) = %v", id, got)
+		}
+	}
+}

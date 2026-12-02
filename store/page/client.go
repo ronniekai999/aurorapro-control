@@ -12,19 +12,23 @@ import (
 
 // Engine is what the page asks the Store's engine: the Store invariant's
 // list. It reads the catalog, what's installed, the dashboard groups (with
-// the stack's time zone), an op's status and the recent activity; it asks
-// for a review, an install or a remove (undo) of a catalog app by ID with
-// its settings, and, for an app that needs it, its first admin's password,
-// typed at install; and it saves a key an app's tile needs. Each of those
-// passes the signed-in Tinyauth name for the record. Never an image, a path
-// or compose text, and never recover or abandon, which the engine answers
-// root only. The password and the tile key go to the engine only: the page
-// never shows, logs or keeps them.
+// the stack's time zone), the drafts, an op's status and the recent
+// activity; it asks for a review, an install or a remove (undo) of a catalog
+// app by ID with its settings, and, for an app that needs it, its first
+// admin's password, typed at install; it asks for a review of a waiting
+// draft by its draft id, with its settings and the two choices; and it saves
+// a key an app's tile needs. Each of those passes the signed-in Tinyauth
+// name for the record. Never an image, a path or compose text, and never
+// recover, abandon, propose or discard, which the engine answers root only.
+// The password and the tile key go to the engine only: the page never shows,
+// logs or keeps them.
 type Engine interface {
 	Catalog(ctx context.Context) ([]api.CatalogApp, error)
 	Installed(ctx context.Context) ([]api.InstalledApp, error)
 	Groups(ctx context.Context) (api.Groups, error)
+	Drafts(ctx context.Context) ([]engine.DraftView, error)
 	Review(ctx context.Context, app string, s catalog.Settings, user string) (engine.Review, error)
+	ReviewDraft(ctx context.Context, draft string, c catalog.Choices, s catalog.Settings, user string) (engine.Review, error)
 	Install(ctx context.Context, app string, s catalog.Settings, hash, password, user string) (op string, err error)
 	Remove(ctx context.Context, app, user string) (op string, err error)
 	SaveTileKey(ctx context.Context, app, key, user string) (op string, err error)
@@ -71,12 +75,28 @@ func (c Client) Groups(ctx context.Context) (api.Groups, error) {
 	return out, c.get(ctx, "/v1/groups", &out)
 }
 
+// Drafts lists every draft, oldest first, with its state (the page shows
+// the waiting ones).
+func (c Client) Drafts(ctx context.Context) ([]engine.DraftView, error) {
+	var out []engine.DraftView
+	return out, c.get(ctx, "/v1/drafts", &out)
+}
+
 // Review asks what an install of app with settings s would do.
 func (c Client) Review(ctx context.Context, app string, s catalog.Settings, user string) (engine.Review, error) {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	var out engine.Review
 	return out, c.API.Do(ctx, "POST", "/v1/review", api.Request{App: app, Settings: &s, User: user}, &out)
+}
+
+// ReviewDraft asks what an install of waiting draft draft (its draft id)
+// would do, with Ronnie's choices and settings s.
+func (c Client) ReviewDraft(ctx context.Context, draft string, ch catalog.Choices, s catalog.Settings, user string) (engine.Review, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	var out engine.Review
+	return out, c.API.Do(ctx, "POST", "/v1/review", api.Request{Draft: draft, Choices: &ch, Settings: &s, User: user}, &out)
 }
 
 // Install starts an install, as reviewed (hash), with the first admin's

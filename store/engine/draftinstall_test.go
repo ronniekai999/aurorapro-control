@@ -543,6 +543,11 @@ func TestARunningInstallHoldsItsID(t *testing.T) {
 		{"20261128T090000000000000-freshrss", "fresh", false},
 		{"20261128T090000000000000-grocy", "freshrss", false},
 		{"../x", "x", false},
+		// Not a draft id, though long enough and naming the app after its
+		// 25th character: a letter in the time, a time too short, a capital.
+		{"2026112xT090000000000000-freshrss", "freshrss", false},
+		{"20261128T09000000000000/-freshrss", "freshrss", false},
+		{"20261128T090000000000000-Freshrss", "Freshrss", false},
 	} {
 		if got := draftIsFor(c.id, c.app); got != c.want {
 			t.Errorf("draftIsFor(%q, %q) = %v", c.id, c.app, got)

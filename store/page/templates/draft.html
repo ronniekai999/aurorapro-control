@@ -1,0 +1,86 @@
+{{define "content"}}
+{{$v := .}}
+{{$d := .Draft}}
+{{with .App}}
+<nav class="crumbs" aria-label="Breadcrumb">
+<a href="/">Store</a><span aria-hidden="true">/</span><a href="/#drafts">Drafts</a><span aria-hidden="true">/</span><span aria-current="page">{{.Name}}</span>
+</nav>
+{{template "notices" $v.Notices}}
+<div class="columns{{if $v.Review}} columns-review{{end}}">
+<div class="col-main">
+<section class="card app-head">
+<div class="badge badge-lg tone-{{.Tone}}" aria-hidden="true">{{.Badge}}</div>
+<div class="app-head-text">
+<span class="eyebrow">Draft</span>
+<h1>{{.Name}}</h1>
+<p class="lede">An app from LinuxServer's list that nobody has written a Store entry for. The Store builds everything it would install; the words in the box below are the proposer's, not the Store's.</p>
+<div class="chips"><span class="chip">{{.Group}}</span><span class="chip chip-mono">{{.Image}}</span><span class="chip chip-teal">{{template "icon-lock-small"}}Tinyauth</span><span class="chip">Its own login: not known</span></div>
+</div>
+</section>
+{{template "proposed" (args $v $d)}}
+{{with $v.Form}}{{template "settings" (args $v .)}}{{end}}
+{{if or .Risks .Notes}}
+<section class="card stack" aria-labelledby="before">
+<h2 id="before">Before you install</h2>
+{{if .Risks}}
+<div class="facts-group">
+<h3>What it can reach</h3>
+<ul class="facts">{{range .Risks}}<li class="fact fact-warn">{{template "icon-warn"}}<span>{{.}}</span></li>{{end}}</ul>
+</div>
+{{end}}
+{{if .Notes}}
+<div class="facts-group">
+<h3>Good to know</h3>
+<ul class="facts">{{range .Notes}}<li class="fact">{{template "icon-info"}}<span>{{.}}</span></li>{{end}}</ul>
+</div>
+{{end}}
+</section>
+{{end}}
+</div>
+<aside class="col-side" aria-labelledby="panel-title">
+{{if $v.Review}}
+{{template "review" (args $v $v.Review)}}
+{{else}}
+<section class="card card-glow stack review-wait">
+<div class="panel-head"><h2 id="panel-title">Review</h2><span class="chip chip-amber">Nothing has run yet</span></div>
+<p class="lede">Choose its settings and the two choices, then press <strong>Review</strong>. The engine builds the app from the draft, works out every file the install writes and runs its checks: you see all of it here, and nothing changes on the server.</p>
+<ul class="facts">
+<li class="fact">{{template "icon-file"}}<span>Its compose file and Caddy route, line by line</span></li>
+<li class="fact">{{template "icon-check"}}<span>The checks: the name, the address and a port are free, Caddy takes the route, the compose file is valid</span></li>
+<li class="fact">{{template "icon-shield"}}<span>What it can reach, with the choices you made</span></li>
+</ul>
+<p class="note">A draft is reviewed on this page only, never from the command line.</p>
+</section>
+{{end}}
+</aside>
+</div>
+{{end}}
+{{end}}
+
+{{/* The proposer's words, set apart from the Store's: what Lumi (or root,
+on the command line) read in LinuxServer's list. Each is clipped, wrapped
+and kept inside its own box (.words), so no line of it can be drawn over
+another. */}}
+{{define "proposed"}}
+{{$v := index . 0}}{{$d := index . 1}}
+<section class="card stack proposed" id="proposed" aria-labelledby="proposed-title">
+<div class="panel-head"><h2 id="proposed-title">{{$d.Label}}</h2><span class="chip {{if $d.Lumi}}chip-lilac{{else}}chip-blue{{end}}">The proposer's words</span></div>
+<p class="note">What the proposer read in LinuxServer's list. The Store checks only that it's plain text: the summary becomes its tile's text and its category picks the dashboard group. Nothing else here goes into the install.</p>
+<blockquote class="words words-quote">{{$d.Summary}}</blockquote>
+<dl class="kv">
+{{if $d.Category}}<div><dt>LinuxServer's categories</dt><dd class="words">{{$d.Category}}</dd></div>{{end}}
+<div><dt>LinuxServer's version</dt><dd class="words mono">{{$d.Version}}</dd></div>
+<div><dt>Built</dt><dd class="words">{{$d.Built}}</dd></div>
+<div><dt>Proposed</dt><dd>{{$v.Zone.Date $d.Proposed}}</dd></div>
+<div><dt>Waits until</dt><dd>{{$v.Zone.Date $d.Until}}</dd></div>
+</dl>
+<p class="note">The install pulls <span class="words mono">{{$d.Image}}</span> as it is when you install, which may be newer than <span class="words">{{$d.Version}}</span>.</p>
+{{if $d.LeftOut}}
+<div class="facts-group">
+<h3>What it left out</h3>
+<p class="note">Optional ports, folders and settings LinuxServer lists that the draft doesn't use. A draft takes no settings of its own.</p>
+<ul class="left-out">{{range $d.LeftOut}}<li class="words">{{.}}</li>{{end}}</ul>
+</div>
+{{end}}
+</section>
+{{end}}

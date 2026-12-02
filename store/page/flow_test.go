@@ -620,20 +620,21 @@ func TestGETsChangeNothing(t *testing.T) {
 		"not installed": catalogEngine(),
 		"installed":     installed("subs", "Download", true),
 	} {
+		eng.drafts = []engine.DraftView{freshRSSDraft()}
 		eng.opID = opInstall
 		run := fakeOp(opInstall, "install", "running")
 		eng.ops = map[string]api.OpStatus{opInstall: run, opRemove: fakeOp(opRemove, "remove", "done")}
 		hs := newHarness(t, eng)
 		for _, path := range []string{"/", "/apps/bazarr", "/apps/bazarr/undo", "/apps/bazarr/ops/" + opInstall, "/apps/bazarr/ops/" + opInstall + "/status",
 			"/apps/bazarr/ops/" + opRemove, "/apps/bazarr/review", "/apps/bazarr/install", "/apps/bazarr/remove",
-			"/installed", "/activity", "/api/summary"} {
+			"/installed", "/activity", "/api/summary", "/drafts/" + draftFresh, "/drafts/" + draftFresh + "/review"} {
 			for _, method := range []string{"GET", "HEAD"} {
 				hs.do(method, path, "", as(allowed))
 			}
 		}
 		eng.activity = []engine.Op{run.Op}
 		hs.do("GET", "/apps/bazarr", "", as(allowed))
-		if eng.askedFor("Review", "Install", "Remove") {
+		if eng.askedFor("Review", "ReviewDraft", "Install", "Remove") {
 			t.Errorf("%s: a GET asked %v", name, eng.asked)
 		}
 	}
@@ -644,7 +645,7 @@ func TestGETsChangeNothing(t *testing.T) {
 func TestTheFlowsFormsNeedTheOriginAndToken(t *testing.T) {
 	tok := Token(testKey, allowed, noon)
 	installForm := "subdomain=subs&group=Download&kuma=on&hash=" + fakeHash
-	for _, path := range []string{"/apps/bazarr/review", "/apps/bazarr/install", "/apps/bazarr/remove"} {
+	for _, path := range []string{"/apps/bazarr/review", "/apps/bazarr/install", "/apps/bazarr/remove", "/drafts/" + draftFresh + "/review"} {
 		for name, headers := range map[string][]string{
 			"no token":       {as(allowed), "Origin: " + origin},
 			"another Origin": {as(allowed), "Origin: https://evil.example", "token: " + tok},
@@ -653,7 +654,7 @@ func TestTheFlowsFormsNeedTheOriginAndToken(t *testing.T) {
 		} {
 			eng := installed("subs", "Download", true)
 			if path != "/apps/bazarr/remove" {
-				eng = catalogEngine()
+				eng = draftsEngine(freshRSSDraft())
 			}
 			hs := newHarness(t, eng)
 			form := installForm
