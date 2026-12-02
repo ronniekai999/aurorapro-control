@@ -3,7 +3,8 @@
 The AuroraPro server's stack scripts (`server/`) and the Store (`store/`, `cmd/`,
 `deploy/`). One Go module at the repo root. Plan: `plans/archive/store-plan.md` (S0 to
 S3, done and deployed by Nov 29; its follow-ups are in ClickUp); Store drafts:
-`plans/pending/store-drafts.md` (Phase 1 deployed Dec 2; Phase 2 is Lumi's); tracker:
+`plans/pending/store-drafts.md` (Phase 1 deployed Dec 2; Phase 2 is in the lumi repo, but
+for step 2.1's PR here for `store/catalog/testdata/linuxserver-drafts.json`); tracker:
 ClickUp (AuroraPro › Lumi › Server).
 
 ## Workflow
@@ -227,11 +228,13 @@ ClickUp (AuroraPro › Lumi › Server).
   D18: a LinuxServer image's first start re-owns its app's files, which took FreshRSS four
   minutes on the server's busy disk), and the wait ends early when its container has
   exited or died, or restarted three times since the wait began. A stop of the engine ends
-  a wait at its next check that fails, and cuts an image's pull short; the op then puts
-  itself back. A step under way finishes first, and an op whose next checks pass at once
-  can still finish. No new op starts once it's stopping. An engine from before 1.8a waits
-  3 minutes, and a stop waits for its op (up to the unit's 15 minutes; then systemd kills
-  it and the next start's recover puts the op back).
+  a wait at once, or when the check under way returns (a wait begun after the stop runs
+  one check first), and cuts an image's pull short; the op then puts itself back. A check
+  that passes ends its wait as passed, so an op whose next checks pass at once can still
+  finish, and a step under way (a container's start, S3.4's admin check) finishes first.
+  No new op starts once it's stopping. An engine from before 1.8a waits 3 minutes, and a
+  stop waits for its op. Either way the unit's 15 minutes bound a stop: then systemd kills
+  the engine, and the next start's recover puts the op back.
 - The stack's three Docker proxies are allowlisting proxies (wollomatic/socket-proxy,
   steps 2.0b and 3.2a): GET and HEAD only, for the paths their callers use, pinned by
   `server/proxies_test.go`, which also allows no service but Homepage and socket-proxy
@@ -375,12 +378,15 @@ ClickUp (AuroraPro › Lumi › Server).
   - The Store's programs, put back by hand (a rollback): install.sh keeps no copy of
     them (it backs up only `stack`), so each deploy's steps copy both first
     (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
-    Store drafts' deploys named theirs by what they replaced: `.bak-d18` holds the
-    programs from before 1.8 (S3.4's, which can't undo a draft), `.bak-d18a` 1.8's (from
-    before 1.8a); both are kept until Store drafts' step 2.7. Roll those back with
-    `docs/store-drafts-deploy.md` (8.8 to 1.8's, R to before 1.8), which also puts back
-    `stack`, the Store's source and `install.sh`, and checks each copy against the sha256
-    recorded at the deploy.
+    Store drafts' deploys use the same scheme with a `d` (`.bak-d<step>`, named for the
+    deploy that made the copy): `.bak-d18` holds the programs 1.8's deploy replaced
+    (S3.4's, which can't undo a draft), `.bak-d18a` those 1.8a's replaced (1.8's). Both,
+    with `/root/d18-backup` (the sha256 records and the source, `install.sh` and `stack`
+    copies the rollbacks read), are kept until Store drafts' step 2.7. Roll them back
+    with `docs/store-drafts-deploy.md`: 8.8 puts back 1.8's programs and source (1.8a
+    changed nothing else); R puts back S3.4's programs, S3.3's `stack`, and the source and
+    `install.sh` from before 1.8. Each checks the programs it puts back against the sha256
+    recorded before its deploy; R checks `stack` by its fingerprint.
     Undo first any app the older engine's catalog lacks (it can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
