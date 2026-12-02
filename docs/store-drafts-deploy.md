@@ -12,6 +12,9 @@ to undo.
   Lumi's mcp-store (Phase 2).
 - `/etc/tmpfiles.d/aurora-store-propose.conf`, which makes `/run/aurora-store-propose` (750
   root:aurora-store-propose) at every boot. The engine makes its socket there.
+- What the FreshRSS try (steps 4 and 5) leaves: its drafts' files and ops in the engine's
+  state, its settings folder (`APPDATA/freshrss`) and `apps/freshrss/.env`, its image, and
+  Caddy's certificate for its address. Its container, route and record go with its undo.
 
 **What doesn't change:** the unit files (unchanged since S2.1), the page's route (`store.caddy`),
 the dashboard's Store tile, the compose files, the Caddyfile, `setup.sh`, and every app's
@@ -20,8 +23,9 @@ container. Step 3 checks the unit files, the route and the tile from `install.sh
 **What restarts:** the engine and the page, each for a few seconds. The engine's restart waits
 for a running install or undo to finish, and step 0 checks that none is running.
 
-Run everything as root on the server. Step 4 uses the shell variables step 4.3 sets, so run
-it in one shell (in a new one, run 4.3's `P=`, `G=`, `IMG=` and `probe` lines again). Every
+Run everything as root on the server, in bash (the steps use `SECONDS`, `read -s` and
+`<(…)`). Steps 4 and 5 use the shell variables and functions step 4.3 sets, so run them in one
+shell (in a new one, run 4.3's block down to `waiting_off` again). Every
 command prints names, modes, states and counts only: no secret, no Tinyauth name. If any check
 doesn't match, stop there and send me what it printed. Every step can be run again: a second
 try keeps the first try's backups and records (the drafts counted in steps 4 and 5 then
@@ -54,8 +58,9 @@ include the first try's).
    ```
    sha256sum /opt/mediastack/stack | cut -c1-16
    ```
-   It prints `b44351e56d85e8e9`. (Anything else: stop and tell me; `install.sh` would refuse a
-   `stack` it doesn't know anyway.)
+   It prints `b44351e56d85e8e9`, or on a second try after `install.sh` updated it,
+   `0d240f3177d3b8ca` (this deploy's). Anything else: stop and tell me (`install.sh` would
+   refuse a `stack` it doesn't know anyway).
 5. **The proposer's user doesn't exist yet:**
    ```
    getent passwd aurora-store-propose | wc -l; getent group aurora-store-propose | wc -l
@@ -124,7 +129,10 @@ as it is` and exits non-zero; that's expected.
  awk '$2 == "on"' /root/d18-backup/list.before | wc -l)
 ```
 It prints `…/review-bazarr.before:1` and the same for the other two (each is a whole review,
-not an error), then `3`.
+not an error), then `3`. If a review prints `:0` or the count isn't `3` (the engine was busy or
+didn't answer when they were recorded), delete `/root/d18-backup/review-*.before` and
+`list.before` and run this again. Do that before step 3 only: after it, they'd record this
+deploy's engine.
 
 ## 3. Install
 
@@ -158,8 +166,9 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
   `install.sh` back.
 - **Under `== the proposer's socket`, at the very end:** everything else is installed and
   working. Nothing uses that socket until Phase 2. Run
-  `journalctl -u aurora-store -n 50 --no-pager | grep "proposer's socket"` (its lines hold
-  names, a uid and a path only) and send me what it prints with the `FAIL` line.
+  `journalctl -u aurora-store -n 50 -o cat --no-pager | grep -i propose` (those lines hold
+  names, a uid, a path and a system error only) and send me what it prints with the `FAIL`
+  line.
 - **Anywhere else:** roll back (section R), then send me the `FAIL` line.
 
 ## 4. The proposer's socket
@@ -187,6 +196,11 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
      docker run --rm --network none --user "$user" --entrypoint curl \
        -v /run/aurora-store-propose:/run/aurora-store-propose:ro "$IMG" \
        -q -s --max-time 10 --unix-socket /run/aurora-store-propose/propose.sock "$@"; }
+   DRAFT='{"image":"freshrss","summary":"freshrss is a free, self-hostable aggregator for rss feeds.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"],"left_out":[]}'
+   # Lists FreshRSS's waiting drafts, and discards them (root's): an app has
+   # one waiting draft at most, so a try that left one would stop the next.
+   waiting() { aurora-store drafts | awk '$2 == "freshrss" && $3 == "waiting" {print $1}'; }
+   waiting_off() { for id in $(waiting); do aurora-store discard "$id" -y; done; }
    probe "$P" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
    probe "$P" -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{}' http://store/v1/install
    probe "65532:$G" -o /dev/null -w '%{http_code}\n' http://store/v1/catalog
@@ -198,20 +212,17 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
      the engine's uid check refuses it.
 4. **The proposer proposes FreshRSS's draft, and root discards it:**
    ```
-   probe "$P" -w '\n%{http_code}\n' -H 'Content-Type: application/json' \
-     -d '{"image":"freshrss","summary":"freshrss is a free, self-hostable aggregator for rss feeds.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"],"left_out":[]}' \
-     http://store/v1/propose
-   aurora-store drafts
-   ```
-   - The propose prints `{"id":"<draft id>"}` and `200`.
-   - `drafts` lists that id: `freshrss`, `waiting`, `(lumi)`. The proposer's socket records every
-     draft as Lumi's.
-
-   ```
-   aurora-store discard <that draft id> -y
+   waiting_off
+   probe "$P" -w '%{http_code}\n' -H 'Content-Type: application/json' -d "$DRAFT" http://store/v1/propose
+   aurora-store drafts | grep -c 'freshrss .*waiting .*(lumi)'
+   waiting_off
    aurora-store drafts | grep -c discarded
    ```
-   It prints `Discarded.` and `1`.
+   It prints:
+   - `{"id":"<draft id>"}` and `200` (on two lines);
+   - `1`: the draft waits, recorded as Lumi's (the proposer's socket records every draft so);
+   - `Discarded.`;
+   - `1`.
 5. **After a restart.** None of this may depend on the engine having just been installed. The
    engine opens the proposer's socket once it has put back anything left over and checked
    Tinyauth, so wait until the proposer gets its answer (at most a minute):
@@ -230,19 +241,20 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    It prints `answered: yes, after <n> s`, then the same as 4.1 and 4.3: the two modes, then
    `200`, `403`, `403`. Then the proposal and its discard again, as in 4.4:
    ```
-   probe "$P" -w '\n%{http_code}\n' -H 'Content-Type: application/json' \
-     -d '{"image":"freshrss","summary":"freshrss is a free, self-hostable aggregator for rss feeds.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"],"left_out":[]}' \
-     http://store/v1/propose
-   aurora-store discard <that draft id> -y
+   waiting_off
+   probe "$P" -w '%{http_code}\n' -H 'Content-Type: application/json' -d "$DRAFT" http://store/v1/propose
+   aurora-store drafts | grep -c 'freshrss .*waiting .*(lumi)'
+   waiting_off
    aurora-store drafts | grep -c discarded
    ```
-   It prints `{"id":"<a new draft id>"}` and `200`, `Discarded.`, then `2`.
+   It prints `{"id":"<a new draft id>"}` and `200`, `1`, `Discarded.`, then `2`.
 
 ## 5. A draft on the Store page, from proposal to undo
 
 1. **Propose it as root:**
    ```
-   (umask 077; printf '%s\n' '{"image":"freshrss","summary":"freshrss is a free, self-hostable aggregator for rss feeds.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"],"left_out":[]}' > /root/d18-backup/freshrss-draft.json)
+   (umask 077; printf '%s\n' "$DRAFT" > /root/d18-backup/freshrss-draft.json)
+   waiting_off
    aurora-store propose /root/d18-backup/freshrss-draft.json
    ```
    It prints `Kept as draft <id>. Review and install it on the Store page.`
@@ -265,10 +277,10 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    docker ps --filter name='^freshrss$' --format '{{.Names}} {{.Ports}}'
    docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' freshrss
    grep -c '"draft"' /opt/mediastack/apps/freshrss/store.json
-   curl -s -o /dev/null -D /root/d18-backup/freshrss.headers -w '%{http_code}\n' \
+   curl -q -s -o /dev/null -D /root/d18-backup/freshrss.headers -w '%{http_code}\n' \
      --resolve freshrss.aurorapro.app:443:127.0.0.1 https://freshrss.aurorapro.app/
    grep -ciE '^x-tinyauth-location:|^location: [^ ]*/login' /root/d18-backup/freshrss.headers
-   curl -s --resolve store.aurorapro.app:443:127.0.0.1 https://store.aurorapro.app/api/summary; echo
+   curl -q -s --resolve store.aurorapro.app:443:127.0.0.1 https://store.aurorapro.app/api/summary; echo
    ```
    (Both curls go to Caddy on this server, as the engine's own address check does, not out
    through the router.)
@@ -277,7 +289,8 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    - `freshrss 127.0.0.1:9100->80/tcp` (its port as the review said);
    - `freshrss_default`: its own network only, not `mediastack_default`;
    - `1`;
-   - `401` (or a `302`), then `1`: Tinyauth's answer, which sends a browser to its login;
+   - `401` (or a 3xx), then `1`: Tinyauth's answer, with its own header (or its login
+     redirect);
    - `{"installed":4,"catalog":3}`. The page keeps these counts for 30 s, so if it still shows
      3, run it again after 30 s.
 
@@ -291,7 +304,7 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    ls /opt/mediastack/caddy-apps/freshrss.caddy 2>/dev/null | wc -l
    aurora-store drafts | grep freshrss | grep -c undone
    aurora-store activity | head -2
-   curl -s --resolve store.aurorapro.app:443:127.0.0.1 https://store.aurorapro.app/api/summary; echo
+   curl -q -s --resolve store.aurorapro.app:443:127.0.0.1 https://store.aurorapro.app/api/summary; echo
    ```
    It prints:
    - `0`: no container;
@@ -304,17 +317,20 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    stay, as for every app. Removing them is your call: they're only this test's.
 5. **Discard on the page, and the name stays out of the logs:**
    ```
+   waiting_off
    aurora-store propose /root/d18-backup/freshrss-draft.json
    ```
    - On the page, open the new draft and press Discard the draft. It lands on its page, saying
      "This draft was discarded".
    - Then on the server, type your Tinyauth name at the prompt. It isn't shown, and it reaches
-     `grep` through a pipe, never on a command line.
+     `grep` through a pipe, never on a command line. The drafts are searched for it as a
+     recorded name (`"name": "…"`), and the logs as their messages alone (`-o cat`: no host
+     or unit name that could hold it).
    ```
    aurora-store drafts | grep -c discarded
    read -rsp 'Tinyauth name (not shown): ' NAME; echo
-   grep -cHF -f <(printf '%s\n' "$NAME") /var/lib/aurora-store/drafts/*.json | awk -F: '{n+=$NF} END {print n}'
-   journalctl -u aurora-store -u aurora-store-page --since "$(cat /root/d18-backup/started)" --no-pager > /root/d18-backup/journal.d18
+   grep -cHF -f <(printf '"name": "%s"\n' "$NAME") /var/lib/aurora-store/drafts/*.json | awk -F: '{n+=$NF} END {print n}'
+   journalctl -u aurora-store -u aurora-store-page --since "$(cat /root/d18-backup/started)" -o cat --no-pager > /root/d18-backup/journal.d18
    grep -c 'draft discarded' /root/d18-backup/journal.d18
    grep -cF -f <(printf '%s\n' "$NAME") /root/d18-backup/journal.d18
    unset NAME
@@ -330,7 +346,7 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
 
 1. **The catalog:**
    ```
-   aurora-store list | cmp -s - /root/d18-backup/list.before && echo "list same" || echo "list DIFFERS"
+   aurora-store list 2>&1 | cmp -s - /root/d18-backup/list.before && echo "list same" || echo "list DIFFERS"
    ```
    It prints `list same`: the same three, `on`, and no installed draft.
 2. **Their reviews:**
@@ -342,13 +358,18 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
    It prints `bazarr same` and `dozzle same`.
    - Speedtest Tracker prints `same` if step 0.2 printed `1` or more (`cat /root/d18-backup/s34`).
    - If 0.2 printed `0`, it prints `DIFFERS`. That's S3.4's change: its review now asks for its
-     first admin's password again, which these two counts show:
+     first admin's password again. These show that, and that nothing else differs (the first
+     admin's line, the note on why it's asked again, and the password's own file are the
+     lines S3.4 changes):
      ```
      grep -c 'its password typed at install' /root/d18-backup/review-speedtest-tracker.before
      aurora-store review speedtest-tracker 2>&1 | grep -c 'its password typed at install'
+     skip='First admin|admin_password|already holds a database the Store'
+     diff <(grep -vE "$skip" /root/d18-backup/review-speedtest-tracker.before) \
+          <(aurora-store review speedtest-tracker 2>&1 | grep -vE "$skip") >/dev/null && echo "the rest same"
      ```
-     They print `0`, then `1`. Its next reinstall asks for the password, and keeps the admin it
-     has.
+     They print `0`, `1`, then `the rest same`. Its next reinstall asks for the password, and
+     keeps the admin it has.
    - Any other difference: stop, and look at it with
      `diff /root/d18-backup/review-<app>.before <(aurora-store review <app> 2>&1)` on the
      server. It can quote the stack's settings, so don't paste it in a chat: tell me which lines
@@ -375,19 +396,23 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
 Use this only if a step above says to. It puts back the programs, `stack`, the source and
 `install.sh` from before this deploy (S3.3's or S3.4's). It reads the records and the journal
 from their files, so it works whether the engine answers or not.
+Steps 1 and 2 need this deploy's engine, while it still runs.
 1. **Undo every installed draft first,** on the page (Undo install) or with `stack undo <app>`.
-   The older engine's catalog lacks them, so it couldn't undo them.
+   The older engine's catalog lacks them, so it couldn't undo them. Then discard any draft
+   still waiting, so a later try of this deploy can propose FreshRSS again:
    ```
    grep -l '"draft"' /opt/mediastack/apps/*/store.json 2>/dev/null | wc -l
+   for id in $(aurora-store drafts 2>/dev/null | awk '$3 == "waiting" {print $1}'); do aurora-store discard "$id" -y; done
    ```
-   It must print `0`. (If install.sh stopped before the engine answered, no draft was
-   installed, and it prints `0`.)
+   It must print `0`, and `Discarded.` for each draft still waiting. (If install.sh stopped
+   before the engine answered, no draft was installed or proposed, and it prints only `0`.)
 2. **Nothing running or waiting** (an older engine can't finish or put back an op a newer one
    started):
    ```
    grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
    ```
-   It must print `0`.
+   It must print `0`. If not, put it back with this deploy's engine first (`aurora-store
+   recover`, again until this prints `0`), or send me the count.
 3. **Put the programs back.** Stop the page's socket, the page and the engine, and copy each
    program back through a `.new` file and `mv`, so nothing running reads a half-written file:
    ```

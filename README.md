@@ -52,8 +52,8 @@ Drafts, as root:
 aurora-store propose <file>     keep a draft: one LinuxServer image, as JSON
 aurora-store drafts             the drafts and their states (waiting, discarded,
                                 expired, installing, installed, undone)
-aurora-store discard <id> [-y]  set one aside that isn't installed (nothing else
-                                changes)
+aurora-store discard <id> [-y]  set one aside that isn't installing or installed
+                                (nothing else changes)
 ```
 
 A draft is reviewed and installed on the Store page only. Once installed, `stack list`
