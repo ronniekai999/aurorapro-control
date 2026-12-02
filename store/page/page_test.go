@@ -539,6 +539,9 @@ func TestThePagesLetTheirFormsCarryTheirOrigin(t *testing.T) {
 		"a refusal":         newHarness(t, catalogEngine()).do("GET", "/", "", as("intruder")),
 		"the Installed tab": newHarness(t, installed("subs", "Download", true)).do("GET", "/installed", "", as(allowed)),
 		"the Activity tab":  newHarness(t, catalogEngine()).do("GET", "/activity", "", as(allowed)),
+		"a draft's page":    newHarness(t, draftsEngine(freshRSSDraft())).do("GET", "/drafts/"+draftFresh, "", as(allowed)),
+		"a draft's review": newHarness(t, draftsEngine(freshRSSDraft())).do("POST", "/drafts/"+draftFresh+"/review",
+			"subdomain=rss&group=Run+the+server&token="+Token(testKey, allowed, noon), as(allowed), "Origin: "+origin),
 	} {
 		page := w.Body.String()
 		if m := referrerMetas(page); len(m) != 1 || m[0] != "same-origin" {
@@ -551,7 +554,9 @@ func TestThePagesLetTheirFormsCarryTheirOrigin(t *testing.T) {
 			}
 		}
 	}
-	if forms < 3 { // the settings form, the review's Install, the undo's confirm
+	// The settings form, the review's Install, the undo's confirm; a
+	// draft's settings form and Discard (twice), and its review's Install.
+	if forms < 7 {
 		t.Errorf("only %d forms looked at", forms)
 	}
 }

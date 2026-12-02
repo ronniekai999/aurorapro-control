@@ -372,7 +372,7 @@ func (p *Page) installDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.logf("draft install started: %q", op)
-	http.Redirect(w, r, "/apps/"+a.ID+"/ops/"+url.PathEscape(op), http.StatusSeeOther)
+	http.Redirect(w, r, "/apps/"+d.App+"/ops/"+url.PathEscape(op), http.StatusSeeOther)
 }
 
 // discardDraft marks a waiting draft discarded, and goes to its page, which

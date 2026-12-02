@@ -859,3 +859,38 @@ func TestAnInstalledDraftsUndoWithNoAnswer(t *testing.T) {
 	}
 	mustHave(t, "the undo with no answer", page, "The engine didn't say whether the undo started", "The Activity tab shows it if it did", `href="/activity">See the activity`)
 }
+
+// A record that names no draft, or a draft id the engine doesn't make, for
+// an app no longer in the catalog, isn't shown as an installed draft: the
+// engine wouldn't undo it (engine.Removable), so it gets no page and no Undo.
+func TestOnlyADraftsRecordMakesAnInstalledDraft(t *testing.T) {
+	for name, draft := range map[string]string{"no draft": "", "not a draft id": "../" + draftLidarr} {
+		eng := installedDraftEngine()
+		eng.recs[0].Draft = draft
+		hs := newHarness(t, eng)
+		if w := hs.do("GET", "/apps/lidarr", "", as(allowed)); w.Code != 404 {
+			t.Errorf("%s: its page: %d", name, w.Code)
+		}
+		page := text(hs.do("GET", "/installed", "", as(allowed)))
+		mustHave(t, name+": the Installed tab", page, "isn't in the Store's catalog any more")
+		mustNotHave(t, name+": the Installed tab", page, `href="/apps/lidarr/undo"`, "from a draft")
+	}
+}
+
+// A failed install's page says its draft waits only while it does: once
+// installed again (or discarded), it doesn't.
+func TestAFailedDraftInstallSaysTheDraftWaitsOnlyWhenItDoes(t *testing.T) {
+	failed := draftOp(opDraftInstall, "install", "rolled_back", catalog.Choices{}, "Image pulled")
+	for state, waits := range map[string]bool{engine.DraftWaiting: true, engine.DraftDiscarded: false, engine.DraftInstalled: false} {
+		eng := installedDraftEngine()
+		eng.drafts[1].State = state
+		if state != engine.DraftInstalled {
+			eng.recs = nil
+		}
+		eng.ops[opDraftInstall] = failed
+		page := text(newHarness(t, eng).do("GET", "/apps/lidarr/ops/"+opDraftInstall, "", as(allowed)))
+		if got := strings.Contains(page, "The draft is still waiting"); got != waits {
+			t.Errorf("%s: says it waits: %v", state, got)
+		}
+	}
+}

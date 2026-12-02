@@ -397,7 +397,7 @@ var layoutResultRE = regexp.MustCompile(`LAYOUT(\{.*?\})LAYOUT`)
 // review, an installed draft's page, its install's op page and its undo,
 // the Installed and Activity tabs, a discarded draft's page, the notice of
 // another draft's install running, and the pages when the engine won't list
-// the drafts in Chrome,
+// the drafts, in Chrome,
 // at a desktop's width and two phones', with the longest App ID a draft may
 // have and a proposer's words at their longest and oddest, and checks with
 // layoutScript that nothing runs past its box: no line of it is drawn over

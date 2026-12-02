@@ -84,7 +84,7 @@ func TestRootProposesListsAndDiscardsDrafts(t *testing.T) {
 // Propose is root's on this socket; the page gets the drafts list (Store
 // drafts 1.6) and discard (1.7), naming who's signed in; nobody else gets
 // any of them.
-func TestTheDraftRoutesAreRootsOnly(t *testing.T) {
+func TestTheDraftRoutesCallers(t *testing.T) {
 	c, _, _, uid := setupAs(t, slowProbe{})
 	ctx := context.Background()
 	for _, caller := range []int64{pageUID, 1234, 65532} {

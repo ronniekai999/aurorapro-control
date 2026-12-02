@@ -547,9 +547,9 @@ func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *api.Error
 	if errors.As(err, &ae) && ae.Reason == api.ReasonPageOff {
 		// The engine checks Tinyauth's settings at its start, every hour
-		// (every minute while it can't tell) and right before a page install
-		// or remove, and answers the page nothing while one is an OAuth or
-		// LDAP setting, or it can't tell.
+		// (every minute while it can't tell) and right before a page install,
+		// remove, discard or tile key, and answers the page nothing while one
+		// is an OAuth or LDAP setting, or it can't tell.
 		v := p.base(r, "The Store page is off")
 		v.Problem = &problem{Code: 503, Kind: "Switched off", Title: "The Store page is switched off",
 			Message: "The engine checks Tinyauth's settings before it answers this page, and it takes local Tinyauth users only, since an OAuth or LDAP login could carry the same name. Until that's so, the page shows nothing. Nothing was changed.",

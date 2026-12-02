@@ -417,7 +417,9 @@ func (p *Page) review(w http.ResponseWriter, r *http.Request) {
 // engine didn't answer in time, the connection broke, or it failed on its
 // side): the op may have started all the same, so the page can't say
 // nothing changed. It points to the app's page, which shows the op if it
-// did. A refusal (4xx) or the page switched off are engineRefused's.
+// did (a draft's: the draft's page before its install, the Activity tab
+// for its undo). A refusal (4xx) or the page switched off are
+// engineRefused's.
 func (p *Page) maybeStarted(w http.ResponseWriter, r *http.Request, a *appView, nav navCounts, err error, what string) bool {
 	var ae *api.Error
 	if errors.As(err, &ae) && (ae.Status < 500 || ae.Reason == api.ReasonPageOff) {
@@ -1027,8 +1029,9 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		if install {
 			v.Eyebrow, v.Headline = "Not installed", "The install didn't finish"
 			v.Lede = "A step failed, so everything the install had changed was put back: nothing of " + a.Name + " is left running. What failed is below."
-			if a.DraftID != "" {
-				v.Lede += " The draft is still waiting, if its week isn't over: its page can review it again."
+			if a.DraftID != "" && a.PageURL != "" && !a.Installed {
+				// PageURL is set for a draft only while it waits.
+				v.Lede += " The draft is still waiting: its page can review it again."
 			}
 		} else {
 			v.Eyebrow, v.Headline = "Still installed", "The undo didn't finish"

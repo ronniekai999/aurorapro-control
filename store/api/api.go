@@ -1,8 +1,8 @@
 // Package api is the engine's socket API, for the stack command and the
 // Store page: JSON over HTTP on a Unix socket. What a caller can send is an
 // app ID from the catalog and its Settings; a waiting draft's id with its
-// Settings and two Choices, to review or install it (the page only), or to
-// discard it; an installed draft's App ID, to undo it; or a draft to propose
+// Settings and two Choices, to review it, to install it (the page only), or
+// to discard it; an installed draft's App ID, to undo it; or a draft to propose
 // (catalog.Draft, which the engine checks and builds the app from itself):
 // root on this socket, the proposer on its own (propose.go). Everything else
 // is the engine's.

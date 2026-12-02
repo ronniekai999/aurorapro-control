@@ -573,8 +573,12 @@ func TestADraftOnThePageThroughTheRealEngine(t *testing.T) {
 		}
 		page := r.Body.String()
 		// The review's Install form, as a browser would send it.
+		at := strings.Index(page, `action="/drafts/`+id+`/install"`)
+		if at < 0 {
+			t.Fatalf("the review has no Install:\n%s", page)
+		}
 		install := url.Values{}
-		for _, m := range hiddenRE.FindAllStringSubmatch(page[strings.Index(page, `action="/drafts/`+id+`/install"`):], -1) {
+		for _, m := range hiddenRE.FindAllStringSubmatch(page[at:], -1) {
 			if m[1] != "token" {
 				install.Set(m[1], html.UnescapeString(m[2]))
 			}
