@@ -48,11 +48,11 @@
 {{if .Schedule}}<div><dt>Schedule</dt><dd>{{sentence .Schedule}}</dd></div>{{end}}
 </dl>
 <div class="actions">
-<a class="btn btn-primary" href="{{.Address}}" target="_blank" rel="noopener noreferrer">Open {{.Name}}{{template "icon-external"}}</a>
+<a class="btn btn-primary btn-name" href="{{.Address}}" target="_blank" rel="noopener noreferrer">Open {{.Name}}{{template "icon-external"}}</a>
 {{if $v.Dashboard}}<a class="btn btn-secondary" href="{{$v.Dashboard}}" target="_blank" rel="noopener noreferrer">See it on the dashboard</a>{{end}}
 </div>
 <a class="btn btn-danger btn-wide" href="/apps/{{.ID}}/undo">{{template "icon-undo"}}Undo install</a>
-<p class="note">Undo asks first. It takes out the container, its address, tile and check, and keeps its settings folder and keys. Or on the server: <code>stack undo {{.ID}}</code></p>
+<p class="note">Undo asks first. {{if .DraftID}}It takes out the container, its address and tile, and keeps its settings folder and its .env.{{else}}It takes out the container, its address, tile and check, and keeps its settings folder and keys.{{end}} Or on the server: <code>stack undo {{.ID}}</code></p>
 </section>
 {{if .TileKey}}{{template "tile-key" $v}}{{end}}
 {{else if $v.Review}}

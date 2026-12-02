@@ -659,8 +659,8 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.3 A draft's review | merged (#22, Dec 1) |
 | 1.4 Installing and undoing a draft | merged (#23, Dec 1) |
 | 1.5 The proposer's socket | merged (#24, Dec 1) |
-| 1.6 Drafts listed and reviewed on the page | written, in review |
-| 1.7 Installing, discarding and undoing on the page | planned |
+| 1.6 Drafts listed and reviewed on the page | merged (#25, Dec 2) |
+| 1.7 Installing, discarding and undoing on the page | written, in review |
 | 1.8 Phase 1 on the server | planned |
 | 2.1 internal/store | planned |
 | 2.2 mcp-store and its wiring | planned |

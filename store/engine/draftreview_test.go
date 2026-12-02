@@ -619,3 +619,21 @@ func TestALongIDIsClippedAndADiscardCleansUp(t *testing.T) {
 		t.Error("a discard left a crash's temporary file")
 	}
 }
+
+// A draft's stack-network risk reads as a sentence, and says its login is
+// unknown (its Login "none" is only that the Store makes none), never that
+// it has none.
+func TestADraftsStackNetworkRiskSaysItsLoginIsUnknown(t *testing.T) {
+	a := freshRSSDraft().App(catalog.DraftPortMin, catalog.Choices{StackNetwork: true}, ProposerLumi)
+	r := stackNetworkRisk(a)
+	want := "It joins the stack's network (mediastack_default) as you chose in the review, to reach the stack's apps by name. " +
+		"Every app there can reach freshrss directly, without Tinyauth, and whether freshrss has a login of its own is unknown"
+	if !strings.HasPrefix(r, want) || strings.Contains(r, "has no login:") {
+		t.Errorf("the risk: %q", r)
+	}
+	// A hand-made app with no login of its own still says so.
+	ba, _ := catalog.Get("bazarr")
+	if r := stackNetworkRisk(ba); !strings.Contains(r, "Bazarr has no login") {
+		t.Errorf("Bazarr's risk: %q", r)
+	}
+}

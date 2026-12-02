@@ -136,6 +136,8 @@ func (p *Page) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /apps/{id}/ops/{op}/status", p.opStatusJSON)
 	mux.HandleFunc("GET /drafts/{draft}", p.draft)
 	mux.HandleFunc("POST /drafts/{draft}/review", p.reviewDraft)
+	mux.HandleFunc("POST /drafts/{draft}/install", p.installDraft)
+	mux.HandleFunc("POST /drafts/{draft}/discard", p.discardDraft)
 	mux.HandleFunc("GET /static/{file...}", p.staticFile)
 	mux.HandleFunc("/", p.notFound)
 	if p.extra != nil {
@@ -358,7 +360,11 @@ type appView struct {
 	ID, Name, Summary, Image string
 	// DraftID is set for a draft (drafts.go): its draft id, which its forms
 	// name in place of its App ID.
-	DraftID      string
+	DraftID string
+	// PageURL is its page: /apps/<id> for a catalog app or an installed
+	// draft, /drafts/<draft id> for a draft that isn't installed ("" for
+	// one the engine no longer lists).
+	PageURL      string
 	Group        string // its dashboard group: the install's, else its default
 	Badge, Tone  string // its initials and colour
 	Login        string // "none" or "own"
@@ -459,7 +465,7 @@ func (p *Page) apps(ctx context.Context) ([]appView, []api.InstalledApp, navCoun
 	}
 	out := make([]appView, 0, len(cat))
 	for i, a := range cat {
-		v := appView{ID: a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image, Login: a.Login,
+		v := appView{ID: a.ID, PageURL: "/apps/" + a.ID, Name: a.Name, Summary: a.Summary, Image: a.Image, Login: a.Login,
 			Group: a.Defaults.Group, Kuma: a.Defaults.Kuma, Defaults: a.Defaults, Notes: a.Notes, Risks: a.Risks,
 			TileKey: a.TileKey, Admin: a.Admin, AdminFile: a.AdminFile, Schedule: a.Schedule}
 		v.Badge, v.Tone = badge(a, i)
@@ -541,9 +547,9 @@ func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
 	var ae *api.Error
 	if errors.As(err, &ae) && ae.Reason == api.ReasonPageOff {
 		// The engine checks Tinyauth's settings at its start, every hour
-		// (every minute while it can't tell) and right before a page install
-		// or remove, and answers the page nothing while one is an OAuth or
-		// LDAP setting, or it can't tell.
+		// (every minute while it can't tell) and right before a page install,
+		// remove, discard or tile key, and answers the page nothing while one
+		// is an OAuth or LDAP setting, or it can't tell.
 		v := p.base(r, "The Store page is off")
 		v.Problem = &problem{Code: 503, Kind: "Switched off", Title: "The Store page is switched off",
 			Message: "The engine checks Tinyauth's settings before it answers this page, and it takes local Tinyauth users only, since an OAuth or LDAP login could carry the same name. Until that's so, the page shows nothing. Nothing was changed.",

@@ -20,7 +20,10 @@ const (
 	opInstall = "20261128T120000123456789-install-bazarr"
 	opRemove  = "20261128T121000123456789-remove-bazarr"
 	opOther   = "20261128T115900123456789-install-dozzle"
-	fakeHash  = "abababababababababababababababababababababababababababababababab"
+	// A draft's ops (lidarr's, from draftLidarr).
+	opDraftInstall = "20261128T120500123456789-install-lidarr"
+	opDraftRemove  = "20261128T121500123456789-remove-lidarr"
+	fakeHash       = "abababababababababababababababababababababababababababababababab"
 )
 
 // passingReview is a review whose checks all pass, as the engine draws one.
@@ -627,25 +630,27 @@ func TestGETsChangeNothing(t *testing.T) {
 		hs := newHarness(t, eng)
 		for _, path := range []string{"/", "/apps/bazarr", "/apps/bazarr/undo", "/apps/bazarr/ops/" + opInstall, "/apps/bazarr/ops/" + opInstall + "/status",
 			"/apps/bazarr/ops/" + opRemove, "/apps/bazarr/review", "/apps/bazarr/install", "/apps/bazarr/remove",
-			"/installed", "/activity", "/api/summary", "/drafts/" + draftFresh, "/drafts/" + draftFresh + "/review"} {
+			"/installed", "/activity", "/api/summary", "/drafts/" + draftFresh, "/drafts/" + draftFresh + "/review",
+			"/drafts/" + draftFresh + "/install", "/drafts/" + draftFresh + "/discard"} {
 			for _, method := range []string{"GET", "HEAD"} {
 				hs.do(method, path, "", as(allowed))
 			}
 		}
 		eng.activity = []engine.Op{run.Op}
 		hs.do("GET", "/apps/bazarr", "", as(allowed))
-		if eng.askedFor("Review", "ReviewDraft", "Install", "Remove") {
+		if eng.askedFor("Review", "ReviewDraft", "Install", "InstallDraft", "Discard", "Remove") {
 			t.Errorf("%s: a GET asked %v", name, eng.asked)
 		}
 	}
 }
 
-// The flow's forms pass the same checks as any: no review, install or
-// remove reaches the engine without the page's Origin and token.
+// The flow's forms pass the same checks as any: no review, install, remove
+// or discard reaches the engine without the page's Origin and token.
 func TestTheFlowsFormsNeedTheOriginAndToken(t *testing.T) {
 	tok := Token(testKey, allowed, noon)
 	installForm := "subdomain=subs&group=Download&kuma=on&hash=" + fakeHash
-	for _, path := range []string{"/apps/bazarr/review", "/apps/bazarr/install", "/apps/bazarr/remove", "/drafts/" + draftFresh + "/review"} {
+	for _, path := range []string{"/apps/bazarr/review", "/apps/bazarr/install", "/apps/bazarr/remove",
+		"/drafts/" + draftFresh + "/review", "/drafts/" + draftFresh + "/install", "/drafts/" + draftFresh + "/discard"} {
 		for name, headers := range map[string][]string{
 			"no token":       {as(allowed), "Origin: " + origin},
 			"another Origin": {as(allowed), "Origin: https://evil.example", "token: " + tok},

@@ -3,13 +3,16 @@ package page
 // The Installed and Activity tabs: what the engine has installed (its
 // records), and its recent operations, newest first. Both only read. Neither
 // shows the Tinyauth name an op was started with: the engine keeps it for
-// the record, and only `aurora-store status` on the server shows it.
+// the record, and only `aurora-store status` on the server shows it. An
+// installed draft is listed as an app of its own (its page and its undo),
+// found by its record's draft id; its ops link to their pages too.
 
 import (
 	"fmt"
 	"net/http"
 	"time"
 
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
@@ -17,7 +20,8 @@ import (
 type installedView struct {
 	ID, Name, Summary string
 	Badge, Tone       string
-	Known             bool // in the catalog: it has a page and an undo here
+	Known             bool // in the catalog, or an installed draft: it has a page and an undo here
+	Draft             bool // installed from a draft
 	Address, Host     string
 	Group             string
 	Kuma              bool
@@ -33,6 +37,7 @@ type activityView struct {
 	ID, App, AppName string
 	Badge, BadgeTone string
 	Kind             string // "Install", "Undo" or "Tile key"
+	Draft            bool   // a draft's op
 	Title            string // "Install Bazarr", "Undo Bazarr", "Tile key for Speedtest Tracker"
 	State, Tone      string // the state in words, and its colour: run, ok, bad, warn
 	From             string // "Store page", "Command line" or "Not recorded"
@@ -56,10 +61,22 @@ func (p *Page) installedList(w http.ResponseWriter, r *http.Request) {
 	for _, a := range apps {
 		byID[a.ID] = a
 	}
+	var drafts []engine.DraftView // read once, when a draft is installed
 	for i, rec := range recs {
 		iv := installedView{ID: rec.App, Name: rec.App, Group: rec.Settings.Group, Kuma: rec.Settings.Kuma,
 			InstalledAt: rec.Installed, AppData: rec.AppData, Address: rec.Address}
-		if a, ok := byID[rec.App]; ok {
+		a, ok := byID[rec.App]
+		if !ok && isDraftRecord(rec) {
+			if drafts == nil {
+				drafts = p.draftList(r.Context())
+				if drafts == nil {
+					drafts = []engine.DraftView{} // none listed: each from its record alone
+				}
+			}
+			a, ok = p.installedDraftView(r.Context(), rec, drafts), true
+			iv.Draft = true
+		}
+		if ok {
 			iv.Known, iv.Name, iv.Summary, iv.Badge, iv.Tone = true, a.Name, a.Summary, a.Badge, a.Tone
 			iv.TileKey, iv.Tile = a.TileKey != "", rec.Tile
 			if opIDRE.MatchString(rec.Op) {
@@ -115,17 +132,28 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 		av.Kind = "Tile key"
 	}
 	a, known := apps[op.App]
-	if known {
+	switch {
+	case known:
 		av.AppName, av.Badge, av.BadgeTone = a.Name, a.Badge, a.Tone
 		if opIDRE.MatchString(op.ID) {
 			av.Link = "/apps/" + op.App + "/ops/" + op.ID
 		}
-	} else {
+	case engine.ValidDraftID(op.Draft) && catalog.ValidID(op.App):
+		// A draft's op: its page finds the draft by the op (draftOpApp),
+		// installed or not.
+		av.Draft, av.Badge, av.BadgeTone = true, initials(op.App), draftTone(op.App)
+		if opIDRE.MatchString(op.ID) {
+			av.Link = "/apps/" + op.App + "/ops/" + op.ID
+		}
+	default:
 		av.Badge, av.BadgeTone = initials(op.App), tones[i%len(tones)]
 	}
 	av.Title = av.Kind + " " + av.AppName
 	if op.Kind == "tilekey" {
 		av.Title = "Tile key for " + av.AppName
+	}
+	if av.Draft {
+		av.Title += ", from a draft"
 	}
 	// Where it came from, never who: the name stays in the engine's record.
 	switch op.By.Via {

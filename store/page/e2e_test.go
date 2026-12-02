@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net"
 	"net/http"
 	"net/url"
@@ -507,8 +508,7 @@ func TestSpeedtestThroughTheRealEngine(t *testing.T) {
 }
 
 // An installed draft counts in the tile's installed count, not in its
-// catalog count, and the Installed tab lists it (as an app outside the
-// catalog, until Store drafts 1.7 gives it its page).
+// catalog count, and the Installed tab lists it, with its page and undo.
 func TestAnInstalledDraftOnTheTileAndTheInstalledTab(t *testing.T) {
 	x := newE2E(t)
 	sd, err := x.eng.Propose(catalog.Draft{Image: "freshrss", Summary: "A free, self-hostable aggregator for RSS feeds.",
@@ -530,22 +530,27 @@ func TestAnInstalledDraftOnTheTileAndTheInstalledTab(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("the Installed tab: %d", w.Code)
 	}
-	mustHave(t, "the Installed tab", w.Body.String(), "freshrss", `href="https://freshrss.example.org"`, `>Installed<span class="count">1</span>`)
+	mustHave(t, "the Installed tab", w.Body.String(), `<a href="/apps/freshrss">freshrss</a>`, `href="https://freshrss.example.org"`, `>Installed<span class="count">1</span>`,
+		`href="/apps/freshrss/undo"`)
 	// Installed, it's no longer a draft waiting to be reviewed.
 	mustNotHave(t, "the catalog", x.do("GET", "/", "", as(allowed)).Body.String(), `id="drafts"`, sd.ID)
-	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft is installed") {
+	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft is installed") ||
+		!strings.Contains(w.Body.String(), `href="/apps/freshrss"`) {
 		t.Fatalf("the installed draft's page: %d", w.Code)
 	}
 }
 
 // A draft through the page and the real engine: listed in the catalog,
-// its page, and its review by draft id with each choice; once discarded,
-// gone from the catalog and its page says so.
+// its page, and its review by draft id with each choice; installed from the
+// page with both off, then (a new draft of it, once undone) with both on,
+// each undone from the page; and another discarded from the page, gone from
+// the catalog, its page saying so.
 func TestADraftOnThePageThroughTheRealEngine(t *testing.T) {
 	x := newE2E(t)
-	sd, err := x.eng.Propose(catalog.Draft{Image: "lidarr", Summary: "A music collection manager for Usenet and BitTorrent users.",
+	lidarr := catalog.Draft{Image: "lidarr", Summary: "A music collection manager for Usenet and BitTorrent users.",
 		Category: "Media Management, Music", Version: "2.13.3.4711-ls52", Built: "2026-11-20", Port: 8686,
-		Volumes: []string{"/config", "/music", "/downloads"}, LeftOut: []string{"port 6881: torrent"}}, engine.ProposerLumi)
+		Volumes: []string{"/config", "/music", "/downloads"}, LeftOut: []string{"port 6881: torrent"}}
+	sd, err := x.eng.Propose(lidarr, engine.ProposerLumi)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,38 +562,180 @@ func TestADraftOnThePageThroughTheRealEngine(t *testing.T) {
 		t.Fatalf("the draft's page: %d\n%s", w.Code, w.Body.String())
 	}
 	mustHave(t, "the draft's page", w.Body.String(), "<h1>lidarr</h1>", "port 6881: torrent", `action="/drafts/`+sd.ID+`/review"`,
-		`name="library_write">`, "<option selected>Find and add</option>")
+		`name="library_write">`, "<option selected>Find and add</option>", `action="/drafts/`+sd.ID+`/discard"`)
 
-	review := func(form url.Values) string {
+	review := func(id string, form url.Values) (string, url.Values) {
 		t.Helper()
 		form.Set("token", Token(testKey, allowed, noon))
-		r := x.do("POST", "/drafts/"+sd.ID+"/review", form.Encode(), as(allowed), "Origin: "+origin, "Sec-Fetch-Site: same-origin")
+		r := x.do("POST", "/drafts/"+id+"/review", form.Encode(), as(allowed), "Origin: "+origin, "Sec-Fetch-Site: same-origin")
 		if r.Code != 200 {
 			t.Fatalf("review: %d\n%s", r.Code, r.Body.String())
 		}
-		return r.Body.String()
+		page := r.Body.String()
+		// The review's Install form, as a browser would send it.
+		at := strings.Index(page, `action="/drafts/`+id+`/install"`)
+		if at < 0 {
+			t.Fatalf("the review has no Install:\n%s", page)
+		}
+		install := url.Values{}
+		for _, m := range hiddenRE.FindAllStringSubmatch(page[at:], -1) {
+			if m[1] != "token" {
+				install.Set(m[1], html.UnescapeString(m[2]))
+			}
+		}
+		return page, install
 	}
+	installed := func(id string, install url.Values) string {
+		t.Helper()
+		r := x.post("/drafts/"+id+"/install", install)
+		loc := r.Header.Get("Location")
+		if r.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/lidarr/ops/") {
+			t.Fatalf("install: %d %q\n%s", r.StatusCode, loc, body(r))
+		}
+		op := strings.TrimPrefix(loc, "/apps/lidarr/ops/")
+		if st := x.waitApp("lidarr", op); st.State != "done" {
+			t.Fatalf("install: %+v", st)
+		}
+		return op
+	}
+	undone := func(op string) {
+		t.Helper()
+		page := x.do("GET", "/apps/lidarr/undo", "", as(allowed)).Body.String()
+		mustHave(t, "the undo's confirm", page, "Take lidarr out?", `name="install" value="`+op+`"`, "It was installed from a draft")
+		r := x.post("/apps/lidarr/remove", url.Values{"install": {op}})
+		loc := r.Header.Get("Location")
+		if r.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/apps/lidarr/ops/") {
+			t.Fatalf("undo: %d %q\n%s", r.StatusCode, loc, body(r))
+		}
+		rid := strings.TrimPrefix(loc, "/apps/lidarr/ops/")
+		if st := x.waitApp("lidarr", rid); st.State != "done" {
+			t.Fatalf("undo: %+v", st)
+		}
+		// Its record gone, the undo's page is found by the op.
+		page = x.do("GET", loc, "", as(allowed)).Body.String()
+		mustHave(t, "the undone screen", page, "lidarr is removed", "This draft can't be installed again")
+		mustNotHave(t, "the undone screen", page, "Install it again")
+		if w := x.do("GET", "/apps/lidarr", "", as(allowed)); w.Code != 404 {
+			t.Fatalf("lidarr's page once undone: %d", w.Code)
+		}
+	}
+	compose := func() string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(x.stack, "apps/lidarr/compose.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
 	// Both choices off: the library read-only, no stack network.
-	page = review(url.Values{"subdomain": {"lidarr"}, "group": {"Find and add"}})
+	page, install := review(sd.ID, url.Values{"subdomain": {"lidarr"}, "group": {"Find and add"}})
 	mustHave(t, "the review", page, "Every check passed", "apps/lidarr/compose.yaml", "lscr.io/linuxserver/lidarr:latest",
 		"No compose project lidarr yet", "No network lidarr_default yet", "Port 127.0.0.1:9100 free", "127.0.0.1:9100:8686",
-		"/music:ro&#34;", "/downloads:ro&#34;", "Read-only: it can read them", "Not joined")
-	mustNotHave(t, "the review", page, "networks: [stack]", `action="/drafts/`+sd.ID+`/install"`, `name="hash"`)
+		"/music:ro&#34;", "/downloads:ro&#34;", "Read-only: it can read them", "Not joined", `action="/drafts/`+sd.ID+`/install"`)
+	mustNotHave(t, "the review", page, "networks: [stack]")
+	if install.Get("hash") == "" || install.Has("library_write") || install.Has("stack_network") || install.Has("kuma") {
+		t.Fatalf("the review's Install form: %v", install)
+	}
+	op := installed(sd.ID, install)
+	if c := compose(); !strings.Contains(c, "/music:ro") || strings.Contains(c, "networks:") {
+		t.Errorf("the compose file with both off:\n%s", c)
+	}
+	page = x.do("GET", "/apps/lidarr/ops/"+op, "", as(allowed)).Body.String()
+	mustHave(t, "the installed screen", page, "lidarr is running", "Nobody has written a Store entry for it", "Open lidarr", `href="/apps/lidarr/undo"`)
+	page = x.do("GET", "/apps/lidarr", "", as(allowed)).Body.String()
+	mustHave(t, "the installed draft's page", page, "Installed from a draft", "stack undo lidarr", filepath.Join(x.appdata, "lidarr"))
+	mustHave(t, "the Installed tab", x.do("GET", "/installed", "", as(allowed)).Body.String(), `<a href="/apps/lidarr">lidarr</a>`, "from a draft", `href="/apps/lidarr/undo"`)
+	mustHave(t, "the Activity tab", x.do("GET", "/activity", "", as(allowed)).Body.String(), "Install lidarr, from a draft", `href="/apps/lidarr/ops/`+op+`"`)
+	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft is installed") {
+		t.Fatalf("the installed draft's page: %d", w.Code)
+	}
+	undone(op)
+	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft was installed and undone") {
+		t.Fatalf("the undone draft's page: %d", w.Code)
+	}
 
-	// Both on: read-write, and the stack network (with its check).
-	page = review(url.Values{"subdomain": {"music"}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}})
+	// A new draft of it, with both on: read-write, and the stack network
+	// (with its check).
+	sd2, err := x.eng.Propose(lidarr, engine.ProposerRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, install = review(sd2.ID, url.Values{"subdomain": {"music"}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}})
 	mustHave(t, "the review with both on", page, "Every check passed", "networks: [stack]", "/music&#34;", "Address free: music.example.org",
 		"Stack network there", "Read and write: you turned writes on", "Joined (mediastack_default)",
 		"It can read and change everything under /music (the library folder).")
 	mustNotHave(t, "the review with both on", page, "/music:ro")
+	if install.Get("library_write") != "on" || install.Get("stack_network") != "on" {
+		t.Fatalf("the review's Install form: %v", install)
+	}
+	op = installed(sd2.ID, install)
+	if c := compose(); strings.Contains(c, "/music:ro") || !strings.Contains(c, "/music\"") || !strings.Contains(c, "networks:") {
+		t.Errorf("the compose file with both on:\n%s", c)
+	}
+	page = x.do("GET", "/apps/lidarr", "", as(allowed)).Body.String()
+	mustHave(t, "the installed draft's page", page, "music.example.org", "It can read and change everything under /music", "on the stack's network")
+	undone(op)
 
-	// Discarded (root, on the command line): the catalog no longer lists
-	// it, and its page says why.
-	if err := x.eng.Discard(sd.ID, engine.Root); err != nil {
+	// Another, discarded from the page: the catalog no longer lists it, and
+	// its page says why. Only its file records who discarded it.
+	sd3, err := x.eng.Propose(catalog.Draft{Image: "freshrss", Summary: "A free, self-hostable aggregator for RSS feeds.",
+		Category: "RSS", Version: "1.30.4-ls331", Built: "2026-11-15", Port: 80, Volumes: []string{"/config"}}, engine.ProposerLumi)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if r := x.post("/drafts/"+sd3.ID+"/discard", url.Values{}); r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != "/drafts/"+sd3.ID {
+		t.Fatalf("discard: %d %q\n%s", r.StatusCode, r.Header.Get("Location"), body(r))
+	}
 	mustNotHave(t, "the catalog", x.do("GET", "/", "", as(allowed)).Body.String(), `id="drafts"`)
-	if w := x.do("GET", "/drafts/"+sd.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft was discarded") {
+	if w := x.do("GET", "/drafts/"+sd3.ID, "", as(allowed)); w.Code != http.StatusGone || !strings.Contains(w.Body.String(), "This draft was discarded") {
 		t.Fatalf("the discarded draft's page: %d", w.Code)
 	}
+	b, err := os.ReadFile(filepath.Join(x.eng.StateDir, "drafts", sd3.ID+".json"))
+	if err != nil || !strings.Contains(string(b), allowed) {
+		t.Errorf("the draft's file doesn't record who discarded it: %v", err)
+	}
+
+	// Each op records that the page started it, with the signed-in name;
+	// the page's log names no one.
+	ops, err := x.eng.Activity(10)
+	if err != nil || len(ops) != 4 {
+		t.Fatalf("activity: %v %d", err, len(ops))
+	}
+	for _, op := range ops {
+		if op.By != (engine.Who{Via: "page", UID: e2ePageUID, Name: allowed}) || op.Draft == "" {
+			t.Errorf("%s %s: by %+v, draft %q", op.Kind, op.ID, op.By, op.Draft)
+		}
+	}
+	for _, l := range x.logs {
+		if strings.Contains(l, allowed) {
+			t.Errorf("the page's log line %q names who's signed in", l)
+		}
+	}
+}
+
+// hiddenRE is a form's hidden field.
+var hiddenRE = regexp.MustCompile(`<input type="hidden" name="([a-z_]+)" value="([^"]*)">`)
+
+// waitApp polls an op of app's status, as the page's script does, until it
+// has ended.
+func (x *e2e) waitApp(app, id string) opStatus {
+	x.t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		w := x.do("GET", "/apps/"+app+"/ops/"+id+"/status", "", as(allowed))
+		if w.Code != 200 {
+			x.t.Fatalf("status: %d %s", w.Code, w.Body.String())
+		}
+		var st opStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil {
+			x.t.Fatal(err)
+		}
+		if !st.Running {
+			return st
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	x.t.Fatalf("op %s didn't end", id)
+	return opStatus{}
 }

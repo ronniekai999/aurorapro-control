@@ -174,6 +174,33 @@ func (f *fakeEngine) Install(_ context.Context, app string, s catalog.Settings, 
 	return f.opID, nil
 }
 
+func (f *fakeEngine) InstallDraft(_ context.Context, draft string, c catalog.Choices, s catalog.Settings, hash, user string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("InstallDraft")
+	f.sent = append(f.sent, sent{Method: "InstallDraft", Draft: draft, Choices: c, Settings: s, Hash: hash, User: user})
+	if f.err != nil || f.stepErr != nil {
+		return "", errors.Join(f.err, f.stepErr)
+	}
+	return f.opID, nil
+}
+
+func (f *fakeEngine) Discard(_ context.Context, draft, user string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.note("Discard")
+	f.sent = append(f.sent, sent{Method: "Discard", Draft: draft, User: user})
+	if f.err != nil || f.stepErr != nil {
+		return errors.Join(f.err, f.stepErr)
+	}
+	for i := range f.drafts {
+		if f.drafts[i].ID == draft {
+			f.drafts[i].State = engine.DraftDiscarded
+		}
+	}
+	return nil
+}
+
 func (f *fakeEngine) Remove(_ context.Context, app, user string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -512,6 +539,9 @@ func TestThePagesLetTheirFormsCarryTheirOrigin(t *testing.T) {
 		"a refusal":         newHarness(t, catalogEngine()).do("GET", "/", "", as("intruder")),
 		"the Installed tab": newHarness(t, installed("subs", "Download", true)).do("GET", "/installed", "", as(allowed)),
 		"the Activity tab":  newHarness(t, catalogEngine()).do("GET", "/activity", "", as(allowed)),
+		"a draft's page":    newHarness(t, draftsEngine(freshRSSDraft())).do("GET", "/drafts/"+draftFresh, "", as(allowed)),
+		"a draft's review": newHarness(t, draftsEngine(freshRSSDraft())).do("POST", "/drafts/"+draftFresh+"/review",
+			"subdomain=rss&group=Run+the+server&token="+Token(testKey, allowed, noon), as(allowed), "Origin: "+origin),
 	} {
 		page := w.Body.String()
 		if m := referrerMetas(page); len(m) != 1 || m[0] != "same-origin" {
@@ -524,7 +554,9 @@ func TestThePagesLetTheirFormsCarryTheirOrigin(t *testing.T) {
 			}
 		}
 	}
-	if forms < 3 { // the settings form, the review's Install, the undo's confirm
+	// The settings form, the review's Install, the undo's confirm; a
+	// draft's settings form and Discard (twice), and its review's Install.
+	if forms < 7 {
 		t.Errorf("only %d forms looked at", forms)
 	}
 }
@@ -815,11 +847,11 @@ func TestWhenTheEngineSaysThePageIsOff(t *testing.T) {
 
 // The page can ask the engine only what the Store invariant lists: the
 // catalog, what's installed, the groups, the drafts, an op and the activity,
-// a review, install or remove, a draft's review, and saving a tile's key;
-// never recover, abandon, propose or discard.
+// a review, install or remove, a draft's review, install or discard, and
+// saving a tile's key; never recover, abandon or propose.
 func TestThePageAsksTheEngineOnlyItsList(t *testing.T) {
 	allowedMethods := map[string]bool{"Catalog": true, "Installed": true, "Groups": true, "Drafts": true, "Activity": true, "Op": true,
-		"Review": true, "ReviewDraft": true, "Install": true, "Remove": true, "SaveTileKey": true}
+		"Review": true, "ReviewDraft": true, "Install": true, "InstallDraft": true, "Discard": true, "Remove": true, "SaveTileKey": true}
 	e := reflect.TypeOf((*Engine)(nil)).Elem()
 	for i := 0; i < e.NumMethod(); i++ {
 		if m := e.Method(i).Name; !allowedMethods[m] {

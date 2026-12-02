@@ -130,7 +130,7 @@ func TestALibraryDraftsAppUnderEachChoice(t *testing.T) {
 		"It can read and change everything under /data (the downloads and library folder).",
 	}
 	on.StackNetwork = true
-	on.StackNetworkFor = "you turned it on in the review, to reach the stack's apps by name"
+	on.StackNetworkFor = "as you chose in the review, to reach the stack's apps by name"
 
 	for _, c := range []struct {
 		choices Choices

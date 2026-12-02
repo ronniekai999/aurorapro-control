@@ -32,6 +32,15 @@ func (e *Engine) Remove(ctx context.Context, id string, by Who, started func(opI
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
 	}
+	if rec.Draft != "" {
+		// Which draft this undoes, for the page (its op's page, once the
+		// record is gone) and the record. A draft's state reads install ops
+		// only (journalStates), so this changes none.
+		op.Draft = rec.Draft
+		if err := e.save(op); err != nil {
+			return *op, e.rollback(ctx, op, err)
+		}
+	}
 	if started != nil {
 		started(op.ID)
 	}

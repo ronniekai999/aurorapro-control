@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -79,10 +81,10 @@ func TestRootProposesListsAndDiscardsDrafts(t *testing.T) {
 	}
 }
 
-// Propose and discard are root's on this socket: the page gets the drafts
-// list only (Store drafts 1.6; discard is 1.7's), and nobody else any of
-// them.
-func TestTheDraftRoutesAreRootsOnly(t *testing.T) {
+// Propose is root's on this socket; the page gets the drafts list (Store
+// drafts 1.6) and discard (1.7), naming who's signed in; nobody else gets
+// any of them.
+func TestTheDraftRoutesCallers(t *testing.T) {
 	c, _, _, uid := setupAs(t, slowProbe{})
 	ctx := context.Background()
 	for _, caller := range []int64{pageUID, 1234, 65532} {
@@ -93,24 +95,108 @@ func TestTheDraftRoutesAreRootsOnly(t *testing.T) {
 		}{
 			{"POST", "/v1/propose", freshRSS()},
 			{"GET", "/v1/drafts", nil},
-			{"POST", "/v1/discard", DiscardRequest{ID: "x"}},
+			{"POST", "/v1/discard", DiscardRequest{ID: "20261128T090000000000000-nope", User: "tester"}},
 		} {
 			var e *Error
 			err := c.Do(ctx, rq.method, rq.path, rq.body, nil)
-			if caller == pageUID && rq.path == "/v1/drafts" {
+			switch {
+			case caller == pageUID && rq.path == "/v1/drafts":
 				if err != nil {
 					t.Errorf("the page %s %s: %v", rq.method, rq.path, err)
 				}
-				continue
-			}
-			if !errors.As(err, &e) || e.Status != 403 {
+			case caller == pageUID && rq.path == "/v1/discard":
+				if apiStatus(err) != 404 || apiReason(err) != engine.ReasonDraftUnknown {
+					t.Errorf("the page's discard of no draft: %v", err)
+				}
+			case !errors.As(err, &e) || e.Status != 403:
 				t.Errorf("uid %d %s %s: %v", caller, rq.method, rq.path, err)
 			}
 		}
+	}
+	// The page's discard must say who is signed in.
+	uid.Store(pageUID)
+	if err := c.Do(ctx, "POST", "/v1/discard", DiscardRequest{ID: "20261128T090000000000000-nope"}, nil); apiStatus(err) != 400 {
+		t.Errorf("a nameless discard from the page: %v", err)
 	}
 	uid.Store(0)
 	var ds []engine.DraftView
 	if err := c.Do(ctx, "GET", "/v1/drafts", nil, &ds); err != nil || len(ds) != 0 {
 		t.Fatalf("root: %v %+v", err, ds)
+	}
+}
+
+// The page installs a draft by its draft id, with its choices, as reviewed;
+// the op records who, the draft id and the choices; a second install of it
+// is refused with its reason; and the page discards another draft, which
+// keeps the discarder's name in its file only.
+func TestThePageInstallsAndDiscardsADraft(t *testing.T) {
+	c, e, _, uid := setupAs(t, slowProbe{})
+	ctx := context.Background()
+	sd, err := e.Propose(freshRSS(), engine.ProposerLumi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid.Store(pageUID)
+	ch := catalog.Choices{StackNetwork: true}
+	set := catalog.Settings{Subdomain: "rss", Group: "Run the server"}
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{Draft: sd.ID, Choices: &ch, Settings: &set, User: "tester"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	for name, req := range map[string]Request{
+		"an app as well":    {Draft: sd.ID, App: "freshrss", Choices: &ch, Settings: &set, Hash: rv.Hash, User: "tester"},
+		"a password":        {Draft: sd.ID, Choices: &ch, Settings: &set, Hash: rv.Hash, User: "tester", Password: "fake-password-123"},
+		"no hash":           {Draft: sd.ID, Choices: &ch, Settings: &set, User: "tester"},
+		"no name":           {Draft: sd.ID, Choices: &ch, Settings: &set, Hash: rv.Hash},
+		"bad settings":      {Draft: sd.ID, Choices: &ch, Settings: &catalog.Settings{Subdomain: "Not Valid", Group: "Run the server"}, Hash: rv.Hash, User: "tester"},
+		"other choices":     {Draft: sd.ID, Settings: &set, Hash: rv.Hash, User: "tester"},
+		"choices, no draft": {App: "bazarr", Choices: &ch, Settings: &set, Hash: rv.Hash, User: "tester"},
+	} {
+		if err := c.Do(ctx, "POST", "/v1/install", req, nil); apiStatus(err) != 400 {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	var st Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{Draft: sd.ID, Choices: &ch, Settings: &set, Hash: rv.Hash, User: "tester"}, &st); err != nil {
+		t.Fatal(err)
+	}
+	op := waitOp(t, c, st.Op)
+	if op.State != "done" || op.App != "freshrss" || op.Draft != sd.ID || op.Choices != ch || op.By.Via != "page" || op.By.Name != "tester" {
+		t.Fatalf("the op: %+v", op.Op)
+	}
+	err = c.Do(ctx, "POST", "/v1/install", Request{Draft: sd.ID, Choices: &ch, Settings: &set, Hash: rv.Hash, User: "tester"}, nil)
+	if apiStatus(err) != 409 || apiReason(err) != engine.ReasonDraftInstalled {
+		t.Errorf("installed again: %v", err)
+	}
+	// Discard another draft from the page.
+	uid.Store(0)
+	other := freshRSS()
+	other.Image = "grocy"
+	od, err := e.Propose(other, engine.ProposerLumi)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid.Store(pageUID)
+	if err := c.Do(ctx, "POST", "/v1/discard", DiscardRequest{ID: od.ID, User: "tester"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var ds []engine.DraftView
+	if err := c.Do(ctx, "GET", "/v1/drafts", nil, &ds); err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]string{}
+	for _, d := range ds {
+		listed[d.ID] = d.State
+	}
+	if listed[od.ID] != engine.DraftDiscarded || listed[sd.ID] != engine.DraftInstalled {
+		t.Errorf("listed: %v", listed)
+	}
+	b, _ := json.Marshal(ds)
+	if strings.Contains(string(b), "tester") {
+		t.Error("the drafts list names who discarded one")
+	}
+	raw, err := os.ReadFile(filepath.Join(e.StateDir, "drafts", od.ID+".json"))
+	if err != nil || !strings.Contains(string(raw), `"tester"`) {
+		t.Errorf("the draft's file doesn't keep who discarded it: %v", err)
 	}
 }

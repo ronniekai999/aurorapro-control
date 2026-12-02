@@ -1,10 +1,11 @@
 // Package api is the engine's socket API, for the stack command and the
 // Store page: JSON over HTTP on a Unix socket. What a caller can send is an
 // app ID from the catalog and its Settings; a waiting draft's id with its
-// Settings and two Choices, to review it; an installed draft's App ID, to
-// undo it; or a draft to propose (catalog.Draft, which the engine checks and
-// builds the app from itself): root on this socket, the proposer on its own
-// (propose.go). Everything else is the engine's.
+// Settings and two Choices, to review it, to install it (the page only), or
+// to discard it; an installed draft's App ID, to undo it; or a draft to propose
+// (catalog.Draft, which the engine checks and builds the app from itself):
+// root on this socket, the proposer on its own (propose.go). Everything else
+// is the engine's.
 package api
 
 import (
@@ -56,14 +57,15 @@ type Request struct {
 	App      string            `json:"app"`
 	Settings *catalog.Settings `json:"settings,omitempty"` // nil: the app's defaults
 	Hash     string            `json:"hash,omitempty"`     // install: the review's
-	// Draft names a waiting draft to review, by its draft id, in place of
-	// App; Choices are Ronnie's two choices for it (nil: both off). Only a
-	// review takes them (Store drafts 1.3; a draft's install is 1.4's).
+	// Draft names a waiting draft to review or install, by its draft id, in
+	// place of App; Choices are Ronnie's two choices for it (nil: both off).
+	// Only a review or an install takes them, and only the page installs a
+	// draft.
 	Draft   string           `json:"draft,omitempty"`
 	Choices *catalog.Choices `json:"choices,omitempty"`
 	// User is the Tinyauth name of the person signed in to the Store page,
-	// passed by the page for the record only (engine.Who). An install or
-	// remove from the page must carry one. Root's requests (the command
+	// passed by the page for the record only (engine.Who). An install, remove
+	// or discard from the page must carry one. Root's requests (the command
 	// line) are root's: a name in one is checked but not recorded.
 	User string `json:"user,omitempty"`
 	// Password is an install's first admin's password, typed at install,
@@ -157,7 +159,7 @@ func (s *Server) routes() []route {
 		{"POST /v1/abandon", false, s.abandon}, // likewise
 		{"POST /v1/propose", false, s.propose}, // root's; Lumi's comes over the proposer's socket (propose.go)
 		{"GET /v1/drafts", true, s.drafts},     // the page lists the waiting ones (Store drafts 1.6)
-		{"POST /v1/discard", false, s.discard},
+		{"POST /v1/discard", true, s.discard},  // the page's Discard (Store drafts 1.7)
 	}
 }
 
@@ -225,7 +227,8 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 }
 
 // who is who a request comes from, for the record: root, or the page with
-// the name it passed. Only a page's install or remove (need) must name one.
+// the name it passed. Only a page's install, remove, discard or tile key
+// (need) must name one.
 func who(r *http.Request, user string, need bool) (engine.Who, error) {
 	if user != "" && !engine.ValidName(user) {
 		return engine.Who{}, errors.New("the user name must be 1 to 64 letters, digits and ._@-")
@@ -458,6 +461,9 @@ func (s *Server) start(w http.ResponseWriter, run func(started func(string)) err
 	case id := <-startedCh:
 		reply(w, 202, Started{Op: id})
 	case err := <-errCh:
+		if draftFail(w, err) {
+			return
+		}
 		code := 400
 		if errors.Is(err, engine.ErrBusy) {
 			code = 409
@@ -472,8 +478,12 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("bad request: an install names an app, its settings, its review's hash and who asked")) // never the decoder's words, which could quote a password
 		return
 	}
-	if req.Draft != "" || req.Choices != nil {
-		fail(w, 400, errors.New("a draft can't be installed yet")) // the page's draft install comes with Store drafts 1.7
+	switch {
+	case req.Draft != "":
+		s.installDraft(w, r, req)
+		return
+	case req.Choices != nil:
+		fail(w, 400, errors.New("only a draft's install takes choices"))
 		return
 	}
 	_, set, err := s.settings(req)
@@ -495,6 +505,46 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) {
 	}
 	s.start(w, func(started func(string)) error {
 		_, err := s.Engine.InstallWithPassword(s.Ctx, req.App, set, req.Hash, req.Password, by, started)
+		return err
+	})
+}
+
+// installDraft installs a waiting draft, named by its draft id, as its
+// review showed it (hash), with Ronnie's two choices and its settings (nil:
+// the draft's defaults). Only the page installs a draft (D2): the engine
+// refuses root's.
+func (s *Server) installDraft(w http.ResponseWriter, r *http.Request, req Request) {
+	switch {
+	case req.App != "":
+		fail(w, 400, errors.New("a draft's install names its draft, not an app"))
+		return
+	case req.Password != "":
+		fail(w, 400, errors.New("a draft's install takes no password"))
+		return
+	case req.Hash == "":
+		fail(w, 400, errors.New("an install needs its review's hash: review it first"))
+		return
+	}
+	if req.Settings != nil {
+		if err := req.Settings.Validate(); err != nil {
+			fail(w, 400, err)
+			return
+		}
+	}
+	var c catalog.Choices
+	if req.Choices != nil {
+		c = *req.Choices
+	}
+	by, err := who(r, req.User, true)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	if !s.pageMayChange(w, r, by) {
+		return
+	}
+	s.start(w, func(started func(string)) error {
+		_, err := s.Engine.InstallDraft(s.Ctx, req.Draft, c, req.Settings, req.Hash, by, started)
 		return err
 	})
 }
@@ -570,17 +620,17 @@ func (s *Server) undoable(id string) error {
 	return err
 }
 
-// preOpCheck bounds the check right before a page's install, remove or
-// tile key.
+// preOpCheck bounds the check right before a page's install, remove,
+// discard or tile key.
 const preOpCheck = time.Minute
 
 // pageMayChange checks Tinyauth's settings again, right before the page's
-// install, remove or tile key runs, rather than trusting a check up to an hour old. It
-// answers 503 page_off (and says no) when the check finds an OAuth or LDAP
-// setting, can't tell, or doesn't finish. The check runs on the engine's
-// lifetime, with its own bound, so a caller that leaves can't cut it short;
-// and only a check that found local users only lets the op run. Root's ops
-// don't wait on it.
+// install, remove, discard or tile key runs, rather than trusting a check up
+// to an hour old. It answers 503 page_off (and says no) when the check finds
+// an OAuth or LDAP setting, can't tell, or doesn't finish. The check runs on
+// the engine's lifetime, with its own bound, so a caller that leaves can't
+// cut it short; and only a check that found local users only lets the change
+// run. Root's don't wait on it.
 func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine.Who) bool {
 	if by.Via != "page" {
 		return true
@@ -690,9 +740,12 @@ func (s *Server) discard(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	by, err := who(r, req.User, false)
+	by, err := who(r, req.User, true) // the page names who's signed in, for the record
 	if err != nil {
 		fail(w, 400, err)
+		return
+	}
+	if !s.pageMayChange(w, r, by) {
 		return
 	}
 	err = s.Engine.Discard(req.ID, by)

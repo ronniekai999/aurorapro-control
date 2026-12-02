@@ -21,6 +21,7 @@ import (
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 // TestARealBrowsersFormsAreTaken sends the page's own forms from headless
@@ -37,8 +38,9 @@ import (
 //
 // It also checks that the page's script, on the op's page each run ends on,
 // polled the op's status (/apps/<app>/ops/<op>/status) and got a 200 at
-// least once. A draft's run ends on its review (a draft's install is Store
-// drafts 1.7's), so it polls nothing.
+// least once: a draft's install too, whose app the page finds by its op
+// until its record is written. A draft's Discard ends on its page, which
+// says it was discarded, and polls nothing.
 //
 // It runs when STORE_PAGE_CHROME names a browser (CI installs Chromium for
 // it), or /usr/bin/google-chrome exists; it fails if STORE_PAGE_CHROME names
@@ -71,23 +73,32 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		eng.ops = map[string]api.OpStatus{opInstall: fakeOp(opInstall, "install", "running", "Image pulled")}
 		return eng
 	}
+	draftInstalling := func() *fakeEngine {
+		eng := draftsEngine(lidarrDraft())
+		eng.opID = opDraftInstall
+		st := fakeOp(opDraftInstall, "install", "running", "Image pulled")
+		st.Draft, st.Choices = draftLidarr, catalog.Choices{LibraryWrite: true, StackNetwork: true}
+		eng.ops = map[string]api.OpStatus{opDraftInstall: st}
+		return eng
+	}
 	for _, c := range []struct {
 		name  string
 		eng   *fakeEngine
 		start string   // the page the browser opens
 		posts []string // the forms it sends, in turn: "<path> <status>"
 		asked []string // what they ask the engine, in turn
-		polls string   // the op's status the page's script polls ("": none, the run ends on a review)
+		polls string   // the op's status the page's script polls ("": none)
+		ends  string   // what the page it ends on shows, when it polls nothing
 	}{
 		// The settings form, then the review's Install, then the op's page
 		// (which has no form).
 		{"settings, review, install", notInstalled(), "/apps/bazarr",
 			[]string{"/apps/bazarr/review 200", "/apps/bazarr/install 303"}, []string{"Review", "Install"},
-			"/apps/bazarr/ops/" + opInstall + "/status"},
+			"/apps/bazarr/ops/" + opInstall + "/status", ""},
 		// The undo's confirm, then the undo's page.
 		{"the undo's confirm", installedHere(), "/apps/bazarr/undo",
 			[]string{"/apps/bazarr/remove 303"}, []string{"Remove"},
-			"/apps/bazarr/ops/" + opRemove + "/status"},
+			"/apps/bazarr/ops/" + opRemove + "/status", ""},
 		// Speedtest Tracker: the review's Install form with its first
 		// admin's password, typed twice.
 		{"settings, review, install with a password", func() *fakeEngine {
@@ -98,11 +109,16 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			return eng
 		}(), "/apps/speedtest-tracker",
 			[]string{"/apps/speedtest-tracker/review 200", "/apps/speedtest-tracker/install 303"}, []string{"Review", "Install"},
-			"/apps/speedtest-tracker/ops/" + stInstall + "/status"},
+			"/apps/speedtest-tracker/ops/" + stInstall + "/status", ""},
 		// A draft's settings form, with its two choices turned on: the
-		// review by its draft id, which ends the run.
-		{"a draft's settings and review", draftsEngine(lidarrDraft()), "/drafts/" + draftLidarr,
-			[]string{"/drafts/" + draftLidarr + "/review 200"}, []string{"ReviewDraft"}, ""},
+		// review by its draft id, then its Install, by its draft id with
+		// the two choices as reviewed, then the op's page.
+		{"a draft's settings, review and install", draftInstalling(), "/drafts/" + draftLidarr,
+			[]string{"/drafts/" + draftLidarr + "/review 200", "/drafts/" + draftLidarr + "/install 303"}, []string{"ReviewDraft", "InstallDraft"},
+			"/apps/lidarr/ops/" + opDraftInstall + "/status", ""},
+		// A draft's Discard, which lands on its page, saying so.
+		{"a draft's discard", draftsEngine(lidarrDraft()), "/drafts/" + draftLidarr + "#press=discard",
+			[]string{"/drafts/" + draftLidarr + "/discard 303"}, []string{"Discard"}, "", "This draft was discarded"},
 		// Its Tile key, on its page.
 		{"the tile key", func() *fakeEngine {
 			eng := speedtestInstalled(false)
@@ -111,7 +127,7 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			return eng
 		}(), "/apps/speedtest-tracker",
 			[]string{"/apps/speedtest-tracker/tilekey 303"}, []string{"SaveTileKey"},
-			"/apps/speedtest-tracker/ops/" + stTileKey + "/status"},
+			"/apps/speedtest-tracker/ops/" + stTileKey + "/status", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			b := serveForBrowser(t, c.eng)
@@ -160,16 +176,22 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			if strings.Contains(dom, "didn't come from the Store") || strings.Contains(dom, "out of date") {
 				t.Errorf("the browser ended on a refusal")
 			}
-			// What a draft's review was sent: the switches the browser
-			// ticked, as the browser sent them.
+			// What a draft's review and install were sent: the switches the
+			// browser ticked, as the browser sent them, and the review's hash.
 			for _, s := range c.eng.sentNow() {
-				if s.Method == "ReviewDraft" && (s.Draft != draftLidarr || s.Choices != (catalog.Choices{LibraryWrite: true, StackNetwork: true}) || s.Settings.Kuma) {
-					t.Errorf("the draft's review was sent %+v", s)
+				if (s.Method == "ReviewDraft" || s.Method == "InstallDraft") && (s.Draft != draftLidarr || s.Choices != (catalog.Choices{LibraryWrite: true, StackNetwork: true}) || s.Settings.Kuma || s.App != "") {
+					t.Errorf("the draft's %s was sent %+v", s.Method, s)
+				}
+				if s.Method == "InstallDraft" && s.Hash != fakeHash {
+					t.Errorf("the draft's install was sent hash %q", s.Hash)
+				}
+				if s.Method == "Discard" && s.Draft != draftLidarr {
+					t.Errorf("the discard named %q", s.Draft)
 				}
 			}
 			if c.polls == "" {
-				if !strings.Contains(dom, "Every check passed") || !strings.Contains(dom, "Installing a draft from this page comes with") {
-					t.Error("the run didn't end on the draft's review")
+				if !strings.Contains(dom, c.ends) {
+					t.Errorf("the run didn't end on a page showing %q", c.ends)
 				}
 				return
 			}
@@ -210,12 +232,13 @@ var statusPathRE = regexp.MustCompile(`^/apps/[^/]+/ops/[^/]+/status$`)
 // pressScript presses the page's form button once the page has loaded:
 // Install's, the undo's or the Tile key's when the page has one, else the
 // settings form's (the review page has both Install and "Review again"),
-// unless the page shows a review already (a draft's, which has no Install
-// yet). It first types browserSecret in the form's password fields (the
-// first admin's password, twice, or the tile key), and ticks a draft's two
-// choices, as a person would.
+// unless the page shows a review already (one that didn't pass, which has
+// no Install). A page opened with #press=discard has a draft's Discard
+// pressed instead. It first types browserSecret in the form's password
+// fields (the first admin's password, twice, or the tile key), and ticks a
+// draft's two choices, as a person would.
 const pressScript = `window.addEventListener("load", function () {
-  var keys = ["install", "remove", "tilekey", "review"];
+  var keys = location.hash === "#press=discard" ? ["discard"] : ["install", "remove", "tilekey", "review"];
   for (var i = 0; i < keys.length; i++) {
     var f = document.querySelector('form[method="post"][action$="/' + keys[i] + '"]');
     if (!f) continue;
@@ -331,8 +354,9 @@ func (b *browserServer) open(t *testing.T, chrome, path string) string {
 // laid out at, and its problems. The page must not scroll sideways; no
 // element in a card or notice may run past its box (its content wider, or
 // taller, than its box, or the element outside its card); and no two cards
-// may overlap. Form fields, code blocks (which scroll on their own) and chips
-// cut with "…" are left out.
+// may overlap. Form fields, code blocks (which scroll on their own), chips
+// cut with "…" and text for screen readers only (.sr-only, cut to a pixel on
+// purpose) are left out.
 const layoutScript = `window.addEventListener("load", function () {
   document.fonts.ready.then(function () {
     var problems = [];
@@ -344,7 +368,7 @@ const layoutScript = `window.addEventListener("load", function () {
       var cr = card.getBoundingClientRect();
       if (cr.width === 0) return;
       card.querySelectorAll("*").forEach(function (el) {
-        if (el.closest("pre, svg, select") || /^(INPUT|SELECT|TEXTAREA|OPTION)$/.test(el.tagName)) return;
+        if (el.closest("pre, svg, select, .sr-only") || /^(INPUT|SELECT|TEXTAREA|OPTION)$/.test(el.tagName)) return;
         var cs = getComputedStyle(el);
         var r = el.getBoundingClientRect();
         if (r.width === 0 && r.height === 0) return;
@@ -370,10 +394,14 @@ const layoutScript = `window.addEventListener("load", function () {
 var layoutResultRE = regexp.MustCompile(`LAYOUT(\{.*?\})LAYOUT`)
 
 // TestADraftsTextStaysInItsBoxes draws the catalog, a draft's page and its
-// review in Chrome, at a desktop's width and two phones', with the longest
-// App ID a draft may have and a proposer's words at their longest and
-// oddest, and checks with layoutScript that nothing runs past its box: no
-// line of it is drawn over another. Headless Chrome lays a window out no
+// review, an installed draft's page, its install's op page and its undo,
+// the Installed and Activity tabs, a discarded draft's page, the notice of
+// another draft's install running, and the pages when the engine won't list
+// the drafts, in Chrome,
+// at a desktop's width and two phones', with the longest App ID a draft may
+// have and a proposer's words at their longest and oddest, and checks with
+// layoutScript that nothing runs past its box: no line of it is drawn over
+// another. Headless Chrome lays a window out no
 // narrower than 500 px, so each page is drawn in a frame of the width
 // (served here without the page's no-framing headers, which this test alone
 // drops), and the width it was laid out at is checked. It runs where
@@ -400,14 +428,45 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		odd.Draft.LeftOut = append(odd.Draft.LeftOut, strings.Repeat("y", 120))
 	}
-	eng := draftsEngine(freshRSSDraft(), lidarrDraft(), odd)
-	rv := passingDraftReview(eng.drafts, odd.ID, catalog.Choices{LibraryWrite: true, StackNetwork: true}, catalog.Settings{Subdomain: long, Group: "Find and add"})
-	eng.review = &rv
-
-	p := &Page{Settings: Settings{Domain: "aurorapro.test", Allow: []string{allowed}, TokenKey: testKey}, Engine: eng}
-	h, err := p.Handler()
-	if err != nil {
-		t.Fatal(err)
+	// Another App ID as long, installed from its draft, with both choices
+	// on, and one discarded.
+	const long2, long3 = "zyxwvutsrqponmlkjihgfedcbazyxwv", "discardedabcdefghijklmnopqrstuv"
+	inst := odd
+	inst.ID, inst.App, inst.Draft.Image, inst.State = "20261127T113000123456789-"+long2, long2, long2, engine.DraftInstalled
+	gone := odd
+	gone.ID, gone.App, gone.Draft.Image, gone.State = "20261127T120000123456789-"+long3, long3, long3, engine.DraftDiscarded
+	opLong := "20261128T120000123456789-install-" + long2
+	both := catalog.Choices{LibraryWrite: true, StackNetwork: true}
+	newEngine := func() *fakeEngine {
+		eng := draftsEngine(freshRSSDraft(), lidarrDraft(), odd, inst, gone)
+		rv := passingDraftReview(eng.drafts, odd.ID, both, catalog.Settings{Subdomain: long, Group: "Find and add"})
+		eng.review = &rv
+		eng.recs = []api.InstalledApp{{Record: engine.Record{App: long2, Settings: catalog.Settings{Subdomain: long2, Group: "Find and add"},
+			Image: "lscr.io/linuxserver/" + long2 + ":latest", Installed: noon, Op: opLong, Draft: inst.ID, HostPort: catalog.DraftPortMin, Choices: both},
+			Address: "https://" + long2 + ".aurorapro.test", AppData: "/srv/appdata/" + long2}}
+		st := fakeOp(opLong, "install", "done", "Image pulled: lscr.io/linuxserver/"+long2+":latest", "Started: "+long2)
+		st.Draft, st.Choices, st.Settings = inst.ID, both, eng.recs[0].Settings
+		eng.ops = map[string]api.OpStatus{opLong: st}
+		eng.activity = []engine.Op{st.Op, {ID: "20261128T110000123456789-remove-" + long3, Kind: "remove", App: long3, Draft: gone.ID, State: "done",
+			Started: noon.Add(-time.Hour), Ended: noon.Add(-time.Hour + 8*time.Second), By: engine.Who{Via: "page"}}}
+		return eng
+	}
+	// Under /busy, an install of a draft as long runs, so its notice shows
+	// (with the App ID: no catalog name); under /nodrafts, the engine
+	// won't list the drafts.
+	busy := newEngine()
+	busy.activity = append([]engine.Op{{ID: "20261128T121500123456789-install-" + long3, Kind: "install", App: long3, Draft: gone.ID,
+		State: "running", Started: noon}}, busy.activity...)
+	noDrafts := newEngine()
+	noDrafts.draftErr = &api.Error{Status: 403, Message: "only root can do that"}
+	handlers := map[string]http.Handler{}
+	for prefix, eng := range map[string]*fakeEngine{"": newEngine(), "/busy": busy, "/nodrafts": noDrafts} {
+		p := &Page{Settings: Settings{Domain: "aurorapro.test", Allow: []string{allowed}, TokenKey: testKey}, Engine: eng}
+		h, err := p.Handler()
+		if err != nil {
+			t.Fatal(err)
+		}
+		handlers[prefix] = h
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -422,6 +481,12 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 				html.EscapeString(r.URL.Query().Get("w")), html.EscapeString(r.URL.Query().Get("src")))
 			return
 		}
+		h := handlers[""]
+		for _, prefix := range []string{"/busy", "/nodrafts"} {
+			if strings.HasPrefix(r.URL.Path, prefix+"/") {
+				h, r.URL.Path = handlers[prefix], strings.TrimPrefix(r.URL.Path, prefix)
+			}
+		}
 		r.Header.Set("Remote-User", allowed)
 		if strings.HasPrefix(r.URL.Path, "/post/") { // a form, as the page's own would come
 			form := r.URL.Query()
@@ -430,7 +495,7 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 			r.Body = io.NopCloser(strings.NewReader(form.Encode()))
 			r.ContentLength = int64(len(form.Encode()))
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			r.Header.Set("Origin", p.Settings.Origin())
+			r.Header.Set("Origin", "https://store.aurorapro.test")
 			r.Header.Set("Sec-Fetch-Site", "same-origin")
 		}
 		rec := httptest.NewRecorder()
@@ -441,7 +506,9 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 				w.Header()[k] = v
 			}
 		}
-		// Framed by this test's own page, on the same origin.
+		// Framed by this test's own page, on the same origin: frame-ancestors
+		// 'self' is what lets it (a browser that reads frame-ancestors
+		// ignores X-Frame-Options, dropped here only for one that doesn't).
 		w.Header().Del("X-Frame-Options")
 		w.Header().Set("Content-Security-Policy", strings.Replace(rec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'", "frame-ancestors 'self'", 1))
 		w.WriteHeader(rec.Code)
@@ -450,7 +517,11 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 	defer srv.Close()
 
 	review := "/post/drafts/" + odd.ID + "/review?" + url.Values{"subdomain": {long}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}}.Encode()
-	for path, want := range map[string]string{"/": `id="drafts"`, "/drafts/" + odd.ID: `id="proposed"`, review: "Every check passed"} {
+	for path, want := range map[string]string{"/": `id="drafts"`, "/drafts/" + odd.ID: `id="proposed"`, review: `action="/drafts/` + odd.ID + `/install"`,
+		"/apps/" + long2: "stack undo " + long2, "/apps/" + long2 + "/ops/" + opLong: "Open " + long2, "/apps/" + long2 + "/undo": "Take " + long2 + " out?",
+		"/installed": "from a draft", "/activity": "Undo " + long3 + ", from a draft", "/drafts/" + gone.ID: "This draft was discarded",
+		"/busy/drafts/" + odd.ID: "installing " + long3, "/busy/apps/" + long2 + "/undo": "installing " + long3,
+		"/nodrafts/drafts/" + odd.ID: "Drafts unreadable", "/nodrafts/": "aurora-store drafts"} {
 		// The page alone, to check it's the one meant.
 		if w := httptestGet(t, srv.URL+path); !strings.Contains(w, want) {
 			t.Fatalf("%s: not the page meant (no %s)", path, want)

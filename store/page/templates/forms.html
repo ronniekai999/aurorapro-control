@@ -1,7 +1,7 @@
 {{/* The settings form and the review, shared by an app's page and a
 draft's. A draft's forms name its draft id ($a.DraftID); it has no Uptime
-Kuma check, and two choices of its own ($v.Draft), both off unless turned
-on. */}}
+Kuma check, no first admin and no tile key, and two choices of its own
+($v.Draft), both off unless turned on. */}}
 {{define "settings"}}
 {{$v := index . 0}}{{$f := index . 1}}{{$a := $v.App}}
 <section class="card stack" id="settings" aria-labelledby="settings-title">
@@ -60,13 +60,13 @@ on. */}}
 <section class="card card-glow stack" aria-labelledby="panel-title" data-review>
 <div class="panel-head"><h2 id="panel-title">Review</h2><span class="chip chip-amber">Nothing has run yet</span></div>
 {{if $r.OK}}
-<div class="banner-line ok">{{template "icon-check"}}<span><strong>Every check passed.</strong> <span class="muted">{{if $a.DraftID}}Nothing has run, and nothing was changed.{{else}}Nothing runs until you press Install, and if any step fails, everything is put back.{{end}}</span></span></div>
+<div class="banner-line ok">{{template "icon-check"}}<span><strong>Every check passed.</strong> <span class="muted">Nothing runs until you press Install, and if any step fails, everything is put back.</span></span></div>
 {{else}}
-<div class="banner-line bad" role="alert">{{template "icon-x"}}<span><strong>{{len $r.Failing}} {{plural (len $r.Failing) "check" "checks"}} didn't pass.</strong> <span class="muted">{{if $a.DraftID}}Nothing was changed.{{else}}Install waits until every check passes. Nothing was changed.{{end}}</span></span></div>
+<div class="banner-line bad" role="alert">{{template "icon-x"}}<span><strong>{{len $r.Failing}} {{plural (len $r.Failing) "check" "checks"}} didn't pass.</strong> <span class="muted">Install waits until every check passes. Nothing was changed.</span></span></div>
 <p class="note">Change the settings, or fix what's named on the server, then press <a href="#settings">Review again in Settings</a>.</p>
 <ul class="check-list">{{range $r.Failing}}<li class="bad">{{template "icon-x"}}<span><strong>{{.Name}}</strong>{{if .Detail}}<span class="detail">{{sentence .Detail}}</span>{{end}}</span></li>{{end}}</ul>
 {{end}}
-<p class="stale" hidden data-stale role="status">{{template "icon-warn"}}You changed the settings: review them again to {{if $a.DraftID}}see what they'd do{{else}}install with them{{end}}.</p>
+<p class="stale" hidden data-stale role="status">{{template "icon-warn"}}You changed the settings: review them again to install with them.</p>
 <ul class="rows">
 {{range $r.Rows}}<li><span class="row-icon">{{template "row-icon" .Icon}}</span><span class="row-text"><span class="row-title">{{.Title}}</span><span class="row-detail">{{.Detail}}</span>{{if .Note}}<span class="row-note">{{.Note}}</span>{{end}}</span>{{if .Count}}<span class="plus">+{{.Count}}</span>{{end}}</li>
 {{end}}</ul>
@@ -88,8 +88,22 @@ on. */}}
 {{end}}</pre>
 </details>
 {{end}}
-{{if $a.DraftID}}
-<p class="banner-line">{{template "icon-info"}}<span>Installing a draft from this page comes with the Store's next update. Nothing was changed.</span></p>
+{{if and $r.OK $a.DraftID}}
+{{/* A draft's install names its draft id and the two choices as the engine
+reviewed them ($r.Draft.Choices), never an image, path or compose text. */}}
+<form class="install-form" method="post" action="/drafts/{{$a.DraftID}}/install" data-once>
+<input type="hidden" name="token" value="{{$v.Token}}">
+<input type="hidden" name="subdomain" value="{{$r.Settings.Subdomain}}">
+<input type="hidden" name="group" value="{{$r.Settings.Group}}">
+{{if $r.Draft.Choices.LibraryWrite}}<input type="hidden" name="library_write" value="on">{{end}}
+{{if $r.Draft.Choices.StackNetwork}}<input type="hidden" name="stack_network" value="on">{{end}}
+<input type="hidden" name="hash" value="{{$r.Hash}}">
+<div class="actions">
+<button class="btn btn-primary btn-grow btn-name" type="submit"{{if $v.Locked}} disabled{{end}} data-install data-busy="Starting…">{{template "icon-play"}}Install {{$a.Name}}</button>
+<a class="btn btn-secondary" href="/drafts/{{$a.DraftID}}">Cancel</a>
+</div>
+</form>
+{{else if $a.DraftID}}
 <div class="actions"><a class="btn btn-secondary" href="/drafts/{{$a.DraftID}}">Cancel</a></div>
 {{else if $r.OK}}
 <form class="install-form" method="post" action="/apps/{{$a.ID}}/install" data-once>
@@ -124,7 +138,7 @@ on. */}}
 </fieldset>
 {{end}}
 <div class="actions">
-<button class="btn btn-primary btn-grow" type="submit"{{if $v.Locked}} disabled{{end}} data-install data-busy="Starting…">{{template "icon-play"}}Install {{$a.Name}}</button>
+<button class="btn btn-primary btn-grow btn-name" type="submit"{{if $v.Locked}} disabled{{end}} data-install data-busy="Starting…">{{template "icon-play"}}Install {{$a.Name}}</button>
 <a class="btn btn-secondary" href="/apps/{{$a.ID}}">Cancel</a>
 </div>
 </form>
