@@ -806,46 +806,62 @@ a draft on the Store page.
     it's the first case of `answerAtCap`'s switch.
   - Claim words, beyond the plan's: "running", "live", "all set", "currently" and "presently" before the words,
     "ready to use", "on (the|your) server", "added to the server", "available on your server", "ready", "good to
-    go"; adverbs between "has" and "been"; "I've (gone ahead and) set up X"; "I've got X installed", "we have /
-    you've got X installed", "Got X installed"; "(Successfully) installed X" or "X installed" at the sentence's
-    start or after a comma, semicolon, colon, dash or spaced hyphen ("Done — FreshRSS installed"), read from
-    that clause; "X: installed", "X — up and running"; labels, read in code (`labelItems`): "Installed: Bazarr,
-    FreshRSS", "Here's what's installed:", "Currently installed:", and a label alone on its line with the bullet
-    lines under it, each item up to the first that says it isn't so or sets it apart, words in parentheses that
-    name an app being that app's ("Installed: Bazarr (FreshRSS isn't yet)" claims Bazarr); lists ("X and Y are
+    go"; adverbs between "has" and "been"; "I've (gone ahead and) set up X", "I've installed and configured X",
+    "I've set X up"; "I've got X installed", "we have / you've got X installed", "Got X installed";
+    "(Successfully) installed X" or "X installed" at the sentence's start or after a comma, semicolon, colon,
+    dash or spaced hyphen ("Done — FreshRSS installed"), read from that clause; "X: installed", "X — up and
+    running"; labels, read in code (`labelItems`): "Installed: Bazarr, FreshRSS", "Here's what's installed:",
+    "Currently installed:", and a label alone on its line with the bullet lines under it (`-`, `*`, `+` or
+    numbered), each item up to the first that says it isn't so or sets it apart, words in parentheses that name
+    an app being that app's ("Installed: Bazarr (FreshRSS isn't yet)" claims Bazarr); lists ("X and Y are
     installed", "X and Y: both installed"); "I've added X to your server", "X install complete", "Finished
     installing X", "X has finished installing", "Installation of X is complete", "X's draft is installed"; "You
     have X and Y installed"; "X (installed)"; "X shows as installed" (or is listed as, appears to be); "The
-    Store lists X as installed"; a table's `|` reads as a colon. A name may have an aside ("FreshRSS, the RSS
-    reader, is installed") and app, server, instance, container or service after it. Markdown is read through
-    (bold, code spans, links). With one name in play (the one the owner's message names; else the one this
-    turn's card or store results gave; else, with neither, his newest card's, so "is it in?" after a card is
-    about it), "it's installed" (or deployed, up and running, on the server; not "set up", "live" or a bare
-    "running"), "I've installed it" and "we set it up" are that name's, unless the last app or subject named
-    before "it" is another ("Plex is fine — it's up and running", "The server's fine — it's up"; a name wins a
-    tie with the subject it ends with). An App ID matches in any case, with a space, a dash or nothing where it
-    has a dash ("Speedtest Tracker").
-  - Not claims, besides the status check's negation and hedge rules: a question's last part only (after a comma
-    or dash; the whole sentence when there's no break or the last part is a tag like "right?"); "neither … nor",
-    "whether", and a claim taken back ("Sorry, I said …, but it isn't"); a condition or negation inside the
-    claim's words ("FreshRSS, once you press Add, is installed"); a wait, read by the check's own rule
-    (`storeWaits`, not the status check's `conditioned`, whose title rule read "Once FreshRSS is installed" as a
-    title): a condition before the name in any case, of which a past claim lifts only a time condition, never
-    "if" or "unless"; an earlier clause that opens with a condition or a press, after "just", "simply", "then",
-    "now", "so", "next", "first" or "all you need to do is" ("Just press Install and …", "Install it from the
-    Store page and …"; install, add, open, head and go count as presses) unless it's past; after a present
-    claim, a condition or "soon" ("after" and "before" only before what hasn't happened); nothing after a past
-    claim ("FreshRSS got installed when you pressed Add" claims). "live", "set up", "all set", "ready" or "good
-    to go" said of a draft, the Store, a card or a press later in the sentence or in the next one ("FreshRSS is
-    all set! Press Add as a draft on the card above."), or of the card or draft it names ("The card for FreshRSS
-    is all set"); "ready to be added", "ready to run on", "ready for your press"; "set up to" or "set up with"
-    ("set up to run a test every hour"); a label's item in a question's last part ("Installed: FreshRSS?");
-    words that turn out to be something else ("live-reloading", "the server's Store page", "the FreshRSS card",
-    "out of the box", a bare "running on PHP"). A plural (or colon) claim's clause is read from its list's start
-    (`listHead`; items are capitalized words or names the turn knows, taken ones included), so "I don't think
-    Sonarr and Bazarr are installed" isn't a claim and "The Store doesn't have Sonarr and FreshRSS is installed"
-    is. A list item has no space at either end, so Python's copy doesn't backtrack exponentially on a long list
-    (it did), and labels are read in code; a timing test pins both. Go's regexps run in linear time.
+    Store lists X as installed"; after what was done, every name of a list of capitalized names, whether or not
+    the first is checked ("I've installed Bazarr and FreshRSS", "Got Miniflux and FreshRSS installed"), unless a
+    verb follows the name ("… and FreshRSS is waiting as a draft"); a table's `|` reads as a colon. A name may
+    have an aside ("FreshRSS, the RSS reader, is installed") and app, server, instance, container or service
+    after it. Markdown is read through (bold, code spans, links). With one name in play (the one the owner's
+    message names; else the one this turn's card or store results gave; else, with neither, his newest card's,
+    only when every word of his message is one of a short list that asks after "it" (`onlyAboutIt`: "is it in?",
+    "did you install it?") and the turn called no tool but the Store's, lumi.find_app or lumi.suggest_app),
+    "it's installed" (or deployed, up and running, on the server; not "set up", "live" or a bare "running"),
+    "I've installed it" and "we set it up" are that name's, unless the last app or subject named before "it" is
+    another ("Plex is fine — it's up and running", "The server's fine — it's up", "I've restarted Emby — it's
+    up": a capitalized word after one in lower case counts, "Store" aside; a name wins a tie with the subject it
+    ends with). An App ID matches in any case, with a space, a dash or nothing where it has a dash ("Speedtest
+    Tracker").
+  - Not claims, besides the status check's negation and hedge rules: a question's last part only (after a comma,
+    semicolon, colon, dash or opening parenthesis; the whole sentence when there's no break or the last part is
+    a tag like "right?"); "neither … nor", "whether", what the owner said ("You said …"), and a claim taken back
+    ("Sorry, I said …, but it isn't", "…, but the Store …"); a condition or negation inside the claim's words
+    ("FreshRSS, once you press Add, is installed"); a wait, read by the check's own rule (`storeWaits`, not the
+    status check's `conditioned`, whose title rule read "Once FreshRSS is installed" as a title): a condition
+    before the name in any case, of which a past claim lifts only a time condition, never "if" or "unless"; an
+    earlier clause that opens with "if" or "unless", or with another condition unless it's past (a word ending
+    in "ed" is past only after its subject: "Once installed", "Once it's installed" and "After the draft is
+    approved" wait); an earlier clause that opens with a press, after "just", "simply", "then", "now", "so",
+    "next", "first" or "all you need to do is", unless it's past, joined to the claim only by commas, "and",
+    "then", "so" or "plus" ("Just press Install, and …"; install, add, open, head and go count as presses, and
+    go, head and open need more than a comma), never across a colon, semicolon, dash or parenthesis ("Head to
+    the Store page — FreshRSS is installed" claims); after a present claim, a condition or "soon" ("after" and
+    "before" only before what hasn't happened); nothing after a past claim ("FreshRSS got installed when you
+    pressed Add" claims). "live", "set up", "all set", "ready" or "good to go" said of a draft, the Store, a
+    card or a press later in the sentence or in the next one ("FreshRSS is all set! Press Add as a draft on the
+    card above."), or of the card or draft it names ("The card for FreshRSS is all set"); "ready" or "all set"
+    to be added, to run on, for your press or approval, for installation or for you to install it; "set up to"
+    or "set up with" ("set up to run a test every hour"); a label's item in a question's last part ("Installed:
+    FreshRSS?"); a present "is installed by, via, through or using" (how, not that); "installed only as a
+    draft"; words that turn out to be something else ("live-reloading", "the server's Store page", "the FreshRSS
+    card", "out of the box", a bare "running on PHP"; but running on your server, a port, localhost, an IP, a
+    dotted host name, in Docker or in a container counts). A plural (or colon) claim's clause is read from its
+    list's start (`listHead`; items are capitalized words or names the turn knows, taken ones included), so "I
+    don't think Sonarr and Bazarr are installed" isn't a claim and "The Store doesn't have Sonarr and FreshRSS
+    is installed" is; a name ending a list of three or more is read from its start too ("None of FreshRSS,
+    Bazarr or Calibre-Web is installed"; "or" joins a list, and a capitalized "Neither" or "None" before the
+    first name isn't part of it). A list item has no space at either end, so Python's copy doesn't backtrack
+    exponentially on a long list (it did), and labels are read in code; a timing test pins a long list, a long
+    label, a long list of capitalized names and long bullets. Go's regexps run in linear time.
   - Code's line, per app (at most three), by the latest kind: a draft installing, a draft waiting ("its draft is
     on the Store page, where you can install it"), a Store app ("one of the Store's apps, so you can install it
     from the Store page"), a card up or just pressed, a draftable image ("it isn't on the Store page yet: it can
@@ -854,11 +870,14 @@ a draft on the Store page.
     count), and otherwise "The Store doesn't say X is installed."; with no store result and no card this turn at
     all, the plan's line (or "I couldn't check the Store just now, …"). A claim made with "it" names the App ID
     in a code span.
-  - Only the names a reply writes are matched (200 names on a 2 KB reply: about 17 ms, from about 175 ms). The
-    compiled patterns are cached, up to 512 entries (two per App ID, so about 256 names), then the cache starts
-    over; the name lists aren't cached.
+  - Only the names a reply writes are matched (200 names on a 2 KB reply: about 17 ms, from about 175 ms). Each
+    name's claim patterns (19, about 300 KB compiled) are cached for up to 64 names and its two small patterns
+    (`said:`, `item:`) for up to 512 entries, each cache starting over at its limit (the review measured 54 MB
+    for 170 names in one cache); the name lists aren't cached.
   - Both copies agree on the shared cases and on a generated corpus (run by hand, not kept): about 6,000
-    sentences at round 3, whose review ran 41,000, and about 13,000 at round 4, twice, with different seeds.
+    sentences at round 3, whose review ran 41,000, about 13,000 at round 4 and round 5, twice each, with
+    different seeds. They differ on two characters a reply won't hold: a vertical tab is a space only to Python,
+    and "ſ" matches "s" only in Go.
   - 2.5's carried lows, in the same PR:
     1. tested: `Parse`'s owner, thread, action, image and version checks; `cantDraft`'s checks; the
        gone-from-the-list and live-draft reasons at a press; `settle`'s `WithoutCancel` (a press whose context
@@ -881,12 +900,14 @@ a draft on the Store page.
     claim after "and" with no subject), "it's set up" or "it's live", and "it" with no name or two in play
     aren't claims; a present claim describing a draft ("FreshRSS is installed with one port") is corrected, as
     it says the app is installed (a deliberate choice: the review suggested excusing it); a run-together App ID
-    isn't matched to a name with a space or a dot ("Home Assistant", "Wiki.js"); a soft claim in a sentence that
-    mentions a draft, the Store or a card passes; an opening present condition ("If you want, …") makes a claim
-    wait; "I said …" beside "sorry" reads as taken back; a past "was installed" is checked against the Store's
-    state now; code's line for a draftable image doesn't say an earlier turn's card is up; a card read that
-    fails twice leaves carded images unchecked until the next reply; past 200 cards, the oldest are checked only
-    when a result names them.
+    isn't matched to a name with a space or a dot ("Home Assistant", "Wiki.js"); a lower-case list after what
+    was done, "FreshRSS: running", "running on aurorapro" (no dot) and a general "installed from the Store page"
+    (which may say either: it counts); a soft claim in a sentence that mentions a draft, the Store or a card
+    passes; an opening present condition ("If you want, …") makes a claim wait, and so does a condition after a
+    present claim ("until you remove it"); "I said …" beside "sorry" reads as taken back; a past "was installed"
+    is checked against the Store's state now; code's line for a draftable image doesn't say an earlier turn's
+    card is up; a card read that fails twice leaves carded images unchecked until the next reply; past 200
+    cards, the oldest are checked only when a result names them.
   - Reviews (Opus 5.5 at extra effort):
     - round 1: one high (markdown around the name defeated the check) and seven mediums (pronouns, adverbs, a
       claim beside a question, false positives from the title rule's conditions and neither/nor, `listHead`
@@ -912,7 +933,19 @@ a draft on the Store page.
       code's line, only App IDs checked, the same-second order of cards, "it" read against the names by one
       compiled pattern) and nits (Recover's comment, the plan's wording). Its mutation pass found two guards no
       case killed (a label item in a question, the clause read for "Got X installed"), now pinned in both
-      copies: a label item counts as asked about only in the question's last part.
+      copies: a label item counts as asked about only in the question's last part;
+    - round 5: two highs and seven mediums, all fixed: "it" given to the newest card on any turn (round 4's
+      fallback, now only for a message that asks after "it" alone, with no other tool called; a capitalized
+      object before "it" counts as what it means), a list after what was done claiming only its first name; and
+      conditions with a participle read as past, a press before a colon or dash excusing a claim, "running on
+      port 8080" or "in Docker", "None of A, B or C", "ready for you to install" and "all set for your
+      approval", an emoji sentence hiding the next one, and the missed shapes ("installed and configured", "set
+      X up", `*` and numbered bullets). Its lows: the pattern cache's size (now two caches), taken names in a
+      list and the Store line's place at the cap pinned, "you said" and "but the Store", "installed by pressing"
+      (a general "installed from" still counts), the timing test; and nits (`cached`'s builtin-shadowing
+      parameter, the README's question breaks). The mutation pass found guards that no case killed (the "or"
+      list rule, now dropped as redundant, "got" as a past word, likewise, "Store" as no object, the you-said
+      and "Neither" rules), now pinned or removed.
 
 #### Step 2.7: deploy and the live try (Size: S)
 - Acceptance criteria:
