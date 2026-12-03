@@ -678,7 +678,9 @@ a draft on the Store page.
     reading others' words (it's in `config.AppTools`, as 2.2 has it), so only reads run after it, its result is
     kept as a stub, and later turns know of the card only from the approval store (which 2.6 reads).
   - A card's row: kind `storedraft`, requester the owner, thread the DM, arguments `{image, version}`, subject
-    `storedraft|<bind>`. A card that never went out is kept as superseded (or expired, if that write failed too).
+    `storedraft|<bind>`, the image as mcp-store names it (lower-cased). A card that never went out is kept as a
+    superseded row of the same kind (if that write fails too, it stays up unsent until it expires or the next boot
+    ends it), so a query at any status finds it.
   - Placement is a marker on the kind (`Here`), not the action, so `tellThread` needs no `Parse`. `proposeAction`
     posts the card to `Proposal.ThreadID` alone; a send that fails ends it as unsent, with an error to the model.
     The owner's own decline of a card where it was asked is said there now (`tellThread` no longer says it). A card
@@ -689,13 +691,15 @@ a draft on the Store page.
     show inside the span). A link button opens LinuxServer's page for the image.
   - At the press, `Bind` ends the card as out of date for every reason `cantDraft` gives, a live draft of the app
     included ("the Store page already has a draft of it"), so `draft_live_same` and `draft_live_other` come only
-    from a draft that goes live between the press's re-check and its run. The seam "another draft of the app
-    already live" is tested in that gap (failed, with its line), not at the press (a carried low below).
+    from a draft that goes live after the press's re-check: one proposed elsewhere before the run, or
+    (`draft_live_same` on a retried call) the run's own lost first try, which counts as added. The seam "another
+    draft of the app already live" is tested in that gap (failed, with its line), not at the press (a carried low
+    below).
   - Run: an `UNKNOWN:` answer, a lost one, a retried one that isn't proposed, or one that doesn't say (malformed, or
     for another image) is settled from `store.status` with the card's bind: the same draft live is done, another
-    fails, none is unknown (the Store may still keep it). `not_draftable` and `not_listed` (the list or the Store
-    changed between the press's check and its run), `drafts_full`, `draft_invalid` and a reason Lumi doesn't know
-    fail with code's lines; a plain error fails with mcp-store's own words, made inert. mcp-store gone between the
+    fails, none, or a status that can't be read, is unknown (the Store may still keep it). `not_draftable` and
+    `not_listed` (the list or the Store changed between the press's check and its run), `drafts_full`,
+    `draft_invalid` and a reason Lumi doesn't know fail with code's lines; a plain error fails with mcp-store's own words, made inert. mcp-store gone between the
     press's check and its run fails ("nothing was sent"); gone at the press, the card stays up. Recover asks again
     next round while `store.status` can't be read, and after the last round (about 20 minutes) the card ends
     unknown with the restart's own line.
@@ -708,7 +712,8 @@ a draft on the Store page.
     after a store tool only lookups and `lumi.suggest_app` run. `TestThePromptsStorePartIsTheOwnersInADM` pins it,
     which closes 2.4's `promptFor` item.
   - The run's and the recovery's outcomes are pinned with mcp-store's tools canned (a lost answer, an `UNKNOWN:` one,
-    a refusal, a retried answer, each reason, mcp-store gone; the gaps are in the review's lows below); the other
+    a refusal, a retried answer, each reason but `not_listed`, mcp-store gone; the gaps are in the review's lows
+    below); the other
     bot tests run the real tools over a faked engine socket.
   - 2.4's carried lows, in the same PR:
     1. a channel's own tool list leaves the owner-only tools out too (test);
@@ -729,8 +734,8 @@ a draft on the Store page.
     unpinned; 2.4's carried low 2 untested) and its lows were fixed. The second round found lows only, carried:
     - some guards untested: `Parse`'s owner, thread and action checks, `cantDraft`'s checks that mcp-store
       answered for this image, the gone-from-the-list and live-draft reasons at a press, `settle`'s
-      `WithoutCancel`, a `draft` status with no `live_draft`, `suggestApp`'s empty-thread check, and
-      `pressers(PressOwner)` (effectively unused);
+      `WithoutCancel`, a `draft` status with no `live_draft`, Run's `not_listed` (it shares `not_draftable`'s
+      line), `suggestApp`'s empty-thread check, and `pressers(PressOwner)` (effectively unused);
     - nothing checks that the card's draft binds as its bind (they agree because mcp-store builds both from one
       draft);
     - find_app: a held app given only in the answer's LinuxServer field shows as a link "not in the Store" under
@@ -739,8 +744,8 @@ a draft on the Store page.
     - "already up" can name a card that never went out (a row whose send, then supersede, both failed);
     - nits: the read-back escapes the owner's name twice (the model reads it); a Store app's reason ignores
       whether it's installed; the `Here` comment omits the unsent line; Recover's "most likely it wasn't added"
-      also covers a draft discarded or installed since; request and soft claims in the card's turn are checked
-      but untested.
+      also covers a draft discarded, or installed and then undone, since; request and soft claims in the card's
+      turn are checked but untested.
 
 #### Step 2.6: the claim check (Size: S)
 - Acceptance criteria:
