@@ -555,7 +555,12 @@ a draft on the Store page.
     everyone together, UTC days) and `domains` (bare hosts). `bot.Engine` holds `Web` and `AppWeb`.
   - The answer keeps at most eight projects, each a plain name of at most 50 characters. A link is kept only
     as https on a configured site's exact host, with no user or port, and a one- or two-part path with no
-    escapes; a query or fragment is dropped.
+    escapes; a query or fragment is dropped. On github.com it's a repository's page, exactly `/owner/repo`,
+    never one of GitHub's own pages (`/apps/…`, `/login/…`, `/settings/…`). An answer cut off, or with no
+    apps list, is the look-up not working (still spent), never "nothing fits", and isn't kept.
+  - One look-up a turn. It may run after a store tool, but not in a turn that read reports, cards or the
+    download apps' lists (a narrowing of D15: their words could ask for look-ups). It isn't spent while
+    mcp-store can't answer (a `store.status` call first).
   - Whether LinuxServer's list has a project is asked of mcp-store's `store.status` (which now says
     `listed`), by the name the answer gave and the project's own name dashed and run together. With
     mcp-store down, the tool says the list couldn't be checked; the look-up stays kept, so asking again
