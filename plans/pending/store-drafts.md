@@ -667,36 +667,58 @@ a draft on the Store page.
   - on the fallback model, whose `suggest_app` is refused and sets no flag, the same words are corrected.
 - Blocked by: 2.3, 2.4
 - **As built (lumi #72).**
-  - `lumi.suggest_app` reads `store.inspect` first (the version in the arguments is that read's) and refuses, in
-    code's words, an image that can't be a draft: what the Store or the server has first (Dozzle and Uptime Kuma,
-    which LinuxServer doesn't list, are refused as a Store app and a name the server runs), then LinuxServer's list.
-    It checks its caller as well as 2.4's filter does (the owner, in a DM). Its result carries `"card": "waiting"` for a card up (new or already up), which sets `ru.storeCard`, or
-    `"running"` for one being added now, which doesn't.
+  - `lumi.suggest_app` reads `store.inspect` first, as code's own call (not a store result the turn sees; the
+    version in the arguments is that read's), and refuses, in code's words, an image that can't be a draft: what
+    the Store or the server has first (Dozzle and Uptime Kuma, which LinuxServer doesn't list, are refused as a
+    Store app and a name the server runs), then LinuxServer's list. It checks its caller as well as 2.4's filter
+    does (the owner, in a DM). Its result is only `{image, card}`: `"card": "waiting"` for a card up (new or already
+    up), which sets `ru.storeCard`, or `"running"` for one being added now, which doesn't. It may run after any
+    lookup, a member's report included (read tier; the owner's press bounds it).
+  - A card's row: kind `storedraft`, requester the owner, thread the DM, arguments `{image, version}`, subject
+    `storedraft|<bind>`. A card that never went out is kept as superseded.
   - Placement is a marker on the kind (`Here`), not the action, so `tellThread` needs no `Parse`. `proposeAction`
     posts the card to `Proposal.ThreadID` alone; a send that fails ends it as unsent, with an error to the model.
     The owner's own decline of a card where it was asked is said there now (`tellThread` no longer says it). A card
-    ended unsent at boot still gets one line from `tellThread`, since nothing else says it.
-  - The card's left-out items: as many as fit 1,900 UTF-16 units, then how many more, by mcp-store's count. A
-    link button opens LinuxServer's page for the image.
-  - Run: an `UNKNOWN:` answer, a lost one, or a retried one that isn't proposed is settled from `store.status` with
-    the card's bind: the same draft live is done, another fails, none is unknown (the Store may still keep it).
-    `not_draftable` and `not_listed` (the list changed between the press's check and its run), `drafts_full` and
-    `draft_invalid` fail with code's lines; mcp-store not connected fails ("nothing was sent"). Recover asks
-    again next round while `store.status` can't be read.
+    ended as never sent (at boot, or expiring unsent) still gets one line from `tellThread`, since nothing else
+    says it.
+  - The card's left-out items: as many as fit 1,900 UTF-16 units, then how many more, by mcp-store's count. Its
+    version shows in a code span, checked by `store.ValidVersion`, rather than through `inertLine` (escapes would
+    show inside the span). A link button opens LinuxServer's page for the image.
+  - Run: an `UNKNOWN:` answer, a lost one, a retried one that isn't proposed, or one that doesn't say (malformed, or
+    for another image) is settled from `store.status` with the card's bind: the same draft live is done, another
+    fails, none is unknown (the Store may still keep it). `not_draftable` and `not_listed` (the list or the Store
+    changed between the press's check and its run), `drafts_full`, `draft_invalid` and a reason Lumi doesn't know
+    fail with code's lines; a plain error fails with mcp-store's own words, made inert. mcp-store gone between the
+    press's check and its run fails ("nothing was sent"); gone at the press, the card stays up. Recover asks again
+    next round while `store.status` can't be read, and after the last round (about 20 minutes) the card ends
+    unknown with the restart's own line.
   - mcp-store's reason for an image that can't be a draft is escaped once, where the card's line shows it.
-  - Claims: as planned; the waiting claims are dropped after the owner's own wording ("waiting for your OK") is
-    added, so both are. Every waiting claim in the turn is dropped, so "Dune is waiting for your OK" beside a card
-    isn't corrected either (a known gap: a claim doesn't say which title it's about).
+  - Claims: as planned. `checkedStatusClaims` drops every `claimWaiting` claim after adding the owner's own wording
+    ("waiting for your OK"), so both kinds go: "Dune is waiting for your OK" beside a card isn't corrected either (a
+    known gap: a claim doesn't say which title it's about).
+  - The prompt has a Store part for the owner in a DM (`prompt.store`): look an app up and at it, put up a card,
+    say it waits for the press, never say added or installed without a result, only the Store says installed, and
+    after a store tool only lookups and `lumi.suggest_app` run. `TestThePromptsStorePartIsTheOwnersInADM` pins it,
+    which closes 2.4's `promptFor` item.
   - Every outcome of a run and a recovery is pinned with mcp-store's tools canned (a lost answer, an `UNKNOWN:` one,
     a refusal, a retried answer, each reason, mcp-store gone); the rest of the tests run the real tools over a faked
     engine socket.
-  - 2.4's carried lows are in the same PR. A report draft card and app links can't share a reply (a draft needs a
-    report thread, the look-up the owner's DM, which `bot.go` always makes kind `dm`), so their order is pinned
-    where the reply is built (`replyOut`).
-  - The card's version shows in a code span, checked by `store.ValidVersion`, rather than through `inertLine`
-    (escapes would show inside the span).
+  - 2.4's carried lows, in the same PR:
+    1. a channel's own tool list leaves the owner-only tools out too (test);
+    2. app links come after a report draft's buttons, pinned where the reply is built (`replyOut`): no turn has
+       both (a draft needs a report thread, the look-up the owner's DM, which `bot.go` always makes kind `dm`);
+    3. a name LinuxServer lists that the Store or server has (Bazarr, Sonarr) goes to `on_server` with its kind;
+    4. the `on_server` note says a not-installed Store app is installed from the Store page;
+    5. `on_server` comes only from the project's own name forms, so a held name only the answer's LinuxServer
+       field gave can't hide a project's link;
+    6. the prompt's Store part pins `promptFor` (above);
+    7. `knownKinds` comes from `store.Kind*`, and find_app's description names `on_server`;
+    8. a card can go up after a report lookup (test).
+  - Known gaps (README): a second card for an image whose bind changed stands beside the first, and pressing the
+    first ends it as out of date; a press whose answer was lost, or one a restart cut off, with no draft of it on
+    the Store yet ends unknown.
   - Review (two rounds, Opus 5.5 at extra effort): the first round's two mediums (run and recovery outcomes
-    unpinned; carried low 2 untested) and its lows were fixed. The second round found lows only, carried:
+    unpinned; 2.4's carried low 2 untested) and its lows were fixed. The second round found lows only, carried:
     - some guards untested: `Parse`'s owner, thread and action checks, `cantDraft`'s checks that mcp-store
       answered for this image, the gone-from-the-list reason at a press, `settle`'s `WithoutCancel`, a `draft`
       status with no `live_draft`, `suggestApp`'s empty-thread check, and `pressers(PressOwner)` (effectively
