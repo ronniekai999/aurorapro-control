@@ -953,32 +953,36 @@ a draft on the Store page.
       pattern, so every round finds more, and a first miss costs only a note. Structural findings and
       regressions are still fixed first. The mutation pass found guards that no case killed (the "or" list rule,
       now dropped as redundant, "got" as a past word, likewise, "Store" as no object, the you-said and "Neither"
-      rules), now pinned or removed.
+      rules), now pinned or removed;
     - round 6: one medium, fixed: a soft word first ("set up", "ready", "live") hid the hard words after it, and
       then any "Store" in the sentence or the next excused the claim ("FreshRSS is set up and running — undo it
       from the Store page", "Speedtest Tracker is ready! 🎉 Log in with the password you typed on the Store
       page"). Now a hard word right after the soft ones makes the claim hard, the next sentence excuses only a
       draft, card, press or "install it", and the Store only as where the app sits, in its own sentence. Its
       lows: the Python copy's markdown, bullet and aside patterns made ASCII; the two untested guards pinned
-      (two names asked with one looked up; no second card read once the turn's context ends). Carried: more
-      wordings ("installed both X and Y", dash asides and asides before the name, "setup is complete",
-      "available at", a heading label with no colon, emoji bullets, "Yep, it's running" after a card), general
-      "installed with Docker" statements corrected, `lumi.suggest_app`'s refusals naming nothing for the check,
-      the unsent card the new path ends with no line in the DM, and nits (`lumi.find_app`'s own store failure
-      read as "haven't checked", `capNote` not mentioning Store claims);
-    - round 7: lows only, all carried to ClickUp. Guards no test pins (the label's contrast words, `storeHard`
-      in `aboutDraft`, `bareRunning`'s `[^d]`, `inPlay`'s `len(seen) == 0` and card-in-names checks,
-      `onlyAboutIt`'s need for "it", "that" or "this", `neverSent`'s two status checks, the failed end of an
-      unsent card and its audit line, `KindApprovals`' `rowid DESC`); code's line saying "haven't checked" for a
-      carded image `store.installed` didn't list, when it knows it isn't installed; the README's newest-card
-      rule naming only the Store's tools, where the code and these notes also allow `lumi.find_app` and
-      `lumi.suggest_app`; more wordings (an emoji between the name and its word, "FreshRSS: ✅ installed", the
-      most common shape in a status list; an appositive name; "as is FreshRSS"; "Installed: Bazarr but not
-      FreshRSS"; "probably installed"; a comma splice pulling an earlier clause into a list, which can claim as
-      well as miss) and wordings wrongly flagged ("running version 1.24.1", "Dozzle is live — it streams logs",
-      "set up Bazarr to grab subtitles", "set up for multiple users"); and nits (`inPlay` reading the person's
-      message once per name, the note and line listing claims by App ID rather than as the reply made them, so
-      the line's three are the first three IDs).
+      (two names asked with one looked up; no second card read once the turn's context ends). Carried (to
+      ClickUp, and the wordings to the README with round 7's): more wordings ("installed both X and Y", dash
+      asides and asides before the name, "setup is complete", "available at", a heading label with no colon,
+      emoji bullets, "Yep, it's running" after a card), general "installed with Docker" statements corrected,
+      `lumi.suggest_app`'s refusals naming nothing for the check, the unsent card the new path ends with no line
+      in the DM, and nits (`lumi.find_app`'s own store failure read as "haven't checked", `capNote` not
+      mentioning Store claims);
+    - round 7: lows only, carried to ClickUp and, for the wordings and the newest-card rule, the README (with
+      round 6's), not fixed. Guards no test pins (the label's contrast and negation words, `storeHard` in
+      `aboutDraft`, `bareRunning`'s `[^d]`, `inPlay`'s `len(seen) == 0` and card-in-names checks,
+      `onlyAboutIt`'s need for "it", "that" or "this", `neverSent`'s two status checks, each redundant with the
+      other, `suggestApp`'s failed end of an unsent card and the audit line of one it ends, `KindApprovals`'
+      `rowid DESC`); code's line saying "haven't checked" for a carded image `store.installed` didn't list,
+      though that answer shows it isn't installed; the README's newest-card rule naming only the Store's tools,
+      where the code and these notes also allow `lumi.find_app` and `lumi.suggest_app` (fixed in the README);
+      more wordings missed (an emoji between the name and its word beyond the known "FreshRSS ✅ installed", such
+      as "FreshRSS: ✅ installed", the most common shape in a status list; an appositive name; "as is FreshRSS";
+      "Installed: Bazarr but not FreshRSS", which loses Bazarr too; "probably" or "likely installed"; "part of
+      your server", "joined the stack", "install went through"; a comma splice pulling an earlier clause into a
+      list, which can claim as well as miss) and wordings wrongly flagged ("running version 1.24.1", "Dozzle is
+      live — it streams logs", "set up Bazarr to grab English subtitles", "set up for multiple users"); and nits
+      (`inPlay` reading the person's message again for each name, the note and line listing claims in App ID
+      order rather than the reply's, so the line's three are the first three IDs alphabetically).
 
 #### Step 2.7: deploy and the live try (Size: S)
 - Acceptance criteria:
@@ -1073,5 +1077,5 @@ Assumptions (they stand unless Ronnie changes them):
 | 2.3 find_app | merged (lumi #70, here #32; Dec 2) |
 | 2.4 Only the owner, only in DMs | merged (lumi #71, here #33; Dec 3) |
 | 2.5 The storedraft card | merged (lumi #72, here #34; Dec 3) |
-| 2.6 The claim check | reviewed (seven rounds, lows only), waiting to merge (lumi #73) |
+| 2.6 The claim check | reviewed (seven rounds, the last lows only), waiting to merge (lumi #73, here #35) |
 | 2.7 Deploy and the live try | planned |
