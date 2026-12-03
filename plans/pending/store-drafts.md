@@ -586,6 +586,17 @@ a draft on the Store page.
 - Test seams: scripted runs as a promoted backup on the admin lane, as a second primary admin, and as the
   owner in a thread.
 - Blocked by: 2.2
+- **As built (lumi #71).**
+  - `config.ToolsFor(lane, channelKey, callerID)`: `LaneTools` without `config.OwnerDMOnly` tools (every
+    `store.` tool, `lumi.find_app`, `lumi.suggest_app`) unless the caller is the owner in a DM. It filters
+    before the lane's `max_tools` cap.
+  - agent.go's tool set and `cmd/lumi`'s `promptFor` and `offersStatus` (through `offeredTools`) both use
+    it. The prompt names no store tool yet, so 2.5's prompt text pins `promptFor`'s use.
+  - 2.3's carried lows are in the same PR:
+    - a name the Store or the server has (a Store app, a draft, an installed app, a taken name) goes to the
+      model as `on_server` with its kind, never as a "not in the Store" link;
+    - link labels are cut in UTF-16 units, each link shows once, and links ride under a draft card;
+    - a web search whose every search failed is an error, for find_app and find_title alike.
 
 #### Step 2.5: the storedraft card (Size: M)
 - Acceptance criteria:
@@ -788,8 +799,8 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.8a A slow first start is waited for | merged (#28, Dec 2); deployed (Dec 2): FreshRSS's draft installed on the page, answering within the 10-minute wait, and undone; every check in runbook section 8 passed. The tries left, as any undo does, `APPDATA/freshrss` and `APPDATA/nginx`, their `apps/<id>/.env` and images (a later draft of either ID reuses its folder, D16) |
 | 2.1 internal/store | merged (lumi #68, here #30; Dec 2) |
 | 2.2 mcp-store and its wiring | merged (lumi #69, here #31; Dec 2) |
-| 2.3 find_app | written, in review (lumi #70) |
-| 2.4 Only the owner, only in DMs | planned |
+| 2.3 find_app | merged (lumi #70, here #32; Dec 2) |
+| 2.4 Only the owner, only in DMs | written, in review (lumi #71) |
 | 2.5 The storedraft card | planned |
 | 2.6 The claim check | planned |
 | 2.7 Deploy and the live try | planned |
