@@ -728,9 +728,9 @@ a draft on the Store page.
   - Review (two rounds, Opus 5.5 at extra effort): the first round's two mediums (run and recovery outcomes
     unpinned; 2.4's carried low 2 untested) and its lows were fixed. The second round found lows only, carried:
     - some guards untested: `Parse`'s owner, thread and action checks, `cantDraft`'s checks that mcp-store
-      answered for this image, the gone-from-the-list and live-draft reasons at a press, `settle`'s `WithoutCancel`, a `draft`
-      status with no `live_draft`, `suggestApp`'s empty-thread check, and `pressers(PressOwner)` (effectively
-      unused);
+      answered for this image, the gone-from-the-list and live-draft reasons at a press, `settle`'s
+      `WithoutCancel`, a `draft` status with no `live_draft`, `suggestApp`'s empty-thread check, and
+      `pressers(PressOwner)` (effectively unused);
     - nothing checks that the card's draft binds as its bind (they agree because mcp-store builds both from one
       draft);
     - find_app: a held app given only in the answer's LinuxServer field shows as a link "not in the Store" under
