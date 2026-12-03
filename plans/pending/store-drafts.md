@@ -846,22 +846,25 @@ a draft on the Store page.
     go, head and open need more than a comma), never across a colon, semicolon, dash or parenthesis ("Head to
     the Store page — FreshRSS is installed" claims); after a present claim, a condition or "soon" ("after" and
     "before" only before what hasn't happened); nothing after a past claim ("FreshRSS got installed when you
-    pressed Add" claims). "live", "set up", "all set", "ready" or "good to go" said of a draft, the Store, a
-    card or a press later in the sentence or in the next one ("FreshRSS is all set! Press Add as a draft on the
-    card above."), or of the card or draft it names ("The card for FreshRSS is all set"); "ready" or "all set"
-    to be added, to run on, for your press or approval, for installation or for you to install it; "set up to"
-    or "set up with" ("set up to run a test every hour"); a label's item in a question's last part ("Installed:
-    FreshRSS?"); a present "is installed by, via, through or using" (how, not that); "installed only as a
-    draft"; words that turn out to be something else ("live-reloading", "the server's Store page", "the FreshRSS
-    card", "out of the box", a bare "running on PHP"; but running on your server, a port, localhost, an IP, a
-    dotted host name, in Docker or in a container counts). A plural (or colon) claim's clause is read from its
-    list's start (`listHead`; items are capitalized words or names the turn knows, taken ones included), so "I
-    don't think Sonarr and Bazarr are installed" isn't a claim and "The Store doesn't have Sonarr and FreshRSS
-    is installed" is; a name ending a list of three or more is read from its start too ("None of FreshRSS,
-    Bazarr or Calibre-Web is installed"; "or" joins a list, and a capitalized "Neither" or "None" before the
-    first name isn't part of it). A list item has no space at either end, so Python's copy doesn't backtrack
-    exponentially on a long list (it did), and labels are read in code; a timing test pins a long list, a long
-    label, a long list of capitalized names and long bullets. Go's regexps run in linear time.
+    pressed Add" claims). "live", "set up", "all set", "ready" or "good to go" said of a draft, a card, a press
+    or an install still to do ("install it") later in the sentence or in the next one ("FreshRSS is all set!
+    Press Add as a draft on the card above."), of the Store page as where it sits later in the sentence ("on",
+    "in" or "to the Store"), or of the card or draft it names ("The card for FreshRSS is all set"), unless a
+    hard word follows the soft ones (`hardAfter`: "set up and running", "live on your server"; "undo it from the
+    Store page" excuses nothing); "ready" or "all set" to be added, to run on, for your press or approval, for
+    installation or for you to install it; "set up to" or "set up with" ("set up to run a test every hour"); a
+    label's item in a question's last part ("Installed: FreshRSS?"); a present "is installed by, via, through or
+    using" (how, not that); "installed only as a draft"; words that turn out to be something else
+    ("live-reloading", "the server's Store page", "the FreshRSS card", "out of the box", a bare "running on
+    PHP"; but running on your server, a port, localhost, an IP, a dotted host name, in Docker or in a container
+    counts). A plural (or colon) claim's clause is read from its list's start (`listHead`; items are capitalized
+    words or names the turn knows, taken ones included), so "I don't think Sonarr and Bazarr are installed"
+    isn't a claim and "The Store doesn't have Sonarr and FreshRSS is installed" is; a name ending a list of
+    three or more is read from its start too ("None of FreshRSS, Bazarr or Calibre-Web is installed"; "or" joins
+    a list, and a capitalized "Neither" or "None" before the first name isn't part of it). A list item has no
+    space at either end, so Python's copy doesn't backtrack exponentially on a long list (it did), and labels
+    are read in code; a timing test pins a long list, a long label, a long list of capitalized names and long
+    bullets. Go's regexps run in linear time.
   - Code's line, per app (at most three), by the latest kind: a draft installing, a draft waiting ("its draft is
     on the Store page, where you can install it"), a Store app ("one of the Store's apps, so you can install it
     from the Store page"), a card up or just pressed, a draftable image ("it isn't on the Store page yet: it can
@@ -876,8 +879,9 @@ a draft on the Store page.
     for 170 names in one cache); the name lists aren't cached.
   - Both copies agree on the shared cases and on a generated corpus (run by hand, not kept): about 6,000
     sentences at round 3, whose review ran 41,000, about 13,000 at round 4 and round 5, twice each, with
-    different seeds. They differ on two characters a reply won't hold: a vertical tab is a space only to Python,
-    and "ſ" matches "s" only in Go.
+    different seeds. They differ on characters a reply won't hold: a vertical tab is a space only to Python, and
+    "ſ" and the Kelvin sign match "s" and "k" only in Go (Python's markdown, bullet and aside patterns are
+    ASCII, as Go's are, since round 6).
   - 2.5's carried lows, in the same PR:
     1. tested: `Parse`'s owner, thread, action, image and version checks; `cantDraft`'s checks; the
        gone-from-the-list and live-draft reasons at a press; `settle`'s `WithoutCancel` (a press whose context
@@ -902,12 +906,13 @@ a draft on the Store page.
     it says the app is installed (a deliberate choice: the review suggested excusing it); a run-together App ID
     isn't matched to a name with a space or a dot ("Home Assistant", "Wiki.js"); a lower-case list after what
     was done, "FreshRSS: running", "running on aurorapro" (no dot) and a general "installed from the Store page"
-    (which may say either: it counts); a soft claim in a sentence that mentions a draft, the Store or a card
-    passes; an opening present condition ("If you want, …") makes a claim wait, and so does a condition after a
-    present claim ("until you remove it"); "I said …" beside "sorry" reads as taken back; a past "was installed"
-    is checked against the Store's state now; code's line for a draftable image doesn't say an earlier turn's
-    card is up; a card read that fails twice leaves carded images unchecked until the next reply; past 200
-    cards, the oldest are checked only when a result names them.
+    (which may say either: it counts); a soft claim followed by a draft, a card, a press or "install it" in its
+    sentence or the next, or "on", "in" or "to the Store" in its sentence, passes; an opening present condition
+    ("If you want, …") makes a claim wait, and so does a condition after a present claim ("until you remove
+    it"); "I said …" beside "sorry" reads as taken back; a past "was installed" is checked against the Store's
+    state now; code's line for a draftable image doesn't say an earlier turn's card is up; a card read that
+    fails twice leaves carded images unchecked until the next reply; past 200 cards, the oldest are checked only
+    when a result names them.
   - Reviews (Opus 5.5 at extra effort):
     - round 1: one high (markdown around the name defeated the check) and seven mediums (pronouns, adverbs, a
       claim beside a question, false positives from the title rule's conditions and neither/nor, `listHead`
@@ -943,9 +948,24 @@ a draft on the Store page.
       X up", `*` and numbered bullets). Its lows: the pattern cache's size (now two caches), taken names in a
       list and the Store line's place at the cap pinned, "you said" and "but the Store", "installed by pressing"
       (a general "installed from" still counts), the timing test; and nits (`cached`'s builtin-shadowing
-      parameter, the README's question breaks). The mutation pass found guards that no case killed (the "or"
-      list rule, now dropped as redundant, "got" as a past word, likewise, "Store" as no object, the you-said
-      and "Neither" rules), now pinned or removed.
+      parameter, the README's question breaks). After it, Ronnie chose (Dec 3) that a new wording the check
+      misses or misreads is a low from round 6 on, carried to the README and ClickUp: the check reads English by
+      pattern, so every round finds more, and a first miss costs only a note. Structural findings and
+      regressions are still fixed first. The mutation pass found guards that no case killed (the "or" list rule,
+      now dropped as redundant, "got" as a past word, likewise, "Store" as no object, the you-said and "Neither"
+      rules), now pinned or removed.
+    - round 6: one medium, fixed: a soft word first ("set up", "ready", "live") hid the hard words after it, and
+      then any "Store" in the sentence or the next excused the claim ("FreshRSS is set up and running — undo it
+      from the Store page", "Speedtest Tracker is ready! 🎉 Log in with the password you typed on the Store
+      page"). Now a hard word right after the soft ones makes the claim hard, the next sentence excuses only a
+      draft, card, press or "install it", and the Store only as where the app sits, in its own sentence. Its
+      lows: the Python copy's markdown, bullet and aside patterns made ASCII; the two untested guards pinned
+      (two names asked with one looked up; no second card read once the turn's context ends). Carried: more
+      wordings ("installed both X and Y", dash asides and asides before the name, "setup is complete",
+      "available at", a heading label with no colon, emoji bullets, "Yep, it's running" after a card), general
+      "installed with Docker" statements corrected, `lumi.suggest_app`'s refusals naming nothing for the check,
+      the unsent card the new path ends with no line in the DM, and nits (`lumi.find_app`'s own store failure
+      read as "haven't checked", `capNote` not mentioning Store claims).
 
 #### Step 2.7: deploy and the live try (Size: S)
 - Acceptance criteria:
