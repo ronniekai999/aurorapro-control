@@ -523,7 +523,7 @@ a draft on the Store page.
   - install.sh reads the proposer with `getent` on every run, refusing root, 65532 or a primary group
     other than its own, and starts mcp-store only when `/run/aurora-store-propose` is a folder. Compose
     mounts it with `create_host_path: false`.
-  - 2.1's carried lows are in the same PR: a floor of 100 images (above), the list streamed up to 5000,
+  - 2.1's carried lows are in the same PR: a floor of 100 images (above), the list decoded an entry at a time up to 5000,
     name matches from 3 letters, a singular tried in names only from 5, and optional capabilities, devices,
     container and security options and the MAC address listed as left out.
 
@@ -550,6 +550,26 @@ a draft on the Store page.
 - Test seams: the find_title tests' fakes; a page whose name or link carries instructions; a turn that tries
   `sab.pause` after `lumi.find_app`, refused.
 - Blocked by: 2.2
+- **As built (lumi #70).**
+  - Config `app_lookup`: model (default Sonnet), `max_searches` (1 to 5, default 3), `per_day` (default 10,
+    everyone together, UTC days) and `domains` (bare hosts). `bot.Engine` holds `Web` and `AppWeb`.
+  - The answer keeps at most eight projects, each a plain name of at most 50 characters. A link is kept only
+    as https on a configured site's exact host, with no user or port, and a one- or two-part path with no
+    escapes; a query or fragment is dropped.
+  - Whether LinuxServer's list has a project is asked of mcp-store's `store.status` (which now says
+    `listed`), by the name the answer gave and the project's own name dashed and run together. With
+    mcp-store down, the tool says the list couldn't be checked; the look-up stays kept, so asking again
+    costs no search.
+  - The model gets `linuxserver: [names]` and `other_projects: N`. The structured content adds the links
+    and the names' kinds (for 2.6). Code shows at most five links over a turn (`agent.Result.AppLinks`,
+    from `lumi.find_app`'s own successful result only), each `<name> · not in the Store ↗`.
+  - The cache keeps what code kept of an answer, by the request's words lower-cased and space-tidied, for
+    24 h; it's checked again as it's read. A cache hit spends nothing, even once the day's are spent.
+  - 2.2's carried lows are in the same PR:
+    - `store.status` and `store.inspect` judge and show one name ("bazarr!" is bazarr);
+    - an image with a live or installed draft is no draft in search and inspect;
+    - `draft_live` with the drafts unread is `UNKNOWN:`, and a socket not reached is a plain failure;
+    - mcp-store waits only for calls when it stops.
 
 #### Step 2.4: only the owner, only in DMs (Size: S)
 - Acceptance criteria: `store.*`, `lumi.find_app` and `lumi.suggest_app` are filtered out of the offered set
@@ -762,8 +782,8 @@ Assumptions (they stand unless Ronnie changes them):
 | 1.8 Phase 1 on the server | deployed (Dec 2; runbook #27): every check passed, the page try with LinuxServer's nginx, since FreshRSS's first start outlasted the 3-minute wait (FreshRSS's try is 1.8a's) |
 | 1.8a A slow first start is waited for | merged (#28, Dec 2); deployed (Dec 2): FreshRSS's draft installed on the page, answering within the 10-minute wait, and undone; every check in runbook section 8 passed. The tries left, as any undo does, `APPDATA/freshrss` and `APPDATA/nginx`, their `apps/<id>/.env` and images (a later draft of either ID reuses its folder, D16) |
 | 2.1 internal/store | merged (lumi #68, here #30; Dec 2) |
-| 2.2 mcp-store and its wiring | written, in review (lumi #69) |
-| 2.3 find_app | planned |
+| 2.2 mcp-store and its wiring | merged (lumi #69, here #31; Dec 2) |
+| 2.3 find_app | written, in review (lumi #70) |
 | 2.4 Only the owner, only in DMs | planned |
 | 2.5 The storedraft card | planned |
 | 2.6 The claim check | planned |
