@@ -788,6 +788,52 @@ a draft on the Store page.
   - a follow-up turn with no store call, on a carded image: corrected;
   - the step cap: the code's line.
 - Blocked by: 2.5
+- **As built (lumi #73).**
+  - `internal/agent/store_claims.go`. The names: every store result's structured `names` (`lumi.find_app`'s are
+    `store.status`'s) of kind Store app, draft, draftable or `installed` (the Store has it installed but it's
+    neither a catalog app nor a live draft); the image of a card `lumi.suggest_app` put up or found up this turn
+    (its `card` state kept, for code's line); and the owner's Store cards' images, read once a turn, at the
+    turn's first checked reply, through `ApprovalSink.StoreCards` (`Engine.StoreCards` over
+    `state.KindApprovals`: the newest 200 of the kind and requester, any status, with an index on
+    `approvals(kind, requester_id)`). A failed read is audited, checks the turn's results alone, and is tried
+    again at the next reply. Taken wins over every other source.
+  - Backed: the latest state a store result this turn gave the name is `installed` (an install undone between
+    two looks isn't).
+  - Where: any turn whose tool list holds an owner-only tool (`config.OwnerDMOnly`), which is 2.4's owner in a
+    DM; the fallback model's turns too (it sees the same tools). It runs after the Nov 25 slips (which hold
+    whatever else a reply says) and before the chain; its replacement takes the whole reply, so the chain never
+    sees it. At the cap it's the first case of `answerAtCap`'s switch.
+  - Claim words, beyond the plan's: "running", "live", "all set", "ready to use", "on the server"; "I've/we set
+    up X"; a sentence opening "Installed X" or "X installed"; lists ("X and Y are installed", "X, Y and Z have
+    been deployed"). Excluded, besides the status check's question, negation, condition and hedge rules: "live"
+    or "set up" (no "installed" or "deployed" beside it) said of a draft or the Store page in the rest of its
+    clause ("FreshRSS is live on the Store page as a draft"). An App ID matches in any case, with a space, a dash
+    or nothing where it has a dash ("Speedtest Tracker").
+  - Code's line, per app (at most three): a draft installing ("still installing from the Store page"), a draft
+    waiting ("its draft is on the Store page, where you can install it"), a Store app ("one of the Store's apps,
+    so you can install it from the Store page"), a card up or just pressed, a draftable image ("it isn't on the
+    Store page yet: it can be a draft"), a name no result named ("I haven't checked X with the Store this
+    turn"); with no store result and no card this turn at all, the plan's line.
+  - 2.5's carried lows, in the same PR:
+    1. tested: `Parse`'s owner, thread, action, image and version checks; `cantDraft`'s checks; the gone-from-the-
+       list and live-draft reasons at a press; `settle`'s `WithoutCancel` (a press whose context ends during
+       `store.propose`); a `draft` status with no `live_draft` (unknown, "can't be read"); `not_listed`;
+       `suggestApp`'s empty thread; `pressers(PressOwner)` (kept: it's what a non-`Here` owner-only kind would
+       use);
+    2. `cantDraft` takes a draft only when `store.Bind(*ins.Card) == ins.Bind` (replacing the bind regex);
+    3. find_app's two gaps are in the README's known gaps;
+    4. a card of this run that never went out (its send failed, then its supersede) isn't "already up":
+       `lumi.suggest_app` ends it and puts up a fresh one (one an earlier run left unsent, `ProposeApproval`
+       already ends);
+    5. nits: the read-back card names "the DM it was asked in", not the owner; a Store app's reason says
+       whether the Store has it installed; the `Here` comment names the unsent line; Recover's unknown line says
+       the draft may have been added and then discarded or undone since; the card's turn's request and soft
+       claims are tested.
+  - Known gaps (README): an app no result names and the owner never carded isn't checked; other wordings ("good to
+    go", "and so is FreshRSS") aren't claims; "set up on the Store page" reads as about the draft; a past "was
+    installed" is checked against the Store's state now; past 200 cards, the oldest are checked only when a
+    result names them. Untested: the `unmarked` exception in the unsent-card check (a card that went out but
+    couldn't be marked sent yet).
 
 #### Step 2.7: deploy and the live try (Size: S)
 - Acceptance criteria:
@@ -881,6 +927,6 @@ Assumptions (they stand unless Ronnie changes them):
 | 2.2 mcp-store and its wiring | merged (lumi #69, here #31; Dec 2) |
 | 2.3 find_app | merged (lumi #70, here #32; Dec 2) |
 | 2.4 Only the owner, only in DMs | merged (lumi #71, here #33; Dec 3) |
-| 2.5 The storedraft card | written, in review (lumi #72) |
-| 2.6 The claim check | planned |
+| 2.5 The storedraft card | merged (lumi #72, here #34; Dec 3) |
+| 2.6 The claim check | written, in review (lumi #73) |
 | 2.7 Deploy and the live try | planned |
