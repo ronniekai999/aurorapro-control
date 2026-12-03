@@ -666,6 +666,51 @@ a draft on the Store page.
   - "Dune is approved" is still corrected;
   - on the fallback model, whose `suggest_app` is refused and sets no flag, the same words are corrected.
 - Blocked by: 2.3, 2.4
+- **As built (lumi #72).**
+  - `lumi.suggest_app` reads `store.inspect` first (the version in the arguments is that read's) and refuses, in
+    code's words, an image that can't be a draft: what the Store or the server has first (Dozzle and Uptime Kuma,
+    which LinuxServer doesn't list, are refused as a Store app and a name the server runs), then LinuxServer's list.
+    It checks its caller as well as 2.4's filter does (the owner, in a DM). Its result carries `"card": "waiting"` for a card up (new or already up), which sets `ru.storeCard`, or
+    `"running"` for one being added now, which doesn't.
+  - Placement is a marker on the kind (`Here`), not the action, so `tellThread` needs no `Parse`. `proposeAction`
+    posts the card to `Proposal.ThreadID` alone; a send that fails ends it as unsent, with an error to the model.
+    The owner's own decline of a card where it was asked is said there now (`tellThread` no longer says it). A card
+    ended unsent at boot still gets one line from `tellThread`, since nothing else says it.
+  - The card's left-out items: as many as fit 1,900 UTF-16 units, then how many more, by mcp-store's count. A
+    link button opens LinuxServer's page for the image.
+  - Run: an `UNKNOWN:` answer, a lost one, or a retried one that isn't proposed is settled from `store.status` with
+    the card's bind: the same draft live is done, another fails, none is unknown (the Store may still keep it).
+    `not_draftable` and `not_listed` (the list changed between the press's check and its run), `drafts_full` and
+    `draft_invalid` fail with code's lines; mcp-store not connected fails ("nothing was sent"). Recover asks
+    again next round while `store.status` can't be read.
+  - mcp-store's reason for an image that can't be a draft is escaped once, where the card's line shows it.
+  - Claims: as planned; the waiting claims are dropped after the owner's own wording ("waiting for your OK") is
+    added, so both are. Every waiting claim in the turn is dropped, so "Dune is waiting for your OK" beside a card
+    isn't corrected either (a known gap: a claim doesn't say which title it's about).
+  - Every outcome of a run and a recovery is pinned with mcp-store's tools canned (a lost answer, an `UNKNOWN:` one,
+    a refusal, a retried answer, each reason, mcp-store gone); the rest of the tests run the real tools over a faked
+    engine socket.
+  - 2.4's carried lows are in the same PR. A report draft card and app links can't share a reply (a draft needs a
+    report thread, the look-up the owner's DM, which `bot.go` always makes kind `dm`), so their order is pinned
+    where the reply is built (`replyOut`).
+  - The card's version shows in a code span, checked by `store.ValidVersion`, rather than through `inertLine`
+    (escapes would show inside the span).
+  - Review (two rounds, Opus 5.5 at extra effort): the first round's two mediums (run and recovery outcomes
+    unpinned; carried low 2 untested) and its lows were fixed. The second round found lows only, carried:
+    - some guards untested: `Parse`'s owner, thread and action checks, `cantDraft`'s checks that mcp-store
+      answered for this image, the gone-from-the-list reason at a press, `settle`'s `WithoutCancel`, a `draft`
+      status with no `live_draft`, `suggestApp`'s empty-thread check, and `pressers(PressOwner)` (effectively
+      unused);
+    - nothing checks that the card's draft binds as its bind (they agree because mcp-store builds both from one
+      draft);
+    - find_app: a held app given only in the answer's LinuxServer field shows as a link "not in the Store" under
+      another name, and a draftable name given only there still hides the project's link; neither is in the
+      README's known gaps;
+    - "already up" can name a card that never went out (a row whose send, then supersede, both failed);
+    - nits: the read-back escapes the owner's name twice (the model reads it); a Store app's reason ignores
+      whether it's installed; the `Here` comment omits the unsent line; Recover's "most likely it wasn't added"
+      also covers a draft discarded or installed since; request and soft claims in the card's turn are checked
+      but untested.
 
 #### Step 2.6: the claim check (Size: S)
 - Acceptance criteria:
@@ -800,7 +845,7 @@ Assumptions (they stand unless Ronnie changes them):
 | 2.1 internal/store | merged (lumi #68, here #30; Dec 2) |
 | 2.2 mcp-store and its wiring | merged (lumi #69, here #31; Dec 2) |
 | 2.3 find_app | merged (lumi #70, here #32; Dec 2) |
-| 2.4 Only the owner, only in DMs | written, in review (lumi #71) |
-| 2.5 The storedraft card | planned |
+| 2.4 Only the owner, only in DMs | merged (lumi #71, here #33; Dec 3) |
+| 2.5 The storedraft card | written, in review (lumi #72) |
 | 2.6 The claim check | planned |
 | 2.7 Deploy and the live try | planned |
