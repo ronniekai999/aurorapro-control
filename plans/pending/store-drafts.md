@@ -699,10 +699,10 @@ a draft on the Store page.
     for another image) is settled from `store.status` with the card's bind: the same draft live is done, another
     fails, none, or a status that can't be read, is unknown (the Store may still keep it). `not_draftable` and
     `not_listed` (the list or the Store changed between the press's check and its run), `drafts_full`,
-    `draft_invalid` and a reason Lumi doesn't know fail with code's lines; a plain error fails with mcp-store's own words, made inert. mcp-store gone between the
-    press's check and its run fails ("nothing was sent"); gone at the press, the card stays up. Recover asks again
-    next round while `store.status` can't be read, and after the last round (about 20 minutes) the card ends
-    unknown with the restart's own line.
+    `draft_invalid` and a reason Lumi doesn't know fail with code's lines; a plain error fails with mcp-store's own
+    words, made inert. mcp-store gone between the press's check and its run fails ("nothing was sent"); gone at the
+    press, the card stays up. Recover asks again next round while `store.status` can't be read, and after the last
+    round (about 20 minutes) the card ends unknown with the restart's own line.
   - mcp-store's reason for an image that can't be a draft is escaped once, where the card's line shows it.
   - Claims: as planned. `checkedStatusClaims` drops every `claimWaiting` claim after adding the owner's own wording
     ("waiting for your OK"), so waiting claims from both sources go: "Dune is waiting for your OK" beside a card
