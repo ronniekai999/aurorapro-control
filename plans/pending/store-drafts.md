@@ -856,6 +856,7 @@ a draft on the Store page.
     conditions), all fixed, with its lows (the note's own flag pinned, name forms and a failed card read in the
     README, a retraction, `suggestApp`'s row read again, the README's order) and nits (expired, the index, the
     note's "each", the shadowed package).
+
 #### Step 2.7: deploy and the live try (Size: S)
 - Acceptance criteria:
   - **Deploy.** Lumi's `install.sh --no-model`. Then the live `lumi.yaml` edits that install.sh never makes:
