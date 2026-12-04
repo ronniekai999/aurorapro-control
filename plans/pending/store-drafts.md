@@ -788,6 +788,201 @@ a draft on the Store page.
   - a follow-up turn with no store call, on a carded image: corrected;
   - the step cap: the code's line.
 - Blocked by: 2.5
+- **As built (lumi #73).**
+  - `internal/agent/store_claims.go`. The names: every store result's structured `names` (`lumi.find_app`'s are
+    `store.status`'s) of kind Store app, draft, draftable, `installed` (the Store has it installed but it's
+    neither a catalog app nor a live draft), refused or unknown (the Store can't have installed those); the
+    image of a card `lumi.suggest_app` put up or found up this turn (its `card` state kept, for code's line);
+    and the owner's Store cards' images, read once a turn, at the turn's first checked reply, through
+    `ApprovalSink.StoreCards` (`Engine.StoreCards` over `state.KindApprovals`: the newest 200 of the kind and
+    requester, any status, with an index on `approvals(kind, requester_id, created_at)`). A read is tried twice;
+    one that still fails is audited, checks the turn's results alone, and is tried again at the next reply.
+    Taken wins over every other source.
+  - Backed: the latest state a store result this turn gave the name is `installed` (an install undone between
+    two looks isn't). Code's line goes by the latest kind too.
+  - Where: any turn whose tool list holds an owner-only tool (`config.OwnerDMOnly`), which is 2.4's owner in a
+    DM; the fallback model's turns too (it sees the same tools). It runs after the reply slips (which only note)
+    and before the claim checks; its replacement takes the whole reply, so the chain never sees it. At the cap
+    it's the first case of `answerAtCap`'s switch.
+  - Claim words, beyond the plan's: "running", "live", "all set", "currently" and "presently" before the words,
+    "ready to use", "on (the|your) server", "added to the server", "available on your server", "ready", "good to
+    go"; adverbs between "has" and "been"; "I've (gone ahead and) set up X", "I've installed and configured X",
+    "I've set X up"; "I've got X installed", "we have / you've got X installed", "Got X installed";
+    "(Successfully) installed X" or "X installed" at the sentence's start or after a comma, semicolon, colon,
+    dash or spaced hyphen ("Done — FreshRSS installed"), read from that clause; "X: installed", "X — up and
+    running"; labels, read in code (`labelItems`): "Installed: Bazarr, FreshRSS", "Here's what's installed:",
+    "Currently installed:", and a label alone on its line with the bullet lines under it (`-`, `*`, `+` or
+    numbered), each item up to the first that says it isn't so or sets it apart, words in parentheses that name
+    an app being that app's ("Installed: Bazarr (FreshRSS isn't yet)" claims Bazarr); lists ("X and Y are
+    installed", "X and Y: both installed"); "I've added X to your server", "X install complete", "Finished
+    installing X", "X has finished installing", "Installation of X is complete", "X's draft is installed"; "You
+    have X and Y installed"; "X (installed)"; "X shows as installed" (or is listed as, appears to be); "The
+    Store lists X as installed"; after what was done, every name of a list of capitalized names, whether or not
+    the first is checked ("I've installed Bazarr and FreshRSS", "Got Miniflux and FreshRSS installed"), unless a
+    verb follows the name ("… and FreshRSS is waiting as a draft"); a table's `|` reads as a colon. A name may
+    have an aside ("FreshRSS, the RSS reader, is installed") and app, server, instance, container or service
+    after it. Markdown is read through (bold, code spans, links). With one name in play (the one the owner's
+    message names; else the one this turn's card or store results gave; else, with neither, his newest card's,
+    only when every word of his message is one of a short list that asks after "it" (`onlyAboutIt`: "is it in?",
+    "did you install it?") and the turn called no tool but the Store's, lumi.find_app or lumi.suggest_app),
+    "it's installed" (or deployed, up and running, on the server; not "set up", "live" or a bare "running"),
+    "I've installed it" and "we set it up" are that name's, unless the last app or subject named before "it" is
+    another ("Plex is fine — it's up and running", "The server's fine — it's up", "I've restarted Emby — it's
+    up": a capitalized word after one in lower case counts, "Store" aside; a name wins a tie with the subject it
+    ends with). An App ID matches in any case, with a space, a dash or nothing where it has a dash ("Speedtest
+    Tracker").
+  - Not claims, besides the status check's negation and hedge rules: a question's last part only (after a comma,
+    semicolon, colon, dash or opening parenthesis; the whole sentence when there's no break or the last part is
+    a tag like "right?"); "neither … nor", "whether", what the owner said ("You said …"), and a claim taken back
+    ("Sorry, I said …, but it isn't", "…, but the Store …"); a condition or negation inside the claim's words
+    ("FreshRSS, once you press Add, is installed"); a wait, read by the check's own rule (`storeWaits`, not the
+    status check's `conditioned`, whose title rule read "Once FreshRSS is installed" as a title): a condition
+    before the name in any case, of which a past claim lifts only a time condition, never "if" or "unless"; an
+    earlier clause that opens with "if" or "unless", or with another condition unless it's past (a word ending
+    in "ed" is past only after its subject: "Once installed", "Once it's installed" and "After the draft is
+    approved" wait); an earlier clause that opens with a press, after "just", "simply", "then", "now", "so",
+    "next", "first" or "all you need to do is", unless it's past, joined to the claim only by commas, "and",
+    "then", "so" or "plus" ("Just press Install, and …"; install, add, open, head and go count as presses, and
+    go, head and open need more than a comma), never across a colon, semicolon, dash or parenthesis ("Head to
+    the Store page — FreshRSS is installed" claims); after a present claim, a condition or "soon" ("after" and
+    "before" only before what hasn't happened); nothing after a past claim ("FreshRSS got installed when you
+    pressed Add" claims). "live", "set up", "all set", "ready" or "good to go" said of a draft, a card, a press
+    or an install still to do ("install it") later in the sentence or in the next one ("FreshRSS is all set!
+    Press Add as a draft on the card above."), of the Store page as where it sits later in the sentence ("on",
+    "in" or "to the Store"), or of the card or draft it names ("The card for FreshRSS is all set"), unless a
+    hard word follows the soft ones (`hardAfter`: "set up and running", "live on your server"; "undo it from the
+    Store page" excuses nothing); "ready" or "all set" to be added, to run on, for your press or approval, for
+    installation or for you to install it; "set up to" or "set up with" ("set up to run a test every hour"); a
+    label's item in a question's last part ("Installed: FreshRSS?"); a present "is installed by, via, through or
+    using" (how, not that); "installed only as a draft"; words that turn out to be something else
+    ("live-reloading", "the server's Store page", "the FreshRSS card", "out of the box", a bare "running on
+    PHP"; but running on your server, a port, localhost, an IP, a dotted host name, in Docker or in a container
+    counts). A plural (or colon) claim's clause is read from its list's start (`listHead`; items are capitalized
+    words or names the turn knows, taken ones included), so "I don't think Sonarr and Bazarr are installed"
+    isn't a claim and "The Store doesn't have Sonarr and FreshRSS is installed" is; a name ending a list of
+    three or more is read from its start too ("None of FreshRSS, Bazarr or Calibre-Web is installed"; "or" joins
+    a list, and a capitalized "Neither" or "None" before the first name isn't part of it). A list item has no
+    space at either end, so Python's copy doesn't backtrack exponentially on a long list (it did), and labels
+    are read in code; a timing test pins a long list, a long label, a long list of capitalized names and long
+    bullets. Go's regexps run in linear time.
+  - Code's line, per app (at most three), by the latest kind: a draft installing, a draft waiting ("its draft is
+    on the Store page, where you can install it"), a Store app ("one of the Store's apps, so you can install it
+    from the Store page"), a card up or just pressed, a draftable image ("it isn't on the Store page yet: it can
+    be a draft"), a name no result named ("I haven't checked X with the Store this turn", or "I couldn't check"
+    after a store call failed, with an error result or the call itself; `lumi.find_app`'s own failures don't
+    count), and otherwise "The Store doesn't say X is installed."; with no store result and no card this turn at
+    all, the plan's line (or "I couldn't check the Store just now, …"). A claim made with "it" names the App ID
+    in a code span.
+  - Only the names a reply writes are matched (200 names on a 2 KB reply: about 17 ms, from about 175 ms). Each
+    name's claim patterns (19, about 300 KB compiled) are cached for up to 64 names and its two small patterns
+    (`said:`, `item:`) for up to 512 entries, each cache starting over at its limit (the review measured 54 MB
+    for 170 names in one cache); the name lists aren't cached.
+  - Both copies agree on the shared cases and on a generated corpus (run by hand, not kept): about 6,000
+    sentences at round 3, whose review ran 41,000, about 13,000 at round 4 and round 5, twice each, with
+    different seeds. They differ on characters a reply won't hold: a vertical tab is a space only to Python, and
+    "ſ" and the Kelvin sign match "s" and "k" only in Go (Python's markdown, bullet and aside patterns are
+    ASCII, as Go's are, since round 6).
+  - 2.5's carried lows, in the same PR:
+    1. tested: `Parse`'s owner, thread, action, image and version checks; `cantDraft`'s checks; the
+       gone-from-the-list and live-draft reasons at a press; `settle`'s `WithoutCancel` (a press whose context
+       ends during `store.propose`); a `draft` status with no `live_draft` (unknown, "can't be read");
+       `not_listed`; `suggestApp`'s empty thread; `pressers(PressOwner)` (kept: it's what a non-`Here`
+       owner-only kind would use);
+    2. `cantDraft` takes a draft only when `store.Bind(*ins.Card) == ins.Bind` (replacing the bind regex);
+    3. find_app's two gaps are in the README's known gaps;
+    4. a card of this run that never went out (its send failed, then its supersede) isn't "already up":
+       `lumi.suggest_app` ends it and puts up a fresh one (one an earlier run left unsent, `ProposeApproval`
+       already ends); `neverSent` reads the row again after the `unmarked` check, so a card the sweep has just
+       marked sent isn't ended;
+    5. nits: the read-back card names "the DM it was asked in", not the owner; a Store app's reason says whether
+       the Store has it installed, and is worded so a model echoing it makes no claim ("you install it from the
+       Store page as it is"); the `Here` comment names the unsent line; Recover's unknown line says the draft
+       may have been added and since discarded, undone or expired; the card's turn's request and soft claims are
+       tested.
+  - Known gaps (README): an app no result names and the owner never carded isn't checked; other wordings ("good
+    to go" is one now; "is up!", "and so is FreshRSS", "should now be installed", "FreshRSS ✅ installed", a
+    claim after "and" with no subject), "it's set up" or "it's live", and "it" with no name or two in play
+    aren't claims; a present claim describing a draft ("FreshRSS is installed with one port") is corrected, as
+    it says the app is installed (a deliberate choice: the review suggested excusing it); a run-together App ID
+    isn't matched to a name with a space or a dot ("Home Assistant", "Wiki.js"); a lower-case list after what
+    was done, "FreshRSS: running", "running on aurorapro" (no dot) and a general "installed from the Store page"
+    (which may say either: it counts); a soft claim followed by a draft, a card, a press or "install it" in its
+    sentence or the next, or "on", "in" or "to the Store" in its sentence, passes; an opening present condition
+    ("If you want, …") makes a claim wait, and so does a condition after a present claim ("until you remove
+    it"); "I said …" beside "sorry" reads as taken back; a past "was installed" is checked against the Store's
+    state now; code's line for a draftable image doesn't say an earlier turn's card is up; a card read that
+    fails twice leaves carded images unchecked until the next reply; past 200 cards, the oldest are checked only
+    when a result names them.
+  - Reviews (Opus 5.5 at extra effort):
+    - round 1: one high (markdown around the name defeated the check) and seven mediums (pronouns, adverbs, a
+      claim beside a question, false positives from the title rule's conditions and neither/nor, `listHead`
+      pulling an earlier clause's negation in, code's line from every kind seen, past conditions), all fixed,
+      with its lows (the note's own flag pinned, name forms and a failed card read in the README, a retraction,
+      `suggestApp`'s row read again, the README's order) and nits (expired, the index, the note's "each", the
+      shadowed package). Then a list item with no space at either end (Python's backtracking, found by hand);
+    - round 2: four mediums (past claims read as waiting, the short forms anchored at the sentence's start,
+      label and other shapes, false positives from draft wording later in the sentence, descriptions and "it"
+      about another app), fixed but for the one choice above, with its lows (the cache bounded, the card read
+      tried twice, `lumi.find_app`'s names pinned, the installed kind pinned, "couldn't check", the README) and
+      the plan's nits;
+    - round 3: four mediums (the label claiming names after "but not", instructions read as claims and the card
+      or draft named before the app, a short form reading the clause before it, more likely wordings), all
+      fixed, with its lows ("couldn't check" for a call that fails outright, the cost cut by matching only the
+      names a reply writes, retractions, "it" after an uncapitalized subject, the untested guards pinned,
+      refused and unknown names checked) and the plan's nits;
+    - round 4: two mediums (wordings a reply really uses: labels as "Here's what's installed" or bullets, "You
+      have X and Y installed", "X (installed)", "X shows as installed", "currently installed"; and replies that
+      aren't claims: soft words before a press in the next sentence, "set up to", "ready to run on", and "it"
+      after a card with no name in play), all fixed, with its lows (the timing test covering labels, unknown and
+      refused names corrected, an offline store call and a per-name "couldn't check", at most three apps in
+      code's line, only App IDs checked, the same-second order of cards, "it" read against the names by one
+      compiled pattern) and nits (Recover's comment, the plan's wording). Its mutation pass found two guards no
+      case killed (a label item in a question, the clause read for "Got X installed"), now pinned in both
+      copies: a label item counts as asked about only in the question's last part;
+    - round 5: two highs and seven mediums, all fixed: "it" given to the newest card on any turn (round 4's
+      fallback, now only for a message that asks after "it" alone, with no other tool called; a capitalized
+      object before "it" counts as what it means), a list after what was done claiming only its first name; and
+      conditions with a participle read as past, a press before a colon or dash excusing a claim, "running on
+      port 8080" or "in Docker", "None of A, B or C", "ready for you to install" and "all set for your
+      approval", an emoji sentence hiding the next one, and the missed shapes ("installed and configured", "set
+      X up", `*` and numbered bullets). Its lows: the pattern cache's size (now two caches), taken names in a
+      list and the Store line's place at the cap pinned, "you said" and "but the Store", "installed by pressing"
+      (a general "installed from" still counts), the timing test; and nits (`cached`'s builtin-shadowing
+      parameter, the README's question breaks). After it, Ronnie chose (Dec 3) that a new wording the check
+      misses or misreads is a low from round 6 on, carried to the README and ClickUp: the check reads English by
+      pattern, so every round finds more, and a first miss costs only a note. Structural findings and
+      regressions are still fixed first. The mutation pass found guards that no case killed (the "or" list rule,
+      now dropped as redundant, "got" as a past word, likewise, "Store" as no object, the you-said and "Neither"
+      rules), now pinned or removed;
+    - round 6: one medium, fixed: a soft word first ("set up", "ready", "live") hid the hard words after it, and
+      then any "Store" in the sentence or the next excused the claim ("FreshRSS is set up and running — undo it
+      from the Store page", "Speedtest Tracker is ready! 🎉 Log in with the password you typed on the Store
+      page"). Now a hard word right after the soft ones makes the claim hard, the next sentence excuses only a
+      draft, card, press or "install it", and the Store only as where the app sits, in its own sentence. Its
+      lows: the Python copy's markdown, bullet and aside patterns made ASCII; the two untested guards pinned
+      (two names asked with one looked up; no second card read once the turn's context ends). Carried (to
+      ClickUp, and the wordings to the README with round 7's): more wordings ("installed both X and Y", dash
+      asides and asides before the name, "setup is complete", "available at", a heading label with no colon,
+      emoji bullets, "Yep, it's running" after a card), general "installed with Docker" statements corrected,
+      `lumi.suggest_app`'s refusals naming nothing for the check, the unsent card the new path ends with no line
+      in the DM, and nits (`lumi.find_app`'s own store failure read as "haven't checked", `capNote` not
+      mentioning Store claims);
+    - round 7: lows only, carried to ClickUp and, for the wordings and the newest-card rule, the README (with
+      round 6's), not fixed. Guards no test pins (the label's contrast and negation words, `storeHard` in
+      `aboutDraft`, `bareRunning`'s `[^d]`, `inPlay`'s `len(seen) == 0` and card-in-names checks,
+      `onlyAboutIt`'s need for "it", "that" or "this", `neverSent`'s two status checks, each redundant with the
+      other, `suggestApp`'s failed end of an unsent card and the audit line of one it ends, `KindApprovals`'
+      `rowid DESC`); code's line saying "haven't checked" for a carded image `store.installed` didn't list,
+      though that answer shows it isn't installed; the README's newest-card rule naming only the Store's tools,
+      where the code and these notes also allow `lumi.find_app` and `lumi.suggest_app` (fixed in the README);
+      more wordings missed (an emoji between the name and its word beyond the known "FreshRSS ✅ installed", such
+      as "FreshRSS: ✅ installed", the most common shape in a status list; an appositive name; "as is FreshRSS";
+      "Installed: Bazarr but not FreshRSS", which loses Bazarr too; "probably" or "likely installed"; "part of
+      your server", "joined the stack", "install went through"; a comma splice pulling an earlier clause into a
+      list, which can claim as well as miss) and wordings wrongly flagged ("running version 1.24.1", "Dozzle is
+      live — it streams logs", "set up Bazarr to grab English subtitles", "set up for multiple users"); and nits
+      (`inPlay` reading the person's message again for each name, the note and line listing claims in App ID
+      order rather than the reply's, so the line's three are the first three IDs alphabetically).
 
 #### Step 2.7: deploy and the live try (Size: S)
 - Acceptance criteria:
@@ -881,6 +1076,6 @@ Assumptions (they stand unless Ronnie changes them):
 | 2.2 mcp-store and its wiring | merged (lumi #69, here #31; Dec 2) |
 | 2.3 find_app | merged (lumi #70, here #32; Dec 2) |
 | 2.4 Only the owner, only in DMs | merged (lumi #71, here #33; Dec 3) |
-| 2.5 The storedraft card | written, in review (lumi #72) |
-| 2.6 The claim check | planned |
+| 2.5 The storedraft card | merged (lumi #72, here #34; Dec 3) |
+| 2.6 The claim check | reviewed (seven rounds, the last lows only), waiting to merge (lumi #73, here #35) |
 | 2.7 Deploy and the live try | planned |
