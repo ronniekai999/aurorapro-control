@@ -386,7 +386,8 @@ any later refresh of LinuxServer's snapshot) and this plan's progress); tracker:
     programs 1.8's deploy replaced (S3.4's, which can't undo a draft), `.bak-d18a` those
     1.8a's replaced (1.8's). Both, with `/root/d18-backup` (the sha256 records and the
     source, `install.sh` and `stack` copies the rollbacks read) and install.sh's
-    `/opt/mediastack/stack.bak.<date>` from 1.8, are kept until Store drafts' step 2.7.
+    `/opt/mediastack/stack.bak.<date>` from 1.8, are kept until Store drafts' step 2.7,
+    whose step 7 (Lumi's README, "Store drafts: the deploy") lets them go.
     Roll them back with `docs/store-drafts-deploy.md`: 8.8 puts back 1.8's programs and
     source (1.8a changed nothing else); R puts back S3.4's programs and `stack`
     (`b44351e5…`, unchanged since S3.3), and the source and `install.sh` from before 1.8.
