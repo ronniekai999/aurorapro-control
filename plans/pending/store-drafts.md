@@ -1032,17 +1032,19 @@ never had, so the try asks for Plex stats and gets Tautulli.)
     lumi-gate copy dropped), the #67 note, step 1 deleting `src` only after a whole copy, the Store's d18
     copies, the script's owner and CRLF, a step 4 undo and the plan's PR number.
   - Review round 2: lows only. Fixed, since they're what Ronnie meets on the server: step 0 also checks that the
-    image step 1 keeps is what Lumi runs, and that the source is on the same side of #67 (an earlier deploy
-    stopped part-way would leave both newer), and step 1 tags the running image; step 2 ignores Go's module
-    downloads and runs on 8 CPUs; step 4 moves `lumi.yaml.new` in only when check-config says `config ok`,
+    image install.sh built last is what Lumi runs, and that the source is on the same side of #67 (an earlier
+    deploy stopped part-way would leave both newer), and step 1 tags the running image; step 2 hides Go's module
+    download lines and runs on 8 CPUs; step 4 moves `lumi.yaml.new` in only when check-config says `config ok`,
     restarts Lumi only once nothing's left to move, and prints the admin lane's `max_tools` (Lumi drops tools
     past it, the Store's first); the script writes `lumi.yaml.new` whole or not at all; steps 0 and 5 say what a
     second try prints after step 6; step 7 gives the `rm` lines for the Store's Phase 1 copies; the rollback
     copies `src` back only when its copy is there; install.sh's line reads as words, not a command. CLAUDE.md's
-    note on the Store's Phase 1 copies is updated once step 7 has run. Round 3, lows only, fixed the same way:
-    step 0's image check needs both IDs, its source check is worded as what it tells, step 4 clears an earlier
-    try's `lumi.yaml.new` and restarts only in an `else`, step 3 says what a second try prints, and step 7 waits
-    for my word on step 6 and picks the newest `stack` copy by name.
+    note on the Store's Phase 1 copies is updated once step 7 has run.
+  - Review round 3: lows only, fixed the same way: step 0's image check needs both IDs, its source check is
+    worded as what it tells, step 4 clears an earlier try's `lumi.yaml.new` and restarts only in an `else`, step
+    3 says what a second try doesn't print, and step 7 waits until step 6 is confirmed and picks the newest
+    `stack` copy by name. Review round 4, of those fixes: clean, with three wording nits, applied as it
+    suggested.
 
 ## Decision log
 
