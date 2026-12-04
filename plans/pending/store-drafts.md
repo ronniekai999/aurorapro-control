@@ -383,10 +383,11 @@ the image's app to its user, which copies each into the container's own layer, o
 
 Each Lumi PR gets the independent Opus 5.5 review (extra effort) before it ships, as in Phase 1; Lumi has no
 CLAUDE.md to carry that rule. Steps 2.1 to 2.6 have no deploy of their own. Step 2.7 deploys merged `master`,
-and its runbook lives in Lumi's README (Deploy, "Store drafts"), written at 2.7.
+and its runbook lives in Lumi's README ("Store drafts: the deploy"), written at 2.7.
 
-Verified when (2.7): in Ronnie's DMs, "find me an RSS reader" suggests FreshRSS with a card, and his press puts
-a draft on the Store page.
+Verified when (2.7): in Ronnie's DMs, asking for an app suggests one with a card, and his press puts a draft on
+the Store page. (Planned with "find me an RSS reader" and FreshRSS; on Dec 3 Ronnie chose an app the Store has
+never had, so the try asks for Plex stats and gets Tautulli.)
 
 #### Step 2.1: `internal/store`, LinuxServer's list and the fit rules (Size: M)
 - Acceptance criteria:
@@ -1001,35 +1002,44 @@ a draft on the Store page.
 - Blocked by: 1.8, 1.8a, 2.6
 - **As built (lumi #74).**
   - The runbook is Lumi's README, "Store drafts: the deploy" (it replaces 2.2's section): before, the source,
-    the Go tests, install, `lumi.yaml`, checks, the try, afterwards, and a rollback that rebuilds the old
-    image from the old source (with `lumi:before-d27` kept in case that build fails). install.sh starts
-    mcp-store itself (the plan's `docker compose up -d mcp-store`), before `lumi.yaml` names it.
+    the Go tests, install, `lumi.yaml`, checks, the try, afterwards, and a rollback that rebuilds the old image
+    from the old source (with `lumi:before-d27` kept in case that build fails). install.sh starts mcp-store
+    itself (the plan's `docker compose up -d mcp-store`), before `lumi.yaml` names it.
   - Ronnie's choices (Dec 3): the try uses an app the Store has never had, not FreshRSS again. It's Tautulli
-    ("is there an app that shows Plex stats, like who's watching right now?"), which LinuxServer lists with
-    only `/config` and which needs neither the library nor the stack's network; step 0 checks no settings
-    folder of a hand-made Tautulli is in the way. The server runs the Go tests before install (in a
-    container, as Develop has it), not the try suite: no step of Phase 2 changes the public lane.
-  - Lumi #67 (members hear "the team") was merged on Nov 30, and whether its deploy ran isn't known. This
-    deploy carries it either way, and step 0 says which (`team_name` in the live binary). If it wasn't live,
-    its member-facing wording ships here without a run of the try suite, by the choice above.
-  - `deploy/add-store-drafts.py` makes the `lumi.yaml` edits install.sh never makes: the admin lane's six
-    tools, `app_lookup` (after `web_lookup`) and `servers.store`, copied from the shipped file, only what's
-    missing, into `lumi.yaml.new` (the live file's mode, owner and line endings), which check-config reads
-    before it goes in place. It stops, writing nothing, when it can't place a part or `lumi.yaml.new` isn't
-    a plain file. Its test runs it on the shipped file as Lumi #66 had it, and the result is today's shipped
-    file but for #67's comment.
-  - The try asks Lumi twice whether Tautulli is installed, before and after the install from the page: a
-    live check of 2.6's claim check against the Store's answer. (Whether "it" is Tautulli for the check
-    depends on what the turn's store results name; the newest-card rule applies only when they name nothing.)
-  - Step 7 lets the Store's Phase 1 copies go (`*.bak-d18`, `*.bak-d18a`, `/root/d18-backup`, the `stack`
-    copy from 1.8), kept until now for its rollback.
-  - Review (Opus 5.5 at extra effort), round 1: one medium, fixed: step 4 couldn't be run again (`docker run
-    -v` makes a folder for a missing `lumi.yaml.new`, after which the move and the restart failed); now the
-    check runs only on a file there, with `--mount`, the move only when there's one, and the script refuses a
-    `lumi.yaml.new` that isn't a plain file. Its lows, fixed: step 6.3's account of the newest-card rule,
-    the settings-folder check, the rollback's fallback (Lumi's containers only, Ollama left alone; the unused
+    ("is there an app that shows Plex stats, like who's watching right now?"), which LinuxServer lists with only
+    `/config` and which needs neither the library nor the stack's network; step 0 checks no settings folder of a
+    hand-made Tautulli is in the way. The server runs the Go tests before install (in a container, as Develop
+    has it), not the try suite: no step of Phase 2 changes the public lane.
+  - Lumi #67 (members hear "the team") was merged on Nov 30, and whether its deploy ran isn't known. This deploy
+    carries it either way, and step 0 says which (`team_name` in the live binary). If it wasn't live, its
+    member-facing wording ships here without a run of the try suite, by the choice above.
+  - `deploy/add-store-drafts.py` makes the `lumi.yaml` edits install.sh never makes: the admin lane's six tools,
+    `app_lookup` (after `web_lookup`) and `servers.store`, copied from the shipped file, only what's missing,
+    into `lumi.yaml.new` (the live file's mode, owner and line endings), which check-config reads before it goes
+    in place. It stops, writing nothing, when it can't place a part or `lumi.yaml.new` isn't a plain file. Its
+    test runs it on the shipped file as Lumi #66 had it, and the result is today's shipped file but for #67's
+    comment.
+  - The try asks Lumi twice whether Tautulli is installed, before and after the install from the page: a live
+    check of 2.6's claim check against the Store's answer. (Whether "it" is Tautulli for the check depends on
+    what the turn's store results name; the newest-card rule applies only when they name nothing.)
+  - Step 7 lets the Store's Phase 1 copies go (`*.bak-d18`, `*.bak-d18a`, `/root/d18-backup`, the `stack` copy
+    from 1.8), kept until now for its rollback.
+  - Review (Opus 5.5 at extra effort), round 1: one medium, fixed: step 4 couldn't be run again (`docker run -v`
+    makes a folder for a missing `lumi.yaml.new`, after which the move and the restart failed); now the check
+    runs only on a file there, with `--mount`, the move only when there's one, and the script refuses a
+    `lumi.yaml.new` that isn't a plain file. Its lows, fixed: step 6.3's account of the newest-card rule, the
+    settings-folder check, the rollback's fallback (Lumi's containers only, Ollama left alone; the unused
     lumi-gate copy dropped), the #67 note, step 1 deleting `src` only after a whole copy, the Store's d18
     copies, the script's owner and CRLF, a step 4 undo and the plan's PR number.
+  - Review round 2: lows only. Fixed, since they're what Ronnie meets on the server: step 0 also checks that the
+    source and the image step 1 keeps are what Lumi runs (an earlier deploy stopped part-way would leave both
+    newer), and step 1 tags the running image; step 2 lets Go's module downloads through and runs on 8 CPUs;
+    step 4 moves `lumi.yaml.new` in only when check-config says `config ok`, restarts Lumi only once nothing's
+    left to move, and prints the admin lane's `max_tools` (Lumi drops tools past it, the Store's first); the
+    script writes `lumi.yaml.new` whole or not at all; steps 0 and 5 say what a second try prints after step 6;
+    step 7 gives the `rm` lines for the Store's Phase 1 copies; the rollback copies `src` back only when its
+    copy is there; install.sh's line reads as words, not a command. CLAUDE.md's note on the Store's Phase 1
+    copies is updated once step 7 has run.
 
 ## Decision log
 
