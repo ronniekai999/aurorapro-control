@@ -999,6 +999,24 @@ a draft on the Store page.
 - Verification command: Lumi README's "Store drafts" deploy section, written in this step (`mcp-store check`,
   `lumi check-config`, the containers' states, `aurora-store drafts`).
 - Blocked by: 1.8, 1.8a, 2.6
+- **As built (lumi #74).**
+  - The runbook is Lumi's README, "Store drafts: the deploy" (it replaces 2.2's section): before, the source,
+    the Go tests, install, `lumi.yaml`, checks, the try, afterwards, and a rollback that rebuilds the old
+    image from the old source (with `lumi:before-d27` kept in case that build fails).
+  - Ronnie's choices (Dec 3): the try uses an app the Store has never had, not FreshRSS again. It's Tautulli
+    ("is there an app that shows Plex stats, like who's watching right now?"), which LinuxServer lists with
+    only `/config` and which needs neither the library nor the stack's network. The server runs the Go tests
+    before install (in a container, as Develop has it), not the try suite: no step of Phase 2 changes the
+    public lane.
+  - Lumi #67 (members hear "the team") was merged on Nov 30, and whether its deploy ran isn't known. This
+    deploy carries it either way, and step 0 says which (`team_name` in the live binary).
+  - `deploy/add-store-drafts.py` makes the `lumi.yaml` edits install.sh never makes: the admin lane's six
+    tools, `app_lookup` (after `web_lookup`) and `servers.store`, copied from the shipped file, only what's
+    missing, into `lumi.yaml.new`, which check-config reads before it goes in place. It stops, writing
+    nothing, when it can't place a part. Its test runs it on the shipped file as Lumi #66 had it, and the
+    result is today's shipped file but for #67's comment.
+  - The try adds a live check of 2.6's newest-card rule: "is it installed yet?" after the press, a message
+    that names nothing, is about Tautulli's card.
 
 ## Decision log
 
@@ -1077,5 +1095,5 @@ Assumptions (they stand unless Ronnie changes them):
 | 2.3 find_app | merged (lumi #70, here #32; Dec 2) |
 | 2.4 Only the owner, only in DMs | merged (lumi #71, here #33; Dec 3) |
 | 2.5 The storedraft card | merged (lumi #72, here #34; Dec 3) |
-| 2.6 The claim check | reviewed (seven rounds, the last lows only), waiting to merge (lumi #73, here #35) |
-| 2.7 Deploy and the live try | planned |
+| 2.6 The claim check | merged (lumi #73, here #35; Dec 3) |
+| 2.7 Deploy and the live try | runbook written, in review (lumi #74) |
