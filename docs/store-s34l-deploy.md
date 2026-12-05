@@ -2,8 +2,9 @@
 
 **Done (Dec 5).**
 - Steps 0 to 4 ran as written. Their commands printed what each step says.
-- `install.sh` also printed `WARN couldn't read Tinyauth's user list (a users file?), so the names weren't checked against it`. It prints that whenever Tinyauth's users aren't in its environment. The engine's own check, `ok Tinyauth has local users only`, passed.
+- `install.sh` also printed `WARN couldn't read Tinyauth's user list (a users file?), so the names weren't checked against it`. It prints that whenever Tinyauth's users aren't in its environment (`TINYAUTH_AUTH_USERS` or `USERS`), so the page's allowed name, kept from its settings, wasn't compared with them. install.sh's own `ok Tinyauth has local users only` passed, and so did the engine's (`an allowed name: 200, with the catalog from the engine`: the engine answers the page only while its own check passes).
 - Step 4's look at the Store page wasn't reported back.
+- What follows is the runbook as it was run (Ronnie's copy), so its prose isn't wrapped; only the rollback's opening is changed, to stand on its own.
 - The copies this deploy keeps, `*.bak-s34l` and `/root/s34l-backup`, stay until the next deploy of the Store's programs. Until then, the rollback at the end is the way back to 1.8a's engine and page.
 
 **What changes:** the engine and the page (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built by `deploy/install.sh` from merged `main` (f7c025b). Nothing else changes: `stack`, the units, the page's route and tile, the proposer's user, and the installed apps stay as 1.8a left them, and `install.sh` says so.
@@ -13,7 +14,7 @@
 - The first-admin wording changes on the review, the password form, the done and put-back screens, the Installed panel and `stack review`.
 - The live Speedtest Tracker's Installed panel will say "admin@example.com if the Store made it, or one its database held before" for as long as its database is kept. You decided that's fine.
 
-**How to run it:** as root, in bash, after Lumi's runbook is done (this install restarts the engine, which Lumi's mcp-store checks talk to). If a check doesn't match, stop there and send me what it printed. Every step can be run again.
+**How to run it:** as root, in bash, after Lumi's runbook of the same night is done (the deploy of lumi #75 to #77) (this install restarts the engine, which Lumi's mcp-store checks talk to). If a check doesn't match, stop there and send me what it printed. Every step can be run again.
 
 ## 0. Before
 
@@ -119,11 +120,11 @@ Then, on the Store page:
 
 ## Afterwards
 
-Send me what steps 0 to 4 printed. The copies (`*.bak-s34l`, `/root/s34l-backup`) stay until the next Store deploy.
+Send me what steps 0 to 4 printed. The copies (`*.bak-s34l`, `/root/s34l-backup`) stay until the next deploy of the Store's programs.
 
 ## Rollback
 
-Use this only if a step above says to. First check that no op is running or waiting to be put back: step 0's first line must print `0`. If it doesn't, run `aurora-store recover` with this deploy's engine first (an older engine can't finish or put back an op a newer one started), and check again; if it stays above `0`, stop and send me the count. Then:
+Use this if a step above says to, or later to go back to 1.8a's engine and page while the copies remain. First check that no op is running or waiting to be put back: `grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l` must print `0`. If it doesn't, run `aurora-store recover` with this deploy's engine first (an older engine can't finish or put back an op a newer one started), and check again; if it stays above `0`, stop and send me the count. Then:
 ```
 systemctl stop aurora-store-page.socket aurora-store-page aurora-store
 for f in aurora-store aurora-store-page; do
