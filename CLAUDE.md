@@ -298,7 +298,8 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
   Dec 2, 2026: every step through 3.4 is deployed, and Store drafts' Phase 1 (1.1 to 1.8a:
   the engine and page, `stack` `0d240f31…`, and the proposer's user, group and tmpfiles
-  entry). The live Caddyfile is also edited in
+  entry). Dec 5: #38's engine and page (S3.4's review lows; `stack` unchanged). The live
+  Caddyfile is also edited in
   place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
   `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -402,9 +403,12 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
     (`.bak-d18`, `.bak-d18a`, `/root/d18-backup` and install.sh's
     `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at step 7 of Store
     drafts 2.7's runbook (Lumi's README), once Phase 2 was live:
-    `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. The live programs
-    are 1.8a's, and no Store drafts copy of an older one remains. The next deploy of the
-    programs takes its own copies first.
+    `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. #38's deploy
+    (Dec 5) copied 1.8a's programs to `.bak-s34l` (named for S3.4's review lows; the `l`
+    keeps it apart from PR #18's `.bak-s34`), with their sha256s and the source and
+    `install.sh` it replaced in `/root/s34l-backup`: those are the one rollback now
+    (`docs/store-s34l-deploy.md`, "Rollback"), and they stay until the next deploy of the
+    programs, which takes its own copies first.
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
     can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
