@@ -135,7 +135,9 @@ These rules hold in every step below.
    again from the containers as they are), so the tab, the tile and Lumi never offer an
    update that's already applied. `failed last time` is a mark on the candidate's digest:
    every rewrite (a check's, a recover's, an abandon's) keeps it while that digest is still
-   the candidate, and only a check that finds another digest drops it.
+   the candidate and the entry doesn't run it; a check that finds another digest drops it,
+   and so does an update of that digest that ends `done` (an entry running its candidate
+   reads `current`).
 3. **Settings changed**: the hash compose would give the service with its image set to the
    reference the running container was made from (`docker compose config --hash <service>`
    with a scratch override in the engine's own folder naming the container's own
@@ -184,7 +186,10 @@ These rules hold in every step below.
       own, `.aurora-store-check-<random>-a` and `-b` (no op exists yet), the first renamed
       onto the second with the flag, which must fail with `EEXIST`, not `EINVAL`, then both
       removed; FUSE or some NFS would refuse here, before anything stops); for Caddy, also
-      that Tinyauth answers on 127.0.0.1:3010. These run before the op is created, within
+      that Tinyauth answers on 127.0.0.1:3010 (Tinyauth's own one-try probe is its health
+      path alone: a Store page that's off already isn't a refusal, as step 1.3 says);
+      for a shared pair, both settings folders' totals are added up wherever they share a
+      filesystem (with each other or the journal). These run before the op is created, within
       20 s together (so a write on the proposer's socket answers inside its 30 s), so a
       refusal here journals nothing and adds no Activity line (a skip in Update all, the
       entry left `update`);
@@ -227,7 +232,9 @@ These rules hold in every step below.
    1. When the op's record says `copies_complete`: stop each container whose restore isn't
       skipped (below; a skipped old version keeps running), then restore the copies (rule
       6: compare, set aside what differs or is new, side files
-      before their main file; room checked first on the settings folder's own filesystem),
+      before their main file; room checked first on the settings folder's own filesystem
+      for the copies it will actually write, with no margin: rules 4.1 and 4.6 kept the
+      5 GiB for this),
       then check each container is still stopped with the same `State.FinishedAt` as after
       this pass's stop. One found started is stopped and restored once more; started again,
       or a restore that fails (no room, a read or write error), and the put-back stops
@@ -245,24 +252,28 @@ These rules hold in every step below.
       image, running or not (the old version, already back on the restored files: what it
       has written since stays; never for an entry that updates itself, such as Plex while
       its `VERSION` is `latest` or `public`, whose rollback-image container may run the
-      failed version). Any other container may have run the new image on the restored files, so
-      its restore runs again and `restored` is saved anew. `aurora-store recover
+      failed version). A container that's missing (removed by 5.3 below, or by a recreate
+      cut short, with nothing made in its place) counts as unchanged: nothing has run
+      through it, and 5.3's compose makes it from the rollback image; a container made
+      since is judged on its own. Any other container may have run the new image on the
+      restored files, so its restore runs again and `restored` is saved anew. `aurora-store recover
       --restore-again <op>` restores regardless (the runbook says when: only if the new
       image ran on those files where the engine couldn't see it).
       Without `copies_complete` (an entry with nothing to copy, or a crash before every
       copy was synced) nothing is restored: the new version only starts at rule 4.7, after
       the copies are complete. If a container is found made from the new image anyway (a
-      `stack update` or `compose up` from the moved tag), it's put back the same way, the
-      op's record says `new_ran` (kept for every later pass), and the op's log says in fixed
-      words that the new version ran without copies, so its files weren't restored.
+      `stack update` or `compose up` from the moved tag) while the op's `phase` never got
+      past `tagged`, it's put back the same way and the op's record says `new_ran` (kept for
+      every later pass); for an entry with a copy row, the op's log also says in fixed words
+      that the new version ran without copies, so its files weren't restored.
    2. Tag the rollback image back onto the app's reference; for an `update` whose compose
       files name another reference (Emby's `:beta`), tag it onto the reference the
       container was made from, and put the new reference back where it was before the
       update (rule 4.2's `…-<op>-ref`), or untag it when it named nothing then (a later
       `compose up` or `stack update` then pulls that reference afresh; the runbook says so).
    3. With `restored` recorded, first check each container again as 5.1's skip does: still
-      the one `restored` names, stopped with the recorded `State.FinishedAt`, or one 5.1
-      would skip as the old version. One that isn't (Lumi's `ops.restart` or a `docker
+      the one `restored` names, stopped with the recorded `State.FinishedAt`, missing, or
+      one 5.1 would skip as the old version. One that isn't (Lumi's `ops.restart` or a `docker
       restart` between 5.1 and here) may have run the new image on the restored files: the
       put-back goes back to 5.1 and restores it again, which counts as 5.1's one more
       restore, so a second time ends `rollback_failed` as 5.1 says. Right after this check
@@ -280,7 +291,11 @@ These rules hold in every step below.
       command (after a dry-run guard or Caddy validate refusal the container never left the
       old image, so a refused compose action never runs on the way back). Otherwise,
       `docker compose up -d --no-deps <service>` (with the scratch override naming the old
-      reference, for a reference change), which recreates it from the rollback image. When
+      reference, for a reference change), which recreates it, or makes a missing one, from
+      the rollback image; after it, each container's image id must be the rollback image's
+      (a tag moved meanwhile by a pull outside the Store would put the new image on the
+      restored files: that container is treated as one that ran, back to 5.1 as above).
+      When
       rule 3's hash differs from a container's label (someone changed the service's compose
       settings since it was made: Plex's `VERSION` set before a `recover`, say), the op's
       log says so in fixed words, and the dry-run guard runs before that compose command, as
@@ -304,8 +319,8 @@ These rules hold in every step below.
       leaves the op to the next start's recover; it isn't marked `rollback_failed`.
    Afterwards the entry reads `failed last time` when the put-back followed a failed probe or
    start (except step 1.3's "can't tell" cases), and `update` when it followed an engine
-   stop, a crash or a refusal before any container changed (but for a Caddy validate
-   refusal that the old image passes, rule 4.5). While an op is `rollback_failed`, the Store refuses new ops, as today,
+   stop, a crash, a refusal before any container changed, or rule 4.6's refusal after the
+   stop (but for a Caddy validate refusal that the old image passes, rule 4.5). While an op is `rollback_failed`, the Store refuses new ops, as today,
    and the page, Lumi and the op's log say so plainly.
 6. **Databases**: what each entry copies is its row of "What each entry copies" above; an
    entry whose row says nothing skips this rule. The path and link checks below run once
@@ -444,14 +459,21 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     own files at start, standing in for Plex) whose rollback-image container is restored
     again; a journal and settings folder on one filesystem with room for the copies but not
     for a restore too (refused before anything stops); a container started after the
-    put-back's last check (refused removal, restored again); each asserting the running
+    put-back's last check (refused removal, restored again); compose failing after the
+    put-back removed a container, then recover (the container made, nothing restored
+    again); a crash between that removal and compose, then recover (the same); a tag
+    moved by a pull between the retag and compose (treated as ran, restored again); a
+    "Try again" that succeeds (the `failed last time` mark dropped); each asserting the running
     image id, the tags, and a restored database file's content, owner, group and mode.
   - `aurora-store updates apply <name>` as root, passing the running image and candidate ids
     it reads from `updates.json` at that moment. It, and `aurora-store recover` for an update
     op, follow the op to its end (reading its state again every few seconds) rather than
     holding one request open: the client's 10-minute timeout (`api.Client`) is shorter than
     a restore plus a 10-minute probe, and would otherwise say the engine isn't answering
-    while the op runs on.
+    while the op runs on. For that, `POST /v1/recover` (synchronous today) answers once it
+    has started, registers each op it puts back in the API's set of running ops
+    (`s.running`, as step 1.4's run does), so `follow` and the page read it as running, not
+    `interrupted`, and keeps its list of problems for the CLI to read when it ends.
 - Verification command: `go vet ./... && go test -count=1 ./...`, and the CI job
 - Files likely touched: `store/engine/updates.go`, `store/engine/journal.go`,
   `store/api/api.go`, `store/page/flow.go` (`putBackTitles`), `store/system/system.go`
@@ -728,7 +750,8 @@ the proposer's positive list, now ten routes, and what it can change (3.1); `Who
 the tile's counts (2.2); Activity; "On the server the engine writes only" (it now also pulls
 and tags images, stops and recreates the listed containers in their projects, restores
 database files with their owners and modes in the listed apps' settings folders, makes and
-removes its two empty `.aurora-store-check-<random>-*` files there (rule 4.1), and keeps
+removes its two empty `.aurora-store-check-<random>-*` files there (rule 4.1; an engine
+that dies between leaves them, and the next 4.1 in that folder removes any empty ones), and keeps
 scratch overrides in its own state folder, and a put-back removes a stopped container made
 from the new image before compose makes it afresh, never its volumes, never forced); the
 moment a put-back can't close (rule 5.3: for a container with an anonymous volume, between
