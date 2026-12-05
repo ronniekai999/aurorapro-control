@@ -51,7 +51,7 @@ settings path, each SQLite file with its `-wal`, `-shm` and `-journal` files:
 | sonarr + sonarr4k, radarr + radarr4k, prowlarr | `/config` | `*.db` (`logs.db` included), `config.xml` | `Backups`, `logs`, `MediaCover` |
 | sabnzbd | `/config` | `sabnzbd.ini`, `admin/*.db` | everything else |
 | bazarr | `/config` | `db/bazarr.db`, `config/config.yaml` | everything else |
-| speedtest-tracker | `/config` | its SQLite database (path read at step 1.2's pickup) | everything else |
+| speedtest-tracker | `/config` | `database.sqlite` (its catalog's `Database`) | everything else |
 | emby | `/config` | `data/*.db`, `config/system.xml` | `metadata`, `cache`, `logs`, `transcoding-temp` |
 | plex | `/config` | under `Library/Application Support/Plex Media Server/`: `Plug-in Support/Databases/com.plexapp.plugins.library.db` and `….blobs.db`, `Preferences.xml` | the dated `*.db-YYYY-MM-DD` backups, `Cache`, `Media`, `Metadata` |
 | seerr | `/app/config` | `db/db.sqlite3`, `settings.json` | everything else |
@@ -107,7 +107,8 @@ These rules hold in every step below.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits).
 2. **An entry's state**, one at a time, the first that applies in this order: `missing` (no
    container); `stopped` (its container isn't running: an update never starts one);
-   `not root's` (rule 9: judged first, so nothing below runs compose in such a project);
+   `not root's` (rule 9: judged before every state below it, so none of them runs compose
+   in such a project);
    `unreadable` (the registry or a read failed, in fixed words); `pinned` (a digest in its
    compose file: never asked); `split` (a pair's two containers run different images: refused,
    and brought level on the server as its runbook says); `settings changed` (rule 3);
@@ -136,7 +137,8 @@ These rules hold in every step below.
    put-back failure. A failed probe keeps the new settings (there's nothing to put back: the
    engine never wrote them), marks that `update_up` done, and ends the op `done` with the
    warning saying the app didn't answer and why, so it never ends `rollback_failed` or locks
-   the Store. It refuses while the container's own reference no longer names the
+   the Store; after a crash, recover's `update_up` ends it `done` too, with or without the
+   warning, never `rolled_back`. It refuses while the container's own reference no longer names the
    image it runs (that would bring a new image in with no copies). The page and Lumi don't
    offer it.
    **The dry-run guard**: `docker compose up -d --no-deps --dry-run <service>` (with the
@@ -199,7 +201,8 @@ These rules hold in every step below.
    again after it; `retag_image` tags the rollback image back onto the app's reference; `update_up`
    recreates the container(s) from it, starts any that are stopped, and waits for the probe
    again (a container that never left the old image is still started and probed, never
-   left down). A put-back after a failed probe or start reads `failed last time`; one caused
+   left down). A put-back after a failed probe or start reads `failed last time` (except
+   step 1.3's "can't tell" cases, which leave it `update`); one caused
    by an engine stop, a crash or a refusal before any container changed leaves the entry
    `update` (but for Caddy's validate refusal, rule 4.5).
    For an `update` whose compose files name another reference (Emby's `:beta`), `retag_image`
@@ -221,7 +224,9 @@ These rules hold in every step below.
    at the row's settings path (read from `docker inspect`), and it must be a real folder under
    `APPDATA`, with no link anywhere in its path; otherwise the update is refused. With the
    container stopped, the engine opens each listed file and folder through folder
-   descriptors (`openat`, `O_NOFOLLOW`): a link, or anything but a regular file, where a
+   descriptors (`openat` with `O_NOFOLLOW` and `O_NONBLOCK`, then `fstat` to see it's a
+   regular file before reading, so a FIFO planted there can't make it wait): a link, or
+   anything but a regular file, where a
    listed file or folder should be refuses the update; nothing outside the list is read.
    Each file is streamed (never read whole: Plex's are GBs) into the op's journal folder and
    synced, with its owner, group and mode recorded; room on both filesystems is checked
@@ -258,7 +263,12 @@ These rules hold in every step below.
    no tags left and no container uses it. Candidates of entries gone from the list (an app
    removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
-8. **Probes**: a Store app by its catalog check; the others by a probe in the list, on the
+8. **Probes**: a Store app by its catalog check, and, for one whose catalog has
+   `FirstLogin.Made` (Speedtest Tracker's `migrate:status --pending=1`), that command too,
+   run in its container once the health check passes and bounded by `MadeTimeout`, as an
+   install runs it: LinuxServer's start serves its health path even after a failed
+   migration, so a non-zero exit, or no database, is a failed probe and puts the update
+   back (a fake test covers it); the others by a probe in the list, on the
    host address and port `docker inspect` shows published (`0.0.0.0` read as `127.0.0.1`;
    the arrs and SABnzbd publish on `ADMIN_BIND`, Emby, Plex and Homepage on 127.0.0.1, so
    the prober, `store/system/system.go`'s HTTP `Health`, dials the published address, not
@@ -340,8 +350,10 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 #### Step 1.2b: apply-settings (Size: S)
 - Acceptance criteria:
   - `aurora-store updates apply-settings <name>` as rule 3 says: its `update_up`, its end
-    state on a failed probe (`done` with a warning) live and in recover, and its refusal
-    while the reference names another image.
+    state on a failed probe (`done` with a warning) live and in recover, its end state when
+    recover's probe passes (`done` too, never `rolled_back`: the settings were applied, not
+    put back), and its refusal while the reference names another image. Caddy, Tinyauth,
+    wg-easy and the monitoring entries are refused until step 1.3, as updates are.
   - The real-Docker job adds: settings changed by hand, applied; a crash mid-recreate,
     started by recover; a failed probe, ending `done` with the warning and the Store not
     locked.
@@ -389,8 +401,10 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     once more after the put-back, its result handed to the gate, so the failed version's
     answer doesn't keep the page off for an hour.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
-    override file (Dec 5); if its hash reads `settings changed`, `apply-settings` fixes it
-    before its first update.
+    override file (Dec 5), and its `env_file: ./wg-easy-init.env` (`required: false`) is
+    deleted by setup.sh after setup; either can read `settings changed`, which
+    `apply-settings` fixes before its first update (the runbook names both, and says the
+    VPN drops for a moment while it's recreated).
   - AutoKuma, the Beszel agent and Diun: running and not restarted for 60 s.
     `mon-socket-proxy` is pinned, so AutoKuma's container list never goes away meanwhile.
   - Updating Caddy or Tinyauth cuts the Store page's connection for a moment (Tinyauth asks
@@ -423,8 +437,10 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     running|done|stopped, started, ended, entries: [{entry, op, outcome}]}`, outcome being
     `done`, `put back`, `skipped` (with a fixed-words reason) or `not reached`.
   - The first update that fails is put back and the run stops there; the rest stay pending
-    (Ronnie, Dec 5). The run lists each entry's outcome. After a crash, the next start
-    recovers the open op and marks the run stopped.
+    (Ronnie, Dec 5). The run lists each entry's outcome. An engine stop ends the run
+    `stopped`, the entries after it `not reached` (never `skipped`: `ready()`'s refusal
+    while stopping isn't a skip); the run's goroutine is tracked in `s.wg` like an op's.
+    After a crash, the next start recovers the open op and marks the run stopped.
   - `aurora-store updates apply --all` as root, passing the list it reads at that moment.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `store/engine/updates.go`, `store/api/api.go`, `cmd/aurora-store/main.go`, `CLAUDE.md`
@@ -501,7 +517,7 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
     The image ids a card binds only stop a stale press; anything holding the socket can
     read the current ones.
 - Verification command: `go vet ./... && go test -count=1 ./...`
-- Files likely touched: `store/api/propose.go`, `store/engine/journal.go`, `store/engine/journal.go` (`from()`), `store/page/*` (the From column), `cmd/aurora-store/main.go`, `CLAUDE.md`
+- Files likely touched: `store/api/propose.go`, `store/engine/journal.go` (`Who`, `from()`), `store/page/*` (the From column), `cmd/aurora-store/main.go`, `CLAUDE.md`
 - Test seams: the proposer tests over a real socket (`TestTheProposerIsAnsweredOverARealSocket`).
 - Blocked by: 1.4
 
