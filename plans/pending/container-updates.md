@@ -66,12 +66,17 @@ falls under the last row).
 
 Plex: its override sets `VERSION: latest` (Ronnie, Dec 5), so Plex updates itself inside the
 container at every start, to the newest version his Plex Pass allows. The Store updates and
-puts back Plex's image and databases, but not the Plex version it downloads on its own: a
-put-back's start may update it again, and when that downloaded version is what failed, the
-put-back fails the same way and the op ends `rollback_failed` (then: set `VERSION` back to
-`docker` in the override and run `aurora-store recover`, whose put-back sees the changed
-setting and recreates Plex with it, rule 5.3; the runbook says so). The entry says so
-whenever its `VERSION` isn't `docker`.
+puts back Plex's image and databases, but not the Plex version it downloads on its own. So
+while its `VERSION` isn't `docker` (an entry that updates itself inside its container):
+the op records the Plex version `/identity` reports before the update (rule 4.1's probe);
+a container made from the rollback image never counts as the old version for rule 5.1's
+skip (it runs whatever Plex downloaded, maybe the version that failed); and when that
+downloaded version is what failed, the put-back fails the same way and the op ends
+`rollback_failed`. Then: set `VERSION` in the override to the version the op recorded (the
+op's page and `aurora-store status <op>` show it; `docker` means the image's own bundled
+Plex, which can be older than the one that wrote the copies) and run `aurora-store
+recover`, which restores the copies and recreates Plex with that setting (rule 5.3); the
+runbook says so. The entry says so whenever its `VERSION` isn't `docker`.
 
 Never updated this way: Lumi's project (`lumi:local` is built from source; `ollama-lumi` is
 pinned to a version tag), and every image pinned to a digest (`socket-proxy`,
@@ -161,13 +166,16 @@ These rules hold in every step below.
    running image id(s) it showed and the candidate id it showed; the engine refuses when any
    has changed since (a `stack update` or a reinstall in between never gets an older image
    applied over it). Then, in this order:
-   1. check the settings hash again (rule 3), run rule 6's path and link checks, and check
-      room: the journal's filesystem for the copies, and the settings folder's own
+   1. probe the app as it runs now (rule 8's probe, one try, no wait): one that doesn't
+      answer is refused ("isn't answering now"), so a put-back never fails on an app that
+      was down already, or on a probe that's wrong for it (for Plex, this also records the
+      version `/identity` reports); check the settings hash again (rule 3), run rule 6's
+      path and link checks, and check room: the journal's filesystem for the copies, and the settings folder's own
       filesystem for the listed files' total (all a restore could write beside the files it
       sets aside), each with 5 GiB left over after (those disks also hold Docker's images
       and the other apps' data); that the settings folder's filesystem honours `renameat2`
       with `RENAME_NOREPLACE` (two empty scratch files of the engine's own,
-      `.aurora-store-check-<op>-a` and `-b`, the first renamed onto the second with the
+      `.aurora-store-check-<random>-a` and `-b` (no op exists yet), the first renamed onto the second with the
       flag, which must fail with `EEXIST`, not `EINVAL`, then both removed; FUSE or some NFS
       would refuse here, before anything stops); for Caddy, also that Tinyauth answers on
       127.0.0.1:3010. These run
@@ -215,47 +223,65 @@ These rules hold in every step below.
       here: the container(s) left stopped, the op `rollback_failed`, naming why. That's the
       one case an update leaves an app down on purpose (down and intact beats up on a
       half-restored database), and `aurora-store recover` runs the put-back again from the
-      top. A restore once begun finishes; an engine stop is honoured between passes only.
+      top. A restore once begun finishes: an engine stop during one waits for it, and then
+      leaves the rest to the next start's recover.
       Once a pass's restore has finished and its check passed, the op's record says
       `restored`, saved before 5.2 with each container's id and `State.FinishedAt`. A later
-      pass skips the restore when every container of the entry is either that container,
-      still stopped with the same `State.FinishedAt` (nothing has run since), or one running
-      the rollback image's id (the old version, already back on the restored files: what it
-      has written since stays). Any other container may have run the new image on the
-      restored files, so the restore runs again and `restored` is saved anew.
-      `aurora-store recover --restore-again <op>` restores regardless (the runbook says
-      when: only if the new image ran on those files where the engine couldn't see it).
+      pass judges each container on its own (a shared pair's two have their own settings
+      folders) and skips its restore when it's either that container, still stopped with
+      the same `State.FinishedAt` (nothing has run since), or one made from the rollback
+      image, running or not (the old version, already back on the restored files: what it
+      has written since stays; never for an entry that updates itself, such as Plex while
+      its `VERSION` isn't `docker`, whose rollback-image container may run the failed
+      version). Any other container may have run the new image on the restored files, so
+      its restore runs again and `restored` is saved anew. `aurora-store recover
+      --restore-again <op>` restores regardless (the runbook says when: only if the new
+      image ran on those files where the engine couldn't see it).
       Without `copies_complete` (an entry with nothing to copy, or a crash before every
       copy was synced) nothing is restored: the new version only starts at rule 4.7, after
-      the copies are complete, so the app's files were never touched by it.
+      the copies are complete. If a container is found made from the new image anyway (a
+      `stack update` or `compose up` from the moved tag), it's put back the same way, and
+      the op's log says in fixed words that the new version ran without copies, so its
+      files weren't restored.
    2. Tag the rollback image back onto the app's reference; for an `update` whose compose
       files name another reference (Emby's `:beta`), tag it onto the reference the
       container was made from, and put the new reference back where it was before the
       update (rule 4.2's `…-<op>-ref`), or untag it when it named nothing then (a later
       `compose up` or `stack update` then pulls that reference afresh; the runbook says so).
-   3. If every container of the entry exists and runs the rollback image's id, and its
-      `com.docker.compose.config-hash` label still equals rule 3's hash (taken with the
-      reference it was made from), start any that are stopped and run no compose command
-      (after a dry-run guard or Caddy validate refusal the container never left the old
-      image, so a refused compose action never runs on the way back). When they run the
-      rollback image but the hash differs (someone changed the service's compose settings
-      since it was made: Plex's `VERSION` set back to `docker` before a `recover`, say), the
-      op's log says so in fixed words, and the put-back recreates the service as
-      apply-settings would: the dry-run guard, then `docker compose up -d --no-deps
-      <service>`; a guard refusal starts any that are stopped as they are, and the log says
-      the changed settings weren't applied. Otherwise (a container missing, or on another
-      image), `docker compose up -d --no-deps <service>` (with the scratch override naming
-      the old reference, for a reference change), which recreates it from the rollback
-      image.
+   3. With `restored` recorded, first check each container again as 5.1's skip does: still
+      the one `restored` names, stopped with the recorded `State.FinishedAt`, or one 5.1
+      would skip as the old version. One that isn't (Lumi's `ops.restart` or a `docker
+      restart` between 5.1 and here) may have run the new image on the restored files: the
+      put-back goes back to 5.1 and restores it again, which counts as 5.1's one more
+      restore, so a second time ends `rollback_failed` as 5.1 says. (What's left is the
+      moment between this check and compose's own stop of that container; CLAUDE.md names
+      it.) Then: if every container of the entry exists, is made from the rollback image,
+      and its `com.docker.compose.config-hash` label still equals rule 3's hash (taken with
+      the reference it was made from), start any that are stopped and run no compose
+      command (after a dry-run guard or Caddy validate refusal the container never left the
+      old image, so a refused compose action never runs on the way back). Otherwise,
+      `docker compose up -d --no-deps <service>` (with the scratch override naming the old
+      reference, for a reference change), which recreates it from the rollback image. When
+      rule 3's hash differs from a container's label (someone changed the service's compose
+      settings since it was made: Plex's `VERSION` set before a `recover`, say), the op's
+      log says so in fixed words, and the dry-run guard runs before that compose command, as
+      it does for apply-settings: a refusal starts any containers made from the rollback
+      image as they are (the log says the changed settings weren't applied) and ends the op
+      `rollback_failed` when any container isn't one of those, changing nothing more.
+      A command that fails in 5.2 or 5.3 (a retag, a start, compose) ends the op
+      `rollback_failed`, naming it; recover runs the put-back again from the top.
    4. Wait for the probe (rule 8): Caddy's is the summary route alone, Tinyauth's its health
-      path alone, so neither depends on the other here. A failure ends the op
-      `rollback_failed`, and `aurora-store recover` runs the put-back again from the top
-      (for Plex on `VERSION: latest`, after setting `VERSION` back to `docker`, which 5.3
-      then recreates it with; when the old version is up and only answered late, recover
-      probes it again and restores nothing over what it wrote, or `aurora-store abandon`
-      leaves it as it is). An engine
-      stop during this wait leaves the op to the next start's recover; it isn't marked
-      `rollback_failed`.
+      path alone, so neither depends on the other here. When the op's `phase` never got
+      past `tagged` and this pass started and recreated nothing (the app ran its old image
+      throughout: a dry-run guard or Caddy validate refusal), a failed probe is a warning in
+      the op's log and the op ends `rolled_back`: rule 4.1 saw it answer, and nothing the
+      Store did changed it.
+      Otherwise a failure ends the op `rollback_failed`, and `aurora-store recover` runs the
+      put-back again from the top (for Plex on `VERSION: latest`, after setting `VERSION` to
+      the version the op recorded, which 5.3 then recreates it with; when the old version is
+      up and only answered late, recover probes it again and restores nothing over what it
+      wrote, or `aurora-store abandon` leaves it as it is). An engine stop during this wait
+      leaves the op to the next start's recover; it isn't marked `rollback_failed`.
    Afterwards the entry reads `failed last time` when the put-back followed a failed probe or
    start (except step 1.3's "can't tell" cases), and `update` when it followed an engine
    stop, a crash or a refusal before any container changed (but for a Caddy validate
@@ -391,7 +417,12 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     the old version ran and wrote to its database, then recover (the restore not run again,
     the old version's write kept); a setting changed in the compose file before recover
     (the container recreated with it); a filesystem refusing `RENAME_NOREPLACE` (the update
-    refused before anything stops); each asserting the running image id, the tags, and a
+    refused before anything stops); a container started between `restored` and the
+    recreate (restored again); an app not answering before the update (refused, nothing
+    changed); a dry-run guard refusal whose put-back probe fails (`rolled_back` with a
+    warning, the Store not locked); a self-updating entry (a fake image that changes its
+    own files at start, standing in for Plex) whose rollback-image container is restored
+    again; each asserting the running image id, the tags, and a
     restored database file's content, owner, group and mode.
   - `aurora-store updates apply <name>` as root, passing the running image and candidate ids
     it reads from `updates.json` at that moment.
@@ -492,8 +523,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   - It takes the (entry, running images, candidate) list the caller showed; an entry whose
     images changed since, or that reads anything but `update`, is skipped and listed as
     skipped (`failed last time` too: retried only by its own Update; implementer's choice).
-    An update that refuses before changing anything (rule 4.1's hash, rule 6's checks) is
-    skipped too, and the run goes on; only a failure after something changed stops it.
+    An update that refuses before changing anything (rule 4.1's probe, hash and room, rule
+    6's checks) is skipped too, and the run goes on; only a failure after something changed stops it.
     A run's id is `<time>-update_all`; `GET /v1/ops/{id}` answers it on the main socket (for
     the page) and on the proposer's (for Lumi's own runs) as `{id, kind: "update_all", state:
     running|done|stopped, started, ended, entries: [{entry, op, outcome}]}`, outcome being
@@ -671,8 +702,10 @@ the proposer's positive list, now ten routes, and what it can change (3.1); `Who
 the tile's counts (2.2); Activity; "On the server the engine writes only" (it now also pulls
 and tags images, stops and recreates the listed containers in their projects, restores
 database files with their owners and modes in the listed apps' settings folders, makes and
-removes its two empty `.aurora-store-check-<op>-*` files there (rule 4.1), and keeps
-scratch overrides in its own state folder); "The Store never deletes app data" (the new
+removes its two empty `.aurora-store-check-<random>-*` files there (rule 4.1), and keeps
+scratch overrides in its own state folder); the moment a put-back can't close (rule 5.3:
+between its last check that a container is still stopped and compose's own stop of it, a
+restart from outside could still run the new image on restored files); "The Store never deletes app data" (the new
 version's files a put-back replaces are renamed aside in the app's own folder and kept, not
 deleted); the secrets list (the
 journal's database copies); `stack update` and the other pulls (the decision log's row),
@@ -693,12 +726,13 @@ and put back (rule 4.6); the programs' backup names
 | Update all on a failure | Stop at the first failure, after putting it back (Ronnie, Dec 5) | One bad night can't spread |
 | Update all's order | Store apps, media, monitoring, then Caddy, Tinyauth, wg-easy last (implementer's choice) | The ways in go last, after everything else has gone well |
 | The tile | Shows the count, publicly (Ronnie, Dec 5) | The count only, never names |
-| Changed settings | Refused by an update; applied only by `apply-settings` on the server (implementer's choice, for Ronnie's sign-off) | An update replaces an image, never settings changed by hand |
+| Changed settings | Refused by an update; applied by `apply-settings` on the server, or by a put-back when someone changed them after the update began (Plex's `VERSION`, to recover it), behind the dry-run guard (implementer's choice, for Ronnie's sign-off) | An update replaces an image, never settings changed by hand; a put-back that kept the old settings couldn't recover Plex |
+| An app not answering before an update | Refused before anything changes; a put-back that changed nothing ends `rolled_back` with a warning if the probe fails (implementer's choice, for Ronnie's sign-off) | A put-back shouldn't lock the Store over an app that was down already |
 | Shared images | sonarr + sonarr4k and radarr + radarr4k as one entry each; a pair on two images is refused as `split` (implementer's choice) | One tag: moving it for one moves it for both, and it can't put back two images |
 | What an update copies | A fixed list per entry; nothing for Homepage, Dozzle, Caddy and the Beszel agent (implementer's choice, for Ronnie's sign-off) | Named files can be checked and restored exactly; those four have no database an update migrates |
 | Apps with no copy row | A draft or a later catalog app copies its whole settings folder, link-safe, refused above 2 GiB; every catalog app must have a row (implementer's choice, for Ronnie's sign-off) | A draft still gets copies, as Ronnie asked for every update |
 | Refusals in Update all | Refused before anything changed (images changed since the list, rule 4.1's checks or rule 6's first checks): skipped, and the run goes on. Refused after the tag moved (the dry-run guard, Caddy's validate, rule 6's checks after the stop, a container restarted mid-copy): put back, and the run stops; Caddy's validate refusal reads `failed last time` only when the old image passes the same config (implementer's choice, for Ronnie's sign-off) | Nothing changed in the first cases; in the others something did, and the safe answer is to stop |
-| A put-back run again | It never restores the copies over what the old version has written since it came back, unless `recover --restore-again` asks (implementer's choice, for Ronnie's sign-off) | A second pass after a slow probe would otherwise roll Plex's watch state or the arrs' history back to before the update |
+| A put-back run again | It never restores the copies over what the old version has written since it came back (but for Plex while it updates itself), unless `recover --restore-again` asks (implementer's choice, for Ronnie's sign-off) | A second pass after a slow probe would otherwise roll Plex's watch state or the arrs' history back to before the update |
 | A database restore that fails | The put-back stops there and leaves the app stopped, `rollback_failed`, until `aurora-store recover` (implementer's choice, for Ronnie's sign-off) | Starting the old version on a half-restored database could corrupt it; down and intact beats up and damaged |
 | Lumi's updates of one entry | At most two in 24 hours; Recover re-sends a lost press only within 15 minutes (implementer's choice, for Ronnie's sign-off) | A misbehaving mcp-store can't loop a failing plumbing update; no update starts long after a press |
 | After a compose upgrade | Every update is refused until a reviewed PR adds that compose version's dry-run lines (implementer's choice, for Ronnie's sign-off) | The guard fails closed rather than trust output it hasn't seen |
