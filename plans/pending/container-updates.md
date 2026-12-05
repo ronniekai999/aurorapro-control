@@ -164,9 +164,15 @@ These rules hold in every step below.
    scratch override for apply-settings), run once the tag has moved (rule 4.3) and before
    anything is stopped, refusing unless every line of its output is one the step's test pins,
    for the compose version CI and the server both run, as recreating only that service's
-   containers; any other line refuses, and a refusal runs the put-back. After a compose
-   upgrade on the server the guard refuses every update until a PR adds that version's lines,
-   and the hash may change for every entry (both in the runbook).
+   containers; any other line refuses, and a refusal runs the put-back. It also runs before
+   every compose command a put-back (rule 5.3) or `settings_up` runs, since a project-level
+   change deployed meanwhile (a network's settings) is in no service's hash; its pinned lines
+   include compose's lines for making a missing container as well as recreating one. A
+   put-back's refusal is rule 5.3's; `settings_up`'s starts a container left stopped (`docker
+   start`, no compose) and ends the op `done` with a warning naming the refusal (and a
+   missing container, if one is). After a compose upgrade on the server the guard refuses
+   every update until a PR adds that version's lines, and the hash may change for every
+   entry (both in the runbook).
 4. **An update** (op kind `update`, journaled; one entry). The caller passes the entry, the
    running image id(s) it showed and the candidate id it showed; the engine refuses when any
    has changed since (a `stack update` or a reinstall in between never gets an older image
@@ -214,11 +220,11 @@ These rules hold in every step below.
       again, stream and sync every database copy (rule 6), check each container is still
       stopped with the same `State.FinishedAt` as when it was stopped (nothing, such as
       Lumi's `ops.restart` or a `docker restart`, started it mid-copy), check once more that
-      a restore would fit (the listed files' total, with 5 GiB left over, on the settings
-      folder's filesystem, now that the copies are written), and only then record
+      a restore would fit (the listed files' total, a shared pair's two folders added up
+      where they share a filesystem, with 5 GiB left over, now that the copies are
+      written), and only then record
       `copies_complete` in the op (saved). A refusal or a restarted container here runs the
-      put-back (which restores nothing: `copies_complete` isn't recorded, and the new
-      version never ran) and stops an Update all run, and the entry reads `update` (nothing
+      put-back (which restores nothing: `copies_complete` isn't recorded) and stops an Update all run, and the entry reads `update` (nothing
       was wrong with the image);
    7. `docker compose up -d --no-deps <service>`;
    8. wait for the probe (rule 8), up to a started app's 10 minutes, ending early when it
@@ -233,7 +239,8 @@ These rules hold in every step below.
       skipped (below; a skipped old version keeps running), then restore the copies (rule
       6: compare, set aside what differs or is new, side files
       before their main file; room checked first on the settings folder's own filesystem
-      for the copies it will actually write, with no margin: rules 4.1 and 4.6 kept the
+      for the copies it will actually write plus a 1 GiB floor, so a short disk ends
+      `rollback_failed` before anything is written rather than with a full disk: rules 4.1 and 4.6 kept the
       5 GiB for this),
       then check each container is still stopped with the same `State.FinishedAt` as after
       this pass's stop. One found started is stopped and restored once more; started again,
@@ -250,9 +257,12 @@ These rules hold in every step below.
       folders) and skips its restore when it's either that container, still stopped with
       the same `State.FinishedAt` (nothing has run since), or one made from the rollback
       image, running or not (the old version, already back on the restored files: what it
-      has written since stays; never for an entry that updates itself, such as Plex while
-      its `VERSION` is `latest` or `public`, whose rollback-image container may run the
-      failed version). A container that's missing (removed by 5.3 below, or by a recreate
+      has written since stays; never for a container that updates itself, such as Plex made
+      with `VERSION` `latest` or `public`, which may run the failed version). Whether a
+      container updates itself is read from that container's own `VERSION`, alone, in its
+      `docker inspect` (what it was made with), never from the compose files: after
+      `VERSION` is pinned for a recover, the container that ran under `latest` is still
+      restored again, and 5.3 then recreates it with the pinned value. A container that's missing (removed by 5.3 below, or by a recreate
       cut short, with nothing made in its place) counts as unchanged: nothing has run
       through it, and 5.3's compose makes it from the rollback image; a container made
       since is judged on its own. Any other container may have run the new image on the
@@ -262,8 +272,9 @@ These rules hold in every step below.
       Without `copies_complete` (an entry with nothing to copy, or a crash before every
       copy was synced) nothing is restored: the new version only starts at rule 4.7, after
       the copies are complete. If a container is found made from the new image anyway (a
-      `stack update` or `compose up` from the moved tag) while the op's `phase` never got
-      past `tagged`, it's put back the same way and the op's record says `new_ran` (kept for
+      `stack update` or `compose up` from the moved tag) while the op's `phase` was before
+      `recreating` (during the guard, the stop or the copies), it's put back the same way and
+      the op's record says `new_ran` (kept for
       every later pass); for an entry with a copy row, the op's log also says in fixed words
       that the new version ran without copies, so its files weren't restored.
    2. Tag the rollback image back onto the app's reference; for an `update` whose compose
@@ -276,32 +287,31 @@ These rules hold in every step below.
       one 5.1 would skip as the old version. One that isn't (Lumi's `ops.restart` or a `docker
       restart` between 5.1 and here) may have run the new image on the restored files: the
       put-back goes back to 5.1 and restores it again, which counts as 5.1's one more
-      restore, so a second time ends `rollback_failed` as 5.1 says. Right after this check
-      (and after the dry-run guard below, when that runs), each stopped container made
-      from the new image that has no anonymous volume is
-      removed (`docker rm`, never forced: Docker refuses one that's running, which sends
-      the put-back back to 5.1 the same way), so compose below makes it afresh from the
-      rolled-back tag and no outside start can run the new image on the restored files
-      after the check. One with an anonymous volume is left for compose's own recreate,
-      which carries the volume over, and keeps the moment between this check and
-      compose's stop of it; CLAUDE.md names that. Then: if every container of the entry
-      exists, is made from the rollback image,
-      and its `com.docker.compose.config-hash` label still equals rule 3's hash (taken with
-      the reference it was made from), start any that are stopped and run no compose
-      command (after a dry-run guard or Caddy validate refusal the container never left the
-      old image, so a refused compose action never runs on the way back). Otherwise,
-      `docker compose up -d --no-deps <service>` (with the scratch override naming the old
-      reference, for a reference change), which recreates it, or makes a missing one, from
-      the rollback image; after it, each container's image id must be the rollback image's
-      (a tag moved meanwhile by a pull outside the Store would put the new image on the
-      restored files: that container is treated as one that ran, back to 5.1 as above).
-      When
-      rule 3's hash differs from a container's label (someone changed the service's compose
-      settings since it was made: Plex's `VERSION` set before a `recover`, say), the op's
-      log says so in fixed words, and the dry-run guard runs before that compose command, as
-      it does for apply-settings: a refusal starts any containers made from the rollback
-      image as they are (the log says the changed settings weren't applied) and ends the op
-      `rollback_failed` when any container isn't one of those, changing nothing more.
+      restore, so a second time ends `rollback_failed` as 5.1 says. Then:
+      - If every container of the entry exists, is made from the rollback image, and its
+        `com.docker.compose.config-hash` label still equals rule 3's hash (taken with the
+        reference it was made from), start any that are stopped and run no compose command
+        (after a dry-run guard or Caddy validate refusal the container never left the old
+        image, so a refused compose action never runs on the way back).
+      - Otherwise compose runs, in this order. When rule 3's hash differs from a
+        container's label (someone changed the service's compose settings since it was
+        made: Plex's `VERSION` set before a `recover`, say), the op's log says so in fixed
+        words. The dry-run guard runs (rule 3): a refusal starts any containers made from
+        the rollback image as they are (the log says the changed settings weren't
+        applied), and ends the op `rollback_failed` when any container isn't one of those,
+        changing nothing more. Each stopped container not made from the rollback image
+        that has no anonymous volume is removed (`docker rm`, never forced: Docker refuses
+        one that's running, which sends the put-back back to 5.1 the same way), so compose
+        makes it afresh from the rolled-back tag and no outside start can run the new
+        image on the restored files after the check; one with an anonymous volume is left
+        for compose's own recreate, which carries the volume over, and keeps the moment
+        between the check and compose's stop of it (CLAUDE.md names that). Then `docker
+        compose up -d --no-deps <service>` (with the scratch override naming the old
+        reference, for a reference change), which recreates or makes each container from
+        the rollback image; after it, each container's image id must be the rollback
+        image's (a tag moved meanwhile by a pull outside the Store would put the new image
+        on the restored files: that container is treated as one that ran, back to 5.1 as
+        above).
       A command that fails in 5.2 or 5.3 (a retag, a start, compose) ends the op
       `rollback_failed`, naming it; recover runs the put-back again from the top.
    4. Wait for the probe (rule 8): Caddy's is the summary route alone, Tinyauth's its health
@@ -457,7 +467,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     changed); a dry-run guard refusal whose put-back probe fails (`rolled_back` with a
     warning, the Store not locked); a self-updating entry (a fake image that changes its
     own files at start, standing in for Plex) whose rollback-image container is restored
-    again; a journal and settings folder on one filesystem with room for the copies but not
+    again, also after its `VERSION` is pinned in the compose file before recover (restored
+    again, then recreated with the pinned value); a project-level change before recover
+    that the dry-run guard refuses (nothing recreated, `rollback_failed`); a journal and settings folder on one filesystem with room for the copies but not
     for a restore too (refused before anything stops); a container started after the
     put-back's last check (refused removal, restored again); compose failing after the
     put-back removed a container, then recover (the container made, nothing restored
@@ -473,7 +485,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     while the op runs on. For that, `POST /v1/recover` (synchronous today) answers once it
     has started, registers each op it puts back in the API's set of running ops
     (`s.running`, as step 1.4's run does), so `follow` and the page read it as running, not
-    `interrupted`, and keeps its list of problems for the CLI to read when it ends.
+    `interrupted`, and keeps its list of problems in memory until the next recover, which
+    `GET /v1/recover` (root's) answers with the last recover's start, end and problems, for
+    the CLI to read when it ends.
 - Verification command: `go vet ./... && go test -count=1 ./...`, and the CI job
 - Files likely touched: `store/engine/updates.go`, `store/engine/journal.go`,
   `store/api/api.go`, `store/page/flow.go` (`putBackTitles`), `store/system/system.go`
@@ -648,7 +662,9 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
     engine records in memory before it takes the lock (the newest 256 kept), and keeps with
     the op or run once journaled: a
     repeat with the same request id answers the op or run it already started for it, never
-    "busy", so a retried or recovered press never starts a second one.
+    "busy", so a retried or recovered press never starts a second one; a repeat that comes
+    while the first is still in rule 4.1's checks waits for that outcome (at most their
+    20 s) and answers it.
   - The engine starts at most two updates of one entry from Lumi in 24 hours, counted from
     journaled ops whose `Who` is `lumi` (so a restart doesn't reset it); a repeat of a
     request id doesn't count again, and an Update all run counts once for each entry it
@@ -684,7 +700,10 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
     and the press calls `store.update` or `store.update_all` from code, with its approval id as
     the request id, and with the image ids the
     card showed. The press's run ends once the engine has accepted the op (its id answered),
-    well inside Discord's 15 minutes.
+    well inside Discord's 15 minutes. mcp-store's `engineTimeout` (15 s, in
+    `internal/store/engine.go`) is raised for the two update writes to 35 s, past rule
+    4.1's 20 s and the proposer's 30 s write timeout, so an ordinary press never reads as a
+    lost answer.
   - A follower, separate from the card's press, keeps each accepted op or run id in
     `internal/state` (a table of its own), follows it through `store.op` to its end however
     long it takes (Update all can take hours), picks up where it was after a restart, and
@@ -780,7 +799,7 @@ of this plan deploys as one (the decision log's row).
 | The tile | Shows the count, publicly (Ronnie, Dec 5) | The count only, never names |
 | Changed settings | Refused by an update; applied by `apply-settings` on the server, or by a put-back when someone changed them after the update began (Plex's `VERSION`, to recover it), behind the dry-run guard (implementer's choice, for Ronnie's sign-off) | An update replaces an image, never settings changed by hand; a put-back that kept the old settings couldn't recover Plex |
 | An app not answering before an update | Refused before anything changes; a put-back that changed nothing ends `rolled_back` with a warning if the probe fails (implementer's choice, for Ronnie's sign-off) | A put-back shouldn't lock the Store over an app that was down already |
-| Shared images | sonarr + sonarr4k and radarr + radarr4k as one entry each; a pair on two images is refused as `split` (implementer's choice) | One tag: moving it for one moves it for both, and it can't put back two images |
+| Shared images | sonarr + sonarr4k and radarr + radarr4k as one entry each, so Sonarr 4K can't be updated without Sonarr (a narrowing of "each one on its own"); a pair on two images is refused as `split` (implementer's choice, for Ronnie's sign-off) | One tag: moving it for one moves it for both, and it can't put back two images |
 | What an update copies | A fixed list per entry; nothing for Homepage, Dozzle, Caddy and the Beszel agent (implementer's choice, for Ronnie's sign-off) | Named files can be checked and restored exactly; those four have no database an update migrates |
 | Apps with no copy row | A draft or a later catalog app copies its whole settings folder, link-safe, refused above 2 GiB; every catalog app must have a row (implementer's choice, for Ronnie's sign-off) | A draft still gets copies, as Ronnie asked for every update |
 | Refusals in Update all | Refused before anything changed (images changed since the list, rule 4.1's checks or rule 6's first checks): skipped, and the run goes on. Refused after the tag moved (the dry-run guard, Caddy's validate, rule 6's checks after the stop, a container restarted mid-copy): put back, and the run stops; Caddy's validate refusal reads `failed last time` only when the old image passes the same config (implementer's choice, for Ronnie's sign-off) | Nothing changed in the first cases; in the others something did, and the safe answer is to stop |
