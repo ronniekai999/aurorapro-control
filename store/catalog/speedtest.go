@@ -72,7 +72,7 @@ var speedtestTracker = App{
 
 	Notes: []string{
 		"It tests once a day at 4:30 AM, Indianapolis time, against the nearest Ookla server, and keeps every result.",
-		"Its own login is admin@example.com with the password you type at install; you can change both in Speedtest Tracker.",
+		"Its own login is admin@example.com with the password you type at install, unless the database in its settings folder already holds an admin, which it keeps; you can change both in Speedtest Tracker.",
 		"Its tile shows numbers once you make an API token in it (API Tokens, with Read Results) and save it on this page as the Tile key.",
 		"The AuroraPro HUD theme isn't made for Speedtest Tracker yet, so it keeps its own look.",
 	},

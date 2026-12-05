@@ -82,16 +82,17 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
   database already there goes no further than the journal (3.4's review lows): an
   install records what its review said made that database (`admin_made_by`: `last`, the
   newest install that typed the password, whose review found none; `store`, an earlier
-  install, which the newest was asked again over; or `unknown`), and one put back once
-  its first start, with the password, was under way records that the database stays
-  (`database_left`; its page and log say so, with whose password an admin made then has,
-  and so does its error when the app's check failed). Reviews, done screens, the app's
-  Installed panel and `stack review` name the login as the admin's only for `last` or
-  `store`: for `unknown` the admin may be one the database held before. The page never
-  shows, logs or keeps the password or a tile key (a refused one is drawn again with its
-  field empty), and a review names them, never their values. Where each secret is, and
-  nowhere else (never in a log line, an op's record or log, an error, or a compose file,
-  which names them only as `${STORE_TILE_KEY}` or a `FILE__` path):
+  install, which the newest was asked again over; or `unknown`; an op from before has
+  none, and its done screen reads as it did), and one put back once its first start,
+  with the password, was under way records that the database stays (`database_left`; its
+  page and log say so, with whose password an admin made then has, and so does its error
+  when the app's check failed). Reviews, done screens, the app's Installed panel and
+  `stack review` name the login as the admin's only for `last` or `store`: for `unknown`
+  the admin may be one the database held before. The page never shows, logs or keeps the
+  password or a tile key (a refused one is drawn again with its field empty), and a
+  review names them, never their values. Where each secret is, and nowhere else (never
+  in a log line, an op's record or log, an error, or a compose file, which names them
+  only as `${STORE_TILE_KEY}` or a `FILE__` path):
   - An app's generated key (`KeyVar`, Speedtest Tracker's `APP_KEY`):
     `apps/<app>/secrets/app_key` (the folder root's 0700, the file 0600, one value
     with no line break), mounted read-only into its container at
