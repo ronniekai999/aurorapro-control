@@ -3,6 +3,9 @@ package api
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,5 +83,58 @@ func TestTheNightlyCheckRunsAtItsTimeAndStopsWithTheEngine(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Nightly doesn't return once stopped")
+	}
+}
+
+// blockRun holds every command until release is closed.
+type blockRun struct{ release chan struct{} }
+
+func (b blockRun) Run(ctx context.Context, _ string, _ ...string) (string, error) {
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+	}
+	return "", nil
+}
+
+func TestCheckNowAnswersAtOnceAndAStopWaitsForIt(t *testing.T) {
+	c, e, srv, _ := setupAs(t, nil)
+	release := make(chan struct{})
+	e.Run = blockRun{release}
+	var started CheckStarted
+	if err := c.Do(context.Background(), "POST", "/v1/updates/check", struct{}{}, &started); err != nil || !started.Checking || started.Started.IsZero() {
+		t.Fatalf("Check now answered %+v %v while its check runs on", started, err)
+	}
+	waited := make(chan struct{})
+	go func() { srv.Wait(); close(waited) }()
+	select {
+	case <-waited:
+		t.Fatal("a stop didn't wait for the check under way")
+	case <-time.After(100 * time.Millisecond):
+	}
+	var ae *Error
+	if err := c.Do(context.Background(), "POST", "/v1/updates/check", struct{}{}, nil); !errors.As(err, &ae) || ae.Status != 409 {
+		t.Errorf("Check now while a check holds the lock: %v", err)
+	}
+	close(release)
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the check never ended")
+	}
+}
+
+func TestCheckNowIsRefusedWhileAnOpWasntPutBack(t *testing.T) {
+	c, e, _, _ := setupAs(t, nil)
+	dir := filepath.Join(e.StateDir, "journal", "20261205-000000-abcd")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(`{"id":"20261205-000000-abcd","kind":"install","app":"bazarr","state":"rollback_failed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var ae *Error
+	if err := c.Do(context.Background(), "POST", "/v1/updates/check", struct{}{}, nil); !errors.As(err, &ae) || ae.Status != 409 || !strings.Contains(ae.Message, "put back") {
+		t.Fatalf("Check now with an op not put back: %v", err)
 	}
 }

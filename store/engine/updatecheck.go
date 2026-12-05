@@ -33,7 +33,11 @@ func (f fixedErr) Error() string { return string(f) }
 type ErrCheckSoon struct{ Wait time.Duration }
 
 func (e *ErrCheckSoon) Error() string {
-	return fmt.Sprintf("a check was asked for less than 15 minutes ago (Docker Hub's limits); try again in %s", e.Wait.Round(time.Minute))
+	wait := "under a minute"
+	if m := int(e.Wait.Round(time.Minute) / time.Minute); m >= 1 {
+		wait = fmt.Sprintf("%d minute%s", m, map[bool]string{true: "", false: "s"}[m == 1])
+	}
+	return "a check was asked for less than 15 minutes ago (Docker Hub's limits); try again in " + wait
 }
 
 func (e *Engine) checkLog(format string, args ...any) {
@@ -193,15 +197,31 @@ func (p *pullRoom) ok(ctx context.Context) bool {
 		}
 		p.root = root
 	}
-	free, err := p.e.free(p.root)
-	switch {
-	case err != nil:
-		p.short, p.why = true, roomUnknown
-	case free < pullFloor:
-		p.short, p.why = true, roomShort
+	// Docker's own folder, and containerd's (the containerd image store,
+	// Docker 29's default for new installs, keeps images there, maybe on
+	// another disk): the least free of the two.
+	for _, dir := range []string{p.root, containerdRoot} {
+		if dir == containerdRoot {
+			if _, err := os.Stat(dir); err != nil {
+				continue
+			}
+		}
+		free, err := p.e.free(dir)
+		switch {
+		case err != nil:
+			p.short, p.why = true, roomUnknown
+		case free < pullFloor:
+			p.short, p.why = true, roomShort
+		}
+		if p.short {
+			break
+		}
 	}
 	return !p.short
 }
+
+// containerdRoot is containerd's own folder (a variable for the tests).
+var containerdRoot = "/var/lib/containerd"
 
 func (e *Engine) free(path string) (uint64, error) {
 	if e.freeSpace != nil {
@@ -226,7 +246,7 @@ type container struct {
 
 func (e *Engine) inspectContainer(ctx context.Context, name string) (container, bool, error) {
 	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format",
-		`{{json .Config.Image}} {{json .Image}} {{json .State.Running}} {{json (index .Config.Labels "com.docker.compose.config-hash")}}`, name)
+		`{{json .Name}} {{json .Config.Image}} {{json .Image}} {{json .State.Running}} {{json (index .Config.Labels "com.docker.compose.config-hash")}}`, name)
 	if err != nil {
 		if strings.Contains(out, "No such") {
 			return container{}, false, nil
@@ -234,11 +254,18 @@ func (e *Engine) inspectContainer(ctx context.Context, name string) (container, 
 		return container{}, false, fixedErr("its container couldn't be read")
 	}
 	var c container
+	var got string
 	dec := json.NewDecoder(strings.NewReader(out))
-	for _, v := range []any{&c.Image, &c.ID, &c.Running, &c.Hash} {
+	for _, v := range []any{&got, &c.Image, &c.ID, &c.Running, &c.Hash} {
 		if err := dec.Decode(v); err != nil {
 			return container{}, false, fixedErr("its container couldn't be read")
 		}
+	}
+	// docker inspect falls back to the start of a container's id: a missing
+	// container whose name is all hex (an app called "cafe") could read as
+	// another one.
+	if got != "/"+name {
+		return container{}, false, nil
 	}
 	return c, true, nil
 }
@@ -281,24 +308,141 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 			return err
 		}
 	}
-	// An env file the list doesn't know couldn't be checked: a project whose
-	// compose files name one (env_file) while its entries know none is
-	// refused too. The stack's wg-easy-init.env is the one known today.
-	if len(ent.EnvFiles) == 0 {
-		for _, f := range ent.Files {
-			b, err := readSmall(filepath.Join(ent.Dir, f))
-			if err != nil {
-				if ent.optional(f) && errors.Is(err, fs.ErrNotExist) {
-					continue
-				}
-				return fmt.Errorf("%s can't be read", filepath.Join(ent.Dir, f))
+	// Every env file the compose files name must be one checked above (.env
+	// or the list's), and none may pull in a file this never sees (include:,
+	// extends:). Read from every compose file present, whatever the entry
+	// knows; one it can't read fails closed.
+	known := map[string]bool{".env": true}
+	for _, f := range ent.EnvFiles {
+		known[filepath.Clean(f)] = true
+	}
+	for _, f := range ent.Files {
+		p := filepath.Join(ent.Dir, f)
+		b, err := readSmall(p)
+		if err != nil {
+			if ent.optional(f) && errors.Is(err, fs.ErrNotExist) {
+				continue
 			}
-			if strings.Contains(string(b), "env_file") {
-				return fmt.Errorf("%s names an env file the Store's list doesn't know", filepath.Join(ent.Dir, f))
+			return fmt.Errorf("%s can't be read", p)
+		}
+		names, err := composeEnvFiles(string(b))
+		if err != nil {
+			return fmt.Errorf("%s: %v", p, err)
+		}
+		for _, n := range names {
+			if !known[n] {
+				return fmt.Errorf("%s names an env file the Store's list doesn't know", p)
 			}
 		}
 	}
 	return nil
+}
+
+var yamlKeyRE = regexp.MustCompile(`^([A-Za-z0-9_.<-]+):(?:\s+(.*))?$`)
+
+// yamlLine is a compose file's line without its comment, its indent, and,
+// when it's a key (after any "- "), the key and its value.
+type yamlLine struct {
+	indent     int
+	text       string // trimmed, comment off
+	item       bool   // began with "- "
+	key, value string
+}
+
+func readYAMLLine(l string) yamlLine {
+	if i := strings.Index(l, " #"); i >= 0 {
+		l = l[:i]
+	}
+	if strings.HasPrefix(strings.TrimSpace(l), "#") {
+		l = ""
+	}
+	y := yamlLine{indent: len(l) - len(strings.TrimLeft(l, " ")), text: strings.TrimSpace(l)}
+	t := y.text
+	if rest, ok := strings.CutPrefix(t, "- "); ok || t == "-" {
+		y.item, t = true, strings.TrimSpace(rest)
+	}
+	if m := yamlKeyRE.FindStringSubmatch(t); m != nil {
+		y.key, y.value = m[1], strings.TrimSpace(m[2])
+	} else if y.item {
+		y.value = t
+	}
+	return y
+}
+
+// composeEnvFiles is the env files a compose file names, cleaned, in each of
+// env_file's forms (a path, a list of paths, a list of path:/required:
+// items). include: and extends: refuse (they pull in files the check never
+// sees), and so does a form it doesn't know or a path with ${...} in it.
+func composeEnvFiles(text string) ([]string, error) {
+	lines := strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n")
+	var out []string
+	add := func(v string) error {
+		v = strings.Trim(strings.TrimSpace(v), `"'`)
+		if v == "" || strings.Contains(v, "$") || filepath.IsAbs(v) {
+			return errors.New("it names an env file the Store can't check")
+		}
+		out = append(out, filepath.Clean(v))
+		return nil
+	}
+	for i := 0; i < len(lines); i++ {
+		y := readYAMLLine(lines[i])
+		switch y.key {
+		case "include", "extends":
+			return nil, fmt.Errorf("it uses %s:, which pulls in files the Store doesn't check", y.key)
+		case "env_file":
+		default:
+			continue
+		}
+		switch {
+		case strings.HasPrefix(y.value, "["):
+			if !strings.HasSuffix(y.value, "]") || strings.ContainsAny(y.value, "{}") {
+				return nil, errors.New("its env_file can't be read")
+			}
+			for _, v := range strings.Split(strings.Trim(y.value, "[]"), ",") {
+				if err := add(v); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		case y.value != "":
+			if strings.ContainsAny(y.value, "{}") {
+				return nil, errors.New("its env_file can't be read")
+			}
+			if err := add(y.value); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		// A block: every line indented under it.
+		for i+1 < len(lines) {
+			n := readYAMLLine(lines[i+1])
+			if n.text == "" {
+				i++
+				continue
+			}
+			if n.indent <= y.indent {
+				break
+			}
+			i++
+			switch n.key {
+			case "path":
+				if err := add(n.value); err != nil {
+					return nil, err
+				}
+			case "required", "format":
+			case "":
+				if !n.item {
+					return nil, errors.New("its env_file can't be read")
+				}
+				if err := add(n.value); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, errors.New("its env_file can't be read")
+			}
+		}
+	}
+	return out, nil
 }
 
 // readSmall reads a compose file the engine checked is root's alone, at most
@@ -625,7 +769,11 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 			if err := e.tagCandidate(ctx, ent.Name, tagID); err != nil {
 				return "", "", "", err
 			}
-			return tagID, "", ReasonTagMoved, nil
+			digest := ""
+			if tagID == prev.Candidate {
+				digest = prev.Digest // the same candidate, pulled onto the tag: its mark holds
+			}
+			return tagID, digest, ReasonTagMoved, nil
 		}
 	}
 	if e.Reg == nil {

@@ -86,7 +86,9 @@ type UpdateEntry struct {
 	EnvFiles []string `json:"env_files,omitempty"`
 	// Settings is the path its settings are mounted at inside the container
 	// (rule 6: the copies come from the host folder mounted there); "" for an
-	// entry with nothing to copy.
+	// entry with nothing to copy, SettingsUnknown for one whose copies aren't
+	// known yet (the plan's "read at pickup", or a catalog entry that couldn't
+	// be read), which an update refuses.
 	Settings string `json:"settings,omitempty"`
 	// Probes, by service.
 	Probes map[string]UpdateProbe `json:"probes"`
@@ -128,7 +130,7 @@ func (e *Engine) stackEntries() []UpdateEntry {
 	}
 	caddy := media("caddy", []string{"caddy"}, "", one("caddy", probeLater))
 	caddy.Group = GroupPlumbing
-	wg := media("wg-easy", []string{"wg-easy"}, "", one("wg-easy", probeLater))
+	wg := media("wg-easy", []string{"wg-easy"}, SettingsUnknown, one("wg-easy", probeLater))
 	wg.Group = GroupPlumbing
 	return []UpdateEntry{
 		media("sabnzbd", []string{"sabnzbd"}, "/config", one("sabnzbd", probeHTTP(8080, "/api?mode=version"))),
@@ -147,10 +149,14 @@ func (e *Engine) stackEntries() []UpdateEntry {
 		monitoring("diun", "/data"),
 		caddy,
 		{Name: "tinyauth", Group: GroupPlumbing, Services: []string{"tinyauth"}, Dir: filepath.Join(ms, "tinyauth"),
-			Files: []string{"compose.yaml"}, Probes: one("tinyauth", probeLater)},
+			Files: []string{"compose.yaml"}, Settings: SettingsUnknown, Probes: one("tinyauth", probeLater)},
 		wg,
 	}
 }
+
+// SettingsUnknown is an entry whose copies aren't known yet: step 1.2's
+// update refuses it rather than copy nothing.
+const SettingsUnknown = "?"
 
 // copiesNothing are the Store apps whose updates copy nothing (the plan's
 // table: no database an update migrates).
@@ -168,7 +174,11 @@ func (e *Engine) Entries() ([]UpdateEntry, error) {
 	for _, r := range recs {
 		ent := UpdateEntry{Name: r.App, Group: GroupStore, Services: []string{r.App}, Dir: e.appDir(r.App),
 			Files: []string{"compose.yaml"}, Probes: map[string]UpdateProbe{r.App: {Kind: "store"}}, Own: true}
-		if f, ok, err := e.Lookup(r.App); err == nil && ok && !copiesNothing[r.App] {
+		switch f, ok, err := e.Lookup(r.App); {
+		case copiesNothing[r.App]:
+		case err != nil || !ok:
+			ent.Settings = SettingsUnknown
+		default:
 			for _, v := range f.App.Volumes {
 				if v.Kind == "appdata" {
 					ent.Settings = v.Target

@@ -208,7 +208,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),
-  `APPDATA/<app>` (created, never deleted), its own state in `/var/lib/aurora-store/`
+  `APPDATA/<app>` (created, never deleted), Docker's image store (from container updates
+  1.1: images it pulls, its own `aurora-store/candidate:<entry>` tags, and the images
+  those tags named, removed only as the next paragraph says), its own state in
+  `/var/lib/aurora-store/`
   (journal, backups, review scratch, and `drafts/`: each a proposed draft, root's 0600,
   never changed once kept but for a discard mark), its socket in `/run/aurora-store/`, and
   the proposer's socket in `/run/aurora-store-propose/` (the socket only: tmpfiles makes
@@ -227,8 +230,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
   In a project the engine didn't write, compose runs only when its folder, compose
   files, `.env` and the env files the list knows (the stack's `wg-easy-init.env`) are
-  root's alone, and when a project's compose files name an env file the list doesn't
-  know, it doesn't run at all: the entry reads `not root's`. The Store's own projects
+  root's alone, and every env file its compose files name (each `env_file` form) is
+  `.env` or one the list knows; one that names another, uses `include:` or `extends:`,
+  or can't be read that way gets no compose run at all: the entry reads `not root's`. The Store's own projects
   (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
   socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.
