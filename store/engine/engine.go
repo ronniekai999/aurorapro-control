@@ -46,6 +46,14 @@ type Prober interface {
 	Address(ctx context.Context, host, healthPath string, public bool) error
 }
 
+// Registry asks the registry, through the Docker daemon (GET
+// /distribution/{ref}/json over its own socket), for the digest a reference
+// names now, without pulling: a manifest list's index digest for a
+// multi-platform image.
+type Registry interface {
+	Digest(ctx context.Context, ref string) (string, error)
+}
+
 // Engine does the Store's work.
 type Engine struct {
 	StackDir string // /opt/mediastack
@@ -92,6 +100,20 @@ type Engine struct {
 	broken  error
 	unsaved *Op        // the op whose ending couldn't be saved, tried again by Recover
 	umu     sync.Mutex // guards unsaved for OpByID, which runs without mu
+
+	// Reg asks the registry, through the Docker daemon, for a reference's
+	// current digest (container updates, rule 1); nil: every entry reads
+	// unreadable.
+	Reg Registry
+	// CheckLog receives an update check's lines (fixed words only, rule 9):
+	// a check isn't an op, so it has no op log.
+	CheckLog func(line string)
+	checks   checkState
+	// freeSpace is the bytes free on the filesystem holding path (nil:
+	// statfs); ownerUID is whom rule 9 wants a project to belong to (0, root;
+	// tests set their own uid).
+	freeSpace func(path string) (uint64, error)
+	ownerUID  int
 
 	// Test seams: crash makes a step return as if the process died there
 	// (no rollback); failSave fails a journal save.

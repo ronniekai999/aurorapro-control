@@ -1,0 +1,344 @@
+package engine
+
+// Container updates (plans/pending/container-updates.md), step 1.1: the list
+// of what the Store can update, and each entry's state as the last check
+// found it. The check itself is in updatecheck.go.
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Update groups, in Update all's order (the decision log: Store apps, media,
+// monitoring, then plumbing, Caddy, Tinyauth and wg-easy last).
+const (
+	GroupStore      = "store"
+	GroupMedia      = "media"
+	GroupMonitoring = "monitoring"
+	GroupPlumbing   = "plumbing"
+)
+
+// An entry's states (rule 2), in the order they're judged: the first that
+// applies is the entry's state.
+const (
+	StateMissing      = "missing"          // no container
+	StateStopped      = "stopped"          // its container isn't running: an update never starts one
+	StateNotRoots     = "not root's"       // rule 9: its project isn't root's alone
+	StatePinned       = "pinned"           // a digest in its compose file: never asked
+	StateUnreadable   = "unreadable"       // the registry or a read failed
+	StateSplit        = "split"            // a pair's two containers run different images
+	StateSettings     = "settings changed" // rule 3
+	StateFailed       = "failed last time" // this candidate was tried and put back
+	StateUpdate       = "update"
+	StateCurrent      = "current"
+	candidateRepo     = "aurora-store/candidate"
+	updatesFile       = "updates.json"
+	checkNowEvery     = 15 * time.Minute // Docker Hub's anonymous limits
+	pullFloor         = 10 << 30         // bytes free on Docker's disk before a pull
+	nightlyZone       = "America/Indiana/Indianapolis"
+	nightlyHour       = 3
+	nightlyMinute     = 17
+	updateScratchDirN = "updates"
+)
+
+// The reasons an `update` gives (rule 2), in fixed words.
+const (
+	ReasonNewImage = "a newer image for its tag"
+	ReasonTagMoved = "its tag already moved to another image through a pull outside the Store"
+	ReasonRefMoved = "its compose files now name another image reference"
+)
+
+// UpdateProbe is how an entry is asked whether it answers (rule 8). Step 1.2
+// runs it; the list carries it.
+type UpdateProbe struct {
+	// Kind: "store" (the Store app's catalog check), "http" (GET of Path on
+	// the host address and port docker inspect shows published for Port),
+	// "running" (running and not restarted for 60 s), or "later" (named at
+	// step 1.3's pickup: Caddy's summary route, Tinyauth's health path,
+	// wg-easy's).
+	Kind string `json:"kind"`
+	Port int    `json:"port,omitempty"` // the container port whose published address is dialled
+	Path string `json:"path,omitempty"`
+}
+
+// UpdateEntry is one thing the Store can update: one container, or a pair
+// that runs one image (sonarr and sonarr4k), checked, updated and put back
+// together. The list is the engine's own (Entries): a name from the page or
+// Lumi is looked up in it, and nothing else names a project, path or image.
+type UpdateEntry struct {
+	Name     string   `json:"name"`
+	Group    string   `json:"group"`
+	Services []string `json:"services"` // compose services, each its container's name
+	Dir      string   `json:"dir"`      // the compose project's folder
+	// Files are its compose files, relative to Dir. Optional ones (the
+	// stack's override) are used when they're there.
+	Files    []string `json:"files"`
+	Optional []string `json:"optional,omitempty"`
+	// EnvFiles are env files besides .env (relative to Dir), checked by rule
+	// 9 when they're there.
+	EnvFiles []string `json:"env_files,omitempty"`
+	// Settings is the path its settings are mounted at inside the container
+	// (rule 6: the copies come from the host folder mounted there); "" for an
+	// entry with nothing to copy.
+	Settings string `json:"settings,omitempty"`
+	// Probes, by service.
+	Probes map[string]UpdateProbe `json:"probes"`
+	// SelfUpdating marks an entry whose container may update itself at start
+	// (Plex: its VERSION is read from its container, alone, rule 9).
+	SelfUpdating bool `json:"self_updating,omitempty"`
+	// Own is a Store app: the engine's own project (apps/<id>).
+	Own bool `json:"own,omitempty"`
+}
+
+func probeHTTP(port int, path string) UpdateProbe {
+	return UpdateProbe{Kind: "http", Port: port, Path: path}
+}
+
+var (
+	probeRunning = UpdateProbe{Kind: "running"}
+	probeLater   = UpdateProbe{Kind: "later"}
+)
+
+// stackEntries are the entries that aren't Store apps, in Update all's
+// order within their groups. From the server, Dec 5 (the plan's table); the
+// stack's ports and URL bases are its compose file's.
+func (e *Engine) stackEntries() []UpdateEntry {
+	ms := e.StackDir
+	media := func(name string, services []string, settings string, probes map[string]UpdateProbe) UpdateEntry {
+		return UpdateEntry{Name: name, Group: GroupMedia, Services: services, Dir: ms,
+			Files: []string{"docker-compose.yml", "docker-compose.override.yml"}, Optional: []string{"docker-compose.override.yml"},
+			Settings: settings, Probes: probes}
+	}
+	one := func(svc string, p UpdateProbe) map[string]UpdateProbe { return map[string]UpdateProbe{svc: p} }
+	plex := media("plex", []string{"plex"}, "/config", one("plex", probeHTTP(32400, "/identity")))
+	plex.SelfUpdating = true
+	monitoring := func(name, settings string) UpdateEntry {
+		return UpdateEntry{Name: name, Group: GroupMonitoring, Services: []string{name},
+			Dir: filepath.Join(ms, "monitoring"), Files: []string{"compose.yaml"},
+			Settings: settings, Probes: one(name, probeRunning)}
+	}
+	caddy := media("caddy", []string{"caddy"}, "", one("caddy", probeLater))
+	caddy.Group = GroupPlumbing
+	wg := media("wg-easy", []string{"wg-easy"}, "", one("wg-easy", probeLater))
+	wg.Group = GroupPlumbing
+	wg.EnvFiles = []string{"wg-easy-init.env"}
+	return []UpdateEntry{
+		media("sabnzbd", []string{"sabnzbd"}, "/config", one("sabnzbd", probeHTTP(8080, "/api?mode=version"))),
+		media("prowlarr", []string{"prowlarr"}, "/config", one("prowlarr", probeHTTP(9696, "/prowlarr/ping"))),
+		media("sonarr", []string{"sonarr", "sonarr4k"}, "/config", map[string]UpdateProbe{
+			"sonarr": probeHTTP(8989, "/sonarr/ping"), "sonarr4k": probeHTTP(8989, "/sonarr4k/ping")}),
+		media("radarr", []string{"radarr", "radarr4k"}, "/config", map[string]UpdateProbe{
+			"radarr": probeHTTP(7878, "/radarr/ping"), "radarr4k": probeHTTP(7878, "/radarr4k/ping")}),
+		media("emby", []string{"emby"}, "/config", one("emby", probeHTTP(8096, "/System/Info/Public"))),
+		plex,
+		media("homepage", []string{"homepage"}, "", one("homepage", probeHTTP(3000, "/api/healthcheck"))),
+		{Name: "seerr", Group: GroupMedia, Services: []string{"seerr"}, Dir: filepath.Join(ms, "seerr"),
+			Files: []string{"compose.yaml"}, Settings: "/app/config", Probes: one("seerr", probeHTTP(5055, "/api/v1/status"))},
+		monitoring("autokuma", "/data"),
+		monitoring("beszel-agent", ""),
+		monitoring("diun", "/data"),
+		caddy,
+		{Name: "tinyauth", Group: GroupPlumbing, Services: []string{"tinyauth"}, Dir: filepath.Join(ms, "tinyauth"),
+			Files: []string{"compose.yaml"}, Probes: one("tinyauth", probeLater)},
+		wg,
+	}
+}
+
+// Entries is the list of what the Store can update, in Update all's order:
+// the Store's own apps (from its records, by App ID), then the stack's.
+// Lumi's project and every image pinned to a digest are never on it.
+func (e *Engine) Entries() ([]UpdateEntry, error) {
+	recs, err := e.records()
+	if err != nil {
+		return nil, err
+	}
+	var out []UpdateEntry
+	for _, r := range recs {
+		ent := UpdateEntry{Name: r.App, Group: GroupStore, Services: []string{r.App}, Dir: e.appDir(r.App),
+			Files: []string{"compose.yaml"}, Probes: map[string]UpdateProbe{r.App: {Kind: "store"}}, Own: true}
+		if f, ok, err := e.Lookup(r.App); err == nil && ok {
+			for _, v := range f.App.Volumes {
+				if v.Kind == "appdata" {
+					ent.Settings = v.Target
+					break
+				}
+			}
+		}
+		out = append(out, ent)
+	}
+	return append(out, e.stackEntries()...), nil
+}
+
+// Entry looks a name up in the list.
+func (e *Engine) Entry(name string) (UpdateEntry, bool, error) {
+	ents, err := e.Entries()
+	if err != nil {
+		return UpdateEntry{}, false, err
+	}
+	for _, ent := range ents {
+		if ent.Name == name {
+			return ent, true, nil
+		}
+	}
+	return UpdateEntry{}, false, nil
+}
+
+// EntryState is one entry as the last check found it. Its words are fixed
+// (rule 9): no compose output, nothing from an app's settings.
+type EntryState struct {
+	Name     string   `json:"name"`
+	Group    string   `json:"group"`
+	Services []string `json:"services"`
+	State    string   `json:"state"`
+	Reason   string   `json:"reason,omitempty"`
+	Ref      string   `json:"ref,omitempty"`     // the image reference its compose files name
+	Running  string   `json:"running,omitempty"` // the image id its container runs
+	// Candidate is the image an update would bring in (tagged
+	// aurora-store/candidate:<name>), and Digest its registry digest ("" for
+	// one a pull outside the Store put on its tag).
+	Candidate string `json:"candidate,omitempty"`
+	Digest    string `json:"digest,omitempty"`
+	// Failed marks the candidate that was tried and put back (step 1.2 sets
+	// it): kept while that candidate is still the one, dropped once a check
+	// finds another, or once the entry runs it.
+	Failed string `json:"failed,omitempty"`
+}
+
+// candidateKey is how a candidate is named in the failed-last-time mark: its
+// registry digest, or its image id when it has none.
+func (s EntryState) candidateKey() string {
+	if s.Digest != "" {
+		return s.Digest
+	}
+	if s.Candidate != "" {
+		return "id:" + s.Candidate
+	}
+	return ""
+}
+
+// Updates is updates.json: the last check's outcome, with its time and
+// whether a person or the schedule asked (never who, rule 10).
+type Updates struct {
+	Checked time.Time    `json:"checked,omitzero"`
+	Asked   string       `json:"asked,omitempty"` // "person" or "schedule"
+	Note    string       `json:"note,omitempty"`  // a check cut short, or short of space
+	Entries []EntryState `json:"entries"`
+	// Checking is set while a check runs (from Started), in the answer only.
+	Checking bool      `json:"checking"`
+	Started  time.Time `json:"started,omitzero"`
+}
+
+// UpdateCount is how many entries read `update` (what the tile, Update all
+// and Lumi's list count).
+func (u Updates) UpdateCount() int {
+	n := 0
+	for _, s := range u.Entries {
+		if s.State == StateUpdate {
+			n++
+		}
+	}
+	return n
+}
+
+// checkState is the check under way, read without the engine's lock.
+type checkState struct {
+	mu      sync.Mutex
+	started time.Time // zero: no check running
+	asked   time.Time // the last check a person asked for, for Check now's limit
+}
+
+func (e *Engine) updatesPath() string { return filepath.Join(e.StateDir, updatesFile) }
+
+// readUpdates reads updates.json (empty when there's none yet).
+func (e *Engine) readUpdates() (Updates, error) {
+	var u Updates
+	b, err := os.ReadFile(e.updatesPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return Updates{Entries: []EntryState{}}, nil
+	}
+	if err != nil {
+		return u, err
+	}
+	if err := json.Unmarshal(b, &u); err != nil {
+		return u, err
+	}
+	if u.Entries == nil {
+		u.Entries = []EntryState{}
+	}
+	return u, nil
+}
+
+func (e *Engine) writeUpdates(u Updates) error {
+	u.Checking, u.Started = false, time.Time{}
+	b, err := json.MarshalIndent(u, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(e.StateDir, 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(e.updatesPath(), append(b, '\n'), 0o600)
+}
+
+// UpdateList is the last check's outcome, with a check under way marked.
+// It takes no lock, so it answers while a check or an op runs.
+func (e *Engine) UpdateList() (Updates, error) {
+	u, err := e.readUpdates()
+	if err != nil {
+		return u, err
+	}
+	e.checks.mu.Lock()
+	if !e.checks.started.IsZero() {
+		u.Checking, u.Started = true, e.checks.started
+	}
+	e.checks.mu.Unlock()
+	return u, nil
+}
+
+// ---- image references ----
+
+var refRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?[a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$`)
+
+// validRef says whether s is an image reference the engine passes to Docker
+// (no spaces, no options).
+func validRef(s string) bool { return len(s) <= 255 && refRE.MatchString(s) }
+
+// pinned says whether a reference names a digest.
+func pinned(ref string) bool { return strings.Contains(ref, "@sha256:") }
+
+// repoOf is a reference without its tag or digest.
+func repoOf(ref string) string {
+	if i := strings.Index(ref, "@"); i >= 0 {
+		ref = ref[:i]
+	}
+	slash := strings.LastIndex(ref, "/")
+	if i := strings.LastIndex(ref, ":"); i > slash {
+		ref = ref[:i]
+	}
+	return ref
+}
+
+// normRepo is a repository's full name, as Docker normalises it: Docker
+// Hub's short names (caddy, henrygd/beszel-agent) get docker.io and, alone,
+// library/.
+func normRepo(repo string) string {
+	first, rest, ok := strings.Cut(repo, "/")
+	if !ok || (!strings.ContainsAny(first, ".:") && first != "localhost") {
+		repo = "docker.io/" + repo
+		first, rest, _ = strings.Cut(repo, "/")
+	}
+	if first == "index.docker.io" || first == "registry-1.docker.io" {
+		first = "docker.io"
+	}
+	if first == "docker.io" && !strings.Contains(rest, "/") {
+		rest = "library/" + rest
+	}
+	return first + "/" + rest
+}
