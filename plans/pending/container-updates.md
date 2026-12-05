@@ -67,8 +67,10 @@ falls under the last row).
 Plex: its override sets `VERSION: latest` (Ronnie, Dec 5), so Plex updates itself inside the
 container at every start, to the newest version his Plex Pass allows. The Store updates and
 puts back Plex's image and databases, but not the Plex version it downloads on its own: a
-put-back's start may update it again. The entry says so whenever its `VERSION` isn't
-`docker`.
+put-back's start may update it again, and when that downloaded version is what failed, the
+put-back fails the same way and the op ends `rollback_failed` (then: set `VERSION` back to
+`docker` in the override and run `aurora-store recover`; the runbook says so). The entry
+says so whenever its `VERSION` isn't `docker`.
 
 Never updated this way: Lumi's project (`lumi:local` is built from source; `ollama-lumi` is
 pinned to a version tag), and every image pinned to a digest (`socket-proxy`,
@@ -93,7 +95,10 @@ These rules hold in every step below.
    - compares that digest (a manifest list's index digest for multi-platform images) with
      the running image's `RepoDigests` entries for the same repository (any of them; names
      normalised first, so Docker Hub's short `caddy@sha256:…` matches `docker.io/library/caddy`),
-     never with an image id; no such entry reads `unreadable`;
+     never with an image id; no such entry reads `unreadable`. When the compose files name
+     another reference than the container was made from (rule 2's reference change), it's
+     judged by that reference's digest alone: its candidate is pulled whatever the running
+     image's repository, and compared with the running image by id;
    - when none matches, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
      a candidate whose image id equals the running one's reads `current`. A candidate it
      replaces is removed by its recorded id once no tag or container holds it.
@@ -145,7 +150,11 @@ These rules hold in every step below.
    running image id(s) it showed and the candidate id it showed; the engine refuses when any
    has changed since (a `stack update` or a reinstall in between never gets an older image
    applied over it). Then, in this order:
-   1. check the settings hash again (rule 3) and run rule 6's path and link checks;
+   1. check the settings hash again (rule 3), run rule 6's path and link checks, and check
+      room: the journal's filesystem for the copies, and the settings folder's own
+      filesystem for the listed files' total (all a restore could write beside the files it
+      sets aside); for Caddy, also that Tinyauth answers on 127.0.0.1:3010. Any of these
+      refuses before anything changes (a skip in Update all, the entry left `update`);
    2. tag the running image `aurora-store/rollback:<entry>-<op>`, and, for an `update` to
       another reference, what that reference names now (`…-<op>-ref`; none recorded when it
       names nothing);
@@ -165,13 +174,18 @@ These rules hold in every step below.
       every database copy (rule 6), check each container is still stopped with the same
       `State.FinishedAt` as when it was stopped (nothing, such as Lumi's `ops.restart` or a
       `docker restart`, started it mid-copy), and only then push `restore_db`; a refusal or
-      a restarted container here runs the put-back and stops an Update all run;
+      a restarted container here runs the put-back and stops an Update all run, and the
+      entry reads `update` (nothing was wrong with the image). The room check here is
+      rule 4.1's, on both filesystems, again;
    7. `docker compose up -d --no-deps <service>`;
    8. wait for the probe (rule 8), up to a started app's 10 minutes, ending early when it
       exits, dies or restarts three times.
 5. **Put back** (the journal runs undos last-pushed-first; the next start's recover runs the
    same after a crash): `restore_db` (only if pushed) stops the container(s) and restores the
-   copies, then checks each is still stopped with the same `State.FinishedAt`. It's the one
+   copies (side files set aside before their main file is swapped, so a container started
+   mid-restore never replays a new `-wal` onto an old file), then checks each is still
+   stopped with the same `State.FinishedAt`; one found started is stopped again before the
+   op ends. It's the one
    undo whose failure ends the put-back there (today's `rollback()` carries on past a failed
    undo; update ops mark `restore_db` as stopping it): later undos don't run, the
    container(s) stay stopped on a half-restored set rather than start the old image on it,
@@ -210,14 +224,16 @@ These rules hold in every step below.
    descriptors (`openat`, `O_NOFOLLOW`): a link, or anything but a regular file, where a
    listed file or folder should be refuses the update; nothing outside the list is read.
    Each file is streamed (never read whole: Plex's are GBs) into the op's journal folder and
-   synced, with its owner, group and mode recorded; free space for twice their size is
-   checked first, and the update is refused when short. A restore first compares each copy
+   synced, with its owner, group and mode recorded; room on both filesystems is checked
+   before the stop (rule 4.1) and again after it (4.6), and the update is refused when
+   short. A restore first compares each copy
    with the file now in its place (size, then a streamed hash) and leaves an identical one
    alone; for each one that differs, it streams the copy into a
    new file in the same folder (through the folder's descriptor), sets its recorded owner,
    group and mode on that file, and syncs it; the file it's about to replace (the version the
    new image migrated) is first renamed aside in that same folder
-   (`<name>.aurora-store-<op>`), then the new file is renamed into place. Side files are
+   (`<name>.aurora-store-<op>`), then the new file is renamed into place; a main file's side
+   files are dealt with before it is swapped. Side files are
    judged on their own, whatever their main file's comparison said: every `-wal`, `-shm` or
    `-journal` there now that the copy lacks or that differs from the copy is renamed aside
    (a `-wal` the new version left holds its migration, which the old image would replay),
@@ -256,7 +272,7 @@ These rules hold in every step below.
    its Uptime Kuma monitors (`ON_DELETE: delete`); a put-back's old AutoKuma makes them again
    from its monitor files, with their history lost, and the op says so.
 9. **Projects the engine didn't write**: an entry whose project fails this reads `not root's`
-   (a state after `pinned`), and the runbook checks Seerr's and Tinyauth's folders before the
+   (judged before any state but `missing` and `stopped`, as rule 2 says), and the runbook checks Seerr's and Tinyauth's folders before the
    first check. It runs compose there only when the project folder, its compose files and
    its `.env` are root's alone (not links, nobody else may write); the apps' own settings
    folders, which their own users own (Seerr's is 1000's, the arrs' `media`'s), aren't part
@@ -297,7 +313,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     and the media apps (shared-image pairs together), with the undo kinds `update_up`,
     `retag_image` and `restore_db` pushed exactly when rule 4 says, and their titles in
     `putBackTitles`. No check or op runs while an op is `rollback_failed` (`ready()`), as
-    today.
+    today. Caddy, Tinyauth, wg-easy and the monitoring entries are refused (in fixed words)
+    until step 1.3 adds their probes, so a 1.2 deployed alone can't update them with only
+    a 60-second probe.
   - CI gets a real-Docker job (the runner's daemon, the same compose version as the server,
     a `registry:2` container, and a multi-platform index pushed with buildx): a check; an
     update that passes; one whose probe fails and is put back; a crash at each push point
@@ -359,11 +377,15 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     still going to Tinyauth, so a new Caddy can't open a way past it. The guard checks first
     ask Tinyauth itself (127.0.0.1:3010): when it doesn't answer, they read "can't tell",
     and the update ends put back with that reason, leaving the entry `update` rather than
-    `failed last time`, so a Tinyauth outage never marks a good Caddy image bad.
+    `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
+    put-back's probe of the old Caddy is the summary route alone, so a Tinyauth outage
+    mid-update never turns a put-back into `rollback_failed`.
   - Tinyauth: its own health path (read at pickup), the same guard checks, and the engine's
     local-users check (`store/api/gate.go`) run again before the op ends, its result handed
     to the gate (through a callback the API gives the engine at start: `api` imports
-    `engine`, not the other way); a page-off result counts as a failure and is put back, and the check runs
+    `engine`, not the other way); a change from page-on before the update to page-off after
+    it counts as a failure and is put back (a page already off before it doesn't count, and
+    "can't tell" puts it back with that reason, leaving the entry `update`), and the check runs
     once more after the put-back, its result handed to the gate, so the failed version's
     answer doesn't keep the page off for an hour.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
@@ -425,6 +447,8 @@ work on the server, and the dashboard's Store tile shows the count.
     /v1/updates`, `POST /v1/updates/check` (202), `POST /v1/update`, `POST /v1/update-all`)
     are marked for the page, with install's guards: the Tinyauth local-users check before
     each write, the page's Origin and token, the signed-in name for the record only.
+    CLAUDE.md's "it never sends an image" gains that the page now sends image ids, used
+    only to catch a stale request, never to name an image.
 - Verification command: `go vet ./... && go test -count=1 ./...` (the browser test in CI)
 - Files likely touched: `store/page/*`, `store/page/templates/*`, `store/api/api.go`, `CLAUDE.md`
 - Test seams: the page's handler tests and the browser test against a fake engine.
@@ -477,7 +501,7 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
     The image ids a card binds only stop a stale press; anything holding the socket can
     read the current ones.
 - Verification command: `go vet ./... && go test -count=1 ./...`
-- Files likely touched: `store/api/propose.go`, `store/engine/journal.go`, `store/engine/engine.go` (`from()`), `store/page/*` (the From column), `cmd/aurora-store/main.go`, `CLAUDE.md`
+- Files likely touched: `store/api/propose.go`, `store/engine/journal.go`, `store/engine/journal.go` (`from()`), `store/page/*` (the From column), `cmd/aurora-store/main.go`, `CLAUDE.md`
 - Test seams: the proposer tests over a real socket (`TestTheProposerIsAnsweredOverARealSocket`).
 - Blocked by: 1.4
 
@@ -527,7 +551,9 @@ entry's first update is run from the server's command line (`aurora-store update
 with a root SSH session kept open as the way back in (for wg-easy, one that doesn't run
 through the VPN), before the page or Lumi is used for it. The runbook also says what a
 compose upgrade does (rule 3: the dry-run guard refuses until its lines are added, and every
-entry may read `settings changed`), and how to bring a `split` pair level. A rollback of the programs to an engine without updates: first turn off Lumi's update
+entry may read `settings changed`), how to bring a `split` pair level, and that an engine
+start with an update to put back runs that put-back's probes (up to 10 minutes) before it
+serves, so meanwhile the page and Lumi read the engine as not answering. A rollback of the programs to an engine without updates: first turn off Lumi's update
 card (3.2's lines in `lumi.yaml`), check no `update` op or update-all run is open (also
 before every deploy of the programs, not only a rollback) (an older
 engine can't put one back), then roll back as CLAUDE.md says.
@@ -558,6 +584,7 @@ and put back (rule 4.6); the programs' backup names
 | Lumi's reach | Everything the page can, plumbing included (Ronnie, Dec 5, told a bad plumbing image can lock everyone out) | His call |
 | Who uses it in Lumi | The owner alone, in a DM, pressing the card (Ronnie, Dec 5) | As Lumi's Store tools are today |
 | Update all on a failure | Stop at the first failure, after putting it back (Ronnie, Dec 5) | One bad night can't spread |
+| Update all's order | Store apps, media, monitoring, then Caddy, Tinyauth, wg-easy last (implementer's choice) | The ways in go last, after everything else has gone well |
 | The tile | Shows the count, publicly (Ronnie, Dec 5) | The count only, never names |
 | Changed settings | Refused by an update; applied only by `apply-settings` on the server (implementer's choice, for Ronnie's sign-off) | An update replaces an image, never settings changed by hand |
 | Shared images | sonarr + sonarr4k and radarr + radarr4k as one entry each; a pair on two images is refused as `split` (implementer's choice) | One tag: moving it for one moves it for both, and it can't put back two images |
@@ -592,8 +619,9 @@ and put back (rule 4.6); the programs' backup names
 
 - Always: one op at a time; journaled updates; put back on failure; names and image ids from
   the engine's own list only.
-- Never: Lumi's project or a pinned image; an app's tag moved outside an update; a compose
-  file, `.env` or Caddyfile written; a path, project or image from the page or Lumi; an
+- Never: Lumi's project or a pinned image; an app's tag moved outside an update; a
+  project's compose file, `.env` or Caddyfile written (the engine's scratch overrides live in
+  its own state folder); a path, project or image from the page or Lumi; an
   update applied by the nightly check (it only checks); a host-wide prune; app data deleted;
   a file read or written through a link; a container on no list.
 
