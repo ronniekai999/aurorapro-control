@@ -84,7 +84,7 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
   said made that database (`admin_made_by`: `none`, no database yet; `last`, the newest
   install that typed the password, whose review found none; `store`, an earlier install,
   which the newest was asked again over; or `unknown`). An op from an engine before #38
-  records none, so it never reads as `last`: later reviews read its database as
+  records no `admin_made_by`, so it never reads as `last`: later reviews read its database as
   `unknown`, a put-back of it claims nothing, and its own done screen reads as it did.
   One of #38's on, put back once its first start, with the password, was under way,
   records that the database stays (`database_left`; its page and log say so, with whose
