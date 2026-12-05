@@ -340,10 +340,13 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 
 var (
 	yamlKeyRE = regexp.MustCompile(`^([A-Za-z0-9_.<-]+):(?:\s+(.*))?$`)
-	// riskyKeyRE finds env_file, include or extends written as a key in any
-	// form (quoted, in a {...} mapping, JSON): composeEnvFiles reads only the
-	// plain env_file key, and refuses every other line this finds.
-	riskyKeyRE = regexp.MustCompile(`(^|[\s{,"'])(env_file|include|extends)["']?\s*:`)
+	// riskyKeyRE finds env_file, label_file, include or extends written as a
+	// key in any form (quoted, in a {...} or [...], JSON): composeEnvFiles
+	// reads only the plain env_file key, and refuses every other line this
+	// finds.
+	riskyKeyRE = regexp.MustCompile(`(^|[\s{\[,"'!])(env_file|label_file|include|extends)["']?\s*:`)
+	aliasKeyRE = regexp.MustCompile(`^\*\S*\s*:`)
+	mergeOKRE  = regexp.MustCompile(`^\*[A-Za-z0-9_.-]+$`)
 )
 
 // yamlLine is a compose file's line without its comment, its indent, and,
@@ -355,32 +358,88 @@ type yamlLine struct {
 	key, value string
 }
 
-func readYAMLLine(l string) yamlLine {
-	if i := strings.Index(l, " #"); i >= 0 {
-		l = l[:i]
+// stripYAMLComment cuts a line's comment the YAML way: a # at the line's
+// start or after a space, outside quotes. A quote opens only where a quoted
+// scalar can start (the line's start, or after ':', '-', '[', '{', ','), so
+// "Ronnie's" in a plain value is a letter. It refuses what the reader
+// doesn't take: an escape inside double quotes other than \\, \" and \/ (one
+// could spell a key) and a quote left open (a scalar over several lines).
+func stripYAMLComment(l string) (string, error) {
+	var q byte
+	prev := byte(0) // the last non-space character outside quotes
+	for i := 0; i < len(l); i++ {
+		c := l[i]
+		if q != 0 {
+			switch {
+			case q == '"' && c == '\\':
+				// \\, \" and \/ stand for themselves (the socket proxies'
+				// regexes use \\.); any other escape (\x5f, \u0065...) could
+				// spell a key's letters, so it's refused.
+				if i+1 < len(l) && strings.IndexByte(`\"/`, l[i+1]) >= 0 {
+					i++
+					continue
+				}
+				return "", errors.New("it has an escape the Store's check doesn't read")
+			case c == q && q == '\'' && i+1 < len(l) && l[i+1] == '\'':
+				i++ // '' inside single quotes
+			case c == q:
+				q, prev = 0, c
+			}
+			continue
+		}
+		switch {
+		case c == '#' && (i == 0 || l[i-1] == ' '):
+			return l[:i], nil
+		case (c == '"' || c == '\'') && (prev == 0 || strings.IndexByte(":-[{,", prev) >= 0):
+			q = c
+		case c != ' ':
+			prev = c
+		}
 	}
-	if strings.HasPrefix(strings.TrimSpace(l), "#") {
-		l = ""
+	if q != 0 {
+		return "", errors.New("it has a quoted value over several lines, which the Store's check doesn't read")
+	}
+	return l, nil
+}
+
+func readYAMLLine(l string) (yamlLine, error) {
+	l, err := stripYAMLComment(l)
+	if err != nil {
+		return yamlLine{}, err
 	}
 	y := yamlLine{indent: len(l) - len(strings.TrimLeft(l, " ")), text: strings.TrimSpace(l)}
 	t := y.text
 	if rest, ok := strings.CutPrefix(t, "- "); ok || t == "-" {
 		y.item, t = true, strings.TrimSpace(rest)
 	}
+	switch {
+	case t == "---" || t == "...":
+		return y, errors.New("it holds several YAML documents, which the Store's check doesn't read")
+	case strings.HasPrefix(t, "?"):
+		return y, errors.New("it has an explicit key (?), which the Store's check doesn't read")
+	case aliasKeyRE.MatchString(t):
+		return y, errors.New("it has an alias as a key, which the Store's check doesn't read")
+	}
 	if m := yamlKeyRE.FindStringSubmatch(t); m != nil {
 		y.key, y.value = m[1], strings.TrimSpace(m[2])
+		if y.key == "<<" && !mergeOKRE.MatchString(y.value) {
+			return y, errors.New("it merges something other than one alias, which the Store's check doesn't read")
+		}
 	} else if y.item {
 		y.value = t
 	}
-	return y
+	return y, nil
 }
 
-// composeEnvFiles is the env files a compose file names, cleaned, from the
-// plain env_file key in each of its forms (a path, a [..] list, a block list,
-// indented or not, of paths or path:/required: items). include: and extends:
-// refuse (they pull in files the check never sees), and so does any other
-// line that names env_file, include or extends as a key (quoted, inside a
-// {...} mapping, JSON) or a path with ${...} in it: it fails closed.
+// composeEnvFiles is the env files a compose file names, cleaned, read from
+// plain block YAML alone: the env_file key in each of its forms (a path, a
+// [..] list, a block list, indented or not, of paths or path:/required:
+// items). It refuses include:, extends: and label_file: (files the check
+// never sees), any other line that names one of the four or env_file as a
+// key (quoted, in {...} or [...], JSON), a path with ${...} in it, and
+// whatever YAML it doesn't read: escapes, explicit (?) and alias keys, merges
+// other than one alias, several documents, quoted values over several lines.
+// What it can't read, it refuses: the entry then reads not root's.
 func composeEnvFiles(text string) ([]string, error) {
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\t", "    ")
 	lines := strings.Split(text, "\n")
@@ -394,13 +453,16 @@ func composeEnvFiles(text string) ([]string, error) {
 		return nil
 	}
 	for i := 0; i < len(lines); i++ {
-		y := readYAMLLine(lines[i])
+		y, err := readYAMLLine(lines[i])
+		if err != nil {
+			return nil, err
+		}
 		switch {
-		case y.key == "include" || y.key == "extends":
+		case y.key == "include" || y.key == "extends" || y.key == "label_file":
 			return nil, fmt.Errorf("it uses %s:, which pulls in files the Store doesn't check", y.key)
 		case y.key == "env_file":
 		case riskyKeyRE.MatchString(y.text):
-			return nil, errors.New("it names env_file, include or extends in a form the Store can't check")
+			return nil, errors.New("it names env_file, label_file, include or extends in a form the Store can't check")
 		default:
 			continue
 		}
@@ -427,7 +489,10 @@ func composeEnvFiles(text string) ([]string, error) {
 		// A block: every line indented under it, and list items at its own
 		// indent (YAML's indentless sequence).
 		for i+1 < len(lines) {
-			n := readYAMLLine(lines[i+1])
+			n, err := readYAMLLine(lines[i+1])
+			if err != nil {
+				return nil, err
+			}
 			if n.text == "" {
 				i++
 				continue
@@ -436,7 +501,7 @@ func composeEnvFiles(text string) ([]string, error) {
 				break
 			}
 			if riskyKeyRE.MatchString(n.text) {
-				return nil, errors.New("it names env_file, include or extends in a form the Store can't check")
+				return nil, errors.New("it names env_file, label_file, include or extends in a form the Store can't check")
 			}
 			i++
 			switch n.key {
@@ -468,7 +533,11 @@ func readSmall(p string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	if err == nil && len(b) > 1<<20 {
+		return nil, errors.New("over 1 MiB")
+	}
+	return b, err
 }
 
 func (ent UpdateEntry) optional(f string) bool {
@@ -575,18 +644,21 @@ func (e *Engine) settingsHash(ctx context.Context, ent UpdateEntry, svc, image s
 
 // imageID is the image a reference names here (ok false when there's none).
 func (e *Engine) imageID(ctx context.Context, ref string) (string, bool, error) {
-	out, err := e.stdout(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", ref)
+	// Combined output: Docker says "No such image" on stderr. The id is the
+	// one line that is one, whatever else was printed.
+	out, err := e.Run.Run(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", ref)
 	if err != nil {
 		if strings.Contains(out, "No such") {
 			return "", false, nil
 		}
 		return "", false, fixedErr("its image couldn't be read")
 	}
-	id := strings.TrimSpace(out)
-	if !strings.HasPrefix(id, "sha256:") {
-		return "", false, fixedErr("its image couldn't be read")
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); digestRE.MatchString(l) {
+			return l, true, nil
+		}
 	}
-	return id, true, nil
+	return "", false, fixedErr("its image couldn't be read")
 }
 
 func (e *Engine) repoDigests(ctx context.Context, id string) ([]string, error) {
@@ -841,6 +913,10 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 	if _, err := e.Run.Run(ctx, "docker", "pull", "--quiet", pull); err != nil {
 		return "", "", "", fixedErr("its new image couldn't be downloaded")
 	}
+	// Once downloaded, it's read and tagged even if a stop comes now (30 s
+	// at most): an untagged pull nothing records would stay on disk.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	id, ok, err := e.imageID(ctx, pull)
 	if err != nil || !ok {
 		return "", "", "", fixedErr("its new image couldn't be read after the download")

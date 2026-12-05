@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -31,7 +32,7 @@ var (
 
 // Digest is the registry's digest for ref.
 func (r Registry) Digest(ctx context.Context, ref string) (string, error) {
-	if !registryRefRE.MatchString(ref) {
+	if !registryRefRE.MatchString(ref) || strings.Contains(ref, "..") || strings.Contains(ref, "//") {
 		return "", errors.New("not an image reference")
 	}
 	sock := r.Socket

@@ -220,8 +220,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates (`plans/pending/container-updates.md`), from step 1.1: the update
   check (nightly at 03:17 in Indianapolis, or `aurora-store updates check`, root's
   `POST /v1/updates/check`, at most every 15 minutes) changes no container. It holds the
-  engine's one-op lock while it runs, so an install, review, remove or tile key asked
-  meanwhile answers busy (with nothing in Activity: a check isn't an op), and it doesn't
+  engine's one-op lock while it runs, so an install, review, remove, discard, tile key,
+  recover or abandon asked meanwhile answers busy (with nothing in Activity: a check isn't
+  an op), and it doesn't
   run while an op wasn't finished or put back (`ready()`). It reads each listed container
   (`docker inspect` of its image reference, its image id, whether it runs, and compose's
   config-hash label alone, never its environment or other labels), and runs compose's
@@ -230,11 +231,16 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
   In a project the engine didn't write, compose runs only when its folder, compose
   files, `.env` and the env files the list knows (the stack's `wg-easy-init.env`) are
-  root's alone, and every env file its compose files name (the plain `env_file` key, in
-  each of its forms) is `.env` or one the list knows. A project that names another, uses
-  `include:` or `extends:`, or names any of the three keys another way (quoted, inside a
-  `{...}` mapping, as JSON), gets no compose run at all: the entry reads `not root's`
-  (it fails closed, so a harmless form there needs the list or the file changed). The Store's own projects
+  root's alone, and every env file its compose files name is `.env` or one the list
+  knows. The engine reads that from the compose files itself, as plain block YAML only
+  (no YAML library; `golang.org/x/crypto` stays the module's one outside dependency): the
+  plain `env_file` key in each of its forms. A project whose compose files name another,
+  use `include:`, `extends:` or `label_file:`, name any of those keys another way
+  (quoted, in `{...}` or `[...]`, JSON), or use YAML that reader doesn't take (escapes
+  other than `\\`, `\"` and `\/`, explicit or alias keys, a merge of anything but one
+  alias, several documents, a quoted value over several lines, a file over 1 MiB) gets no
+  compose run at all: the entry reads `not root's`. It fails closed, so a harmless form
+  there needs the list or the file changed. The Store's own projects
   (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
   socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.

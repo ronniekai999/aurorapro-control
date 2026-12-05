@@ -37,9 +37,33 @@ type updDocker struct {
 	failPull   bool
 	hangPull   chan struct{} // closed when a pull starts; the pull then waits for its ctx
 	onInspect  func(name string)
+	onTag      func()
+	strict     bool // refuse a command whose context is done, as a cut-short exec would
+}
+
+// Output is stdout alone, as system.Exec's: a failed command prints nothing
+// there, and compose's warnings go to stderr.
+func (d *updDocker) Output(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := d.Run(ctx, name, args...)
+	if err != nil {
+		return "", err
+	}
+	var keep []string
+	for _, l := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(l, "WARN") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "\n"), nil
 }
 
 func (d *updDocker) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if d.strict && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if args[0] == "tag" && d.onTag != nil {
+		d.onTag()
+	}
 	d.mu.Lock()
 	cmd := name + " " + strings.Join(args, " ")
 	d.calls = append(d.calls, cmd)
@@ -977,6 +1001,18 @@ func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
 		"{include: [other.yaml]}\n",
 		"\"include\":\n  - other.yaml\n",
 		"services:\n  a:\n    env_file:\n    - ./i.env\n    - {path: k.env}\n",
+		"services:\n  a:\n    \"env\\x5ffile\": ./evil.env\n",
+		"\"incl\\x75de\": [./o.yml]\n",
+		"services:\n  a:\n    \"ext\\x65nds\": {file: ./o.yml, service: o}\n",
+		"services:\n  a:\n    ? env_file\n    : ./evil.env\n",
+		"services:\n  a:\n    ? |-\n      env_file\n    : ./evil.env\n",
+		"x-k: &k env_file\nservices:\n  a:\n    *k : ./evil.env\n",
+		"services:\n  a:\n    <<: [env_file: ./evil.env]\n",
+		"x-l: &l [env_file: ./e.env]\nservices:\n  a:\n    <<: *l\n",
+		"services:\n  svc: {labels: {a: \"b #\"}, image: x, env_file: ./evil.env}\n",
+		"services:\n  a:\n    label_file: ./labels\n",
+		"services:\n  a:\n    image: x\n---\nservices:\n  b:\n    env_file: ./evil.env\n",
+		"services:\n  a:\n    command: \"over\n      two lines\"\n",
 	} {
 		if _, err := composeEnvFiles(text); err == nil {
 			t.Errorf("%q should refuse", text)
@@ -1237,5 +1273,47 @@ func TestARecordedCandidateTheTagLeftIsStillRemoved(t *testing.T) {
 	}
 	if !d.removed[iid("e")] || !d.removed[iid("8")] {
 		t.Errorf("both the recorded and the tagged old candidates go: %v", d.removed)
+	}
+}
+
+func TestAComposeFileOverOneMiBIsntRoots(t *testing.T) {
+	e, _, _ := updFixture(t)
+	big := "services: {}\n" + strings.Repeat("# padding\n", 120000)
+	if err := os.WriteFile(filepath.Join(e.StackDir, "seerr", "compose.yaml"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "seerr"); s.State != StateNotRoots {
+		t.Errorf("a compose file over 1 MiB, which the check would read only in part: %+v", s)
+	}
+}
+
+func TestARemovalRunsOnPastAStop(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	d.images[candidateTag("sonarr")] = iid("8")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	e.Stopping = stop
+	d.strict = true
+	var once sync.Once
+	d.onTag = func() {
+		once.Do(func() {
+			close(stop)
+			time.Sleep(50 * time.Millisecond) // the check's context is cancelled by now
+		})
+	}
+	_ = e.NightlyCheck(context.Background())
+	if !d.removed[iid("e")] {
+		t.Error("the recorded old candidate is removed though a stop came while it was being replaced")
+	}
+	if d.images[candidateTag("sonarr")] != iid("7") {
+		t.Error("a pulled image is tagged though a stop came after its download")
 	}
 }
