@@ -67,6 +67,7 @@ type Engine struct {
 	HealthTimeout  time.Duration // how long a started app gets to answer (healthTimeout; a stopped or crash-looping container is let go early)
 	AddressTimeout time.Duration // how long Caddy gets to serve the address (certificate included)
 	KeyTimeout     time.Duration // how long the app gets to write its API key
+	MadeTimeout    time.Duration // how long the app's check that its first admin is made gets (madeTimeout)
 	Poll           time.Duration // between health, address and key checks
 	// Stopping, once closed, ends every wait at once (errStopping), so an
 	// op a stop finds waiting on the app puts itself back rather than
@@ -157,7 +158,7 @@ func New(stackDir, stateDir string, run Runner, probe Prober) *Engine {
 		Run: run, Probe: probe, Now: time.Now, Chown: os.Lchown,
 		Log:           func(string, string) {},
 		HealthTimeout: healthTimeout, AddressTimeout: 3 * time.Minute,
-		KeyTimeout: 90 * time.Second, Poll: 2 * time.Second,
+		KeyTimeout: 90 * time.Second, MadeTimeout: madeTimeout, Poll: 2 * time.Second,
 	}
 }
 

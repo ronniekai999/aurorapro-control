@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
@@ -118,7 +119,7 @@ func fileChange(r Review, suffix string) (FileChange, bool) {
 func TestSpeedtestsReviewAsksForTheFirstAdminsPasswordOnANewFolder(t *testing.T) {
 	w := newWorld(t)
 	r := w.speedtestReview()
-	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || r.FirstAdmin.User != "admin@example.com" || r.AppDataKept {
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || r.FirstAdmin.User != "admin@example.com" || r.AppDataKept || r.FirstAdmin.MadeBy != "" {
 		t.Fatalf("first admin: %+v, kept %v", r.FirstAdmin, r.AppDataKept)
 	}
 	// Its secret files, by name: its key generated, the password typed at
@@ -217,7 +218,8 @@ func TestSpeedtestsKeyAndPasswordAreKeptOverAnUndoAndReinstall(t *testing.T) {
 	}
 	w.e.Rand = noRand{t}
 	r := w.speedtestReview()
-	if r.FirstAdmin == nil || r.FirstAdmin.Ask || !r.AppDataKept {
+	// Its first install made the database, so the login is the Store's.
+	if r.FirstAdmin == nil || r.FirstAdmin.Ask || !r.AppDataKept || r.FirstAdmin.MadeBy != MadeByLast {
 		t.Fatalf("the reinstall's review: %+v kept %v", r.FirstAdmin, r.AppDataKept)
 	}
 	if f, _ := fileChange(r, "/secrets/app_key"); f.Action != "keep" || !strings.Contains(f.Note, "kept as it is") {
@@ -236,7 +238,7 @@ func TestSpeedtestsKeyAndPasswordAreKeptOverAnUndoAndReinstall(t *testing.T) {
 	}
 	ups := len(w.composesUp)
 	op, err := w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, "", Root, nil)
-	if err != nil || op.State != "done" || op.Admin != "kept" {
+	if err != nil || op.State != "done" || op.Admin != "kept" || op.AdminMadeBy != MadeByLast || w.e.AdminOther("speedtest-tracker") {
 		t.Fatalf("reinstall: %v %+v", err, op)
 	}
 	if w.secretsSnapshot() != before {
@@ -304,7 +306,7 @@ func TestAFailedFirstInstallKeepsTheKeyOnlyOnceTheDatabaseIsMade(t *testing.T) {
 	w.run.fail["pull"] = errors.New("registry down")
 	w.run.failOnce["pull"] = true
 	op, err := w.installSpeedtest(fakePassword)
-	if err == nil || op.State != "rolled_back" {
+	if err == nil || op.State != "rolled_back" || op.DatabaseLeft || !strings.HasSuffix(err.Error(), "(everything was put back)") {
 		t.Fatalf("install: %v %+v", err, op)
 	}
 	if w.exists(w.path("apps/speedtest-tracker")) || !w.exists(filepath.Join(w.appdata, "speedtest-tracker")) {
@@ -318,7 +320,9 @@ func TestAFailedFirstInstallKeepsTheKeyOnlyOnceTheDatabaseIsMade(t *testing.T) {
 	w2 := newWorld(t)
 	w2.e.Rand = fixedRand(0x22)
 	w2.probe.addrErr = errors.New("no certificate yet")
-	if op, err := w2.installSpeedtest(fakePassword); err == nil || op.State != "rolled_back" {
+	// Put back after its app said its admin is made: the database stays, with
+	// that admin, which has this install's password.
+	if op, err := w2.installSpeedtest(fakePassword); err == nil || op.State != "rolled_back" || !op.AdminMade || !op.DatabaseLeft {
 		t.Fatalf("install: %v %+v", err, op)
 	}
 	key := "base64:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x22}, 32))
@@ -346,7 +350,7 @@ func TestAFailedFirstInstallKeepsTheKeyOnlyOnceTheDatabaseIsMade(t *testing.T) {
 		}
 	}
 	r = w2.speedtestReview()
-	if r.FirstAdmin == nil || r.FirstAdmin.Ask {
+	if r.FirstAdmin == nil || r.FirstAdmin.Ask || r.FirstAdmin.MadeBy != MadeByLast {
 		t.Fatalf("after a failure past the first start: %+v", r.FirstAdmin)
 	}
 	w2.probe.addrErr = nil
@@ -429,7 +433,7 @@ func TestAnInstallWhoseFirstStartMadeNoDatabaseIsPutBack(t *testing.T) {
 	w := newWorld(t)
 	w.run.onUp = func() {} // starts, answers, makes nothing
 	op, err := w.installSpeedtest(fakePassword)
-	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "its database") || op.AdminMade {
+	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "its database") || op.AdminMade || op.DatabaseLeft {
 		t.Fatalf("%v %+v", err, op)
 	}
 }
@@ -528,7 +532,7 @@ func TestAFirstStartWhoseAppDoesntSayItsAdminIsMadeIsPutBack(t *testing.T) {
 		t.Fatalf("the test needs the first start's database left behind: %v", err)
 	}
 	r := w.speedtestReview()
-	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again || r.FirstAdmin.MadeBy != MadeByLast || !op.DatabaseLeft {
 		t.Fatalf("the next review must ask for the password again: %+v", r.FirstAdmin)
 	}
 	// Asked again, over the database already there: the check still decides,
@@ -541,12 +545,13 @@ func TestAFirstStartWhoseAppDoesntSayItsAdminIsMadeIsPutBack(t *testing.T) {
 	if checks, starts := w.madeChecks(); len(checks) != 2 || len(starts) != 2 {
 		t.Fatalf("checked %d times, started %d times over both installs: once each per install", len(checks), len(starts))
 	}
-	if r = w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+	// That install ran over the first one's database: a Store install's.
+	if r = w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again || r.FirstAdmin.MadeBy != MadeByStore || !op.DatabaseLeft || op.AdminMadeBy != MadeByLast {
 		t.Fatalf("the review after it must still ask again: %+v", r.FirstAdmin)
 	}
 	delete(w.run.fail, "migrate:status")
 	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
-	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminMade || !op.AdminAgain {
+	if err != nil || op.State != "done" || op.Admin != "typed" || !op.AdminMade || !op.AdminAgain || op.AdminMadeBy != MadeByStore || op.DatabaseLeft {
 		t.Fatalf("the next install: %v %+v", err, op)
 	}
 	if checks, _ := w.madeChecks(); len(checks) != 3 {
@@ -570,7 +575,7 @@ func TestAFirstStartThatAnswersWithAnEmptyDatabaseIsPutBackAtOnce(t *testing.T) 
 	}
 	w.probe.onAddress = func() { _ = os.WriteFile(db, []byte("SQLite format 3\x00 (late)"), 0o644) }
 	op, err := w.installSpeedtest(fakePassword)
-	if err == nil || op.State != "rolled_back" || op.AdminMade || !strings.Contains(op.Error, "its database") {
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !strings.Contains(op.Error, "its database") || op.DatabaseLeft {
 		t.Fatalf("install: %v %+v", err, op)
 	}
 	if checks, starts := w.madeChecks(); len(checks) != 0 || len(starts) != 1 || len(w.probe.addrHosts) != 0 {
@@ -641,9 +646,217 @@ func TestACrashAroundTheFirstAdminsCheck(t *testing.T) {
 			if _, starts := w.madeChecks(); len(starts) != 1 {
 				t.Fatalf("started %d times: never without the password", len(starts))
 			}
+			// The restarted engine's put-back left its database, made at
+			// its first start, so the review knows what made it.
 			r := w.speedtestReview()
-			if r.FirstAdmin == nil || r.FirstAdmin.Ask != ask || r.FirstAdmin.Again != ask {
+			if r.FirstAdmin == nil || r.FirstAdmin.Ask != ask || r.FirstAdmin.Again != ask || r.FirstAdmin.MadeBy != MadeByLast {
 				t.Fatalf("the next review: %+v, want asked %v", r.FirstAdmin, ask)
+			}
+			if ops, err := w.e.ops(); err != nil || len(ops) != 1 || !ops[0].DatabaseLeft {
+				t.Fatalf("the put-back didn't record its database left: %v %+v", err, ops)
+			}
+		})
+	}
+}
+
+// A first install whose app doesn't say its first admin is made leaves the
+// database its first start made (the Store never deletes app data), and the
+// key it made with it: its error, its log and its op say so, and that an
+// admin in it has the password typed for it (its users migration runs
+// first). The next review asks again and says the same of that install.
+// (The S3.4 review's low 2.)
+func TestAFailedCheckSaysItsDatabaseStaysWithThePasswordTypedThen(t *testing.T) {
+	w := newWorld(t)
+	w.e.Rand = fixedRand(0x11)
+	w.run.fail = map[string]error{"migrate:status": errors.New("exit status 1")}
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.State != "rolled_back" || op.AdminMade || op.AdminAgain || !op.DatabaseLeft || op.AdminMadeBy != "" ||
+		!strings.HasSuffix(err.Error(), "(everything was put back but what its log says is kept)") {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	for _, want := range []string{"doesn't say its first admin is made", "Its database stays in its settings folder, with its key",
+		"if Speedtest Tracker made its first admin in it, that's admin@example.com with the password typed for this install, and it keeps that account"} {
+		if !strings.Contains(op.Error, want) {
+			t.Errorf("its error doesn't say %q: %s", want, op.Error)
+		}
+	}
+	db := filepath.Join(w.appdata, "speedtest-tracker", "database.sqlite")
+	if !w.exists(db) || w.secret("app_key") != fixedKey || w.exists(w.path("apps/speedtest-tracker/secrets/admin_password")) {
+		t.Fatalf("after the put-back: %v", w.tree())
+	}
+	if !contains(w.logs, "✓ kept "+db+": this install's first start made it, with the password typed for it (the Store never deletes app data)") {
+		t.Errorf("the put-back doesn't say it kept the database: %q", w.logs)
+	}
+	r := w.speedtestReview()
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again || r.FirstAdmin.MadeBy != MadeByLast {
+		t.Fatalf("the next review: %+v", r.FirstAdmin)
+	}
+	said := false
+	for _, n := range r.Notes {
+		said = said || strings.Contains(n, "the first start of the last install that asked for its first admin's password made") &&
+			strings.Contains(n, "that's admin@example.com with the password typed for that install: it keeps that account and doesn't use this one")
+	}
+	if !said {
+		t.Errorf("the review doesn't say whose password an admin there has: %q", r.Notes)
+	}
+	w.secretsLeft(r, fakePassword, "fake pass", strings.TrimPrefix(fixedKey, "base64:"))
+}
+
+// A put-back install that typed the password says nothing of a database when
+// its first start never began, even over one already there (a failed pull):
+// the database is as it was.
+func TestADatabaseAnInstallNeverStartedOverIsntLeftByIt(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.appdata, "speedtest-tracker")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "database.sqlite"), []byte("SQLite format 3\x00 (from elsewhere)"), 0o644))
+	w.run.fail["pull"] = errors.New("registry down")
+	op, err := w.installSpeedtest(fakePassword)
+	if err == nil || op.State != "rolled_back" || !op.AdminAgain || op.DatabaseLeft {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || r.FirstAdmin.MadeBy != MadeByUnknown {
+		t.Fatalf("the next review: %+v", r.FirstAdmin)
+	}
+}
+
+// A database the Store didn't make (a folder from elsewhere) is asked again
+// over; once that install passes, later reviews vouch for its admin, but no
+// review, reinstall or Installed list names its login: its admin may be one
+// of its own. Its put-back logs it as there before. (The S3.4 review's low 1.)
+func TestADatabaseFromElsewhereIsNeverGivenTheStoresLogin(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.appdata, "speedtest-tracker")
+	must(t, os.MkdirAll(dir, 0o755))
+	db := filepath.Join(dir, "database.sqlite")
+	must(t, os.WriteFile(db, []byte("SQLite format 3\x00 (from elsewhere)"), 0o644))
+	if w.e.AdminOther("bazarr") || w.e.AdminOther("dozzle") || w.e.AdminOther("nope") {
+		t.Error("an app with no first admin of its own, or a users file, may have another")
+	}
+	r := w.speedtestReview()
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again || r.FirstAdmin.MadeBy != MadeByUnknown {
+		t.Fatalf("a database from elsewhere: %+v", r.FirstAdmin)
+	}
+	// Its check failing first: the put-back says the database was there.
+	w.run.fail = map[string]error{"migrate:status": errors.New("exit status 1")}
+	op, err := w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err == nil || !op.DatabaseLeft || !op.AdminAgain || op.AdminMadeBy != MadeByUnknown || strings.Contains(op.Error, "password typed") {
+		t.Fatalf("an install over it whose check fails: %v %+v", err, op)
+	}
+	if !contains(w.logs, "✓ kept "+db+": it was there before this install, whose first start may have run over it with the password typed for it (the Store never deletes app data)") {
+		t.Errorf("the put-back: %q", w.logs)
+	}
+	if r = w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || r.FirstAdmin.MadeBy != MadeByUnknown {
+		t.Fatalf("after it: %+v", r.FirstAdmin)
+	}
+	delete(w.run.fail, "migrate:status")
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err != nil || op.State != "done" || !op.AdminMade || !op.AdminAgain || op.AdminMadeBy != MadeByUnknown || !w.e.AdminOther("speedtest-tracker") {
+		t.Fatalf("an install over it that passes: %v %+v", err, op)
+	}
+	if _, err := w.e.Remove(context.Background(), "speedtest-tracker", Root, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Vouched for, but its login unnamed: on the review, the reinstall's op
+	// (for its done screen) and the Installed list.
+	r = w.speedtestReview()
+	if r.FirstAdmin == nil || r.FirstAdmin.Ask || r.FirstAdmin.MadeBy != MadeByUnknown {
+		t.Fatalf("the review after it: %+v", r.FirstAdmin)
+	}
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, "", Root, nil)
+	if err != nil || op.Admin != "kept" || op.AdminMadeBy != MadeByUnknown || !w.e.AdminOther("speedtest-tracker") {
+		t.Fatalf("the reinstall: %v %+v", err, op)
+	}
+	w.secretsLeft(r, fakePassword, "fake pass")
+}
+
+// An installed app whose admin the journal doesn't vouch for (an install
+// from before 3.4, or a journal that can't be read) may have another admin
+// than its catalog login, as far as the Store can say.
+func TestAnUnvouchedAdminMayBeAnother(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.appdata, "speedtest-tracker")
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "database.sqlite"), []byte("SQLite format 3\x00"), 0o644))
+	op := filepath.Join(w.e.journalDir(), "20261129T164547740081060-install-speedtest-tracker")
+	must(t, os.MkdirAll(op, 0o700))
+	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte(`{"id":"20261129T164547740081060-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"done","admin":"typed","steps":[],"undo":[]}`), 0o600))
+	if !w.e.AdminOther("speedtest-tracker") {
+		t.Error("an install from before 3.4 vouches for its login")
+	}
+	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte(`{"id":"20261129T164547740081060-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"done","admin":"typed","admin_confirmed":true,"steps":[],"undo":[]}`), 0o600))
+	if w.e.AdminOther("speedtest-tracker") {
+		t.Error("a confirmed install that made its database doesn't name its login")
+	}
+	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte("{not json"), 0o600))
+	if !w.e.AdminOther("speedtest-tracker") {
+		t.Error("an unreadable journal vouches for its login")
+	}
+}
+
+// The app's check is bounded by MadeTimeout (two minutes by default): one
+// that doesn't end is cut short there, and fails, and the install is put
+// back before anything starts the app without the password. (The S3.4
+// review's low 3: the fake runner used to ignore its context.)
+func TestTheFirstAdminsCheckIsCutShortAtMadeTimeout(t *testing.T) {
+	if d := New("", "", nil, nil).MadeTimeout; d != 2*time.Minute {
+		t.Fatalf("the check's bound is %s, not two minutes", d)
+	}
+	w := newWorld(t)
+	w.e.MadeTimeout = 50 * time.Millisecond
+	w.run.hang = "migrate:status"
+	began := time.Now()
+	op, err := w.installSpeedtest(fakePassword)
+	if took := time.Since(began); took > 5*time.Second {
+		t.Fatalf("the install took %s: the check wasn't cut short at its bound", took)
+	}
+	if err == nil || op.State != "rolled_back" || op.AdminMade || !strings.Contains(op.Error, "didn't answer in 50ms") {
+		t.Fatalf("install: %v %+v", err, op)
+	}
+	w.run.mu.Lock()
+	hung := w.run.hungErr
+	w.run.mu.Unlock()
+	if !errors.Is(hung, context.DeadlineExceeded) {
+		t.Fatalf("the check's context ended with %v, not its deadline", hung)
+	}
+	if checks, starts := w.madeChecks(); len(checks) != 1 || len(starts) != 1 {
+		t.Fatalf("checked %d times, started %d times: once each, never without the password", len(checks), len(starts))
+	}
+	if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+		t.Fatalf("the next review must ask for the password again: %+v", r.FirstAdmin)
+	}
+}
+
+// The 3.3 engine's "admin_made" stays in an op a later engine writes again
+// (a recover's put-back, an abandon), as it was, so its history isn't
+// rewritten; it still vouches for nothing. (The S3.4 review's low 6.)
+func TestThe33EnginesAdminMadeIsKeptWhenItsOpIsWrittenAgain(t *testing.T) {
+	const id = "20261129T220000000000000-install-speedtest-tracker"
+	for name, act := range map[string]func(w *world) error{
+		"recover": func(w *world) error { return errors.Join(w.e.Recover(context.Background())...) },
+		"abandon": func(w *world) error { return w.e.Abandon(id, "looked at it") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			dir := filepath.Join(w.appdata, "speedtest-tracker")
+			must(t, os.MkdirAll(dir, 0o755))
+			must(t, os.WriteFile(filepath.Join(dir, "database.sqlite"), []byte("SQLite format 3\x00"), 0o644))
+			opDir := filepath.Join(w.e.journalDir(), id)
+			must(t, os.MkdirAll(opDir, 0o700))
+			must(t, os.WriteFile(filepath.Join(opDir, "op.json"), []byte(`{"id":"`+id+`","kind":"install","app":"speedtest-tracker","state":"running","admin":"typed","admin_made":true,"steps":[],"undo":[]}`), 0o600))
+			must(t, act(w))
+			b, err := os.ReadFile(filepath.Join(opDir, "op.json"))
+			must(t, err)
+			var raw map[string]any
+			must(t, json.Unmarshal(b, &raw))
+			if raw["admin_made"] != true || raw["state"] == "running" {
+				t.Fatalf("the op as written again:\n%s", b)
+			}
+			if _, ok := raw["admin_confirmed"]; ok {
+				t.Fatalf("the 3.3 engine's word became the app's:\n%s", b)
+			}
+			if r := w.speedtestReview(); r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again {
+				t.Fatalf("it vouches: %+v", r.FirstAdmin)
 			}
 		})
 	}

@@ -118,7 +118,7 @@ reviewed them ($r.Draft.Choices), never an image, path or compose text. */}}
 {{if $r.FirstAdmin.File}}<legend>{{$a.Name}}'s login</legend>
 <p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. Only its bcrypt hash is kept, in <span class="mono">{{$r.FirstAdmin.File}}</span> (root's alone), which {{$a.Name}} reads; the password is never shown again, nor kept anywhere else.</p>
 {{else}}<legend>{{$a.Name}}'s first admin</legend>
-<p class="hint">Its own login, on top of Tinyauth: <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into <span class="mono">apps/{{$a.ID}}/secrets/admin_password</span> only (root's), is never shown again, and its container gets it for its first start only, so {{$a.Name}} can make its first admin with it. You can change both in {{$a.Name}} later.{{if $r.FirstAdmin.Again}} Its settings folder already holds a database: if that holds its admin account, {{$a.Name}} keeps that account, with its login and password, and doesn't use this one.{{end}}</p>{{end}}
+<p class="hint">{{with $r.AgainHint}}{{.}} If not, its own login, on top of Tinyauth, is{{else}}Its own login, on top of Tinyauth:{{end}} <span class="mono">{{$r.FirstAdmin.User}}</span> with the password you type here. It goes into <span class="mono">apps/{{$a.ID}}/secrets/admin_password</span> only (root's), is never shown again, and its container gets it for its first start only, so {{$a.Name}} can make its first admin with it. You can change both in {{$a.Name}} later.</p>{{end}}
 <div class="fields">
 <div class="field">
 <label for="admin-password">Password</label>

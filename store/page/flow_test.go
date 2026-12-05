@@ -718,8 +718,18 @@ func TestTheFirstAdminRowSaysWhyThePasswordIsAskedAgain(t *testing.T) {
 	if n := note(rv); strings.Contains(n, "asked again") {
 		t.Errorf("a first install says it's asked again: %q", n)
 	}
-	rv.FirstAdmin.Again = true
+	rv.FirstAdmin.Again, rv.FirstAdmin.MadeBy = true, engine.MadeByUnknown
 	if n := note(rv); !strings.Contains(n, "so it's asked again") || !strings.Contains(n, "keeps that account, with its login and password") {
 		t.Errorf("asked again over a kept database: %q", n)
+	}
+	// Over a database a Store install made: whose password an admin in it
+	// has (the S3.4 review's low 2).
+	rv.FirstAdmin.MadeBy = engine.MadeByLast
+	if n := note(rv); !strings.Contains(n, "so it's asked again") || !strings.Contains(n, "that's admin@example.com with the password typed for that install") || strings.Contains(n, "records don't show") {
+		t.Errorf("asked again over the last install's database: %q", n)
+	}
+	rv.FirstAdmin.MadeBy = engine.MadeByStore
+	if n := note(rv); !strings.Contains(n, "an earlier install from the Store made") || !strings.Contains(n, "that's admin@example.com with the password typed for one of those installs") {
+		t.Errorf("asked again over an earlier install's database: %q", n)
 	}
 }

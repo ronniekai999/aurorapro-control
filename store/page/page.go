@@ -387,7 +387,12 @@ type appView struct {
 	// login (Dozzle's users.yml): the engine writes it, with the password's
 	// bcrypt hash.
 	AdminFile string
-	Schedule  string // its schedule in words, for an app that has one
+	// AdminOther, once installed, says its first admin may be another
+	// account than Admin (the engine's AdminOther): the journal doesn't vouch
+	// for an admin a Store install made in its database. The Installed panel
+	// then names Admin only as what the Store would have made.
+	AdminOther bool
+	Schedule   string // its schedule in words, for an app that has one
 }
 
 type problem struct {
@@ -473,7 +478,7 @@ func (p *Page) apps(ctx context.Context) ([]appView, []api.InstalledApp, navCoun
 		if rec, ok := installed[a.ID]; ok && a.Installed {
 			v.Installed = true
 			v.Group, v.Kuma, v.InstalledAt, v.AppData, v.InstallOp = rec.Settings.Group, rec.Settings.Kuma, rec.Installed, rec.AppData, rec.Op
-			v.Tile = rec.Tile
+			v.Tile, v.AdminOther = rec.Tile, rec.AdminOther
 			sub = rec.Settings.Subdomain
 		}
 		v.Host = sub + "." + p.Settings.Domain

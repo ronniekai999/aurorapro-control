@@ -163,6 +163,28 @@ func TestTheCommandLineLeavesATypedPasswordToThePage(t *testing.T) {
 	}
 }
 
+// A review that vouches for a first admin the Store can't say it made (its
+// database was there before the install that vouches) names no login as the
+// admin's; one a Store install made does.
+func TestTheReviewNamesTheAdminOnlyWhenTheStoreMadeIt(t *testing.T) {
+	for madeBy, want := range map[string]string{
+		engine.MadeByLast:    "  First admin: admin@example.com, there already (kept in its settings folder)\n",
+		engine.MadeByStore:   "  First admin: admin@example.com, there already (kept in its settings folder)\n",
+		engine.MadeByUnknown: "  First admin: there already, in its kept database: admin@example.com if the Store made it, or one the database held before\n",
+	} {
+		r, w, _ := os.Pipe()
+		stdout := os.Stdout
+		os.Stdout = w
+		printReview(engine.Review{Name: "Speedtest Tracker", FirstAdmin: &engine.FirstAdmin{User: "admin@example.com", MadeBy: madeBy}})
+		os.Stdout = stdout
+		w.Close()
+		out, _ := io.ReadAll(r)
+		if !strings.Contains(string(out), want) {
+			t.Errorf("%s:\n%s", madeBy, out)
+		}
+	}
+}
+
 // -no-kuma only ever turns Kuma off: an app whose default is off (a
 // draft's) keeps it off without it, and one whose default is on turns it off
 // with it.

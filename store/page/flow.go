@@ -49,6 +49,11 @@ type reviewView struct {
 	Failing []engine.Check
 	Rows    []reviewRow // what the install adds, at a glance
 	Files   []fileView
+	// AgainHint, for a first admin's password asked again over a database
+	// already there, is what the password's form says first: an admin
+	// already in that database is kept, and which it is, as far as the
+	// review can say.
+	AgainHint string
 }
 
 // reviewRow is one line of the review's summary: a file, the tile, the check.
@@ -564,16 +569,34 @@ func newReview(rv engine.Review, a *appView) *reviewView {
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its login", Detail: fa.User + ", with the password you type below", Note: "Typed at install, not shown. Only its bcrypt hash is kept, in " + fa.File + " (root's alone), which " + a.Name + " reads; the password itself goes nowhere."})
 		case fa.Ask:
 			note := "Typed at install, not shown. It goes into apps/" + a.ID + "/secrets/admin_password only (root's), and its container gets it for its first start only, so " + a.Name + " can make its first admin with it."
-			if fa.Again {
-				note += " Its kept settings folder already holds a database, but the Store's records don't show its admin was made in it (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so it's asked again. If that database already holds its admin account, " + a.Name + " keeps that account, with its login and password, and doesn't use this one."
-			}
 			detail := fa.User + ", with the password you type below"
 			if fa.Again {
-				detail = fa.User + ", with the password you type below, unless its database already holds its admin account"
+				// What the review found made the database there: what an
+				// admin already in it is (engine FirstAdmin.MadeBy).
+				switch fa.MadeBy {
+				case engine.MadeByLast:
+					note += " Its kept settings folder holds the database the first start of the last install that asked for this password made, but " + a.Name + " didn't say its first admin is made in it, so it's asked again. If " + a.Name + " made its admin then, that's " + fa.User + " with the password typed for that install: it keeps that account and doesn't use this one."
+					detail = fa.User + ", with the password you type below, unless " + a.Name + " made it at the last install, with the password typed then"
+					out.AgainHint = "Its settings folder already holds the database the last install that asked for this password made: if " + a.Name + " made its admin then, it keeps that account (" + fa.User + ", with the password typed for that install) and doesn't use the one you type here."
+				case engine.MadeByStore:
+					note += " Its kept settings folder holds a database an earlier install from the Store made, which the last install that asked for this password was asked again over, but " + a.Name + " didn't say its first admin is made in it, so it's asked again. If " + a.Name + " made its admin already, that's " + fa.User + " with the password typed for one of those installs: it keeps that account and doesn't use this one."
+					detail = fa.User + ", with the password you type below, unless " + a.Name + " made it at an earlier install, with the password typed then"
+					out.AgainHint = "Its settings folder already holds a database from earlier installs: if " + a.Name + " made its admin at one of them, it keeps that account (" + fa.User + ", with the password typed for that one) and doesn't use the one you type here."
+				default:
+					note += " Its kept settings folder already holds a database, but the Store's records don't show its admin was made in it (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so it's asked again. If that database already holds its admin account, " + a.Name + " keeps that account, with its login and password, and doesn't use this one."
+					detail = fa.User + ", with the password you type below, unless its database already holds its admin account"
+					out.AgainHint = "Its settings folder already holds a database: if that holds its admin account, " + a.Name + " keeps that account, with its login and password, and doesn't use the password you type here."
+				}
 			}
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its first admin account", Detail: detail, Note: note})
 		case fa.File != "":
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its login, there already", Detail: fa.User + ", in " + fa.File + ", kept from before", Note: "No password is asked: it keeps the login and the password it has."})
+		case fa.MadeBy == engine.MadeByUnknown:
+			// The newest install that typed its password was asked again
+			// over a database the Store can't say it made: its admin may be
+			// one of its own, so no login is named.
+			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its admin account, there already", Detail: "The one its kept database holds: " + fa.User + " if the Store made it (or what you changed it to), else one it held before the Store asked for its password",
+				Note: "No password is asked: it keeps the account and the password it has. Its database was there before the last install that asked for its password, and the Store can't say what made it, so it can't name the login."})
 		default:
 			out.Rows = append(out.Rows, reviewRow{Icon: "lock", Title: "Its admin account, there already", Detail: fa.User + " (or what you changed it to), in its kept settings folder", Note: "No password is asked: it keeps the account and the password it has."})
 		}
@@ -1029,6 +1052,9 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		if install {
 			v.Eyebrow, v.Headline = "Not installed", "The install didn't finish"
 			v.Lede = "A step failed, so everything the install had changed was put back: nothing of " + a.Name + " is left running. What failed is below."
+			if st.Admin == "typed" && st.DatabaseLeft && a.Admin != "" && a.AdminFile == "" {
+				v.Lede = "A step failed, so the install was put back: nothing of " + a.Name + " is left running. " + databaseLeft(st, a) + " What failed is below."
+			}
 			if a.DraftID != "" && a.PageURL != "" && !a.Installed {
 				// PageURL is set for a draft only while it waits.
 				v.Lede += " The draft is still waiting: its page can review it again."
@@ -1070,13 +1096,29 @@ func installNext(st api.OpStatus, a *appView, address string) (next []string, ti
 		case "typed":
 			signIn := "Sign in at " + address + " as " + a.Admin + " with the password you just typed. You can change both in " + a.Name + ", on its profile page."
 			copyOf := "The Store's copy of that password, in apps/" + a.ID + "/secrets/admin_password (root's alone), is used only for " + a.Name + "'s first start: its container had it then, and was started again without it. Changing the password in " + a.Name + " doesn't change that copy, and doesn't need to."
-			if st.AdminAgain {
+			switch {
+			case st.AdminAgain && (st.AdminMadeBy == engine.MadeByLast || st.AdminMadeBy == engine.MadeByStore):
+				// Asked again over a database a Store install made: its admin,
+				// whichever start made it, is the Store's login.
+				made := "the database the last install that asked for its password made. If " + a.Name + " made its admin then, it kept that account: sign in at " + address + " as " + a.Admin + " with the password typed for that install."
+				if st.AdminMadeBy == engine.MadeByStore {
+					made = "a database from earlier installs. If " + a.Name + " made its admin at one of them, it kept that account: sign in at " + address + " as " + a.Admin + " with the password typed for that one."
+				}
+				signIn = "Its settings folder already had " + made + " If not, it made " + a.Admin + " now, with the password you just typed. You can change both in " + a.Name + ", on its profile page."
+				copyOf = "The Store's copy of the password you typed, in apps/" + a.ID + "/secrets/admin_password (root's alone), was for " + a.Name + "'s first start only: its container had it then, and was started again without it. If " + a.Name + " kept its account, it never used it."
+			case st.AdminAgain:
 				signIn = "Its settings folder already had a database. If that held its admin account, " + a.Name + " kept that account, with its login and password: sign in at " + address + " with those (" + a.Admin + " if the Store made it, unless you changed it). If not, it made " + a.Admin + " with the password you just typed. You can change both in " + a.Name + ", on its profile page."
 				copyOf = "The Store's copy of the password you typed, in apps/" + a.ID + "/secrets/admin_password (root's alone), was for " + a.Name + "'s first start only: its container had it then, and was started again without it. If " + a.Name + " kept its account, it never used it. The Store can't tell which password a kept account has: if " + a.Name + "'s default one (password) signs in, change it now."
 			}
 			next = append(next, signIn,
 				copyOf+" Its key is beside it, in apps/"+a.ID+"/secrets/app_key: its container reads that one at every start.")
 		case "kept":
+			if st.AdminMadeBy == engine.MadeByUnknown {
+				// Its database was there before the install that vouches for
+				// its admin, and the Store can't say what made it.
+				next = append(next, "It kept the admin account its settings folder already had: sign in at "+address+" with that account's login and password. The Store can't name them: its database was there before the last install that asked for its password, so the account is "+a.Admin+" with the password typed then if "+a.Name+" made it at that install (unless you changed them), or else one the database already held.")
+				break
+			}
 			next = append(next, "It kept the admin account its settings folder already had: sign in at "+address+" as that one ("+a.Admin+", unless you changed it).")
 		}
 	}
@@ -1085,6 +1127,33 @@ func installNext(st api.OpStatus, a *appView, address string) (next []string, ti
 		tileKey = true
 	}
 	return next, tileKey
+}
+
+// databaseLeft says, for an install put back once its first start, with the
+// password typed for it, was under way (engine Op.DatabaseLeft), what stays:
+// the app's database, in its settings folder (the Store never deletes app
+// data), and a key the install made for it, and whose an admin in it is;
+// and what its next install asks.
+func databaseLeft(st api.OpStatus, a *appView) string {
+	kept := "the database its first start made"
+	admin := a.Admin + " with the password you typed for this install"
+	if st.AdminAgain {
+		kept = "its database, which was there before this install"
+		admin = "the one it held before, or " + admin
+	}
+	for _, u := range st.Undo {
+		if u.Kind == "remove_key" {
+			// A key this install generated, kept by the put-back since the
+			// database is there (remove_key).
+			kept += ", and the key this install made for it"
+			break
+		}
+	}
+	s := "Its settings folder keeps " + kept + " (the Store never deletes app data)"
+	if st.AdminMade {
+		return s + ". " + a.Name + " said its first admin is made in it: " + admin + ". Its next install asks for no password, and " + a.Name + " keeps that account."
+	}
+	return s + ": if it holds " + a.Name + "'s first admin, that's " + admin + ". Its next install asks for the password again, and " + a.Name + " keeps that account if it has it, without using the new one."
 }
 
 // tileKeyOpView is the page of an op that saved a tile key.

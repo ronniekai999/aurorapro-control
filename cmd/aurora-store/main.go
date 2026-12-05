@@ -501,9 +501,14 @@ func printReview(rv engine.Review) {
 		fmt.Printf("  Settings folder: %s (new)\n", rv.AppData)
 	}
 	if fa := rv.FirstAdmin; fa != nil {
-		if fa.Ask {
+		switch {
+		case fa.Ask:
 			fmt.Printf("  First admin: %s, its password typed at install (on the Store page)\n", fa.User)
-		} else {
+		case fa.MadeBy == engine.MadeByUnknown:
+			// The Store can't say who made its database: the admin there may
+			// be one of its own.
+			fmt.Printf("  First admin: there already, in its kept database: %s if the Store made it, or one the database held before\n", fa.User)
+		default:
 			fmt.Printf("  First admin: %s, there already (kept in its settings folder)\n", fa.User)
 		}
 	}

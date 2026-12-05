@@ -353,6 +353,9 @@ type InstalledApp struct {
 	engine.Record
 	Address string `json:"address"` // https://<subdomain>.<domain>
 	AppData string `json:"appdata"` // APPDATA/<id>
+	// AdminOther says its first admin may be another account than its
+	// catalog's login (engine AdminOther), so the page doesn't name one.
+	AdminOther bool `json:"admin_other,omitempty"`
 }
 
 func (s *Server) installed(w http.ResponseWriter, _ *http.Request) {
@@ -374,6 +377,7 @@ func (s *Server) installed(w http.ResponseWriter, _ *http.Request) {
 		if _, err := s.Engine.Removable(r.App); err == nil {
 			ia.Address = "https://" + render.Host(r.Settings, st)
 			ia.AppData = render.AppDataDir(catalog.App{ID: r.App}, st)
+			ia.AdminOther = s.Engine.AdminOther(r.App)
 		}
 		out = append(out, ia)
 	}
