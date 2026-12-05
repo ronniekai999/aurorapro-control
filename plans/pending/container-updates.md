@@ -2,7 +2,7 @@
 
 Asked for by Ronnie on Dec 5, 2026: a way to update every container from the dashboard, and
 each one on its own. Decided with him the same day (the decision log below), and revised
-after the plan's first two reviews. Tracker: ClickUp (AuroraPro › Lumi › Server), one task
+after the plan's first three reviews. Tracker: ClickUp (AuroraPro › Lumi › Server), one task
 per step, all made before any step starts.
 
 Today `stack update` (command line) pulls and restarts the whole media stack at once, with
@@ -36,103 +36,129 @@ project as one list, and nothing puts a bad image back.
 | Plumbing | caddy, tinyauth, wg-easy | `mediastack` (caddy, wg-easy); `/opt/mediastack/tinyauth/compose.yaml` |
 
 sonarr and sonarr4k share one image (`lscr.io/linuxserver/sonarr:latest`), as radarr and
-radarr4k do, so each pair is one entry: checked, updated and put back together. An entry's
-image reference is whatever its compose files name, so an override that moves Emby to
-LinuxServer's `:beta` tag (Ronnie, Dec 5) is followed as it is.
+radarr4k do, so each pair is one entry: checked, updated and put back together, each
+container keeping its own rollback image (so a pair whose two containers run different
+images is put back to what each ran). An entry's image reference is whatever its compose
+files name: Emby's override moved it to LinuxServer's `:beta` tag (Ronnie, Dec 5), and the
+entry follows that tag.
 
-Plex: with `VERSION` set to `latest` or `public` (rather than the stack's `docker`), Plex
-updates itself inside the container at every start. The Store then updates and puts back
-Plex's image and databases, but not the Plex version it downloads on its own: a put-back's
-start may update it again. The entry says so whenever its `VERSION` isn't `docker`.
+Plex: its override sets `VERSION: latest` (Ronnie, Dec 5), so Plex updates itself inside the
+container at every start, to the newest version his Plex Pass allows. The Store updates and
+puts back Plex's image and databases, but not the Plex version it downloads on its own: a
+put-back's start may update it again. The entry says so whenever its `VERSION` isn't
+`docker`.
 
 Never updated this way: Lumi's project (`lumi:local` is built from source; `ollama-lumi` is
-pinned), and every image pinned to a digest (`socket-proxy`, `dozzle-socket-proxy`,
-`mon-socket-proxy`), which change only through a reviewed repo change. Dockge isn't installed.
-A container on no list is never touched.
+pinned to a version tag), and every image pinned to a digest (`socket-proxy`,
+`dozzle-socket-proxy`, `mon-socket-proxy`), which change only through a reviewed repo change.
+Dockge isn't installed. A container on no list is never touched.
 
 ## How an update works
 
 These rules hold in every step below.
 
 1. **A check** (Check now, or the nightly one at 03:17 America/Indiana/Indianapolis) holds
-   the engine's one-op lock while it runs, but isn't a journaled op: it changes no container,
-   and its outcome is `/var/lib/aurora-store/updates.json` (root's 0600), with its time and
-   who asked (the nightly one is `schedule`). For each entry it:
+   the engine's one-op lock while it runs, but isn't a journaled op: it changes no
+   container. Check now answers 202 at once and runs in the background; `GET /v1/updates`
+   shows `checking` with its start time until it ends. Its outcome is
+   `/var/lib/aurora-store/updates.json` (root's 0600), with its time and whether a person or
+   the schedule asked (never who). For each entry it:
    - asks the Docker daemon for the reference's current registry digest without pulling
      (the API's `GET /distribution/{ref}/json`, over the engine's root socket; never
      `buildx` or `docker manifest`, which the server's CLI may lack);
    - compares that digest (a manifest list's index digest for multi-platform images) with
-     the running image's `RepoDigests` entry for the same repository, never with an image id;
-     no such entry reads `unreadable`;
-   - when they differ, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
-     a candidate whose image id equals the running one's reads `current`.
+     the running image's `RepoDigests` entries for the same repository (any of them),
+     never with an image id; no such entry reads `unreadable`;
+   - when none matches, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
+     a candidate whose image id equals the running one's reads `current`. A candidate it
+     replaces is removed by its recorded id once no tag or container holds it.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits).
-2. **An entry's state**: `current`; `update` (both images' ids and dates); `pinned` (a digest
-   in its compose file: never asked); `tag moved` (its tag names another image than the one
-   running, through a pull outside the Store: that image becomes the candidate, so the next
-   update applies it with copies and a probe); `settings changed` (below); `stopped` (its
-   container isn't running: never started by an update); `failed last time` (this candidate
-   was tried and put back); `missing` (no container); `unreadable` (the registry or a read
-   failed, in fixed words).
-3. **Settings changed**: the running container's `com.docker.compose.config-hash` label
-   differs from `docker compose config --hash <service>`, or its
-   `com.docker.compose.project.config_files` label from the files the entry names. An update
-   would apply more than an image, so it's refused, with the reason. Fixed by hand, only when
-   the entry isn't also `tag moved`: `docker compose up -d --no-deps <service>` in its project
-   applies the settings with the image it already runs. Right before recreating, the update
-   also runs `docker compose up -d --no-deps --dry-run <service>`, and refuses unless every
-   line of its output is one the step's test pins (from the server's compose version) as
-   recreating only that service's containers; any other line refuses.
+2. **An entry's state**, one at a time, the first that applies in this order: `missing` (no
+   container); `stopped` (its container isn't running: an update never starts one);
+   `unreadable` (the registry or a read failed, in fixed words); `pinned` (a digest in its
+   compose file: never asked); `settings changed` (rule 3); `failed last time` (this candidate
+   was tried and put back); `update`; `current`. An `update` says why: a newer image for its
+   tag; its tag already moved to another image through a pull outside the Store (that image
+   becomes the candidate); or its compose files now name another image reference (Emby's
+   `:beta` before its container was recreated; that reference's image becomes the
+   candidate). Every `update` is applied the same way, with copies and a probe. The tile,
+   Update all and Lumi's list all count and act on `update` alone.
+3. **Settings changed**: the hash compose would give the service with its image set to the
+   one now running (`docker compose config --hash <service>` with a scratch override in the
+   engine's own folder naming that image id) differs from the running container's
+   `com.docker.compose.config-hash` label. An image reference change alone is therefore an
+   `update`, never `settings changed`. An update refuses it, with the reason. It's applied on
+   the server only, with `aurora-store updates apply-settings <name>`: an op that recreates
+   the service from the image it already runs (the same scratch override), waits for its
+   probe, and says the result; the page and Lumi don't offer it. Inside every update and
+   apply-settings op, before anything is tagged, the hash is checked again, and the dry-run
+   guard runs: `docker compose up -d --no-deps --dry-run <service>` (with the scratch
+   override for apply-settings), refusing unless every line of its output is one the step's
+   test pins, for the compose version CI and the server both run, as recreating only that
+   service's containers; any other line refuses. After a compose upgrade on the server the
+   guard refuses every update until a PR adds that version's lines (the runbook says so).
 4. **An update** (op kind `update`, journaled; one entry). The caller passes the entry, the
-   running image id it showed and the candidate id it showed; the engine refuses when any of
-   the three has changed since (a `stack update` or a reinstall in between never gets an
-   older image applied over it). Then, in order, each undo pushed as the step happens:
-   1. tag the running image `aurora-store/rollback:<entry>-<op>`;
-   2. tag the candidate onto the app's own reference (push `update_up`, then `retag_image`);
-   3. Caddy only: validate the live config with it while the old Caddy keeps running
-      (step 1.3); a refusal puts the tag back and ends the op with nothing stopped;
-   4. stop the container(s) and copy their databases (rule 6; push `restore_db`);
-   5. the dry-run guard (rule 3), then `docker compose up -d --no-deps <service>`;
-   6. wait for the probe (rule 8), up to a started app's 10 minutes, ending early when it
+   running image id(s) it showed and the candidate id it showed; the engine refuses when any
+   has changed since (a `stack update` or a reinstall in between never gets an older image
+   applied over it). Then, in this order:
+   1. check the settings hash again and run the dry-run guard (rule 3);
+   2. tag each running image `aurora-store/rollback:<container>-<op>`;
+   3. push `update_up` and then `retag_image`, both before the tag moves; then tag the
+      candidate onto the app's own reference;
+   4. Caddy only: validate the live config with it while the old Caddy keeps running
+      (step 1.3); a refusal runs the put-back, which recreates nothing that changed;
+   5. stop the container(s), stream and sync every database copy (rule 6), and only then
+      push `restore_db`;
+   6. `docker compose up -d --no-deps <service>`;
+   7. wait for the probe (rule 8), up to a started app's 10 minutes, ending early when it
       exits, dies or restarts three times.
-5. **Put back** (the journal runs undos last-pushed-first, so in this order; the next start's
-   recover runs the same after a crash): `restore_db` stops the container(s) and restores the
-   copies; `retag_image` tags the rollback image onto the app's reference; `update_up`
-   recreates from it and waits for the probe again. The entry reads `failed last time`. If the
-   old image doesn't answer either, the op ends `rollback_failed`: the app stays down, and, as
+5. **Put back** (the journal runs undos last-pushed-first; the next start's recover runs the
+   same after a crash): `restore_db` (only if pushed) stops the container(s) and restores the
+   copies; `retag_image` tags each rollback image back onto the app's reference; `update_up`
+   recreates the container(s) from it and waits for the probe again (a container still
+   running its old image is left as it is). The entry reads `failed last time`. If the old
+   image doesn't answer either, the op ends `rollback_failed`: the app stays down, and, as
    with any such op today, the Store refuses new ops until `aurora-store recover` (or
    `abandon`) on the server; the page, Lumi and the op's log say so plainly. An engine stop
    during a put-back's wait leaves the op to the next start's recover; it isn't marked
    `rollback_failed`.
-6. **Databases**: with the container stopped, every SQLite file in its settings folder (the
-   host folder mounted at its settings path, read from `docker inspect`: `/config` for
-   LinuxServer images, the others read at step 1.2's pickup), with its `-wal`, `-shm` and
-   `-journal` files, the arrs' `logs.db` included, and its main settings file, skipping only
-   caches, thumbnails and media metadata (Plex's `Cache`, `Media`, `Metadata`). Each is
-   streamed (never read whole: Plex's are GBs) into the op's journal folder and synced, with
-   its owner, group and mode recorded; free space for twice their size is checked first, and
-   the update is refused when short. A restore puts each back with its recorded owner, group
-   and mode (Seerr runs as 1000:1000, the LinuxServer apps as `PUID`), and moves the files the
-   new version made beside them (new `-wal`, `-shm`, `-journal`) into the op folder rather
-   than deleting them: the Store never deletes app data. The copies hold API keys and
-   password hashes: root's 0600 in 0700 folders, never logged.
+6. **Databases**: the settings folder is the host folder mounted at the container's settings
+   path (read from `docker inspect`: `/config` for LinuxServer images, the others read at
+   step 1.2's pickup), and it must be a real folder under `APPDATA`, with no link anywhere in
+   its path; otherwise the update is refused. With the container stopped, the engine walks it
+   through folder descriptors (`openat`, `O_NOFOLLOW`), never following a linked folder, and
+   copies only regular files: every SQLite file with its `-wal`, `-shm` and `-journal` files
+   (the arrs' `logs.db` included) and its main settings file, skipping only caches,
+   thumbnails and media metadata (Plex's `Cache`, `Media`, `Metadata`). Each is streamed
+   (never read whole: Plex's are GBs) into the op's journal folder and synced, with its
+   owner, group and mode recorded; free space for twice their size is checked first, and the
+   update is refused when short. A restore streams each copy into a new file in the same
+   folder (through the folder's descriptor), sets its recorded owner, group and mode on that
+   file, syncs it and renames it over the old name (a rename replaces a link, never writes
+   through one). Files the new version made beside them (new `-wal`, `-shm`, `-journal`) are
+   moved into the op folder, never deleted: the Store never deletes app data. The copies hold
+   API keys and password hashes: root's 0600 in 0700 folders, never logged.
 7. **Clean-up** (after the nightly check): for update ops older than 7 days (by the op's
    time, never the image's), and never one `running` or `rollback_failed`, it untags the
    engine's own tags by name (never by id, never forced), removes the database copies, and
-   removes the image each tag held, by its recorded id, only when it has no tags left and no
-   container uses it. Candidates of entries gone from the list (an app removed) go the same
-   way. Never a host-wide prune.
+   removes each image a removed tag held, by its recorded id, only when it has no tags left
+   and no container uses it. Candidates of entries gone from the list (an app removed) go the
+   same way. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check; the others by a probe in the list, on the
-   host address and port `docker inspect` shows it published (`0.0.0.0` read as
-   `127.0.0.1`), and its URL base (Sonarr `/sonarr`, Radarr `/radarr`, the rest read at step
-   1.2's pickup): the arrs' and Prowlarr's `/ping`, SABnzbd's version API, Emby's
-   `/System/Info/Public`, Plex's `/identity`, Homepage's and Seerr's status paths; with no
+   host address and port `docker inspect` shows published (`0.0.0.0` read as `127.0.0.1`;
+   the media apps publish on `ADMIN_BIND`, so the prober dials that address, not only
+   127.0.0.1), with each app's URL base from the stack's compose header: Prowlarr
+   `/prowlarr`, Sonarr `/sonarr`, Sonarr 4K `/sonarr4k`, Radarr `/radarr`, Radarr 4K
+   `/radarr4k` (each `/ping`); SABnzbd at its root (its version API); Emby's
+   `/System/Info/Public`; Plex's `/identity`; Homepage's and Seerr's status paths; with no
    published port, running and not restarted for 60 s.
 9. **Projects the engine didn't write**: it runs compose there only when the compose files,
    `.env` and folders are root's alone (not links, nobody else may write), and never logs
    compose's output for them (it can quote `.env` values): fixed words only.
+10. **Who asked** (a Tinyauth name, the owner's Discord id) is in the op's record alone, as
+    for every op today: never in `updates.json`, `GET /v1/updates`, a log line or a page.
 
 ## Phases
 
@@ -147,37 +173,41 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     reference as compose resolves it, settings path, probe, order). Store apps come from the
     engine's records. A name from the page or Lumi is looked up there; nothing else names a
     project, path or image.
-  - The check and the states as in rules 1 to 3 (the dry-run guard is step 1.2's); clean-up
-    (rule 7) after the nightly check. A check never moves an app's tag and never recreates or
-    stops a container.
+  - The check, the states and their order, and the settings hash as in rules 1 to 3 (the
+    dry-run guard is step 1.2's); clean-up (rule 7) after the nightly check. A check never
+    moves an app's tag and never recreates or stops a container.
   - `aurora-store updates list` and `aurora-store updates check`, as root.
 - Verification command: `go vet ./... && go test -count=1 ./...`
-- Files likely touched: `store/engine/updates.go` (new), `store/engine/journal.go` (`Who`
-  gains `schedule`), `cmd/aurora-store/main.go`, `store/api/api.go` (root's routes), `CLAUDE.md`
+- Files likely touched: `store/engine/updates.go` (new), `cmd/aurora-store/main.go`,
+  `store/api/api.go` (root's routes), `CLAUDE.md`
 - Test seams: the engine with a fake `Runner` and a fake daemon answer; step 1.2's real-Docker
   job also runs a check against a multi-platform index.
 - Blocked by: none
 
 #### Step 1.2: update one, put back on failure (Size: L, kept whole: the update and its put-back can't ship apart)
 - Acceptance criteria:
-  - An update, its put-back and recover as in rules 3 to 6, 8 and 9, for the Store apps and
+  - An update, its put-back and recover as in rules 3 to 6, 8 to 10, for the Store apps and
     the media apps (shared-image pairs together), with the undo kinds `update_up`,
-    `retag_image` and `restore_db` pushed in rule 4's order.
-  - CI gets a real-Docker job (the runner's daemon, a `registry:2` container, and a
-    multi-platform index pushed with buildx): a check; an update that passes; one whose probe
-    fails and is put back; a crash mid-update put back by recover; each asserting the running
-    image id, the tags, and a restored database file's content, owner, group and mode.
+    `retag_image` and `restore_db` pushed exactly when rule 4 says; and
+    `aurora-store updates apply-settings <name>` (rule 3).
+  - CI gets a real-Docker job (the runner's daemon, the same compose version as the server,
+    a `registry:2` container, and a multi-platform index pushed with buildx): a check; an
+    update that passes; one whose probe fails and is put back; a crash at each push point
+    put back by recover; a link planted in the settings folder (refused, nothing read or
+    written through it); each asserting the running image id, the tags, and a restored
+    database file's content, owner, group and mode.
   - `aurora-store updates apply <name>` as root.
 - Verification command: `go vet ./... && go test -count=1 ./...`, and the CI job
 - Files likely touched: `store/engine/updates.go`, `store/engine/journal.go`,
-  `store/engine/engine.go`, `cmd/aurora-store/main.go`, `.github/workflows/*`, `CLAUDE.md`
+  `store/engine/engine.go` (the prober's address), `cmd/aurora-store/main.go`,
+  `.github/workflows/*`, `CLAUDE.md`
 - Test seams: fakes for each branch; the real-Docker job for the mechanism; the dry-run
-  guard's test against the server's compose version's output.
+  guard's test against the pinned compose version's output.
 - Blocked by: 1.1
 
 #### Step 1.3: plumbing and monitoring (Size: M)
 - Acceptance criteria:
-  - Caddy (rule 4.3): `docker compose run --rm --no-deps -T caddy caddy validate --config
+  - Caddy (rule 4.4): `docker compose run --rm --no-deps -T caddy caddy validate --config
     /etc/caddy/Caddyfile --adapter caddyfile` (setup.sh's way, so its environment and mounts
     are the service's own) with the candidate on the tag and the old Caddy still running.
     Its probe: the Store tile's `/api/summary` through Caddy on the host (an answer from the
@@ -188,8 +218,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     local-users check (`store/api/gate.go`) run again before the op ends, its result handed
     to the gate; a page-off result counts as a failure and is put back.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
-    override file (Dec 5), likely with a since-deleted `wg-easy-init.env`, so it may read
-    `settings changed`; fixed by hand as in rule 3 before its first update.
+    override file (Dec 5); if its hash reads `settings changed`, `apply-settings` fixes it
+    before its first update.
   - AutoKuma, the Beszel agent and Diun: running and not restarted for 60 s.
     `mon-socket-proxy` is pinned, so AutoKuma's container list never goes away meanwhile.
   - Updating Caddy or Tinyauth cuts the Store page's connection for a moment (Tinyauth asks
@@ -202,11 +232,12 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 
 #### Step 1.4: update all (Size: S)
 - Acceptance criteria:
-  - Update all is a run record (`update_all`, in `updates.json` and Activity) that starts one
-    `update` op per entry, one after another, each journaled and put back on its own, so a
-    later failure or a crash never undoes an entry that finished. Order: Store apps, media
-    apps, monitoring, then Caddy, Tinyauth, wg-easy last.
-  - It takes the (entry, running image, candidate) list the caller showed; an entry whose
+  - Update all is a run (`update_all`, recorded in `updates.json`) that starts one `update`
+    op per entry, one after another, each journaled and put back on its own, so a later
+    failure or a crash never undoes an entry that finished. Order: Store apps, media apps,
+    monitoring, then Caddy, Tinyauth, wg-easy last. Activity shows each update op, marked as
+    part of the run.
+  - It takes the (entry, running images, candidate) list the caller showed; an entry whose
     images changed since, or that reads anything but `update`, is skipped and listed as
     skipped (`failed last time` too: retried only by its own Update).
   - The first update that fails is put back and the run stops there; the rest stay pending
@@ -225,15 +256,15 @@ work on the server, and the dashboard's Store tile shows the count.
 
 #### Step 2.1: the Updates tab (Size: M)
 - Acceptance criteria:
-  - A tab listing the four groups: each entry's state, both images' dates, the reason for
-    anything but `update` and `current`, an Update button per entry in `update` or `failed
-    last time` (labelled "Try again"), Update all, Check now (greyed for 15 minutes after
-    one), and the last check's time.
+  - A tab listing the four groups: each entry's state and its reason, both images' dates, an
+    Update button per entry in `update` or `failed last time` (labelled "Try again"), Update
+    all, Check now (greyed while a check runs and for 15 minutes after one), and the last
+    check's time and whether it was the nightly one. Checks aren't in Activity; update ops
+    are, as any op.
   - The page sends only entry names with the image ids it showed. The routes (`GET
-    /v1/updates`, `POST /v1/updates/check`, `POST /v1/update`, `POST /v1/update-all`) are
-    marked for the page, with install's guards: the Tinyauth local-users check before each
-    write, the page's Origin and token, the signed-in name for the record only. Activity says
-    "Nightly check" for the scheduled one.
+    /v1/updates`, `POST /v1/updates/check` (202), `POST /v1/update`, `POST /v1/update-all`)
+    are marked for the page, with install's guards: the Tinyauth local-users check before
+    each write, the page's Origin and token, the signed-in name for the record only.
 - Verification command: `go vet ./... && go test -count=1 ./...` (the browser test in CI)
 - Files likely touched: `store/page/*`, `store/page/templates/*`, `store/api/api.go`, `CLAUDE.md`
 - Test seams: the page's handler tests and the browser test against a fake engine.
@@ -242,10 +273,9 @@ work on the server, and the dashboard's Store tile shows the count.
 #### Step 2.2: the tile's count (Size: S)
 - Acceptance criteria:
   - `/api/summary` answers `{"installed":N,"catalog":N,"updates":N}`, `updates` counting
-    entries in `update` or `tag moved`: the count, never names or versions (public, by
-    Ronnie's choice, Dec 5). It reads `updates.json` without waiting on the op lock; when
-    that can't be read, `updates` is left out and the other two still answer. Kept 30 s, as
-    today.
+    entries in `update`: the count, never names or versions (public, by Ronnie's choice,
+    Dec 5). It reads `updates.json` without waiting on the op lock; when that can't be read,
+    `updates` is left out and the other two still answer. Kept 30 s, as today.
   - install.sh's tile lines for the Store card show it as a third field (`dash_file` and
     `stack` don't change).
 - Verification command: `go vet ./... && go test -count=1 ./...`
@@ -256,23 +286,24 @@ work on the server, and the dashboard's Store tile shows the count.
 ### Phase 3: Lumi (proposer socket here, tools in the lumi repo)
 Verified when: in a DM from the owner, "any updates?" and "check for updates" answer, and
 "update sonarr" and "update everything" each put up a card whose press by the owner ends in
-what the engine did; nobody else gets the tools or can press the card.
+a DM saying what the engine did; nobody else gets the tools or can press the card.
 
 #### Step 3.1: the proposer socket's routes (Size: S)
 - Acceptance criteria:
-  - The proposer's socket answers `GET /v1/updates`, `POST /v1/updates/check`,
+  - The proposer's socket answers `GET /v1/updates`, `POST /v1/updates/check` (202),
     `POST /v1/update`, `POST /v1/update-all`, and `GET /v1/ops/{id}` for ops and runs it
     started (state and each entry's outcome in fixed fields: no names, Discord ids or engine
     words), on its positive list, to the proposer's uid alone. Every entry the page may
-    update, plumbing included (Ronnie, Dec 5).
+    update, plumbing included (Ronnie, Dec 5). Its 30 s write timeout holds: every write
+    answers once the engine has accepted it.
   - Ops started there are recorded as Lumi's (`Who` gains `lumi`), with the owner's Discord
-    user id for the record only (never in a log line, a page or an answer).
+    user id for the record only (rule 10).
   - CLAUDE.md says plainly that this socket can now stop and recreate containers, plumbing
-    included, and that the engine can't see the owner's press: only Lumi's code (rule: no
-    lane lists `store.update`) and the image ids the card bound stand between the socket and
-    an update.
+    included, and that the engine can't see the owner's press: only Lumi's code (no lane
+    lists `store.update` or `store.update_all`) and the image ids the card bound stand
+    between the socket and an update.
 - Verification command: `go vet ./... && go test -count=1 ./...`
-- Files likely touched: `store/api/propose.go`, `store/engine/journal.go`, `CLAUDE.md`
+- Files likely touched: `store/api/propose.go`, `store/engine/journal.go`, `cmd/aurora-store/main.go`, `CLAUDE.md`
 - Test seams: the proposer tests over a real socket (`TestTheProposerIsAnsweredOverARealSocket`).
 - Blocked by: 1.4
 
@@ -283,40 +314,46 @@ what the engine did; nobody else gets the tools or can press the card.
     the admin lane (`ToolsFor`; a check changes no container, and the engine throttles it).
     The model gets `lumi.suggest_update` (an app tool like `lumi.suggest_app`), which only
     puts up a card in that DM: an entry or all, with each entry's name and both images' dates.
+  - mcp-store's `store.update` and `store.update_all` are internal, like `store.propose`: one
+    list of the Store tools that change anything, which `internal/config`'s lane rules keep
+    out of every lane, with a test that fails for a new changing tool not on it.
   - The card is its own kind (`PressOwner`, `CardsHere`): only the owner's press applies it,
-    and the press calls `store.update` (or the update-all route) from code with the image ids
-    the card showed. `store.update` is internal, like `store.propose`: no lane may list it,
-    which `internal/config`'s lane rules enforce, with tests.
-  - The press saves the engine's op or run id with the approval row; Lumi follows it
-    (`GET /v1/ops/{id}`) to its end, however long (Update all can take hours), the kind's
-    Recover picking it up again after a restart, and says what the engine did, from the op,
-    never the model's guess.
+    and the press calls `store.update` or `store.update_all` from code with the image ids the
+    card showed. The press's run ends once the engine has accepted the op (its id answered),
+    well inside Discord's 15 minutes.
+  - A follower, separate from the card's press, keeps each accepted op or run id in
+    `internal/state` (a table of its own), follows it (`GET /v1/ops/{id}`) to its end however
+    long it takes (Update all can take hours), picks up where it was after a restart, and
+    then says in the owner's DM what the engine did, from the op, never the model's guess.
 - Verification command: `go vet ./... && go test -count=1 ./...` (lumi)
 - Files likely touched: `internal/store/*`, `cmd/mcp-store`, `internal/config/config.go`,
-  `internal/agent/agent.go`, `internal/bot/storeupdate.go` (new), `internal/bot/*`,
-  `deploy/lumi.yaml`, `README.md`
-- Test seams: mcp-store against a fake socket; config's lane tests; the card's press, its
-  refusal of anyone but the owner, and Recover.
+  `internal/agent/agent.go`, `internal/bot/storeupdate.go` (new), `internal/state/*`,
+  `internal/bot/*`, `deploy/lumi.yaml`, `README.md`
+- Test seams: mcp-store against a fake socket; config's lane tests; the card's press and its
+  refusal of anyone but the owner; the follower across a restart.
 - Blocked by: 3.1
 
 ### Phase 4: deploys
 Each step deploys from merged `main` in order, with its own runbook, after copying the
 Store's programs (`.bak-u<step>`, as earlier deploys did). Steps 1.1 to 1.4 can ship as one
-deploy; its first real update is a Store app (Bazarr), then one media app. A rollback of the
-programs to an engine without updates: first turn off Lumi's update card (3.2's lines in
-`lumi.yaml`), check no `update` op or update-all run is open (an older engine can't put one
-back), then roll back as CLAUDE.md says.
+deploy; its first real update is a Store app (Bazarr), then one media app. Each plumbing
+entry's first update is run from the server's command line (`aurora-store updates apply`),
+with a root SSH session kept open as the way back in, before the page or Lumi is used for
+it. A rollback of the programs to an engine without updates: first turn off Lumi's update
+card (3.2's lines in `lumi.yaml`), check no `update` op or update-all run is open (an older
+engine can't put one back), then roll back as CLAUDE.md says.
 
 ## CLAUDE.md, as the steps change it
 
 Each step's PR updates the invariants it changes: what the page may ask and its routes (2.1);
-the proposer's positive list, now nine routes, and what it can change (3.1); `Who`
-(`schedule`, `lumi`); the tile's counts (2.2); Activity's labels; "On the server the engine
-writes only" (it now also pulls and tags images, stops and recreates the listed containers
-in their projects, and restores database files, with their owners and modes, in the listed
-apps' settings folders); "The Store never deletes app data" (the new version's side files
-are moved into the op folder, not deleted); the secrets list (the journal's database
-copies); the programs' backup names (`.bak-u<step>`) and the rollback order above.
+the proposer's positive list, now nine routes, and what it can change (3.1); `Who` (`lumi`);
+the tile's counts (2.2); Activity; "On the server the engine writes only" (it now also pulls
+and tags images, stops and recreates the listed containers in their projects, restores
+database files with their owners and modes in the listed apps' settings folders, and keeps
+scratch overrides in its own state folder); "The Store never deletes app data" (the new
+version's side files are moved into the op folder, not deleted); the secrets list (the
+journal's database copies); `stack update` (rule below); the programs' backup names
+(`.bak-u<step>`) and the rollback order above.
 
 ## Decision log
 
@@ -330,22 +367,23 @@ copies); the programs' backup names (`.bak-u<step>`) and the rollback order abov
 | Who uses it in Lumi | The owner alone, in a DM, pressing the card (Ronnie, Dec 5) | As Lumi's Store tools are today |
 | Update all on a failure | Stop at the first failure, after putting it back (Ronnie, Dec 5) | One bad night can't spread |
 | The tile | Shows the count, publicly (Ronnie, Dec 5) | The count only, never names |
-| Changed settings | Refused, with the reason | An update replaces an image, never settings changed by hand |
-| Shared images | sonarr + sonarr4k and radarr + radarr4k as one entry each | One tag: moving it for one moves it for both |
-| Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune | A week for a manual rollback, like the Recycling Bin |
+| Changed settings | Refused by an update; applied only by `apply-settings` on the server (implementer's choice, for Ronnie's sign-off) | An update replaces an image, never settings changed by hand |
+| Shared images | sonarr + sonarr4k and radarr + radarr4k as one entry each (implementer's choice) | One tag: moving it for one moves it for both |
+| Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune (implementer's choice, for Ronnie's sign-off) | A week for a manual rollback, like the Recycling Bin |
+| Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
 | A failed-last-time entry | Update all skips it; its own Update ("Try again") retries it (implementer's choice, for Ronnie's sign-off) | A known-bad image shouldn't stop every night's run |
-| Nightly checks | Not journaled ops; recorded in `updates.json` (implementer's choice) | A daily Activity line and journal folder for a read-only check is noise |
-| `stack update` | Left as it is (it still pulls and prunes on its own) | Not asked for; the check reads its effect as `tag moved` |
+| Nightly checks | Not journaled ops, not in Activity; the Updates tab shows the last one (implementer's choice) | A daily line and journal folder for a read-only check is noise |
+| `stack update` | Left as it is, and CLAUDE.md and the runbooks say not to run it while a Store op runs (it takes no engine lock) (implementer's choice, for Ronnie's sign-off) | Not asked for; a check reads its effect as an `update` whose tag moved |
 
 ## Not yet specified
 
-- Step 1.2: each entry's settings path and URL base beyond the LinuxServer ones, and the
-  databases' sizes, read on the server at pickup:
+- Step 1.2: each entry's settings path beyond the LinuxServer ones (Seerr, Tinyauth,
+  wg-easy, AutoKuma, Diun, Homepage), and the databases' sizes, read on the server at pickup:
   `find /srv/appdata -maxdepth 8 \( -name '*.db' -o -name '*.sqlite*' \) -printf '%s\t%p\n'`
   (names and sizes only).
 - Step 1.2: the server's compose version and its `--dry-run` output, captured for the guard's
-  test.
+  test and CI.
 - Step 1.3: Tinyauth v5's health path.
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
 
@@ -356,7 +394,7 @@ copies); the programs' backup names (`.bak-u<step>`) and the rollback order abov
 - Never: Lumi's project or a pinned image; an app's tag moved outside an update; a compose
   file, `.env` or Caddyfile written; a path, project or image from the page or Lumi; an
   update applied by the nightly check (it only checks); a host-wide prune; app data deleted;
-  a container on no list.
+  a file read or written through a link; a container on no list.
 
 ## Progress
 
