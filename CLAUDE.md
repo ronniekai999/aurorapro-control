@@ -232,15 +232,16 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
   In a project the engine didn't write, compose runs only when its folder, compose
   files, `.env` and the env files the list knows (the stack's `wg-easy-init.env`) are
-  root's alone, and every env file its compose files name is `.env` or one the list
-  knows. The engine reads that from the compose files itself, decoding them as compose
+  root's alone, every folder above it is root's and not a link (one others may write in
+  only with its sticky bit, so nobody can swap the project folder in between), and every
+  env file its compose files name is `.env` or one the list knows. The engine reads that from the compose files itself, decoding them as compose
   does (`go.yaml.in/yaml/v3`: tags, anchors, aliases, merges and escapes resolved) and
   looking at every key: a project whose compose files name another env file, use
   `include`, `extends` or `label_file` anywhere, hold several documents, or are over
   1 MiB gets no compose run at all: the entry reads `not root's`. It fails closed, so a
   harmless form there (`develop.watch`'s `include`, say) needs the list or the file
-  changed. The folders above a project's folder aren't checked: container updates'
-  deploy (step 4.1) checks that `/opt/mediastack` and `/opt` are root's alone. The Store's own projects
+  changed. A project folder or required compose file that isn't there reads
+  `unreadable`. The Store's own projects
   (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
   socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.

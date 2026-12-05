@@ -38,6 +38,7 @@ type updDocker struct {
 	deps       map[string][]string     // service -> the services it depends_on (their images print too)
 	removed    map[string]bool         // image ids removed
 	failPull   bool
+	failTag    bool
 	hangPull   chan struct{} // closed when a pull starts; the pull then waits for its ctx
 	onInspect  func(name string)
 	onTag      func()
@@ -158,6 +159,9 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		return "", nil
 	case args[0] == "tag":
+		if d.failTag {
+			return "Error response from daemon: no", errors.New("exit 1")
+		}
 		d.images[args[2]] = args[1]
 		return "", nil
 	case args[0] == "pull":
@@ -1685,5 +1689,144 @@ func TestAnImageAlreadyHereUnderTheDigestIsntDownloaded(t *testing.T) {
 	}
 	if d.saw("pull") {
 		t.Error("an image already here under its digest is downloaded again")
+	}
+}
+
+func TestTheFoldersAboveAProjectMustBeRoots(t *testing.T) {
+	seerrRefused := func(t *testing.T, e *Engine, d *updDocker) {
+		t.Helper()
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "seerr"); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+			t.Fatalf("seerr under a folder that isn't root's alone: %+v", s)
+		}
+		if d.saw("compose --project-directory " + filepath.Join(e.StackDir, "seerr")) {
+			t.Fatal("compose ran in a project whose folder could be swapped")
+		}
+	}
+	t.Run("writable by its group", func(t *testing.T) {
+		e, d, _ := updFixture(t)
+		if err := os.Chmod(e.StackDir, 0o775); err != nil {
+			t.Fatal(err)
+		}
+		seerrRefused(t, e, d)
+	})
+	t.Run("a link", func(t *testing.T) {
+		e, d, _ := updFixture(t)
+		real := e.StackDir + ".real"
+		if err := os.Rename(e.StackDir, real); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, e.StackDir); err != nil {
+			t.Fatal(err)
+		}
+		seerrRefused(t, e, d)
+	})
+	t.Run("another user's", func(t *testing.T) {
+		if os.Getuid() != 0 {
+			t.Skip("only root can give a folder away")
+		}
+		e, d, _ := updFixture(t)
+		if err := os.Chown(e.StackDir, 65534, 65534); err != nil {
+			t.Fatal(err)
+		}
+		seerrRefused(t, e, d)
+	})
+	t.Run("writable by others with its sticky bit", func(t *testing.T) {
+		e, _, _ := updFixture(t)
+		if err := os.Chmod(e.StackDir, os.ModeSticky|0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "seerr"); s.State != StateCurrent {
+			t.Errorf("nobody can rename root's folder out of a sticky one: %+v", s)
+		}
+	})
+}
+
+func TestAStoreAppIsCheckedInItsOwnProject(t *testing.T) {
+	e, d, reg := updFixture(t)
+	if err := os.MkdirAll(e.appDir("bazarr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.recordPath("bazarr"), []byte(`{"app":"bazarr"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// No compose.yaml on disk: the engine's own project isn't judged by rule
+	// 9 (which would read it unreadable); compose is only asked about it.
+	ref := "example.com/bazarr:latest"
+	id := fmt.Sprintf("sha256:%064x", 0x2000)
+	d.images[ref] = id
+	d.digests[id] = []string{"example.com/bazarr@" + dg("a")}
+	reg.digests[ref] = dg("a")
+	d.containers["bazarr"] = updContainer{image: ref, id: id, hash: hh("c"), running: true}
+	d.compose["bazarr"], d.hashes["bazarr"] = ref, hh("c")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "bazarr"); s.State != StateCurrent || s.Ref != ref {
+		t.Fatalf("bazarr: %+v", s)
+	}
+	dir := e.appDir("bazarr")
+	if !d.saw("compose --project-directory " + dir + " -f " + filepath.Join(dir, "compose.yaml") + " config --format json bazarr") {
+		t.Errorf("compose ran in bazarr's own project: %v", d.calls)
+	}
+}
+
+func TestAFailedTagRemovesOnlyAnImageTheCheckDownloaded(t *testing.T) {
+	t.Run("already here", func(t *testing.T) {
+		e, d, reg := updFixture(t)
+		beta := "example.com/emby:beta"
+		d.compose["emby"] = beta
+		reg.digests[beta] = dg("b")
+		d.images["example.com/emby@"+dg("b")] = iid("d") // someone else's pull by digest
+		d.failTag = true
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "emby"); s.State != StateUnreadable {
+			t.Fatalf("emby: %+v", s)
+		}
+		if d.removed[iid("d")] || d.images["example.com/emby@"+dg("b")] != iid("d") {
+			t.Error("an image the check didn't download was removed")
+		}
+	})
+	t.Run("downloaded", func(t *testing.T) {
+		e, d, reg := updFixture(t)
+		ref := "example.com/sonarr:latest"
+		reg.digests[ref] = dg("b")
+		d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+		d.failTag = true
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable {
+			t.Fatalf("sonarr: %+v", s)
+		}
+		if !d.removed[iid("e")] {
+			t.Error("a download the check couldn't tag stays on disk with nothing recording it")
+		}
+	})
+}
+
+func TestAPairsSecondServiceIsJudgedToo(t *testing.T) {
+	e, d, _ := updFixture(t)
+	d.hashes["sonarr4k"] = hh("d")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateSettings {
+		t.Errorf("sonarr4k's settings changed: %+v", s)
+	}
+	d.hashes["sonarr4k"] = hh("c")
+	d.compose["sonarr4k"] = "example.com/sonarr:beta"
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable || s.Reason != "its services name different images" {
+		t.Errorf("a pair whose services name different images: %+v", s)
 	}
 }

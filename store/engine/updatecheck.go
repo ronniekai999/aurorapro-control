@@ -284,8 +284,35 @@ func (e *Engine) inspectContainer(ctx context.Context, name string) (container, 
 
 // rootOnly is rule 9: compose runs in a project the engine didn't write only
 // when its folder, its compose files, its .env and every env file it names
-// are root's alone (not links, nobody else may write).
+// are root's alone (not links, nobody else may write), and so is every
+// folder above it (root's, not a link, and one others may write in only
+// with its sticky bit), so nobody can swap the project folder between this
+// check and compose's read.
 func (e *Engine) rootOnly(ent UpdateEntry) error {
+	abs, err := filepath.Abs(ent.Dir)
+	if err != nil {
+		return fmt.Errorf("%s can't be read", ent.Dir)
+	}
+	for p := filepath.Dir(abs); ; p = filepath.Dir(p) {
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return fmt.Errorf("%s can't be read", p)
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		switch {
+		case fi.Mode()&fs.ModeSymlink != 0:
+			return fmt.Errorf("%s is a link", p)
+		case !fi.IsDir():
+			return fmt.Errorf("%s isn't a folder", p)
+		case !ok || (st.Uid != 0 && int(st.Uid) != e.ownerUID):
+			return fmt.Errorf("%s isn't root's", p)
+		case fi.Mode().Perm()&0o022 != 0 && fi.Mode()&fs.ModeSticky == 0:
+			return fmt.Errorf("%s can be written by others", p)
+		}
+		if p == filepath.Dir(p) {
+			break
+		}
+	}
 	check := func(p string, dir, need bool) error {
 		fi, err := os.Lstat(p)
 		switch {
@@ -604,7 +631,7 @@ func (e *Engine) imageID(ctx context.Context, ref string) (string, bool, error) 
 }
 
 func (e *Engine) repoDigests(ctx context.Context, id string) ([]string, error) {
-	out, err := e.Run.Run(ctx, "docker", "image", "inspect", "--format", "{{json .RepoDigests}}", id)
+	out, err := e.stdout(ctx, "docker", "image", "inspect", "--format", "{{json .RepoDigests}}", id)
 	if err != nil {
 		return nil, fixedErr("its image couldn't be read")
 	}
@@ -653,10 +680,14 @@ func (e *Engine) candidateID(ctx context.Context, name string) string {
 // before is removed (removeIfUnused) when nothing holds it any more: a pull by
 // digest keeps an image after its last tag goes (its repo@digest stays), so
 // untagging alone would leave it on Docker's disk.
-func (e *Engine) tagCandidate(ctx context.Context, name, id string) error {
+// pulled says this check downloaded id: only then does a failed tag remove
+// it (an image that was here already is someone else's to keep).
+func (e *Engine) tagCandidate(ctx context.Context, name, id string, pulled bool) error {
 	old := e.candidateID(ctx, name)
 	if _, err := e.Run.Run(ctx, "docker", "tag", id, candidateTag(name)); err != nil {
-		e.removeIfUnused(ctx, id)
+		if pulled {
+			e.removeIfUnused(ctx, id)
+		}
 		return fixedErr("its new image couldn't be tagged")
 	}
 	if old != "" && old != id {
@@ -693,7 +724,7 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 	// runs on, briefly, past the check's cancelled context.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	out, err := e.Run.Run(ctx, "docker", "image", "inspect", "--format", "{{len .RepoTags}}", id)
+	out, err := e.stdout(ctx, "docker", "image", "inspect", "--format", "{{len .RepoTags}}", id)
 	if err != nil || strings.TrimSpace(finalLine(out)) != "0" {
 		return
 	}
@@ -847,7 +878,7 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 			return "", "", "", err
 		}
 		if ok && tagID != c.ID {
-			if err := e.tagCandidate(ctx, ent.Name, tagID); err != nil {
+			if err := e.tagCandidate(ctx, ent.Name, tagID, false); err != nil {
 				return "", "", "", err
 			}
 			digest := ""
@@ -915,7 +946,7 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 	if id == c.ID {
 		return id, dg, "", nil // the same image after all: current
 	}
-	if err := e.tagCandidate(ctx, ent.Name, id); err != nil {
+	if err := e.tagCandidate(ctx, ent.Name, id, !here); err != nil {
 		return "", "", "", err
 	}
 	return id, dg, reason, nil

@@ -425,7 +425,9 @@ These rules hold in every step below.
    (judged before any state but `missing` and `stopped`, as rule 2 says), and the runbook checks Seerr's and Tinyauth's folders before the
    first check. It runs compose there only when the project folder, its compose files, its
    `.env` and every `env_file` they name (wg-easy's `./wg-easy-init.env`, when it's there)
-   are root's alone (not links, nobody else may write); the apps' own settings
+   are root's alone (not links, nobody else may write), and every folder above the project
+   folder is root's and not a link (one others may write in only with its sticky bit, so
+   nobody can swap the project folder between the check and compose); the apps' own settings
    folders, which their own users own (Seerr's is 1000's, the arrs' `media`'s), aren't part
    of this rule. It never logs compose's output for them (it can quote `.env` values): every
    reason it gives, the dry-run guard's and the update list's included, on either socket, is
