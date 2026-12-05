@@ -408,17 +408,17 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
     `install.sh` it replaced in `/root/s34l-backup`: those are the one rollback to 1.8a
     (`docs/store-s34l-deploy.md`, "Rollback"; it brings back 1.8a's first-admin wording,
     which names the login whatever made the database), and they stay until the next
-    deploy of the programs, which takes its own copies first. (Whether S3's copies, such
-    as `.bak-s34`, are still on the server isn't recorded; any is a 3.x engine without
-    drafts.)
+    deploy of the programs, which takes its own copies first. (Whether older copies,
+    such as S3's `.bak-s34`, are still on the server isn't recorded; any holds an engine
+    from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
     can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
-    files didn't change in between (neither S3, Store drafts nor #38 changed any); and see
-    above: an older engine writes public health routes with `path` alone. And an
+    files didn't change in between (neither S3, Store drafts nor #38 changed any); and
+    see above: an older engine writes public health routes with `path` alone. And an
     engine older than 3.4 takes Speedtest Tracker's database as holding its first admin
     without the app's word (3.3's on its health check, older ones on the database
     alone): after rolling the programs back to one, don't install Speedtest Tracker

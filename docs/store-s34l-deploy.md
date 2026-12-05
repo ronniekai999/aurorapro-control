@@ -4,7 +4,7 @@
 - Steps 0 to 4 ran as written. Their commands printed what each step says.
 - `install.sh` also printed `WARN couldn't read Tinyauth's user list (a users file?), so the names weren't checked against it`. It prints that whenever Tinyauth's users aren't in its environment (`TINYAUTH_AUTH_USERS` or `USERS`), so the page's allowed name, kept from its settings, wasn't compared with them. install.sh's own `ok Tinyauth has local users only` passed, and so did the engine's (`an allowed name: 200, with the catalog from the engine`: the engine answers the page only while its own check passes).
 - Step 4's look at the Store page wasn't reported back.
-- What follows is the runbook as it was run (Ronnie's copy), so its prose isn't wrapped; only the rollback's opening is changed, to stand on its own.
+- What follows is the runbook as it was run (Ronnie's copy), so its prose isn't wrapped. Three things are changed from it: the rollback's opening (to stand on its own), the Lumi deploy's name in "How to run it", and the copies' end in "Afterwards".
 - The copies this deploy keeps, `*.bak-s34l` and `/root/s34l-backup`, stay until the next deploy of the Store's programs. Until then, the rollback at the end is the way back to 1.8a's engine and page.
 
 **What changes:** the engine and the page (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built by `deploy/install.sh` from merged `main` (f7c025b). Nothing else changes: `stack`, the units, the page's route and tile, the proposer's user, and the installed apps stay as 1.8a left them, and `install.sh` says so.
@@ -14,7 +14,7 @@
 - The first-admin wording changes on the review, the password form, the done and put-back screens, the Installed panel and `stack review`.
 - The live Speedtest Tracker's Installed panel will say "admin@example.com if the Store made it, or one its database held before" for as long as its database is kept. You decided that's fine.
 
-**How to run it:** as root, in bash, after Lumi's runbook of the same night is done (the deploy of lumi #75 to #77) (this install restarts the engine, which Lumi's mcp-store checks talk to). If a check doesn't match, stop there and send me what it printed. Every step can be run again.
+**How to run it:** as root, in bash, after the same night's Lumi deploy (lumi #75 to #77) is done (this install restarts the engine, which Lumi's mcp-store checks talk to). If a check doesn't match, stop there and send me what it printed. Every step can be run again.
 
 ## 0. Before
 
