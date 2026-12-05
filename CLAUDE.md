@@ -239,7 +239,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `include`, `extends` or `label_file` anywhere, hold several documents, or are over
   1 MiB gets no compose run at all: the entry reads `not root's`. It fails closed, so a
   harmless form there (`develop.watch`'s `include`, say) needs the list or the file
-  changed. The Store's own projects
+  changed. The folders above a project's folder aren't checked: container updates'
+  deploy (step 4.1) checks that `/opt/mediastack` and `/opt` are root's alone. The Store's own projects
   (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
   socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.

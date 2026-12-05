@@ -291,6 +291,8 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 		switch {
 		case errors.Is(err, fs.ErrNotExist) && !need:
 			return nil
+		case errors.Is(err, fs.ErrNotExist):
+			return projectGone{fmt.Errorf("%s isn't there", p)}
 		case err != nil:
 			return fmt.Errorf("%s can't be read", p)
 		case fi.Mode()&fs.ModeSymlink != 0:
@@ -350,6 +352,10 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 	}
 	return nil
 }
+
+// projectGone is a project folder or a required compose file that isn't
+// there: compose can't read it, so the entry reads unreadable (rule 2).
+type projectGone struct{ error }
 
 // composeRefused is rule 9's second half failing: compose files the check
 // can't read as it reads them, or that name files it doesn't check. Their
@@ -644,7 +650,7 @@ func (e *Engine) candidateID(ctx context.Context, name string) string {
 }
 
 // tagCandidate puts the entry's candidate tag on id. The image the tag named
-// before is removed by its id when nothing holds it any more: a pull by
+// before is removed (removeIfUnused) when nothing holds it any more: a pull by
 // digest keeps an image after its last tag goes (its repo@digest stays), so
 // untagging alone would leave it on Docker's disk.
 func (e *Engine) tagCandidate(ctx context.Context, name, id string) error {
@@ -660,7 +666,7 @@ func (e *Engine) tagCandidate(ctx context.Context, name, id string) error {
 }
 
 // untagCandidate takes the entry's candidate tag off, by name, never forced,
-// then removes the image it named by its id when nothing holds it.
+// then removes the image it named (removeIfUnused) when nothing holds it.
 func (e *Engine) untagCandidate(ctx context.Context, name string) {
 	id := e.candidateID(ctx, name)
 	if id == "" {
@@ -756,6 +762,9 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	if !ent.Own {
 		if err := e.rootOnly(ent); err != nil {
 			e.checkLog("update check: %s: %v", ent.Name, err)
+			if errors.As(err, new(projectGone)) {
+				return unreadable(fixedErr("its project folder or a compose file isn't there"))
+			}
 			s.State, s.Reason = StateNotRoots, ReasonNotRoots
 			if errors.As(err, new(composeRefused)) {
 				s.Reason = ReasonUncheckedFiles
@@ -807,7 +816,7 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 		return unreadable(err)
 	}
 	// The candidate recorded last time, if it's neither this one nor the
-	// running image, goes by its recorded id (rule 1) once nothing holds it:
+	// running image, goes (rule 1, removeIfUnused) once nothing holds it:
 	// the tag may have moved on without its removal (a stop in between).
 	if prev.Candidate != "" && prev.Candidate != cand && prev.Candidate != cs[0].ID {
 		defer e.removeIfUnused(ctx, prev.Candidate)
@@ -877,20 +886,31 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 	if prev.Digest == dg && prev.Candidate != "" && prev.Candidate != c.ID && e.candidateID(ctx, ent.Name) == prev.Candidate {
 		return prev.Candidate, dg, reason, nil
 	}
-	if !room.ok(ctx) {
-		return "", "", "", fixedErr("not downloaded: " + room.why)
-	}
+	// An image already here under that digest (a reference change to the
+	// image it runs, say) is read, not downloaded again.
 	pull := repoOf(ref) + "@" + dg
-	if _, err := e.Run.Run(ctx, "docker", "pull", "--quiet", pull); err != nil {
-		return "", "", "", fixedErr("its new image couldn't be downloaded")
+	id, here, err := e.imageID(ctx, pull)
+	if err != nil {
+		return "", "", "", err
+	}
+	if !here {
+		if !room.ok(ctx) {
+			return "", "", "", fixedErr("not downloaded: " + room.why)
+		}
+		if _, err := e.Run.Run(ctx, "docker", "pull", "--quiet", pull); err != nil {
+			return "", "", "", fixedErr("its new image couldn't be downloaded")
+		}
 	}
 	// Once downloaded, it's read and tagged even if a stop comes now (30 s
 	// at most): an untagged pull nothing records would stay on disk.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	id, ok, err := e.imageID(ctx, pull)
-	if err != nil || !ok {
-		return "", "", "", fixedErr("its new image couldn't be read after the download")
+	if !here {
+		var ok bool
+		id, ok, err = e.imageID(ctx, pull)
+		if err != nil || !ok {
+			return "", "", "", fixedErr("its new image couldn't be read after the download")
+		}
 	}
 	if id == c.ID {
 		return id, dg, "", nil // the same image after all: current

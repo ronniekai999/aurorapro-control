@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -418,6 +419,16 @@ func TestReferencesAreNormalisedAsDockerDoes(t *testing.T) {
 	if !found || !match {
 		t.Error("Docker Hub's short caddy@sha256 matches docker.io/library/caddy")
 	}
+	for _, c := range []struct{ digests, ref string }{
+		{"caddy@" + dg("a"), "caddy:2"},
+		{"docker.io/library/caddy@" + dg("a"), "caddy:2"},
+		{"henrygd/beszel-agent@" + dg("a"), "henrygd/beszel-agent:latest"},
+		{"docker.io/henrygd/beszel-agent@" + dg("a"), "henrygd/beszel-agent:latest"},
+	} {
+		if found, match := digestMatch([]string{c.digests}, c.ref, dg("a")); !found || !match {
+			t.Errorf("%s and %s are one repository", c.digests, c.ref)
+		}
+	}
 	if found, _ := digestMatch([]string{"other/caddy@" + dg("a")}, "caddy:2", dg("a")); found {
 		t.Error("another repository's digest isn't this one's")
 	}
@@ -613,7 +624,7 @@ func TestAReplacedCandidateIsRemovedOnlyWhenNothingHoldsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !d.removed[iid("e")] {
-		t.Error("the replaced candidate, untagged and unused, is removed by its id")
+		t.Error("the replaced candidate, untagged and unused, is removed")
 	}
 	d.tags[iid("7")] = 1 // another tag names it too
 	reg.digests[ref] = dg("8")
@@ -787,7 +798,7 @@ func TestEntriesWithDependenciesAreReadByTheirOwnImage(t *testing.T) {
 	_ = d
 }
 
-func TestAnUntaggedCandidateIsRemovedByItsIDNotLeftUnderItsDigest(t *testing.T) {
+func TestAnUntaggedCandidateIsRemovedNotLeftUnderItsDigest(t *testing.T) {
 	e, d, reg := updFixture(t)
 	ref := "example.com/sonarr:latest"
 	reg.digests[ref] = dg("b")
@@ -803,7 +814,7 @@ func TestAnUntaggedCandidateIsRemovedByItsIDNotLeftUnderItsDigest(t *testing.T) 
 		t.Fatalf("sonarr: %+v", s)
 	}
 	if !d.removed[iid("e")] {
-		t.Error("untagging alone leaves a pulled-by-digest image on disk: it's removed by its id")
+		t.Error("untagging alone leaves a pulled-by-digest image on disk: its digest references are removed too")
 	}
 	neverChanged(t, d)
 }
@@ -833,7 +844,7 @@ func TestACandidateReplacedAfterAnEarlyStateIsStillRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !d.removed[iid("e")] {
-		t.Error("the candidate the tag named, replaced after a stopped check, is removed by its id")
+		t.Error("the candidate the tag named, replaced after a stopped check, is removed")
 	}
 }
 
@@ -1086,6 +1097,10 @@ func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
 			got, err := composeEnvFiles(text)
 			t.Errorf("%q slipped past: %v %v", text, got, err)
 		}
+	}
+	// Several documents are refused whatever they name.
+	if _, err := composeEnvFiles("services: {}\n---\nservices: {}\n"); err == nil {
+		t.Error("a file of several documents is refused")
 	}
 	// The repo's own copies of the server's files name wg-easy's alone.
 	for f, want := range map[string]string{"../../server/docker-compose.yml": "wg-easy-init.env", "../../server/monitoring/compose.yaml": ""} {
@@ -1563,5 +1578,112 @@ func TestEntryNamesAreUniqueAndNoStoreAppCanTakeOne(t *testing.T) {
 		if seen[id] {
 			t.Errorf("the catalog app %s has a stack entry's name", id)
 		}
+	}
+}
+
+func TestTheProjectFolderItselfMustBeRoots(t *testing.T) {
+	noCompose := func(t *testing.T, d *updDocker, dir string) {
+		t.Helper()
+		for _, c := range d.calls {
+			if strings.Contains(c, "compose --project-directory "+dir+" ") {
+				t.Fatalf("compose ran in a project that isn't root's alone: %s", c)
+			}
+		}
+	}
+	for name, change := range map[string]func(t *testing.T, dir string){
+		"writable by its group": func(t *testing.T, dir string) {
+			if err := os.Chmod(dir, 0o775); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a link to a folder": func(t *testing.T, dir string) {
+			real := dir + ".real"
+			if err := os.Rename(dir, real); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, dir); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another user's": func(t *testing.T, dir string) {
+			if os.Getuid() != 0 {
+				t.Skip("only root can give a folder away")
+			}
+			if err := os.Chown(dir, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, d, _ := updFixture(t)
+			dir := filepath.Join(e.StackDir, "seerr")
+			change(t, dir)
+			if err := e.NightlyCheck(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if s := stateOf(t, e, "seerr"); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+				t.Fatalf("seerr's folder %s: %+v", name, s)
+			}
+			noCompose(t, d, dir)
+		})
+	}
+	t.Run("a .env that isn't a regular file", func(t *testing.T) {
+		e, d, _ := updFixture(t)
+		env := filepath.Join(e.StackDir, ".env")
+		if err := os.Remove(env); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(env, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+			t.Fatalf("a FIFO .env: %+v", s)
+		}
+		noCompose(t, d, e.StackDir)
+	})
+}
+
+func TestAProjectThatIsntThereIsUnreadable(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := os.Remove(filepath.Join(e.StackDir, "seerr", "compose.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(e.StackDir, "monitoring")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"seerr", "autokuma"} {
+		if s := stateOf(t, e, name); s.State != StateUnreadable || s.Reason != "its project folder or a compose file isn't there" {
+			t.Errorf("%s with no project: %+v", name, s)
+		}
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent {
+		t.Errorf("another project is read as before: %+v", s)
+	}
+	if d.saw("compose --project-directory " + filepath.Join(e.StackDir, "seerr")) {
+		t.Error("compose ran in a project with no compose file")
+	}
+}
+
+func TestAnImageAlreadyHereUnderTheDigestIsntDownloaded(t *testing.T) {
+	e, d, reg := updFixture(t)
+	e.freeSpace = func(string) (uint64, error) { return 1 << 30, nil } // short of the 10 GiB
+	beta := "example.com/emby:beta"
+	d.compose["emby"] = beta
+	reg.digests[beta] = dg("b")
+	d.images["example.com/emby@"+dg("b")] = d.containers["emby"].id // :beta is the image Emby runs
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "emby"); s.State != StateCurrent {
+		t.Fatalf("emby: %+v", s)
+	}
+	if d.saw("pull") {
+		t.Error("an image already here under its digest is downloaded again")
 	}
 }
