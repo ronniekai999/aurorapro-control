@@ -1045,6 +1045,36 @@ never had, so the try asks for Plex stats and gets Tautulli.)
     3 says what a second try doesn't print, and step 7 waits until step 6 is confirmed and picks the newest
     `stack` copy by name. Review round 4, of those fixes: clean, with three wording nits, applied as it
     suggested.
+  - Deployed (Dec 4, from merged `master`, 80f9510; tarball `c790309c7f815cf4`).
+    - Step 0: #67 was already live (`team_name` in the running binary and the source), so its deploy had
+      run.
+    - Step 2: `exit 0`.
+    - Steps 3 to 5:
+      - install.sh added `MCP_STORE_TOKEN` (`.env`'s three counts `1`), all ten Lumi containers came up
+        healthy, mcp-store among them, and mcp-store's check answered (3 Store apps, 39 names taken,
+        13 reserved; LinuxServer's list, 224 images).
+      - `add-store-drafts.py` added `servers.store`, `app_lookup` and the six admin tools; check-config
+        said `config ok`.
+      - The admin lane's `max_tools` is 40. Lumi came back healthy, connected to `store`.
+      - Step 5: both `OK` lines, every container up and healthy, no Tautulli draft yet.
+    - Step 6, the try:
+      - Lumi offered Tautulli and asked before putting up its card. The card was right (`v2.19.1-ls252`,
+        port 8181, `/config`). The press added the draft, and the page installed it (healthy within a
+        minute, behind Tinyauth). "Is Tautulli installed now?" got a yes, and the undo left the draft
+        `undone` and no container.
+      - Step 6.3 ("is it installed yet?" before the install) was missed and redone after the undo, with a
+        second draft, discarded afterwards. Lumi said "not yet", which was true, but placed the draft
+        wrongly: "waiting for your press on the card in this DM", when the press had added it to the
+        Store page. The audit (tool names and times only) shows it had called `store.status` after the
+        press, whose answer gives a draft's kind and state (`waiting`) and nothing of where it waits, so
+        it most likely read the draft's `waiting` as the card's. A wrong account of where a draft waits
+        isn't the claim check's to catch (it checks only claims that an app is installed), so this is a
+        follow-up in ClickUp (`store.status` to say where a waiting draft waits).
+      - The try left, as any undo or discard does, `APPDATA/tautulli`, `apps/tautulli/.env`, the image and
+        the two drafts' files (`undone` and `discarded`).
+    - Step 7: the Store's Phase 1 copies (`*.bak-d18`, `*.bak-d18a`, `/root/d18-backup`,
+      `stack.bak.20261202-050704`) were removed, so `docs/store-drafts-deploy.md`'s rollbacks 8.8 and R
+      can't run now. `/root/d27-backup` and `lumi:before-d27` stay until the next Lumi deploy.
 
 ## Decision log
 
@@ -1124,4 +1154,25 @@ Assumptions (they stand unless Ronnie changes them):
 | 2.4 Only the owner, only in DMs | merged (lumi #71, here #33; Dec 3) |
 | 2.5 The storedraft card | merged (lumi #72, here #34; Dec 3) |
 | 2.6 The claim check | merged (lumi #73, here #35; Dec 3) |
-| 2.7 Deploy and the live try | runbook written, in review (lumi #74, here #36) |
+| 2.7 Deploy and the live try | merged (lumi #74, here #36; Dec 4); deployed (Dec 4): every check in the runbook passed but step 6.3's, run late with a second draft, where Lumi said "not yet" but placed the waiting draft on its card, not the Store page (a ClickUp follow-up); Tautulli's draft was proposed from a card, installed and undone on the page; the Store's Phase 1 copies are gone (step 7) |
+
+## Execution record (Dec 4)
+
+- **Shipped:** both phases, each deployed on the live server. Phase 1 (the Store takes drafts) was deployed
+  Dec 2, with 1.8a the same day. Phase 2 (Lumi finds and proposes) was deployed Dec 4. PRs are in the
+  Progress table; the deploys' evidence is in its 1.8 and 1.8a rows and in 2.7's as-built notes.
+- **Deviations from the plan as approved:**
+  - 1.8's page try used LinuxServer's nginx, not FreshRSS: FreshRSS's first start outlasted the 3-minute
+    wait. 1.8a was added (Dec 2, D18): the wait became 10 minutes and ends early on a dead container, and
+    FreshRSS's try ran there.
+  - From 2.6's sixth review, a wording the claim check misses or misreads is a low, carried to Lumi's
+    README and ClickUp; structural findings and regressions are still fixed (Ronnie, Dec 3).
+  - 2.7's try used Tautulli, an app the Store had never had, not FreshRSS again (Ronnie, Dec 3). Its
+    tests were Lumi's Go tests on the server, not the try suite.
+  - 2.7 added `deploy/add-store-drafts.py` (lumi) for the `lumi.yaml` edits install.sh never makes, and
+    install.sh starts mcp-store itself, before `lumi.yaml` names it, where the plan had
+    `docker compose up -d mcp-store` after Lumi's restart.
+- **Left, in ClickUp:**
+  - The reviews' low findings and the claim check's known wordings (Lumi's README lists them).
+  - `store.status`'s waiting draft, misread at the live try (above).
+  - Not planned yet: what the plan leaves out of v1 ("Not yet specified", "Later, out of v1").

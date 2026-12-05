@@ -3,9 +3,10 @@
 The AuroraPro server's stack scripts (`server/`) and the Store (`store/`, `cmd/`,
 `deploy/`). One Go module at the repo root. Plan: `plans/archive/store-plan.md` (S0 to
 S3, done and deployed by Nov 29; its follow-ups are in ClickUp); Store drafts:
-`plans/pending/store-drafts.md` (Phase 1 deployed Dec 2; Phase 2's code is in the lumi
-repo, and here it brings `store/catalog/testdata/linuxserver-drafts.json` (step 2.1, and
-any later refresh of LinuxServer's snapshot) and this plan's progress); tracker: ClickUp
+`plans/archive/store-drafts.md` (done: Phase 1 deployed Dec 2, Phase 2 Dec 4; Phase 2's
+code is in the lumi repo, and here it brought
+`store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
+LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker: ClickUp
 (AuroraPro › Lumi › Server).
 
 ## Workflow
@@ -382,18 +383,15 @@ any later refresh of LinuxServer's snapshot) and this plan's progress); tracker:
     them (it backs up only `stack`), so each deploy's steps copy both first
     (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
     Store drafts' deploys use the same scheme with a `d` and the step's dot dropped
-    (`.bak-d18` for 1.8, named for the deploy that made the copy): `.bak-d18` holds the
-    programs 1.8's deploy replaced (S3.4's, which can't undo a draft), `.bak-d18a` those
-    1.8a's replaced (1.8's). Both, with `/root/d18-backup` (the sha256 records and the
-    source, `install.sh` and `stack` copies the rollbacks read) and install.sh's
-    `/opt/mediastack/stack.bak.<date>` from 1.8, are kept until Store drafts' step 2.7,
-    whose step 7 (Lumi's README, "Store drafts: the deploy") lets them go.
-    Roll them back with `docs/store-drafts-deploy.md`: 8.8 puts back 1.8's programs and
-    source (1.8a changed nothing else); R puts back S3.4's programs and `stack`
-    (`b44351e5…`, unchanged since S3.3), and the source and `install.sh` from before 1.8.
-    Each checks the programs it puts back against the sha256 recorded before its deploy;
-    R checks `stack` by its fingerprint.
-    Undo first any app the older engine's catalog lacks (it can't undo those). Then
+    (`.bak-d18` for 1.8, named for the deploy that made the copy). Store drafts' copies
+    (`.bak-d18`, `.bak-d18a`, `/root/d18-backup` and install.sh's
+    `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at step 7 of Store
+    drafts 2.7's runbook (Lumi's README), once Phase 2 was live:
+    `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. The live programs
+    are 1.8a's, and no Store drafts copy of an older one remains. The next deploy of the
+    programs takes its own copies first.
+    A rollback to such copies: undo first any app the older engine's catalog lacks (it
+    can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
