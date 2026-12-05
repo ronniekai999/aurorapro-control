@@ -236,12 +236,16 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
   fingerprints checked; capitals and a query got 401 and `//` a 400, before the app;
   escapes and dot segments rest on the CI test). Ronnie then changed Bazarr's API key
   (Nov 29, between the installs at 17:50 and 17:58 UTC), so the key the catch-all
-  exposed is no longer live; the 17:58 install and the one at 22:22 (the live container)
-  read the new key. Checked Dec 5 on the server, comparing without printing: the
-  journal keeps the `apps/bazarr/.env` each install replaced; the key of every install
-  through 17:50 differs from the key in Bazarr's settings on Dec 5, the 17:58 install's
-  is that key, and so are `STORE_TILE_KEY` in `apps/bazarr/.env` and the container's
-  `homepage.widget.key` label, so its tile is current. An install reads the key from
+  exposed is no longer live, and the new one was never behind it; the 17:58 install and
+  the one at 22:22 Nov 29 (the live container) read the new key. Checked Dec 5 on the
+  server, comparing and counting without printing. The journal keeps the
+  `apps/bazarr/.env` each install replaced, so an install's key is in the copy the next
+  install kept (the live one's in `apps/bazarr/.env`): the key of every install through
+  17:50 differs from the key in Bazarr's settings on Dec 5, the 17:58 install's is that
+  key, and so are `STORE_TILE_KEY` and the container's `homepage.widget.key` label, so
+  its tile is current. It also keeps the route each undo removed: from the 17:49 undo on
+  (the hand fix, then the 17:50 and 17:58 installs' routes) each has the exact matcher
+  (`orig_uri`), as does the live route. An install reads the key from
   Bazarr's settings: after another key change, undo Bazarr and install it again from
   the page. An older engine (2.3's, 3.1's) still writes `path` alone: after rolling the
   programs back to one, don't undo or reinstall an app with a public health path until
