@@ -102,8 +102,9 @@ These rules hold in every step below.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits).
 2. **An entry's state**, one at a time, the first that applies in this order: `missing` (no
    container); `stopped` (its container isn't running: an update never starts one);
+   `not root's` (rule 9: judged first, so nothing below runs compose in such a project);
    `unreadable` (the registry or a read failed, in fixed words); `pinned` (a digest in its
-   compose file: never asked); `not root's` (rule 9); `split` (a pair's two containers run different images: refused,
+   compose file: never asked); `split` (a pair's two containers run different images: refused,
    and brought level on the server as its runbook says); `settings changed` (rule 3);
    `failed last time` (this candidate
    was tried and put back); `update`; `current`. An `update` says why: a newer image for its
@@ -145,7 +146,9 @@ These rules hold in every step below.
    has changed since (a `stack update` or a reinstall in between never gets an older image
    applied over it). Then, in this order:
    1. check the settings hash again (rule 3) and run rule 6's path and link checks;
-   2. tag the running image `aurora-store/rollback:<entry>-<op>`;
+   2. tag the running image `aurora-store/rollback:<entry>-<op>`, and, for an `update` to
+      another reference, what that reference names now (`…-<op>-ref`; none recorded when it
+      names nothing);
    3. push `update_up` and then `retag_image`, both before the tag moves; then tag the
       candidate onto the app's own reference;
    4. the dry-run guard (rule 3); a refusal runs the put-back and leaves the entry `update`
@@ -155,7 +158,10 @@ These rules hold in every step below.
       (step 1.3); a refusal runs the put-back, which recreates nothing that changed, the
       entry reads `failed last time` (this image refuses the config), and an Update all run
       stops;
-   6. stop the container(s), check rule 6's paths and free space again, stream and sync
+   6. for an entry whose row copies nothing (Caddy, Homepage, Dozzle, the Beszel agent),
+      skip this step: nothing is stopped here, no `restore_db` is pushed, and step 7's
+      `up -d` recreates it. Otherwise: stop the container(s), check rule 6's paths and free
+      space again, stream and sync
       every database copy (rule 6), check each container is still stopped with the same
       `State.FinishedAt` as when it was stopped (nothing, such as Lumi's `ops.restart` or a
       `docker restart`, started it mid-copy), and only then push `restore_db`; a refusal or
@@ -165,11 +171,18 @@ These rules hold in every step below.
       exits, dies or restarts three times.
 5. **Put back** (the journal runs undos last-pushed-first; the next start's recover runs the
    same after a crash): `restore_db` (only if pushed) stops the container(s) and restores the
-   copies, then checks each is still stopped with the same `State.FinishedAt` (else it fails,
-   and the op ends `rollback_failed`, naming what started it); whenever it runs it clears the
-   done marks of `retag_image` and `update_up`, so a retried put-back (`aurora-store
-   recover` after an earlier one failed part-way) always tags and starts again after it, and
-   never leaves the app stopped; `retag_image` tags the rollback image back onto the app's reference; `update_up`
+   copies, then checks each is still stopped with the same `State.FinishedAt`. It's the one
+   undo whose failure ends the put-back there (today's `rollback()` carries on past a failed
+   undo; update ops mark `restore_db` as stopping it): later undos don't run, the
+   container(s) stay stopped on a half-restored set rather than start the old image on it,
+   and the op ends `rollback_failed`, naming why (something started a container, no room,
+   a read or write failed). This is the one case an update leaves an app down on purpose;
+   `aurora-store recover` runs `restore_db` again. Before restoring, it checks free space on
+   the settings folder's own filesystem for every file that differs (the files set aside
+   stay, so both must fit). An engine stop is honoured before a restore starts, never
+   between its files: a restore once begun finishes. Whenever `restore_db` runs it clears the
+   done marks of `retag_image` and `update_up`, so a retried put-back always tags and starts
+   again after it; `retag_image` tags the rollback image back onto the app's reference; `update_up`
    recreates the container(s) from it, starts any that are stopped, and waits for the probe
    again (a container that never left the old image is still started and probed, never
    left down). A put-back after a failed probe or start reads `failed last time`; one caused
@@ -178,7 +191,10 @@ These rules hold in every step below.
    For an `update` whose compose files name another reference (Emby's `:beta`), `retag_image`
    puts the rollback image back on the reference the container was made from, and
    `update_up` recreates it with the scratch override naming that reference (rule 3), so it
-   runs and says the old reference again. If the old
+   runs and says the old reference again. The new reference (`:beta`) is put back where it
+   was before the update: rule 4.2 records what it named then (tagged
+   `aurora-store/rollback:<entry>-<op>-ref`), or untagged if it named nothing, so no later
+   `stack update` or deploy starts the failed candidate unchecked. If the old
    image doesn't answer either, the op ends `rollback_failed`: the app may be down, and, as
    with any such op today, the Store refuses new ops until `aurora-store recover` (or
    `abandon`) on the server; the page, Lumi and the op's log say so plainly. An engine stop
@@ -205,17 +221,22 @@ These rules hold in every step below.
    judged on their own, whatever their main file's comparison said: every `-wal`, `-shm` or
    `-journal` there now that the copy lacks or that differs from the copy is renamed aside
    (a `-wal` the new version left holds its migration, which the old image would replay),
-   and the copy's own put back. A rename replaces a link and never writes through one, and
+   and the copy's own put back. For a row that copies every file (AutoKuma's, and the
+   whole-folder fallback), every regular file there now that the copy lacks (a new database,
+   a new snapshot) is renamed aside too, so the old image never reads the new version's
+   files beside its own. A rename replaces a link and never writes through one, and
    it stays within the folder, so it never crosses filesystems. Nothing is deleted: the Store never
    deletes app data. The op's page lists the files set aside, and they stay until someone
    removes them. A set-aside name never replaces another (`renameat2` with
    `RENAME_NOREPLACE`, numbered on a clash), so a put-back run again after a crash keeps the
    first one. The copies hold API keys, password hashes and WireGuard private keys: root's
-   0600 in 0700 folders, never logged. A copy, a restore and a check's pulls look for the
-   engine stopping between files and pulls, and a pull is cut short by it, so a stop stays
-   inside the unit's 15 minutes; the op is then put back as rule 5 says.
+   0600 in 0700 folders, never logged. A copy and a check's pulls look for the engine
+   stopping between files and pulls, and a pull is cut short by it, so a stop stays inside
+   the unit's 15 minutes; the op is then put back as rule 5 says. A restore, once begun,
+   finishes (rule 5).
 7. **Clean-up** (after the nightly check): for update ops older than 7 days (by the op's
-   time, never the image's), and never one `running` or `rollback_failed`, it untags the
+   time, never the image's), and never one `running`, `rollback_failed` or abandoned (its
+   copies may be the only database from before the update), it untags the
    engine's own tags by name (never by id, never forced), removes the database copies in the
    journal, and removes each image a removed tag held, by its recorded id, only when it has
    no tags left and no container uses it. Candidates of entries gone from the list (an app
@@ -291,7 +312,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     it reads from `updates.json` at that moment.
 - Verification command: `go vet ./... && go test -count=1 ./...`, and the CI job
 - Files likely touched: `store/engine/updates.go`, `store/engine/journal.go`,
-  `store/api/api.go`, `store/system/system.go` (the prober's address),
+  `store/api/api.go`, `store/page/flow.go` (`putBackTitles`), `store/system/system.go`
+  (the prober's address),
   `cmd/aurora-store/main.go`, `.github/workflows/*`, `CLAUDE.md`
 - Test seams: fakes for each branch; the real-Docker job for the mechanism; the dry-run
   guard's test against the pinned compose version's output.
@@ -313,11 +335,12 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 #### Step 1.2c: the deployed page names the new ops (Size: S)
 - Acceptance criteria:
   - Phase 1 may deploy before the Updates tab, so the page as deployed names the new op
-    kinds: Activity labels `update`, `apply_settings` and a run ("Update", "Apply
-    settings", "Update all", never "Install"), the busy notice and op wording say
+    kinds: Activity labels `update` and `apply_settings` ("Update", "Apply settings",
+    never "Install") and marks the ops of an Update all run as part of it (a run isn't
+    journaled, so it has no Activity line of its own), the busy notice and op wording say
     "updating sonarr", and an op's page works for an entry outside the catalog (looked up in
     the engine's list, not `lookupApp`); `opIDRE` (`store/page/flow.go`) takes
-    `apply_settings` and a run's `<time>-update_all`.
+    `update`, `apply_settings` and a run's `<time>-update_all`.
 - Verification command: `go vet ./... && go test -count=1 ./...` (the browser test in CI)
 - Files likely touched: `store/page/*`, `store/page/templates/*`, `CLAUDE.md`
 - Test seams: the page's handler tests against a fake engine.
@@ -333,7 +356,10 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     own 502 when the page's socket is down, so a page that's down never fails Caddy's
     update); a guarded host still answering with
     Tinyauth's login (as `Prober.Address` checks); and `/API/SUMMARY` and `/api/summary?x`
-    still going to Tinyauth, so a new Caddy can't open a way past it.
+    still going to Tinyauth, so a new Caddy can't open a way past it. The guard checks first
+    ask Tinyauth itself (127.0.0.1:3010): when it doesn't answer, they read "can't tell",
+    and the update ends put back with that reason, leaving the entry `update` rather than
+    `failed last time`, so a Tinyauth outage never marks a good Caddy image bad.
   - Tinyauth: its own health path (read at pickup), the same guard checks, and the engine's
     local-users check (`store/api/gate.go`) run again before the op ends, its result handed
     to the gate (through a callback the API gives the engine at start: `api` imports
@@ -437,6 +463,11 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
     the op or run once journaled: a
     repeat with the same request id answers the op or run it already started for it, never
     "busy", so a retried or recovered press never starts a second one.
+  - The engine starts at most two updates of one entry from Lumi in 24 hours, counted from
+    journaled ops whose `Who` is `lumi` (so a restart doesn't reset it); a repeat of a
+    request id doesn't count again, and an Update all run counts once for each entry it
+    updates. A third is refused, saying so in fixed words, so a misbehaving mcp-store
+    can't keep updating a failing plumbing image (a proposer test covers it).
   - Ops started there are recorded as Lumi's (`Who` gains `lumi`), with the owner's Discord
     user id for the record only (rule 10): `Who.Check` accepts it, the log's `from()` says
     "from Lumi" (never "from the command line"), and the page's From column says "Lumi".
@@ -478,10 +509,8 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
     and to look at the Store page, and sends nothing (unlike storedraft's `settle`, which only
     reads; implementer's choice, so no update starts long after the press). One card's press
     never picks up another card's op.
-  - The engine starts at most two updates of one entry from Lumi in 24 hours (a third is
-    refused, saying so), so a misbehaving mcp-store can't keep updating a failing plumbing
-    image. The card also covers an
-    entry in `failed last time` ("Try again"), as the page does.
+  - The card also covers an entry in `failed last time` ("Try again"), as the page does,
+    and says so plainly when the engine refuses a press for its daily limit (step 3.1).
 - Verification command: `go vet ./... && go test -count=1 ./...` (lumi)
 - Files likely touched: `internal/store/*`, `cmd/mcp-store`, `internal/config/config.go`,
   `internal/agent/agent.go`, `internal/bot/storeupdate.go` (new), `internal/state/*`,
@@ -535,6 +564,7 @@ and put back (rule 4.6); the programs' backup names
 | What an update copies | A fixed list per entry; nothing for Homepage, Dozzle, Caddy and the Beszel agent (implementer's choice, for Ronnie's sign-off) | Named files can be checked and restored exactly; those four have no database an update migrates |
 | Apps with no copy row | A draft or a later catalog app copies its whole settings folder, link-safe, refused above 2 GiB; every catalog app must have a row (implementer's choice, for Ronnie's sign-off) | A draft still gets copies, as Ronnie asked for every update |
 | Refusals in Update all | Refused before anything changed (images changed since the list, rule 4.1's hash or rule 6's first checks): skipped, and the run goes on. Refused after the tag moved (the dry-run guard, Caddy's validate, rule 6's checks after the stop, a container restarted mid-copy): put back, and the run stops; Caddy's validate refusal reads `failed last time` (implementer's choice, for Ronnie's sign-off) | Nothing changed in the first cases; in the others something did, and the safe answer is to stop |
+| A database restore that fails | The put-back stops there and leaves the app stopped, `rollback_failed`, until `aurora-store recover` (implementer's choice, for Ronnie's sign-off) | Starting the old version on a half-restored database could corrupt it; down and intact beats up and damaged |
 | Lumi's updates of one entry | At most two in 24 hours; Recover re-sends a lost press only within 15 minutes (implementer's choice, for Ronnie's sign-off) | A misbehaving mcp-store can't loop a failing plumbing update; no update starts long after a press |
 | After a compose upgrade | Every update is refused until a reviewed PR adds that compose version's dry-run lines (implementer's choice, for Ronnie's sign-off) | The guard fails closed rather than trust output it hasn't seen |
 | Projects not root's alone | Read `not root's` and refused (implementer's choice) | Compose there would act on files someone else may change |
