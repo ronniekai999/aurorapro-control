@@ -38,6 +38,8 @@ type updDocker struct {
 	hangPull   chan struct{} // closed when a pull starts; the pull then waits for its ctx
 	onInspect  func(name string)
 	onTag      func()
+	onPs       func()
+	warn       bool // the CLI prints a warning on stderr before every answer
 	strict     bool // refuse a command whose context is done, as a cut-short exec would
 }
 
@@ -64,6 +66,17 @@ func (d *updDocker) Run(ctx context.Context, name string, args ...string) (strin
 	if args[0] == "tag" && d.onTag != nil {
 		d.onTag()
 	}
+	if args[0] == "ps" && d.onPs != nil {
+		d.onPs()
+	}
+	if d.warn {
+		out, err := d.run(ctx, name, args...)
+		return "WARNING: Error loading config file: /root/.docker/config.json\n" + out, err
+	}
+	return d.run(ctx, name, args...)
+}
+
+func (d *updDocker) run(ctx context.Context, name string, args ...string) (string, error) {
 	d.mu.Lock()
 	cmd := name + " " + strings.Join(args, " ")
 	d.calls = append(d.calls, cmd)
@@ -96,7 +109,14 @@ func (d *updDocker) Run(ctx context.Context, name string, args ...string) (strin
 		}
 		return id + "\n", nil
 	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{json .RepoDigests}}":
-		b, _ := json.Marshal(d.digests[last])
+		ds := append([]string(nil), d.digests[last]...)
+		for ref, id := range d.images {
+			if id == last && strings.Contains(ref, "@") {
+				ds = append(ds, ref)
+			}
+		}
+		sort.Strings(ds)
+		b, _ := json.Marshal(ds)
 		return string(b) + "\n", nil
 	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{len .RepoTags}}":
 		n := d.tags[last]
@@ -118,7 +138,21 @@ func (d *updDocker) Run(ctx context.Context, name string, args ...string) (strin
 		}
 		return "", nil
 	case args[0] == "image" && args[1] == "rm":
-		delete(d.images, last) // a tag alone: the image stays under its repo@digest
+		// A tag or a digest reference: the image goes only with its last name.
+		id, ok := d.images[last]
+		delete(d.images, last)
+		if ok {
+			named := false
+			for _, other := range d.images {
+				named = named || other == id
+			}
+			if !named {
+				if d.removed == nil {
+					d.removed = map[string]bool{}
+				}
+				d.removed[id] = true
+			}
+		}
 		return "", nil
 	case args[0] == "tag":
 		d.images[args[2]] = args[1]
@@ -299,10 +333,12 @@ func neverChanged(t *testing.T, d *updDocker) {
 			t.Errorf("the check ran compose on a container: %s", c)
 		case f[1] == "stop" || f[1] == "start" || f[1] == "restart" || f[1] == "rm" || f[1] == "kill":
 			t.Errorf("the check touched a container: %s", c)
-		case f[1] == "image" && f[2] == "rm" && !strings.HasPrefix(f[3], candidateRepo+":") && !strings.HasPrefix(f[3], "sha256:"):
+		case f[1] == "image" && f[2] == "rm" && !strings.HasPrefix(f[3], candidateRepo+":") && !strings.Contains(f[3], "@sha256:"):
 			t.Errorf("the check removed an image by a name not its own: %s", c)
 		case f[1] == "image" && f[2] == "rm" && hasArg(f, "-f"), f[1] == "rmi":
 			t.Errorf("the check forced a removal: %s", c)
+		case f[1] == "image" && f[2] == "rm" && strings.HasPrefix(f[3], "sha256:"):
+			t.Errorf("the check removed an image by its id, which takes a tag added since: %s", c)
 		}
 	}
 }
@@ -974,17 +1010,36 @@ func TestDozzleCopiesNothingAndReferencesHaveNoDotParts(t *testing.T) {
 
 func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
 	for text, want := range map[string]string{
-		"services:\n  a:\n    env_file: ./a.env\n":                                                       "a.env",
-		"services:\n  a:\n    env_file: [\"x.env\", 'y.env']\n":                                          "x.env y.env",
-		"services:\n  a:\n    env_file:\n      - x.env\n      - ./y.env\n    image: z\n":                 "x.env y.env",
-		"services:\n  a:\n    env_file:\n      # note\n      - path: ./w.env\n        required: false\n": "w.env",
-		"services:\n  a:\n    image: z # env_file in a comment\n":                                        "",
-		"services:\n  a:\n    env_file: .env\n":                                                          ".env",
+		"services:\n  a:\n    env_file: ./a.env\n":                                                                "a.env",
+		"services:\n  a:\n    env_file: [\"x.env\", 'y.env']\n":                                                   "x.env y.env",
+		"services:\n  a:\n    env_file:\n      - x.env\n      - ./y.env\n    image: z\n":                          "x.env y.env",
+		"services:\n  a:\n    env_file:\n      # note\n      - path: ./w.env\n        required: false\n":          "w.env",
+		"services:\n  a:\n    image: z # env_file in a comment\n":                                                 "",
+		"services:\n  a:\n    env_file: .env\n":                                                                   ".env",
+		"services:\n  a:\n    env_file:\n    - ./i.env\n    - path: j.env\n      required: false\n    image: z\n": "i.env j.env",
+		"services:\r\n  a:\r\n    env_file: ./c.env\r\n":                                                          "c.env",
+		"x-app: &app\n  restart: always\nservices:\n  a:\n    <<: *app\n    command: [\"a\\\\.b\", \"it's\"]\n":   "",
+		"services:\n  a:\n    command: \"over\n      two lines\"\n":                                               "",
 	} {
 		got, err := composeEnvFiles(text)
 		if err != nil || strings.Join(got, " ") != want {
 			t.Errorf("%q: %v %v, want %q", text, got, err, want)
 		}
+	}
+	// Every other form compose takes is either refused, or read as the env
+	// file it names, which the list then doesn't know: caught either way.
+	known := map[string]bool{".env": true, "wg-easy-init.env": true}
+	caught := func(text string) bool {
+		got, err := composeEnvFiles(text)
+		if err != nil {
+			return true
+		}
+		for _, n := range got {
+			if !known[n] {
+				return true
+			}
+		}
+		return false
 	}
 	for _, text := range []string{
 		"include:\n  - other.yaml\n",
@@ -1012,10 +1067,22 @@ func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
 		"services:\n  svc: {labels: {a: \"b #\"}, image: x, env_file: ./evil.env}\n",
 		"services:\n  a:\n    label_file: ./labels\n",
 		"services:\n  a:\n    image: x\n---\nservices:\n  b:\n    env_file: ./evil.env\n",
-		"services:\n  a:\n    command: \"over\n      two lines\"\n",
+		"services:\n  a:\n    env_file: \".env #x\"\n",
+		// From the fifth review: tags, anchors before quoted keys, aliases in
+		// flow mappings, false comments, lone line breaks, a quoted comma.
+		"services:\n  a:\n    !!binary ZW52X2ZpbGU=: x.env\n",
+		"services:\n  a:\n    !!str \"env\\x5ffile\": evil.env\n",
+		"services:\n  a:\n    &k \"env_file\": evil.env\n",
+		"!!str \"incl\\x75de\": [o.yaml]\n",
+		"services:\n  app: {image: alpine, x-n: &n \" # \", env_file: evil.env}\n",
+		"x-k: &a env_file\nservices:\n  app: {image: alpine, *a : evil.env}\n",
+		"services:\n  a:\n    image: alpine #\r    env_file: evil.env\n",
+		"services:\n  a:\n    image: alpine #\u0085    env_file: evil.env\n",
+		"services:\n  a:\n    env_file: [\"wg-easy-init.env,.env\"]\n",
 	} {
-		if _, err := composeEnvFiles(text); err == nil {
-			t.Errorf("%q should refuse", text)
+		if !caught(text) {
+			got, err := composeEnvFiles(text)
+			t.Errorf("%q slipped past: %v %v", text, got, err)
 		}
 	}
 	// The repo's own copies of the server's files name wg-easy's alone.
@@ -1265,6 +1332,8 @@ func TestARecordedCandidateTheTagLeftIsStillRemoved(t *testing.T) {
 	// The last check recorded candidate e, but a stop cut its removal short
 	// after the tag had moved on to 8.
 	d.images[candidateTag("sonarr")] = iid("8")
+	d.images["example.com/sonarr@"+dg("8")] = iid("8") // both pulled by digest, so held by it
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
 	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1296,6 +1365,8 @@ func TestARemovalRunsOnPastAStop(t *testing.T) {
 	reg.digests[ref] = dg("7")
 	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
 	d.images[candidateTag("sonarr")] = iid("8")
+	d.images["example.com/sonarr@"+dg("8")] = iid("8") // both pulled by digest, so held by it
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
 	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -1315,5 +1386,52 @@ func TestARemovalRunsOnPastAStop(t *testing.T) {
 	}
 	if d.images[candidateTag("sonarr")] != iid("7") {
 		t.Error("a pulled image is tagged though a stop came after its download")
+	}
+}
+
+func TestATagAddedSinceTheReadIsNeverTakenWithTheImage(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	d.onPs = func() { once.Do(func() { d.mu.Lock(); d.images["someone/else:1"] = iid("e"); d.mu.Unlock() }) }
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.images["someone/else:1"] != iid("e") || d.removed[iid("e")] {
+		t.Error("a tag added after the check read none is kept, with its image")
+	}
+	neverChanged(t, d)
+}
+
+func TestAWarningOnStderrDoesntSpoilTheReads(t *testing.T) {
+	e, d, _ := updFixture(t)
+	d.warn = true
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sonarr", "emby", "homepage"} {
+		if s := stateOf(t, e, name); s.State != StateCurrent {
+			t.Errorf("%s with a warning before every answer: %+v", name, s)
+		}
+	}
+}
+
+func TestAnUnreadableListIsntOverwritten(t *testing.T) {
+	e, _, _ := updFixture(t)
+	if err := os.WriteFile(e.updatesPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "failed-last-time") {
+		t.Fatalf("a check on an unreadable list: %v", err)
+	}
+	if b, _ := os.ReadFile(e.updatesPath()); string(b) != "{not json" {
+		t.Error("the unreadable list, which holds the failed marks, was overwritten")
 	}
 }

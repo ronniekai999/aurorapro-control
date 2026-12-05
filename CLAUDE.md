@@ -111,8 +111,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     says it has made its admin, the engine starts it again without them, so no running
     container has it. The file is kept, like the folder.
   - Dozzle's login (step 3.2; Ronnie, Nov 29): no copy of the password at all, only its
-    bcrypt hash (`golang.org/x/crypto/bcrypt`, cost 11; the module's one outside
-    dependency, pinned in `go.mod` and `go.sum`), in `APPDATA/dozzle/users.yml`, root's
+    bcrypt hash (`golang.org/x/crypto/bcrypt`, cost 11; pinned in `go.mod` and `go.sum`,
+    as the module's other outside dependency, `go.yaml.in/yaml/v3`, is: container updates
+    read compose files with it), in `APPDATA/dozzle/users.yml`, root's
     0600, in a settings folder the engine makes root's 0700 (Dozzle runs as root). The
     engine writes it through the folder opened without following a link, before
     Dozzle's first start, only when it isn't there; a kept one is used as it is, and the
@@ -232,22 +233,22 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   In a project the engine didn't write, compose runs only when its folder, compose
   files, `.env` and the env files the list knows (the stack's `wg-easy-init.env`) are
   root's alone, and every env file its compose files name is `.env` or one the list
-  knows. The engine reads that from the compose files itself, as plain block YAML only
-  (no YAML library; `golang.org/x/crypto` stays the module's one outside dependency): the
-  plain `env_file` key in each of its forms. A project whose compose files name another,
-  use `include:`, `extends:` or `label_file:`, name any of those keys another way
-  (quoted, in `{...}` or `[...]`, JSON), or use YAML that reader doesn't take (escapes
-  other than `\\`, `\"` and `\/`, explicit or alias keys, a merge of anything but one
-  alias, several documents, a quoted value over several lines, a file over 1 MiB) gets no
-  compose run at all: the entry reads `not root's`. It fails closed, so a harmless form
-  there needs the list or the file changed. The Store's own projects
+  knows. The engine reads that from the compose files itself, decoding them as compose
+  does (`go.yaml.in/yaml/v3`: tags, anchors, aliases, merges and escapes resolved) and
+  looking at every key: a project whose compose files name another env file, use
+  `include`, `extends` or `label_file` anywhere, hold several documents, or are over
+  1 MiB gets no compose run at all: the entry reads `not root's`. It fails closed, so a
+  harmless form there (`develop.watch`'s `include`, say) needs the list or the file
+  changed. The Store's own projects
   (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
   socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.
-  It writes `/var/lib/aurora-store/updates.json` (root's 0600), and removes only its own
-  candidates: their tag by name, never forced, then the image that tag named by its id,
-  only when no tag names it and no container uses it (a pull by digest keeps an image
-  after its last tag goes). `GET /v1/updates` is root's until the page's tab (step 2.1).
+  It writes `/var/lib/aurora-store/updates.json` (root's 0600; one it can't read stops
+  every check until a person fixes or removes it, since it holds the failed-last-time
+  marks), and removes only its own candidates: their tag by name, never forced, then,
+  when no tag names that image and no container uses it, its digest references by name
+  (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), never the
+  image by its id, so a tag added in between is never taken. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

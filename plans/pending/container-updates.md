@@ -128,7 +128,9 @@ These rules hold in every step below.
    was tried and put back); `update`; `current`. The registry is asked only once `split`
    and `settings changed` are ruled out (neither pulls an image), so an entry that is
    either reads that state even when its registry wouldn't have answered; `unreadable`
-   before them covers the reads that come first (its containers, its compose files). An
+   before them covers the reads that come first (a container that can't be read reads
+   `unreadable` before `missing` could be known, compose files that can't before
+   `pinned`). An
    `update` says why: a newer image for its
    tag; its tag already moved to another image through a pull outside the Store (that image
    becomes the candidate); or its compose files now name another image reference (Emby's
