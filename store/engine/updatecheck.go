@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -43,15 +44,21 @@ func (e *Engine) checkLog(format string, args ...any) {
 
 // CheckNow starts a check a person asked for (the page, Lumi or the command
 // line): ErrBusy while an op or another check holds the engine's lock, an
-// *ErrCheckSoon within 15 minutes of the last one asked for. It returns the
-// check to run, which holds the lock until it ends (rule 1: the API runs it
-// in the background, tracked so a stop waits for it).
-func (e *Engine) CheckNow() (func(ctx context.Context), error) {
+// *ErrCheckSoon within 15 minutes of the last one asked for, and ready()'s
+// refusal while an op wasn't finished or put back (no check runs then). It
+// returns the check to run, which holds the lock until it ends (rule 1: the
+// API runs it in the background, tracked so a stop waits for it), and when
+// it started.
+func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 	if e.stopping() {
-		return nil, errNotNow
+		return nil, time.Time{}, errNotNow
 	}
 	if !e.mu.TryLock() {
-		return nil, ErrBusy
+		return nil, time.Time{}, ErrBusy
+	}
+	if err := e.ready(); err != nil {
+		e.mu.Unlock()
+		return nil, time.Time{}, err
 	}
 	now := e.Now()
 	e.checks.mu.Lock()
@@ -59,7 +66,7 @@ func (e *Engine) CheckNow() (func(ctx context.Context), error) {
 		wait := checkNowEvery - now.Sub(e.checks.asked)
 		e.checks.mu.Unlock()
 		e.mu.Unlock()
-		return nil, &ErrCheckSoon{Wait: wait}
+		return nil, time.Time{}, &ErrCheckSoon{Wait: wait}
 	}
 	e.checks.asked, e.checks.started = now, now
 	e.checks.mu.Unlock()
@@ -69,26 +76,31 @@ func (e *Engine) CheckNow() (func(ctx context.Context), error) {
 		if err := e.check(ctx, "person"); err != nil {
 			e.checkLog("update check: %v", err)
 		}
-	}, nil
+	}, now, nil
 }
 
 // NightlyCheck is the scheduled check (rule 1): it waits for an op to end,
-// then checks, then cleans up (rule 7).
+// then checks, then cleans up (rule 7). It's skipped, saying why, while an
+// op wasn't finished or put back (ready()).
 func (e *Engine) NightlyCheck(ctx context.Context) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.stopping() {
 		return errNotNow
 	}
+	if err := e.ready(); err != nil {
+		return fmt.Errorf("skipped: %v", err)
+	}
 	e.checks.mu.Lock()
 	e.checks.started = e.Now()
 	e.checks.mu.Unlock()
 	defer e.endCheck()
-	err := e.check(ctx, "schedule")
-	if cerr := e.cleanUpdates(ctx); cerr != nil && err == nil {
-		err = cerr
+	if err := e.check(ctx, "schedule"); err != nil {
+		return err // cut short or failed: no clean-up on a list that isn't whole
 	}
-	return err
+	ctx, cancel := e.untilStopping(ctx)
+	defer cancel()
+	return e.cleanUpdates(ctx)
 }
 
 func (e *Engine) endCheck() {
@@ -130,20 +142,26 @@ func (e *Engine) check(ctx context.Context, asked string) error {
 	defer cancel()
 	room := &pullRoom{e: e}
 	u := Updates{Checked: e.Now().UTC(), Asked: asked, Entries: []EntryState{}}
+	cutShort := func() error {
+		prev.Note = "the last check was cut short by the engine stopping"
+		if err := e.writeUpdates(prev); err != nil {
+			return err
+		}
+		return errNotNow
+	}
 	for _, ent := range ents {
 		if e.stopping() {
-			prev.Note = "the last check was cut short by the engine stopping"
-			if err := e.writeUpdates(prev); err != nil {
-				return err
-			}
-			return errNotNow
+			return cutShort()
 		}
 		s := e.checkEntry(ctx, ent, before[ent.Name], room)
 		e.checkLog("update check: %s: %s", ent.Name, s.State)
 		u.Entries = append(u.Entries, s)
 	}
+	if e.stopping() { // a stop during the last entry: its answer may be the stop's
+		return cutShort()
+	}
 	if room.short {
-		u.Note = "under 10 GiB free on Docker's disk, so later entries weren't downloaded"
+		u.Note = room.why
 	}
 	return e.writeUpdates(u)
 }
@@ -154,7 +172,13 @@ type pullRoom struct {
 	e     *Engine
 	root  string
 	short bool
+	why   string // fixed words: why nothing more is downloaded
 }
+
+const (
+	roomShort   = "under 10 GiB free on Docker's disk, so nothing more was downloaded"
+	roomUnknown = "Docker's disk couldn't be read, so nothing was downloaded"
+)
 
 func (p *pullRoom) ok(ctx context.Context) bool {
 	if p.short {
@@ -164,17 +188,19 @@ func (p *pullRoom) ok(ctx context.Context) bool {
 		out, err := p.e.Run.Run(ctx, "docker", "info", "--format", "{{.DockerRootDir}}")
 		root := strings.TrimSpace(out)
 		if err != nil || !filepath.IsAbs(root) {
-			p.short = true // can't tell: don't fill an unknown disk
+			p.short, p.why = true, roomUnknown // can't tell: don't fill an unknown disk
 			return false
 		}
 		p.root = root
 	}
 	free, err := p.e.free(p.root)
-	if err != nil || free < pullFloor {
-		p.short = true
-		return false
+	switch {
+	case err != nil:
+		p.short, p.why = true, roomUnknown
+	case free < pullFloor:
+		p.short, p.why = true, roomShort
 	}
-	return true
+	return !p.short
 }
 
 func (e *Engine) free(path string) (uint64, error) {
@@ -255,7 +281,35 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 			return err
 		}
 	}
+	// An env file the list doesn't know couldn't be checked: a project whose
+	// compose files name one (env_file) while its entries know none is
+	// refused too. The stack's wg-easy-init.env is the one known today.
+	if len(ent.EnvFiles) == 0 {
+		for _, f := range ent.Files {
+			b, err := readSmall(filepath.Join(ent.Dir, f))
+			if err != nil {
+				if ent.optional(f) && errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				return fmt.Errorf("%s can't be read", filepath.Join(ent.Dir, f))
+			}
+			if strings.Contains(string(b), "env_file") {
+				return fmt.Errorf("%s names an env file the Store's list doesn't know", filepath.Join(ent.Dir, f))
+			}
+		}
+	}
 	return nil
+}
+
+// readSmall reads a compose file the engine checked is root's alone, at most
+// 1 MiB, without following a link.
+func readSmall(p string) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 1<<20))
 }
 
 func (ent UpdateEntry) optional(f string) bool {
@@ -283,24 +337,49 @@ func (ent UpdateEntry) composeArgs(extra ...string) []string {
 	return append(args, extra...)
 }
 
-// composeRef is the image reference compose gives a service. Compose's
-// output is never logged or shown (rule 9: it can quote .env values); only
-// a line that is a valid reference is read.
+// outputter runs a command and returns its stdout alone (system.Exec does):
+// compose's warnings go to stderr, its JSON to stdout.
+type outputter interface {
+	Output(ctx context.Context, name string, args ...string) (string, error)
+}
+
+func (e *Engine) stdout(ctx context.Context, name string, args ...string) (string, error) {
+	if o, ok := e.Run.(outputter); ok {
+		return o.Output(ctx, name, args...)
+	}
+	return e.Run.Run(ctx, name, args...)
+}
+
+// composeRef is the image reference compose gives a service: services[svc].image
+// of compose's resolved config as JSON (config --images would also print the
+// images of the services it depends on). The JSON holds .env values: it's read
+// in memory and never logged, kept or shown (rule 9); only the reference, once
+// it's a valid one, is kept.
 func (e *Engine) composeRef(ctx context.Context, ent UpdateEntry, svc string) (string, error) {
-	out, err := e.Run.Run(ctx, "docker", ent.composeArgs("config", "--images", svc)...)
+	out, err := e.stdout(ctx, "docker", ent.composeArgs("config", "--format", "json", svc)...)
 	if err != nil {
 		return "", fixedErr("its compose files couldn't be read")
 	}
-	var refs []string
-	for _, l := range strings.Split(out, "\n") {
-		if l = strings.TrimSpace(l); validRef(l) {
-			refs = append(refs, l)
-		}
+	start := strings.Index(out, "{")
+	if nl := strings.Index(out, "\n{"); nl >= 0 && !strings.HasPrefix(out, "{") {
+		start = nl + 1 // past any warning on combined output
 	}
-	if len(refs) != 1 {
+	if start < 0 {
+		return "", fixedErr("its compose files couldn't be read")
+	}
+	var cfg struct {
+		Services map[string]struct {
+			Image string `json:"image"`
+		} `json:"services"`
+	}
+	if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&cfg); err != nil {
+		return "", fixedErr("its compose files couldn't be read")
+	}
+	ref := cfg.Services[svc].Image
+	if !validRef(ref) {
 		return "", fixedErr("its compose files don't name one image for it")
 	}
-	return refs[0], nil
+	return ref, nil
 }
 
 var hashLineRE = regexp.MustCompile(`^(\S+) ([a-f0-9]{64})$`)
@@ -383,28 +462,50 @@ func digestMatch(digests []string, ref, digest string) (found, match bool) {
 
 func candidateTag(name string) string { return candidateRepo + ":" + name }
 
+// candidateID is the image the entry's candidate tag names now ("" for none).
+func (e *Engine) candidateID(ctx context.Context, name string) string {
+	id, ok, err := e.imageID(ctx, candidateTag(name))
+	if err != nil || !ok {
+		return ""
+	}
+	return id
+}
+
+// tagCandidate puts the entry's candidate tag on id. The image the tag named
+// before is removed by its id when nothing holds it any more: a pull by
+// digest keeps an image after its last tag goes (its repo@digest stays), so
+// untagging alone would leave it on Docker's disk.
 func (e *Engine) tagCandidate(ctx context.Context, name, id string) error {
+	old := e.candidateID(ctx, name)
 	if _, err := e.Run.Run(ctx, "docker", "tag", id, candidateTag(name)); err != nil {
+		e.removeIfUnused(ctx, id)
 		return fixedErr("its new image couldn't be tagged")
+	}
+	if old != "" && old != id {
+		e.removeIfUnused(ctx, old)
 	}
 	return nil
 }
 
-// untagCandidate takes the entry's candidate tag off, by name, never forced:
-// an image it was the last name of, and that no container uses, goes with it.
+// untagCandidate takes the entry's candidate tag off, by name, never forced,
+// then removes the image it named by its id when nothing holds it.
 func (e *Engine) untagCandidate(ctx context.Context, name string) {
-	if _, ok, err := e.imageID(ctx, candidateTag(name)); err != nil || !ok {
+	id := e.candidateID(ctx, name)
+	if id == "" {
 		return
 	}
 	if _, err := e.Run.Run(ctx, "docker", "image", "rm", candidateTag(name)); err != nil {
 		e.checkLog("update check: %s's old candidate tag stays (Docker refused to remove it)", name)
+		return
 	}
+	e.removeIfUnused(ctx, id)
 }
 
 // removeIfUnused removes an image by its id only when no tag names it and no
-// container uses it (never forced): a candidate another replaced.
+// container uses it (never forced): a candidate another replaced, or one
+// untagged.
 func (e *Engine) removeIfUnused(ctx context.Context, id string) {
-	if !strings.HasPrefix(id, "sha256:") {
+	if !digestRE.MatchString(id) {
 		return
 	}
 	out, err := e.Run.Run(ctx, "docker", "image", "inspect", "--format", "{{len .RepoTags}}", id)
@@ -415,7 +516,9 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 	if err != nil || strings.TrimSpace(out) != "" {
 		return
 	}
-	_, _ = e.Run.Run(ctx, "docker", "image", "rm", id)
+	if _, err := e.Run.Run(ctx, "docker", "image", "rm", id); err != nil {
+		e.checkLog("update check: an old candidate image stays (Docker refused to remove it)")
+	}
 }
 
 // checkEntry is one entry's state (rule 2: the first that applies).
@@ -488,20 +591,14 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 			return s
 		}
 	}
-	cand, digest, reason, err := e.findCandidate(ctx, ent, ref, cs[0], room)
+	cand, digest, reason, err := e.findCandidate(ctx, ent, ref, cs[0], prev, room)
 	if err != nil {
 		return unreadable(err)
 	}
 	if cand == "" || cand == cs[0].ID {
 		e.untagCandidate(ctx, ent.Name)
-		if prev.Candidate != "" && prev.Candidate != cs[0].ID {
-			e.removeIfUnused(ctx, prev.Candidate)
-		}
 		s.State, s.Failed = StateCurrent, ""
 		return s
-	}
-	if prev.Candidate != "" && prev.Candidate != cand {
-		e.removeIfUnused(ctx, prev.Candidate)
 	}
 	s.Candidate, s.Digest = cand, digest
 	s.State, s.Reason = StateUpdate, reason
@@ -517,7 +614,7 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 // findCandidate is the image an update would bring in ("" when the entry is
 // current), tagged aurora-store/candidate:<name>, with its registry digest
 // and why. The app's own tag never moves.
-func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string, c container, room *pullRoom) (id, digest, reason string, err error) {
+func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string, c container, prev EntryState, room *pullRoom) (id, digest, reason string, err error) {
 	refMoved := ref != c.Image
 	if !refMoved {
 		tagID, ok, err := e.imageID(ctx, ref)
@@ -551,8 +648,17 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 			return "", "", "", nil
 		}
 	}
+	reason = ReasonNewImage
+	if refMoved {
+		reason = ReasonRefMoved
+	}
+	// The candidate the last check downloaded, still under its tag, is this
+	// digest's: no second download.
+	if prev.Digest == dg && prev.Candidate != "" && prev.Candidate != c.ID && e.candidateID(ctx, ent.Name) == prev.Candidate {
+		return prev.Candidate, dg, reason, nil
+	}
 	if !room.ok(ctx) {
-		return "", "", "", fixedErr("not downloaded: under 10 GiB free on Docker's disk")
+		return "", "", "", fixedErr("not downloaded: " + room.why)
 	}
 	pull := repoOf(ref) + "@" + dg
 	if _, err := e.Run.Run(ctx, "docker", "pull", "--quiet", pull); err != nil {
@@ -567,10 +673,6 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 	}
 	if err := e.tagCandidate(ctx, ent.Name, id); err != nil {
 		return "", "", "", err
-	}
-	reason = ReasonNewImage
-	if refMoved {
-		reason = ReasonRefMoved
 	}
 	return id, dg, reason, nil
 }

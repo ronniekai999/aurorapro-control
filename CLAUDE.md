@@ -216,19 +216,26 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   Never the main Caddyfile, `docker-compose.yml` or `.env`.
 - Container updates (`plans/pending/container-updates.md`), from step 1.1: the update
   check (nightly at 03:17 in Indianapolis, or `aurora-store updates check`, root's
-  `POST /v1/updates/check`, at most every 15 minutes) changes no container. It reads
-  each listed container (`docker inspect` of its image, its image id, whether it runs,
-  and compose's config-hash label alone, never its environment or other labels), runs
-  compose's `config --images` and `config --hash` in its project (with a scratch override
-  in `/var/lib/aurora-store/updates/`, removed after; only in a project whose folder,
-  compose files, `.env` and env files are root's alone, else the entry reads `not
-  root's`; compose's output is never logged or shown), asks the registry through the
-  Docker daemon's own socket (`GET /distribution/{ref}/json`), and pulls a newer image
-  by its digest under the engine's own tag, `aurora-store/candidate:<entry>`. It never
-  moves an app's own tag. It writes `/var/lib/aurora-store/updates.json` (root's 0600),
-  and removes only its own candidates: by that tag's name, never forced, or a replaced
-  one by its id only when no tag names it and no container uses it. `GET /v1/updates` is
-  root's until the page's tab (step 2.1).
+  `POST /v1/updates/check`, at most every 15 minutes) changes no container. It holds the
+  engine's one-op lock while it runs, so an install, review, remove or tile key asked
+  meanwhile answers busy (with nothing in Activity: a check isn't an op), and it doesn't
+  run while an op wasn't finished or put back (`ready()`). It reads each listed container
+  (`docker inspect` of its image reference, its image id, whether it runs, and compose's
+  config-hash label alone, never its environment or other labels), and runs compose's
+  `config --format json <service>` (read in memory for that service's image only: the
+  JSON holds `.env` values, never logged, kept or shown) and `config --hash` (with a
+  scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
+  In a project the engine didn't write, compose runs only when its folder, compose
+  files, `.env` and the env files the list knows (the stack's `wg-easy-init.env`) are
+  root's alone, and when a project's compose files name an env file the list doesn't
+  know, it doesn't run at all: the entry reads `not root's`. The Store's own projects
+  (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
+  socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
+  the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.
+  It writes `/var/lib/aurora-store/updates.json` (root's 0600), and removes only its own
+  candidates: their tag by name, never forced, then the image that tag named by its id,
+  only when no tag names it and no container uses it (a pull by digest keeps an image
+  after its last tag goes). `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

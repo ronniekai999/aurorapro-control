@@ -125,7 +125,11 @@ These rules hold in every step below.
    read failed, in fixed words); `split` (a pair's two containers run different images: refused,
    and brought level on the server as its runbook says); `settings changed` (rule 3);
    `failed last time` (this candidate
-   was tried and put back); `update`; `current`. An `update` says why: a newer image for its
+   was tried and put back); `update`; `current`. The registry is asked only once `split`
+   and `settings changed` are ruled out (neither pulls an image), so an entry that is
+   either reads that state even when its registry wouldn't have answered; `unreadable`
+   before them covers the reads that come first (its containers, its compose files). An
+   `update` says why: a newer image for its
    tag; its tag already moved to another image through a pull outside the Store (that image
    becomes the candidate); or its compose files now name another image reference (Emby's
    `:beta` before its container was recreated; that reference's image becomes the

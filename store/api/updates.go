@@ -35,7 +35,7 @@ func (s *Server) updates(w http.ResponseWriter, _ *http.Request) {
 // for an op); 409 while an op or another check holds the engine's lock; 429
 // within 15 minutes of the last one asked for.
 func (s *Server) checkUpdates(w http.ResponseWriter, _ *http.Request) {
-	run, err := s.Engine.CheckNow()
+	run, started, err := s.Engine.CheckNow()
 	var soon *engine.ErrCheckSoon
 	switch {
 	case errors.Is(err, engine.ErrBusy):
@@ -45,7 +45,7 @@ func (s *Server) checkUpdates(w http.ResponseWriter, _ *http.Request) {
 		fail(w, 429, err)
 		return
 	case err != nil:
-		fail(w, 503, err)
+		fail(w, 409, err) // the engine stopping, or an op not finished or put back (ready())
 		return
 	}
 	s.wg.Add(1)
@@ -53,8 +53,7 @@ func (s *Server) checkUpdates(w http.ResponseWriter, _ *http.Request) {
 		defer s.wg.Done()
 		run(s.Ctx)
 	}()
-	u, _ := s.Engine.UpdateList()
-	reply(w, 202, CheckStarted{Checking: true, Started: u.Started})
+	reply(w, 202, CheckStarted{Checking: true, Started: started})
 }
 
 // Nightly runs the scheduled check at 03:17 in Indianapolis until stop is

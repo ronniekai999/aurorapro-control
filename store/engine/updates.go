@@ -112,9 +112,11 @@ var (
 func (e *Engine) stackEntries() []UpdateEntry {
 	ms := e.StackDir
 	media := func(name string, services []string, settings string, probes map[string]UpdateProbe) UpdateEntry {
+		// Compose reads the whole project, wg-easy's env file included, for
+		// any of its services: every entry here checks it (rule 9).
 		return UpdateEntry{Name: name, Group: GroupMedia, Services: services, Dir: ms,
 			Files: []string{"docker-compose.yml", "docker-compose.override.yml"}, Optional: []string{"docker-compose.override.yml"},
-			Settings: settings, Probes: probes}
+			EnvFiles: []string{"wg-easy-init.env"}, Settings: settings, Probes: probes}
 	}
 	one := func(svc string, p UpdateProbe) map[string]UpdateProbe { return map[string]UpdateProbe{svc: p} }
 	plex := media("plex", []string{"plex"}, "/config", one("plex", probeHTTP(32400, "/identity")))
@@ -128,7 +130,6 @@ func (e *Engine) stackEntries() []UpdateEntry {
 	caddy.Group = GroupPlumbing
 	wg := media("wg-easy", []string{"wg-easy"}, "", one("wg-easy", probeLater))
 	wg.Group = GroupPlumbing
-	wg.EnvFiles = []string{"wg-easy-init.env"}
 	return []UpdateEntry{
 		media("sabnzbd", []string{"sabnzbd"}, "/config", one("sabnzbd", probeHTTP(8080, "/api?mode=version"))),
 		media("prowlarr", []string{"prowlarr"}, "/config", one("prowlarr", probeHTTP(9696, "/prowlarr/ping"))),
@@ -151,6 +152,10 @@ func (e *Engine) stackEntries() []UpdateEntry {
 	}
 }
 
+// copiesNothing are the Store apps whose updates copy nothing (the plan's
+// table: no database an update migrates).
+var copiesNothing = map[string]bool{"dozzle": true}
+
 // Entries is the list of what the Store can update, in Update all's order:
 // the Store's own apps (from its records, by App ID), then the stack's.
 // Lumi's project and every image pinned to a digest are never on it.
@@ -163,7 +168,7 @@ func (e *Engine) Entries() ([]UpdateEntry, error) {
 	for _, r := range recs {
 		ent := UpdateEntry{Name: r.App, Group: GroupStore, Services: []string{r.App}, Dir: e.appDir(r.App),
 			Files: []string{"compose.yaml"}, Probes: map[string]UpdateProbe{r.App: {Kind: "store"}}, Own: true}
-		if f, ok, err := e.Lookup(r.App); err == nil && ok {
+		if f, ok, err := e.Lookup(r.App); err == nil && ok && !copiesNothing[r.App] {
 			for _, v := range f.App.Volumes {
 				if v.Kind == "appdata" {
 					ent.Settings = v.Target
@@ -307,8 +312,18 @@ func (e *Engine) UpdateList() (Updates, error) {
 var refRE = regexp.MustCompile(`^[a-z0-9][a-z0-9._/-]*(:[0-9]+)?[a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$`)
 
 // validRef says whether s is an image reference the engine passes to Docker
-// (no spaces, no options).
-func validRef(s string) bool { return len(s) <= 255 && refRE.MatchString(s) }
+// (no spaces, no options, no empty or dot path parts).
+func validRef(s string) bool {
+	if len(s) > 255 || !refRE.MatchString(s) {
+		return false
+	}
+	for _, part := range strings.Split(repoOf(s), "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
 
 // pinned says whether a reference names a digest.
 func pinned(ref string) bool { return strings.Contains(ref, "@sha256:") }

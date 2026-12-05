@@ -49,3 +49,36 @@ func TestTheUpdateRoutesAreRootsAndCheckNowRunsInTheBackground(t *testing.T) {
 		t.Fatalf("a second within 15 minutes: %v", err)
 	}
 }
+
+func TestTheNightlyCheckRunsAtItsTimeAndStopsWithTheEngine(t *testing.T) {
+	_, e, srv, _ := setupAs(t, nil)
+	// A clock 50 ms short of the next 03:17 in Indianapolis.
+	shift := engine.NextNightly(time.Now()).Sub(time.Now()) - 50*time.Millisecond
+	now := func() time.Time { return time.Now().Add(shift) }
+	stop, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); srv.Nightly(stop, context.Background(), now) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		u, err := e.UpdateList()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !u.Checked.IsZero() && !u.Checking {
+			if u.Asked != "schedule" {
+				t.Fatalf("the nightly's list: %+v", u)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the nightly check never ran")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Nightly doesn't return once stopped")
+	}
+}
