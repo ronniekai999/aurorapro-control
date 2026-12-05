@@ -234,9 +234,11 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
   which undid and reinstalled Bazarr and Speedtest Tracker (also installed before 3.2)
   from the page, so every live Store route now has the exact matcher (all three route
   fingerprints checked; capitals and a query got 401 and `//` a 400, before the app;
-  escapes and dot segments rest on the CI test). Ronnie then changed Bazarr's API key,
-  so Bazarr's tile holds the old one until Bazarr is undone and installed again from
-  the page (the install reads the key from Bazarr's settings). An older engine (2.3's,
+  escapes and dot segments rest on the CI test). Ronnie then changed Bazarr's API key;
+  on Dec 5 the tile's `.env` and its container's label both held the key in Bazarr's
+  settings (compared on the server, not printed), so the tile is current. An install
+  reads the key from Bazarr's settings: after another key change, undo Bazarr and
+  install it again from the page. An older engine (2.3's,
   3.1's) still writes `path` alone: after rolling the programs back to one, don't undo
   or reinstall an app with a public health path until 3.2's engine is back.
 - Every file is backed up before it is changed. A step that fails puts everything back.
