@@ -10,8 +10,8 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   `docker-compose.override.yml` (the HUD theme) is managed by its own install script and
   stays on the server.
 - `plans/`: the plans this work follows; finished ones move to `plans/archive/`
-  (`store-plan.md`: the Store, S0 to S3, done by Nov 29; `pending/store-drafts.md`:
-  Store drafts, in progress).
+  (`store-plan.md`: the Store, S0 to S3, done by Nov 29; `store-drafts.md`: Store
+  drafts, Lumi finding apps and the Store taking them as drafts, done by Dec 4).
 - `docs/`: runbooks for deploying on the server (`store-drafts-deploy.md`: Store drafts'
   Phase 1).
 - The Store (`store/`, `cmd/`, `deploy/`): a root engine on the server

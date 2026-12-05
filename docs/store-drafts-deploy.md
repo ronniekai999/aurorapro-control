@@ -1,8 +1,13 @@
 # Store drafts, Phase 1 on the server (step 1.8)
 
-These steps deploy Store drafts' Phase 1 (`plans/pending/store-drafts.md`, steps 1.1 to 1.7) on
+These steps deploy Store drafts' Phase 1 (`plans/archive/store-drafts.md`, steps 1.1 to 1.7) on
 the media server, check the proposer's socket, and try a draft on the Store page from proposal
 to undo.
+
+**Done (Dec 2; 1.8a the same day).** The backups these steps keep (`*.bak-d18`, `*.bak-d18a`,
+`/root/d18-backup` and 1.8's `stack.bak.<date>`) were removed on Dec 4, at Store drafts 2.7's
+step 7, once Phase 2 was live. So the rollbacks below (8.8 and R) can't run now: they read those
+copies. The steps stay as the record of what was run.
 
 **What changes on the server**
 - The engine and the page (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built from
@@ -408,7 +413,8 @@ It asks nothing: the page's settings are kept. Among its lines, check for:
   ticket.
 - Keep the backups (`/usr/local/sbin/*.bak-d18` and, after section 8, `*.bak-d18a`;
   `/root/d18-backup`; and `stack.bak.<date>`) until Phase 2 is deployed (step 2.7). Then they
-  can go. (`.bak-d18`: "drafts 1.8", where earlier deploys used `.bak-s<step>`.)
+  can go. (`.bak-d18`: "drafts 1.8", where earlier deploys used `.bak-s<step>`.) They went on
+  Dec 4.
 
 ## 8. Step 1.8a: a slow first start is waited for
 
@@ -525,7 +531,8 @@ above. Every part can be run again.
    activity's two newest lines are FreshRSS's undo and install; on a second try of this section,
    its `undone` count is `2`). Then step 6's two checks: they
    print what step 6 says (`list same`, and Speedtest Tracker as step 0.2's answer says).
-8. **Rollback to 1.8's programs** (only if a step above says to). Section R goes back further,
+8. **Rollback to 1.8's programs** (only if a step above says to; it can't run since Dec 4, when
+   its copies were removed). Section R goes back further,
    to before 1.8, and still works after this. Undo freshrss first if it's installed (on the page,
    or `stack undo freshrss`), and check that 8.1's first line prints `0`. Then:
    ```
@@ -552,7 +559,8 @@ Keep `/usr/local/sbin/*.bak-d18a` with the other backups, until step 2.7.
 
 ## R. Rollback
 
-Use this only if a step above says to. It puts back the programs, `stack`, the source and
+Use this only if a step above says to. (It can't run since Dec 4, when its copies were removed.)
+It puts back the programs, `stack`, the source and
 `install.sh` from before this deploy (S3.3's or S3.4's). It reads the records and the journal
 from their files, so it works whether the engine answers or not.
 Step 1, and step 2's `recover` if it's needed, use this deploy's engine, while it still runs.
