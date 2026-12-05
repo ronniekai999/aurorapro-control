@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/render"
 )
 
 // Record is apps/<id>/store.json: an app the Store installed, and how.
@@ -152,10 +153,30 @@ type Op struct {
 	// check with the database there: so that engine's ops, put back or
 	// finished, count as no record (asked again), as older engines' do.
 	AdminMade bool `json:"admin_confirmed,omitempty"`
+	// AdminMade33 is the 3.3 engine's "admin_made" (set on its health check
+	// with the database there), kept as it was read when a later engine
+	// writes the op again (a recover's put-back, an abandon), so the op's
+	// record keeps its history. Never read: it vouches for nothing.
+	AdminMade33 bool `json:"admin_made,omitempty"`
 	// AdminAgain is, for an install that typed the password, that its review
 	// asked again over a database already there (FirstAdmin.Again): if that
 	// database held its admin, the app kept that account's password.
 	AdminAgain bool `json:"admin_again,omitempty"`
+	// AdminMadeBy is, for an install of an app that makes its first admin
+	// from its settings, what its review said made the database it found
+	// there (FirstAdmin.MadeBy: MadeByNone when there was none, MadeByLast,
+	// MadeByStore or MadeByUnknown), for its done screen and later reviews
+	// (madeByOf). "" for a users file, and for every op from an engine
+	// before it was recorded, which later reviews then can't tell apart
+	// (MadeByUnknown).
+	AdminMadeBy string `json:"admin_made_by,omitempty"`
+	// DatabaseLeft is, for such an install that typed the password, that it
+	// was put back once its first start, with the password, was under way
+	// (its undo pushed), and the app's database stays in its settings folder
+	// (the Store never deletes app data): a first admin the app made in it
+	// then has that password (set by the put-back, leftDatabase;
+	// firstAdminMade reads it).
+	DatabaseLeft bool `json:"database_left,omitempty"`
 	// For an install of a draft (Store drafts 1.4 writes them): its draft
 	// id, host port and choices, as the record has them (an undo of a draft
 	// writes its draft id only, since 1.7), and MadeAppData,
@@ -289,6 +310,7 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
 	var failed []string
+	kept := false // something it left in place: a key in use, a folder not empty
 	for i := len(op.Undo) - 1; i >= 0; i-- {
 		u := op.Undo[i]
 		if u.Done {
@@ -306,11 +328,12 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 				return fmt.Errorf("%v; and the journal couldn't be saved while putting things back: %v", cause, err)
 			}
 			e.logf(op.ID, "✓ kept %s: %s made its database with it", u.Path, u.App)
+			kept = true
 			continue
 		}
 		uerr := e.undo(ctx, u)
-		kept := errors.Is(uerr, errLeftInPlace)
-		if uerr != nil && !kept {
+		leftIn := errors.Is(uerr, errLeftInPlace)
+		if uerr != nil && !leftIn {
 			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.What(), uerr))
 			e.logf(op.ID, "✗ couldn't %s %s: %v", strings.ReplaceAll(u.Kind, "_", " "), u.What(), uerr)
 			continue
@@ -320,12 +343,15 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 			e.setUnsaved(op, err)
 			return fmt.Errorf("%v; and the journal couldn't be saved while putting things back: %v", cause, err)
 		}
-		if kept {
+		if leftIn {
+			kept = true
 			e.logf(op.ID, "✓ kept %s: it isn't empty (the Store never empties a folder)", u.What())
 		} else {
 			e.logf(op.ID, "✓ %s %s", strings.ReplaceAll(u.Kind, "_", " "), u.What())
 		}
 	}
+	e.leftDatabase(op)
+	kept = kept || op.DatabaseLeft
 	op.Ended = e.Now().UTC()
 	op.State = "rolled_back"
 	op.Left = failed
@@ -333,6 +359,9 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 	if len(failed) > 0 {
 		op.State = "rollback_failed"
 		err = fmt.Errorf("%v; and putting things back failed: %s", cause, strings.Join(failed, "; "))
+	} else if kept {
+		// The app's data stays, and what was made with it: its log names it.
+		err = fmt.Errorf("%v (everything was put back but what its log says is kept)", cause)
 	} else {
 		err = fmt.Errorf("%v (everything was put back)", cause)
 	}
@@ -428,6 +457,41 @@ func (e *Engine) keyInUse(id string) bool {
 		return true // can't tell: keep the key, the safe side
 	}
 	return e.hasDatabase(a, st)
+}
+
+// leftDatabase records and logs, for an install that typed its first
+// admin's password (an app that makes the admin from its settings) and is
+// being put back, that the app's database stays in its settings folder once
+// its first start, with that password, was under way (the start's undo,
+// compose_down, is pushed just before it): the Store never deletes app
+// data, so the put-back leaves it, and a first admin the app made in it
+// then has that password (Op.DatabaseLeft). There, a database the install's
+// review found none of was made by that start; one already there
+// (Op.AdminAgain) may hold an admin of its own instead.
+//
+// Only for an op this engine or a later one started, which records what its
+// review found (Op.AdminMadeBy): one from an engine before it (3.3's has no
+// AdminAgain either) can't say whether the database was there before it, so
+// nothing is claimed for it, and its page reads as it did.
+func (e *Engine) leftDatabase(op *Op) {
+	if op.Kind != "install" || op.Admin != "typed" || op.DatabaseLeft || op.AdminMadeBy == "" || !firstStartBegan(op) {
+		return
+	}
+	a, ok := catalog.Get(op.App)
+	if !ok || a.FirstLogin == nil || a.FirstLogin.Users {
+		return
+	}
+	st, err := e.stack()
+	if err != nil || !e.hasDatabase(a, st) {
+		return
+	}
+	op.DatabaseLeft = true
+	db := filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database)
+	if op.AdminMadeBy == MadeByNone && !op.AdminAgain {
+		e.logf(op.ID, "✓ kept %s: this install's first start made it, with the password typed for it (the Store never deletes app data)", db)
+		return
+	}
+	e.logf(op.ID, "✓ kept %s: it was there before this install, whose first start may have run over it with the password typed for it (the Store never deletes app data)", db)
 }
 
 // Recover puts back what didn't end cleanly: an op still "running" (the

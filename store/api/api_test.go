@@ -1053,6 +1053,36 @@ func TestThePagesOpsRecheckTinyauth(t *testing.T) {
 	}
 }
 
+// The installed list says when an app's first admin may be another account
+// than its catalog login (engine AdminOther): not once the journal vouches
+// for an admin a Store install made, and so as soon as it doesn't (here, a
+// journal deleted).
+func TestTheInstalledListSaysWhenItsAdminMayBeAnother(t *testing.T) {
+	c, e, _, _ := setupAs(t, slowProbe{})
+	ctx := context.Background()
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "speedtest-tracker"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	var st Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "speedtest-tracker", Settings: &rv.Settings, Hash: rv.Hash, Password: fakePassword}, &st); err != nil {
+		t.Fatal(err)
+	}
+	if s := waitOp(t, c, st.Op); s.State != "done" {
+		t.Fatalf("install: %+v", s)
+	}
+	var apps []InstalledApp
+	if err := c.Do(ctx, "GET", "/v1/installed", nil, &apps); err != nil || len(apps) != 1 || apps[0].AdminOther {
+		t.Fatalf("a first install's admin: %v %+v", err, apps)
+	}
+	if err := os.RemoveAll(filepath.Join(e.StateDir, "journal")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Do(ctx, "GET", "/v1/installed", nil, &apps); err != nil || len(apps) != 1 || !apps[0].AdminOther {
+		t.Fatalf("with no journal to vouch for it: %v %+v", err, apps)
+	}
+}
+
 // The tile key route: the page may call it, with a name; it starts an op
 // whose record and log never carry the key; a key the API refuses (or the
 // engine does) is a 400 that doesn't quote it.

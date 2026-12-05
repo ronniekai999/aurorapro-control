@@ -44,7 +44,7 @@
 <div><dt>Uptime Kuma check</dt><dd>{{if .Kuma}}Yes{{else}}No{{end}}</dd></div>
 {{if .AppData}}<div><dt>Settings folder</dt><dd class="mono">{{.AppData}}</dd></div>{{end}}
 {{if not .InstalledAt.IsZero}}<div><dt>Installed</dt><dd>{{$v.Zone.Date .InstalledAt}}</dd></div>{{end}}
-{{if .Admin}}<div><dt>Its first login</dt><dd class="mono">{{.Admin}}</dd></div>{{end}}
+{{if .Admin}}<div><dt>Its first login</dt>{{if .AdminOther}}<dd><span class="mono">{{.Admin}}</span> if the Store made it, or one its database held before</dd>{{else}}<dd class="mono">{{.Admin}}</dd>{{end}}</div>{{end}}
 {{if .Schedule}}<div><dt>Schedule</dt><dd>{{sentence .Schedule}}</dd></div>{{end}}
 </dl>
 <div class="actions">

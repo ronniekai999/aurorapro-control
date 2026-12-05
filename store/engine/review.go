@@ -76,7 +76,36 @@ type FirstAdmin struct {
 	// no install the journal records had the app confirm its admin in it
 	// (firstAdminMade): the admin may be there, or not.
 	Again bool `json:"again,omitempty"`
+	// MadeBy is, for an app that makes its first admin from its settings,
+	// what made the database its settings folder holds, as far as the
+	// journal says, so what's told about an admin in it names no more than
+	// that: MadeByNone (no database yet), MadeByLast, MadeByStore or
+	// MadeByUnknown. "" for a users file.
+	MadeBy string `json:"made_by,omitempty"`
 }
+
+// What made the database an app keeps its first admin in, as a review tells
+// it (FirstAdmin.MadeBy; an op keeps its review's in Op.AdminMadeBy, which
+// engines before these values recorded none of).
+const (
+	// MadeByNone: there's no database yet, so the install's own first start
+	// makes it. An op that records it is one whose own first start made the
+	// database it left (madeByOf).
+	MadeByNone = "none"
+	// MadeByLast: the first start of the newest install that typed the
+	// password, whose review found no database: a first admin in it is the
+	// catalog's login (FirstLogin.User), with the password typed then.
+	MadeByLast = "last"
+	// MadeByStore: an earlier install's first start, with the catalog's
+	// login; the newest install that typed the password was asked again over
+	// it, so a first admin in it has a password typed for one of them.
+	MadeByStore = "store"
+	// MadeByUnknown: the Store can't say (no install the journal records
+	// made it, or the newest was asked again over one the Store can't say
+	// it made): a first admin in it may be one of its own, another account
+	// than the catalog's login.
+	MadeByUnknown = "unknown"
+)
 
 // FileChange is one file the install writes.
 type FileChange struct {
@@ -222,19 +251,18 @@ func (e *Engine) reviewApp(ctx context.Context, a catalog.App, s catalog.Setting
 	if fi, err := os.Stat(r.AppData); err == nil && fi.IsDir() {
 		r.AppDataKept = true
 	}
-	ask, again := false, false
+	ask, again, madeBy := false, false, ""
 	if fl := a.FirstLogin; fl != nil {
 		if fl.Users {
 			ask = !e.hasDatabase(a, st) // the engine's own file, written whole
 		} else {
-			made, unrecorded := e.firstAdminMade(a, st)
-			ask = !made
-			again = unrecorded
+			made, unrecorded, by := e.firstAdminMade(a, st)
+			ask, again, madeBy = !made, unrecorded, by
 			if unrecorded {
-				r.Notes = append(r.Notes, "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, "+a.Name+" keeps that account, with its login and password, and doesn't use this one.")
+				r.Notes = append(r.Notes, askedAgainNote(a, by))
 			}
 		}
-		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars(), Again: again}
+		r.FirstAdmin = &FirstAdmin{Ask: ask, User: fl.User, Max: fl.MaxChars(), Again: again, MadeBy: madeBy}
 		if fl.Users {
 			r.FirstAdmin.File = usersFile(a, st)
 		}
@@ -890,14 +918,21 @@ func stackNetworkRisk(a catalog.App) string {
 // failed can pass, so their installs vouch for nothing (asked again; the
 // app keeps an admin it has, with its password).
 // unrecorded is a database with no such install (asked again; the review
-// says why). The journal unread counts as no record.
-func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded bool) {
+// says why). The journal unread counts as no record. madeBy is what the
+// journal says made the database (FirstAdmin.MadeBy): MadeByNone when there
+// isn't one; for one it vouches for, and for one the newest such install
+// left when it was put back once its first start was under way
+// (Op.DatabaseLeft), madeByOf; for one the newest such install never
+// started over (put back before its first start, so the database is as its
+// review found it), what that review said, seen from after it; else
+// MadeByUnknown.
+func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded bool, madeBy string) {
 	if !e.hasDatabase(a, st) {
-		return false, false
+		return false, false, MadeByNone
 	}
 	ops, err := e.ops()
 	if err != nil {
-		return false, true
+		return false, true, MadeByUnknown
 	}
 	var newest *Op // ops come oldest first
 	for _, op := range ops {
@@ -905,10 +940,83 @@ func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded
 			newest = op
 		}
 	}
-	if newest != nil && newest.AdminMade {
-		return true, false
+	switch {
+	case newest == nil:
+		return false, true, MadeByUnknown
+	case newest.AdminMade:
+		return true, false, madeByOf(newest)
+	case newest.DatabaseLeft:
+		return false, true, madeByOf(newest)
+	case newest.AdminAgain && !firstStartBegan(newest) &&
+		(newest.AdminMadeBy == MadeByLast || newest.AdminMadeBy == MadeByStore):
+		// Asked again over a Store install's database and put back (or
+		// stopped) before its first start: the database is as that review
+		// found it, made by an install before it.
+		return false, true, MadeByStore
 	}
-	return false, true
+	return false, true, MadeByUnknown
+}
+
+// firstStartBegan says whether an install's first start was under way: its
+// undo, compose_down, is pushed just before it. Before then the install
+// hasn't touched the app's database.
+func firstStartBegan(op *Op) bool {
+	for _, u := range op.Undo {
+		if u.Kind == "compose_down" {
+			return true
+		}
+	}
+	return false
+}
+
+// madeByOf is what made the database op left (an install that typed the
+// password, whose app confirmed its admin or whose put-back left the
+// database): op's own first start when its review found none (it recorded
+// MadeByNone: MadeByLast); an earlier install when its review found one and
+// said a Store install made that (MadeByStore); else MadeByUnknown. Only an
+// op this engine or a later one wrote records AdminMadeBy: one from an
+// engine before it (3.4's AdminMade, or one an engine like this one put
+// back, whatever its AdminAgain says: 3.3's recorded none) is MadeByUnknown,
+// never MadeByLast.
+func madeByOf(op *Op) string {
+	switch {
+	case op.AdminMadeBy == MadeByNone && !op.AdminAgain:
+		return MadeByLast
+	case op.AdminAgain && (op.AdminMadeBy == MadeByLast || op.AdminMadeBy == MadeByStore):
+		return MadeByStore
+	}
+	return MadeByUnknown
+}
+
+// askedAgainNote is the review's note for a password asked again over a
+// database the settings folder holds already, by what made it (madeBy).
+func askedAgainNote(a catalog.App, madeBy string) string {
+	fl := a.FirstLogin
+	switch madeBy {
+	case MadeByLast:
+		return "Its settings folder holds the database the first start of the last install that asked for its first admin's password made, but " + a.Name + " didn't say its first admin is made in it, so the password is asked for again. If " + a.Name + " made its admin then, that's " + fl.User + " with the password typed for that install: it keeps that account and doesn't use this one."
+	case MadeByStore:
+		return "Its settings folder holds a database an earlier install from the Store made, which the last install that asked for its first admin's password was asked again over, but " + a.Name + " didn't say its first admin is made in it, so the password is asked for again. If " + a.Name + " made its admin already, that's " + fl.User + " with the password typed for one of those installs: it keeps that account and doesn't use this one."
+	}
+	return "Its settings folder already holds a database the Store's records don't show its admin was made in (a first start stopped in the middle or whose app didn't confirm its admin, an install from before the Store checked, or a folder from elsewhere), so the password is asked for again. If that database already holds its admin account, " + a.Name + " keeps that account, with its login and password, and doesn't use this one."
+}
+
+// AdminOther says whether the first admin of installed catalog app id may be
+// another account than its catalog login (FirstLogin.User), for the Store
+// page's Installed panel: for an app that makes its admin from its settings,
+// unless the journal vouches for its admin (firstAdminMade) and says a Store
+// install made its database (MadeByLast or MadeByStore). Can't tell: true.
+func (e *Engine) AdminOther(id string) bool {
+	a, ok := catalog.Get(id)
+	if !ok || a.FirstLogin == nil || a.FirstLogin.Users {
+		return false
+	}
+	st, err := e.stack()
+	if err != nil {
+		return true
+	}
+	made, _, by := e.firstAdminMade(a, st)
+	return !made || (by != MadeByLast && by != MadeByStore)
 }
 
 // hasDatabase says whether the app's settings folder holds the database

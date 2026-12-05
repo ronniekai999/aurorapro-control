@@ -44,7 +44,12 @@ type fakeRunner struct {
 	stateCalls int
 	// pulling, when set, makes the image's pull wait for its context (or
 	// 10 s) as a real one would, after closing pulling: a stop's cut shows.
-	pulling   chan struct{}
+	pulling chan struct{}
+	// hang, when set, makes a command containing it wait for its context
+	// (or 10 s) as one that never ends would, recording how its context
+	// ended (hungErr): whether the engine bounds it shows.
+	hang      string
+	hungErr   error
 	upCount   int
 	reloads   int
 	downCount int
@@ -59,6 +64,20 @@ func (f *fakeRunner) Run(ctx context.Context, name string, args ...string) (stri
 			return "", ctx.Err()
 		case <-time.After(10 * time.Second):
 			return "", errors.New("the pull wasn't cut short")
+		}
+	}
+	if f.hang != "" && strings.Contains(cmd, f.hang) {
+		f.mu.Lock()
+		f.calls = append(f.calls, cmd)
+		f.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			f.mu.Lock()
+			f.hungErr = ctx.Err()
+			f.mu.Unlock()
+			return "", ctx.Err()
+		case <-time.After(10 * time.Second):
+			return "", errors.New("it wasn't cut short")
 		}
 	}
 	f.mu.Lock()

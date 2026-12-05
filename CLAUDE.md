@@ -59,28 +59,43 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
   is one secret, sent only for an app whose catalog entry asks for it (`FirstLogin`), and
   only when the engine's review asks for it: its settings folder is new, or holds no
   database yet (step 3.1), or holds one the journal doesn't vouch for (`firstAdminMade`,
-  step 3.3): the newest install that typed the password must have had the app say its
-  admin was made (`AdminMade`), else it's asked again. A first start stopped before the
-  migration that makes its admin (Speedtest Tracker's first) leaves a database without it,
-  which a start without the password would make with the app's default one. `AdminMade` is
-  the app's word, not its health check's (step 3.4): LinuxServer's init starts the web
-  server even after a failed migration.
+  step 3.3), or, for an app whose login file the engine writes (`FirstLogin.Users`:
+  Dozzle's, step 3.2), no login file yet. For a database, the newest install that typed
+  the password must have had the app say its admin was made (`AdminMade`), else it's
+  asked again. A first start stopped before the migration that makes its admin
+  (Speedtest Tracker's first) leaves a database without it, which a start without the
+  password would make with the app's default one. `AdminMade` is the app's word, not its
+  health check's (step 3.4): LinuxServer's init starts the web server even after a
+  failed migration.
   So once the first start answers, the engine runs the catalog's `FirstLogin.Made` in
-  its container (`docker exec`; Speedtest Tracker's asks Laravel whether a migration
-  is still to run, `migrate:status --pending=1`, as its user `abc`), and unless the
-  database is there and it exits 0 the install is put back before anything starts the
-  app without the password. An op records it as `admin_confirmed`; older engines'
-  installs vouch for nothing, finished or not (the 3.3 engine's `admin_made` was set
-  on its health check with the database there), so after 3.4's deploy the live
-  Speedtest Tracker's next reinstall asks for the password again, and keeps the admin
-  it has, with its password (the op's `admin_again`; its done screen says so). A
-  journal deleted or not restored with a backup asks again too (the safe side). Or,
-  for an app whose login file the engine writes (`FirstLogin.Users`: Dozzle's, step
-  3.2), no login file yet. The page never shows, logs or keeps the
-  password or a tile key (a refused one is drawn again with its field empty), and a
-  review names them, never their values. Where each secret is, and nowhere else (never
-  in a log line, an op's record or log, an error, or a compose file, which names them
-  only as `${STORE_TILE_KEY}` or a `FILE__` path):
+  its container (`docker exec`; Speedtest Tracker's asks Laravel whether a migration is
+  still to run, `migrate:status --pending=1`, as its user `abc`; one still running after
+  `MadeTimeout`, two minutes, is cut short and fails), and unless the database is there
+  and it exits 0 the install is put back before anything starts the app without the
+  password. An op records it as `admin_confirmed`; older engines' installs vouch for
+  nothing, finished or not (the 3.3 engine's `admin_made` was set on its health check
+  with the database there; the engines from 3.4 to before #38, the live one among them,
+  drop it from an op they write again, while engines from #38 on keep it; nothing reads
+  it), so after 3.4's deploy the live Speedtest Tracker's next reinstall asks for the
+  password again, and keeps the admin it has, with its password (the op's `admin_again`;
+  its done screen says so). A journal deleted or not restored with a backup asks again
+  too (the safe side). What the Store says of an admin in a database already there goes
+  no further than the journal (3.4's review lows): an install records what its review
+  said made that database (`admin_made_by`: `none`, no database yet; `last`, the newest
+  install that typed the password, whose review found none; `store`, an earlier install,
+  which the newest was asked again over; or `unknown`). An op from an engine before #38
+  records no `admin_made_by`, so it never reads as `last`: later reviews read its database as
+  `unknown`, a put-back of it claims nothing, and its own done screen reads as it did.
+  One of #38's on, put back once its first start, with the password, was under way,
+  records that the database stays (`database_left`; its page and log say so, with whose
+  password an admin made then has, and so does its error when the app's check failed on
+  a first install). Reviews, done screens, the app's Installed panel and `stack review`
+  name the login as the admin's only for `last` or `store`: for `unknown` the admin may
+  be one the database held before. The page never shows, logs or keeps the password or a
+  tile key (a refused one is drawn again with its field empty), and a review names them,
+  never their values. Where each secret is, and nowhere else (never in a log line, an
+  op's record or log, an error, or a compose file, which names them only as
+  `${STORE_TILE_KEY}` or a `FILE__` path):
   - An app's generated key (`KeyVar`, Speedtest Tracker's `APP_KEY`):
     `apps/<app>/secrets/app_key` (the folder root's 0700, the file 0600, one value
     with no line break), mounted read-only into its container at
@@ -397,7 +412,11 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
     files didn't change in between (neither S3 nor Store drafts changed any); and see
-    above: an older engine writes public health routes with `path` alone.
+    above: an older engine writes public health routes with `path` alone. And an
+    engine older than 3.4 takes Speedtest Tracker's database as holding its first admin
+    without the app's word (3.3's on its health check, older ones on the database
+    alone): after rolling the programs back to one, don't install Speedtest Tracker
+    until a 3.4 or later engine is back.
   - `docker-compose.yml`: first compare `docker compose config --hash '*'` for the live
     file and the new one, the new one kept elsewhere and read with `--project-directory
     /opt/mediastack -f <new> -f docker-compose.override.yml` (so `.env` and relative

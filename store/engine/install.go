@@ -88,6 +88,9 @@ func (e *Engine) InstallWithPassword(ctx context.Context, id string, s catalog.S
 		// For the done screen: whether this install made the admin's
 		// password (never the password itself). Saved with its first step.
 		op.Admin = "kept"
+		// What made a database already there, as its review said: what the
+		// done screen may say about the admin in it.
+		op.AdminMadeBy = r.FirstAdmin.MadeBy
 		if ask {
 			op.Admin = "typed"
 			// Asked again over a database already there: if it holds its
@@ -324,7 +327,20 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		}
 		e.logf(op.ID, "→ asking %s, in its container, whether its first admin is made", a.Name)
 		if err := e.adminMade(ctx, a); err != nil {
-			return fmt.Errorf("%s answers, but it doesn't say its first admin is made, so this install doesn't go on and the next one asks for the password again: %v", a.Name, err)
+			err = fmt.Errorf("%s answers, but it doesn't say its first admin is made, so this install doesn't go on and the next one asks for the password again: %v", a.Name, err)
+			if op.AdminMadeBy == MadeByNone && !op.AdminAgain {
+				// Its first start made the database, which stays (the Store
+				// never deletes app data), and its key with it (remove_key
+				// keeps a new one): the admin, if its migration ran, has this
+				// password. One already there may hold an admin of its own:
+				// no word on whose.
+				stays := "Its database stays in its settings folder"
+				if a.KeyVar != "" {
+					stays += ", with its key"
+				}
+				err = fmt.Errorf("%v. %s: if %s made its first admin in it, that's %s with the password typed for this install, and it keeps that account", err, stays, a.Name, a.FirstLogin.User)
+			}
+			return err
 		}
 		op.AdminMade = true
 		if err := e.save(op); err != nil {
@@ -407,17 +423,22 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 	return nil
 }
 
-// madeTimeout bounds the app's check that its first admin is made.
+// madeTimeout is how long the app's check that its first admin is made gets
+// (Engine.MadeTimeout, New's default).
 const madeTimeout = 2 * time.Minute
 
 // adminMade runs the app's FirstLogin.Made in its container (named for the
-// app): nil only when it exits 0. Its output is the app's own words about
-// its migrations, nothing secret; only its last line is kept, in the error.
+// app): nil only when it exits 0 within MadeTimeout (a check still running
+// then is cut short, and fails). Its output is the app's own words about its
+// migrations, nothing secret; only its last line is kept, in the error.
 func (e *Engine) adminMade(ctx context.Context, a catalog.App) error {
-	c, cancel := context.WithTimeout(ctx, madeTimeout)
+	c, cancel := context.WithTimeout(ctx, e.MadeTimeout)
 	defer cancel()
 	out, err := e.Run.Run(c, "docker", append([]string{"exec", a.ID}, a.FirstLogin.Made...)...)
 	if err != nil {
+		if ctx.Err() == nil && errors.Is(c.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("its check (%s) didn't answer in %s", strings.Join(a.FirstLogin.Made, " "), e.MadeTimeout)
+		}
 		return fmt.Errorf("its check (%s) said: %s", strings.Join(a.FirstLogin.Made, " "), lastLine(out, err))
 	}
 	return nil

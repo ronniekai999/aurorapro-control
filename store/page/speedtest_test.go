@@ -110,18 +110,33 @@ func TestTheReviewAsksForTheFirstAdminsPassword(t *testing.T) {
 	mustNotHave(t, "a first install's review", page, "unless its database already holds", "Its settings folder already holds a database")
 
 	// Asked again over a database already there: the row and the form say
-	// the app keeps an account it has.
+	// the app keeps an account it has, the form first (the S3.4 review's low
+	// 5), and which account, as far as the review can say (its low 2).
 	eng.review = speedtestReview(true)
-	eng.review.FirstAdmin.Again = true
+	eng.review.FirstAdmin.Again, eng.review.FirstAdmin.MadeBy = true, engine.MadeByUnknown
 	page = body(hs.post("/apps/speedtest-tracker/review", speedtestForm()))
 	mustHave(t, "the review asked again", page, "admin@example.com, with the password you type below, unless its database already holds its admin account",
-		"Its settings folder already holds a database: if that holds its admin account, Speedtest Tracker keeps that account, with its login and password, and doesn't use this one")
+		`<p class="hint">Its settings folder already holds a database: if that holds its admin account, Speedtest Tracker keeps that account, with its login and password, and doesn't use the password you type here. If not, its own login, on top of Tinyauth, is <span class="mono">admin@example.com</span> with the password you type here. It goes into`)
+	eng.review.FirstAdmin.MadeBy = engine.MadeByLast
+	page = body(hs.post("/apps/speedtest-tracker/review", speedtestForm()))
+	mustHave(t, "the review asked again over the last install's database", page,
+		"admin@example.com, with the password you type below, unless Speedtest Tracker made it at the last install, with the password typed then",
+		`<p class="hint">Its settings folder already holds the database the last install that asked for this password made: if Speedtest Tracker made its admin then, it keeps that account (admin@example.com, with the password typed for that install) and doesn't use the one you type here. If not, its own login`)
+	mustNotHave(t, "the review asked again over the last install's database", page, "the Store's records don't show")
 
 	// A kept settings folder: no field, and the install sends none.
 	eng.review = speedtestReview(false)
+	eng.review.FirstAdmin.MadeBy = engine.MadeByLast
 	page = body(hs.post("/apps/speedtest-tracker/review", speedtestForm()))
-	mustHave(t, "the review on a kept folder", page, "Its admin account, there already", "No password is asked")
+	mustHave(t, "the review on a kept folder", page, "Its admin account, there already", "admin@example.com (or what you changed it to), in its kept settings folder", "No password is asked")
 	mustNotHave(t, "the review on a kept folder", page, `type="password"`, `name="admin"`)
+	// One whose database the Store can't say it made names no login (the
+	// S3.4 review's low 1).
+	eng.review.FirstAdmin.MadeBy = engine.MadeByUnknown
+	page = body(hs.post("/apps/speedtest-tracker/review", speedtestForm()))
+	mustHave(t, "the review on a kept database from elsewhere", page, "Its admin account, there already",
+		"The one its kept database holds: admin@example.com if the Store made it (or what you changed it to), else one it held before the Store asked for its password", "so it can't name the login")
+	mustNotHave(t, "the review on a kept database from elsewhere", page, "admin@example.com (or what you changed it to), in its kept settings folder", `type="password"`)
 
 	// Bazarr makes no admin: no field.
 	eng.review = nil
@@ -204,6 +219,12 @@ func TestTheTileKeyForm(t *testing.T) {
 		"Save the tile key")
 	mustHave(t, "the app's page", page, `id="tile-key"`, "None yet: the tile shows no numbers", "/admin/api-tokens", "Read Results",
 		"Its first login</dt><dd class=\"mono\">admin@example.com", "Once a day at 4:30 AM, Indianapolis time")
+	// An admin the Store can't say it made: no login named as the admin's
+	// (the S3.4 review's low 1).
+	eng := speedtestInstalled(false)
+	eng.recs[0].AdminOther = true
+	page = newHarness(t, eng).do("GET", "/apps/speedtest-tracker", "", as(allowed)).Body.String()
+	mustHave(t, "the app's page, its admin unnamed", page, `Its first login</dt><dd><span class="mono">admin@example.com</span> if the Store made it, or one its database held before</dd>`)
 
 	hs = newHarness(t, speedtestInstalled(true))
 	page = hs.do("GET", "/apps/speedtest-tracker", "", as(allowed)).Body.String()
@@ -320,29 +341,48 @@ func TestTheDoneScreenSaysHowToSignIn(t *testing.T) {
 	st := fakeOp(stInstall, "install", "done", "Started container speedtest-tracker")
 	st.Settings = speedtestApp().Defaults
 	for name, c := range map[string]struct {
-		admin string
-		again bool // asked again over a database already there
-		tile  bool
-		wants []string
-		never []string
+		admin  string
+		again  bool   // asked again over a database already there
+		madeBy string // what its review said made a database there
+		tile   bool
+		wants  []string
+		never  []string
 	}{
-		"typed": {"typed", false, false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
+		"typed": {"typed", false, "", false, []string{"Sign in at https://speedtest-tracker.example.org as admin@example.com with the password you just typed",
 			"You can change both in Speedtest Tracker", "apps/speedtest-tracker/secrets/admin_password (root's alone), is used only for Speedtest Tracker's first start",
 			"was started again without it", "apps/speedtest-tracker/secrets/app_key",
 			"Its tile shows numbers once you save its Tile key", `href="/apps/speedtest-tracker#tile-key">Save it on Speedtest Tracker's page`}, nil},
-		"kept":        {"kept", false, false, []string{"It kept the admin account its settings folder already had"}, []string{"you just typed"}},
-		"the tile on": {"typed", false, true, []string{"you just typed"}, []string{"Its tile shows numbers once"}},
+		"kept":        {"kept", false, "", false, []string{"It kept the admin account its settings folder already had: sign in at https://speedtest-tracker.example.org as that one (admin@example.com, unless you changed it)."}, []string{"you just typed"}},
+		"the tile on": {"typed", false, "", true, []string{"you just typed"}, []string{"Its tile shows numbers once"}},
 		// The database may hold its admin already: it keeps that password.
-		"typed, asked again": {"typed", true, false, []string{"Its settings folder already had a database",
+		"typed, asked again": {"typed", true, "", false, []string{"Its settings folder already had a database",
 			"kept that account, with its login and password: sign in at https://speedtest-tracker.example.org with those (admin@example.com if the Store made it, unless you changed it).",
 			"If not, it made admin@example.com with the password you just typed", "If Speedtest Tracker kept its account, it never used it",
 			"if Speedtest Tracker's default one (password) signs in, change it now"},
 			[]string{"as admin@example.com with the password you just typed", "is used only for Speedtest Tracker's first start", "most likely"}},
+		"typed, asked again from elsewhere": {"typed", true, engine.MadeByUnknown, false, []string{"Its settings folder already had a database",
+			"(admin@example.com if the Store made it, unless you changed it)", "if Speedtest Tracker's default one (password) signs in, change it now"}, nil},
+		// Over the database the last install made: the login is the Store's
+		// either way, with one of the two passwords (the S3.4 review's low 2).
+		"typed, asked again over the last install's": {"typed", true, engine.MadeByLast, false, []string{
+			"Its settings folder already had the database made by the install before this one that asked for its password. If Speedtest Tracker made its admin then, it kept that account: sign in at https://speedtest-tracker.example.org as admin@example.com with the password typed for that install. If not, it made admin@example.com now, with the password you just typed.",
+			"If Speedtest Tracker kept its account, it never used it"},
+			[]string{"if the Store made it", "default one (password)"}},
+		"typed, asked again over earlier installs'": {"typed", true, engine.MadeByStore, false, []string{
+			"Its settings folder already had a database from earlier installs. If Speedtest Tracker made its admin at one of them, it kept that account: sign in at https://speedtest-tracker.example.org as admin@example.com with the password typed for that one."},
+			[]string{"if the Store made it", "default one (password)"}},
+		// Kept over a database the Store can't say it made: no login named
+		// (the S3.4 review's low 1).
+		"kept, from elsewhere": {"kept", false, engine.MadeByUnknown, false, []string{"It kept the admin account its settings folder already had: sign in at https://speedtest-tracker.example.org with that account's login and password. The Store can't name them",
+			"admin@example.com with the password typed then if Speedtest Tracker made it at that install (unless you changed them), or else one the database already held"},
+			[]string{"as that one (admin@example.com, unless you changed it)"}},
+		"kept, the Store's": {"kept", false, engine.MadeByStore, false, []string{"as that one (admin@example.com, unless you changed it)"}, []string{"can't name"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := st
 			s.Admin = c.admin
 			s.AdminAgain = c.again
+			s.AdminMadeBy = c.madeBy
 			eng := speedtestInstalled(c.tile)
 			eng.ops = map[string]api.OpStatus{stInstall: s}
 			hs := newHarness(t, eng)
@@ -351,6 +391,49 @@ func TestTheDoneScreenSaysHowToSignIn(t *testing.T) {
 			mustNotHave(t, "the done screen", page, c.never...)
 		})
 	}
+}
+
+// An install put back after its first start began with the password typed
+// for it doesn't say everything was put back: its database stays, with the
+// key it made, and an admin in it has that password, or, over a database
+// already there, may be its own (the S3.4 review's low 2).
+func TestAPutBackInstallSaysItsDatabaseStays(t *testing.T) {
+	st := fakeOp(stInstall, "install", "rolled_back", "Started container speedtest-tracker", "Health check passed: 127.0.0.1:8765/api/healthcheck")
+	st.Settings = speedtestApp().Defaults
+	st.Admin, st.AdminMadeBy = "typed", engine.MadeByNone
+	st.Error = "Speedtest Tracker answers, but it doesn't say its first admin is made"
+	st.Undo = []engine.Undo{{Kind: "remove_key", Path: "/opt/mediastack/apps/speedtest-tracker/secrets/app_key", App: "speedtest-tracker", Done: true}}
+	for name, c := range map[string]struct {
+		left, again, made bool
+		madeBy            string // what its review said made a database there ("": none)
+		wants, never      []string
+	}{
+		"nothing left": {false, false, false, "", []string{"everything the install had changed was put back"}, []string{"keeps the database"}},
+		"its check failed": {true, false, false, "", []string{"A step failed, so the install was put back: nothing of Speedtest Tracker is left running. Its settings folder keeps the database its first start made, and the key this install made for it (the Store never deletes app data): if it holds Speedtest Tracker's first admin, that's admin@example.com with the password you typed for this install. Its next install asks for the password again, and Speedtest Tracker keeps that account if it has it, without using the new one. What failed is below."},
+			[]string{"everything the install had changed", "held before"}},
+		"after its check":              {true, false, true, "", []string{"Speedtest Tracker said its first admin is made in it: admin@example.com with the password you typed for this install. Its next install asks for no password, and Speedtest Tracker keeps that account."}, []string{"asks for the password again"}},
+		"over a database there before": {true, true, false, engine.MadeByLast, []string{"Its settings folder keeps its database, which was there before this install, and the key this install made for it (the Store never deletes app data): if it holds Speedtest Tracker's first admin, that's the one it held before, or admin@example.com with the password you typed for this install."}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := st
+			s.DatabaseLeft, s.AdminAgain, s.AdminMade = c.left, c.again, c.made
+			if c.madeBy != "" {
+				s.AdminMadeBy = c.madeBy
+			}
+			eng := speedtestEngine()
+			eng.ops = map[string]api.OpStatus{stInstall: s}
+			page := newHarness(t, eng).do("GET", "/apps/speedtest-tracker/ops/"+stInstall, "", as(allowed)).Body.String()
+			mustHave(t, "the put-back's page", page, append([]string{"The install didn't finish", "What failed"}, c.wants...)...)
+			mustNotHave(t, "the put-back's page", page, c.never...)
+		})
+	}
+	// No key of its own made: none named.
+	s := st
+	s.DatabaseLeft, s.Undo = true, nil
+	eng := speedtestEngine()
+	eng.ops = map[string]api.OpStatus{stInstall: s}
+	page := newHarness(t, eng).do("GET", "/apps/speedtest-tracker/ops/"+stInstall, "", as(allowed)).Body.String()
+	mustHave(t, "a put-back that made no key", page, "Its settings folder keeps the database its first start made (the Store never deletes app data)")
 }
 
 // Decision 6: every time the page prints is in the stack's zone, named; UTC,
