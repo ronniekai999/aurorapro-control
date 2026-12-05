@@ -2,7 +2,9 @@
 // and keeps the drafts a proposer suggests (drafts.go). It runs as root
 // (aurora-store.service) and is the only part of the Store that changes
 // anything. On the server it writes only apps/<id>/, caddy-apps/<id>.caddy
-// and APPDATA/<id>, and its own state (the journal, and drafts/); every
+// and APPDATA/<id>, its own state (the journal, drafts/, updates.json), and,
+// for the update check, Docker's image store (images it pulls by digest and
+// its own aurora-store/candidate tags); every
 // change to an app is journaled first, so a failure, or a crash, puts
 // things back as they were. It never deletes app data, and it runs one
 // operation at a time.

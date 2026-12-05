@@ -55,6 +55,13 @@ const (
 	ReasonRefMoved = "its compose files now name another image reference"
 )
 
+// The reasons a `not root's` gives (rule 9), in fixed words: the cause is in
+// the engine's log alone (it may name a file).
+const (
+	ReasonNotRoots       = "its project folder or files aren't root's alone"
+	ReasonUncheckedFiles = "its compose files can't be read as the Store reads them, or name files it doesn't check"
+)
+
 // UpdateProbe is how an entry is asked whether it answers (rule 8). Step 1.2
 // runs it; the list carries it.
 type UpdateProbe struct {

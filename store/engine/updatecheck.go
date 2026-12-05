@@ -323,7 +323,8 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 	// Every env file the compose files name must be one checked above (.env
 	// or the list's), and none may pull in a file this never sees (include:,
 	// extends:). Read from every compose file present, whatever the entry
-	// knows; one it can't read fails closed.
+	// knows; one it can't read fails closed. These refusals are
+	// composeRefused, so the entry says which half it failed.
 	known := map[string]bool{".env": true}
 	for _, f := range ent.EnvFiles {
 		known[filepath.Clean(f)] = true
@@ -335,20 +336,25 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 			if ent.optional(f) && errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
-			return fmt.Errorf("%s can't be read", p)
+			return composeRefused{fmt.Errorf("%s can't be read", p)}
 		}
 		names, err := composeEnvFiles(string(b))
 		if err != nil {
-			return fmt.Errorf("%s: %v", p, err)
+			return composeRefused{fmt.Errorf("%s: %v", p, err)}
 		}
 		for _, n := range names {
 			if !known[n] {
-				return fmt.Errorf("%s names an env file the Store's list doesn't know", p)
+				return composeRefused{fmt.Errorf("%s names an env file the Store's list doesn't know", p)}
 			}
 		}
 	}
 	return nil
 }
+
+// composeRefused is rule 9's second half failing: compose files the check
+// can't read as it reads them, or that name files it doesn't check. Their
+// folder and files may well be root's alone; the entry's reason says which.
+type composeRefused struct{ error }
 
 // composeEnvFiles is the env files a compose file names, cleaned, read by
 // decoding it as YAML the way compose does (go.yaml.in/yaml/v3: tags,
@@ -685,7 +691,8 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 	if err != nil || strings.TrimSpace(finalLine(out)) != "0" {
 		return
 	}
-	out, err = e.Run.Run(ctx, "docker", "ps", "-a", "-q", "--filter", "ancestor="+id)
+	// stdout alone: a CLI warning on stderr would read as a container.
+	out, err = e.stdout(ctx, "docker", "ps", "-a", "-q", "--filter", "ancestor="+id)
 	if err != nil || strings.TrimSpace(out) != "" {
 		return
 	}
@@ -749,7 +756,10 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	if !ent.Own {
 		if err := e.rootOnly(ent); err != nil {
 			e.checkLog("update check: %s: %v", ent.Name, err)
-			s.State, s.Reason = StateNotRoots, "its project folder or files aren't root's alone"
+			s.State, s.Reason = StateNotRoots, ReasonNotRoots
+			if errors.As(err, new(composeRefused)) {
+				s.Reason = ReasonUncheckedFiles
+			}
 			return s
 		}
 	}
@@ -786,7 +796,13 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 			return s
 		}
 	}
-	cand, digest, reason, err := e.findCandidate(ctx, ent, ref, cs[0], prev, room)
+	// A reference change is any container made from another reference than
+	// compose now names (a pair's second may differ from its first).
+	refMoved := false
+	for _, c := range cs {
+		refMoved = refMoved || c.Image != ref
+	}
+	cand, digest, reason, err := e.findCandidate(ctx, ent, ref, refMoved, cs[0], prev, room)
 	if err != nil {
 		return unreadable(err)
 	}
@@ -815,8 +831,7 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 // findCandidate is the image an update would bring in ("" when the entry is
 // current), tagged aurora-store/candidate:<name>, with its registry digest
 // and why. The app's own tag never moves.
-func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string, c container, prev EntryState, room *pullRoom) (id, digest, reason string, err error) {
-	refMoved := ref != c.Image
+func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string, refMoved bool, c container, prev EntryState, room *pullRoom) (id, digest, reason string, err error) {
 	if !refMoved {
 		tagID, ok, err := e.imageID(ctx, ref)
 		if err != nil {

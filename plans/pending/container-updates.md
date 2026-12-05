@@ -113,7 +113,8 @@ These rules hold in every step below.
      image's repository, and compared with the running image by id;
    - when none matches, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
      a candidate whose image id equals the running one's reads `current`. A candidate it
-     replaces is removed by its recorded id once no tag or container holds it.
+     replaces is removed once no tag or container holds it, by its digest references
+     (`repo@sha256:…`, by name), never by its id, which would also take a tag added in between.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits).
@@ -398,8 +399,8 @@ These rules hold in every step below.
    time, never the image's), and never one `running`, `rollback_failed` or abandoned (its
    copies may be the only database from before the update), it untags the
    engine's own tags by name (never by id, never forced), removes the database copies in the
-   journal, and removes each image a removed tag held, by its recorded id, only when it has
-   no tags left and no container uses it. Candidates of entries gone from the list (an app
+   journal, and removes each image a removed tag held (its digest references, by name; never
+   by its id), only when it has no tags left and no container uses it. Candidates of entries gone from the list (an app
    removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check, and, for one whose catalog has
@@ -872,7 +873,7 @@ of this plan deploys as one (the decision log's row).
 
 | Step | Status |
 | --- | --- |
-| 1.1 the list and the check | planned |
+| 1.1 the list and the check | in review (#42) |
 | 1.2 update one | planned |
 | 1.2b apply-settings | planned |
 | 1.2c the deployed page names the new ops | planned |

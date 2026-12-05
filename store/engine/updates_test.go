@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // ---- a fake Docker for the check ----
@@ -958,7 +960,7 @@ func TestAProjectNamingAnEnvFileTheListDoesntKnowIsntRoots(t *testing.T) {
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if s := stateOf(t, e, "seerr"); s.State != StateNotRoots {
+	if s := stateOf(t, e, "seerr"); s.State != StateNotRoots || s.Reason != ReasonUncheckedFiles {
 		t.Fatalf("seerr: %+v", s)
 	}
 	envFile := filepath.Join(e.StackDir, "wg-easy-init.env")
@@ -971,7 +973,7 @@ func TestAProjectNamingAnEnvFileTheListDoesntKnowIsntRoots(t *testing.T) {
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if s := stateOf(t, e, "sonarr"); s.State != StateNotRoots {
+	if s := stateOf(t, e, "sonarr"); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
 		t.Fatalf("wg-easy's env file, writable by others, is read for every service of the stack: %+v", s)
 	}
 }
@@ -1433,5 +1435,133 @@ func TestAnUnreadableListIsntOverwritten(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(e.updatesPath()); string(b) != "{not json" {
 		t.Error("the unreadable list, which holds the failed marks, was overwritten")
+	}
+}
+
+func TestAProjectAnotherUserOwnsIsntRoots(t *testing.T) {
+	e, d, _ := updFixture(t)
+	e.ownerUID = os.Getuid() + 1 // the fixture's files are the test's own; root here is someone else
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sonarr", "seerr", "autokuma", "tinyauth"} {
+		if s := stateOf(t, e, name); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+			t.Errorf("%s in a project another user owns: %+v", name, s)
+		}
+	}
+	for _, c := range d.calls {
+		if strings.Contains(c, " compose ") {
+			t.Fatalf("compose ran in a project another user owns: %s", c)
+		}
+	}
+}
+
+func TestAWarningOnStderrDoesntKeepAReplacedCandidate(t *testing.T) {
+	e, d, reg := updFixture(t)
+	d.warn = true
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.removed[iid("e")] {
+		t.Error("a warning on stderr read as a container using the replaced candidate, which stays on disk for good")
+	}
+	neverChanged(t, d)
+}
+
+func TestARunningImageWithNoDigestForItsRepositoryIsUnreadable(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	d.digests[d.containers["sonarr"].id] = []string{"other.example/sonarr@" + dg("a")}
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable {
+		t.Fatalf("a running image with no digest for its repository can't be compared: %+v", s)
+	}
+	if d.saw("pull") {
+		t.Error("nothing is downloaded for an entry that can't be compared")
+	}
+}
+
+func TestACandidateNoLongerUnderItsTagIsDownloadedAgain(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	delete(d.images, candidateTag("sonarr")) // someone removed the Store's tag
+	delete(d.images, "example.com/sonarr@"+dg("b"))
+	d.mu.Unlock()
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, c := range d.calls {
+		if strings.Contains(c, " pull ") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("pulled %d times, want twice: a candidate its tag no longer names isn't the candidate", n)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("e") || d.images[candidateTag("sonarr")] != iid("e") {
+		t.Errorf("sonarr: %+v", s)
+	}
+}
+
+func TestAPairsSecondContainerFromAnotherReferenceIsAReferenceChange(t *testing.T) {
+	e, d, reg := updFixture(t)
+	c := d.containers["sonarr4k"]
+	c.image = "example.com/sonarr:beta" // the same image, made from another reference
+	d.containers["sonarr4k"] = c
+	reg.digests["example.com/sonarr:latest"] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Reason != ReasonRefMoved || s.Candidate != iid("e") {
+		t.Fatalf("sonarr: %+v", s)
+	}
+}
+
+func TestEntryNamesAreUniqueAndNoStoreAppCanTakeOne(t *testing.T) {
+	e, _, _ := updFixture(t)
+	ents, err := e.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, ent := range ents {
+		if seen[ent.Name] {
+			t.Errorf("%s is on the list twice: its candidate tag and its mark would be shared", ent.Name)
+		}
+		seen[ent.Name] = true
+	}
+	taken := map[string]bool{}
+	for _, n := range catalog.Taken {
+		taken[n] = true
+	}
+	for _, ent := range e.stackEntries() {
+		if !taken[ent.Name] {
+			t.Errorf("%s isn't in catalog.Taken: a catalog app or a draft could take its name", ent.Name)
+		}
+	}
+	for _, id := range catalog.IDs() {
+		if seen[id] {
+			t.Errorf("the catalog app %s has a stack entry's name", id)
+		}
 	}
 }

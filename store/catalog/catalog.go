@@ -323,6 +323,11 @@ func (a App) Check() error {
 	if !subdomainRE.MatchString(a.ID) || contains(Reserved, a.ID) {
 		bad = append(bad, "id must work as the default subdomain")
 	}
+	if contains(Taken, a.ID) {
+		// Its container, its settings folder or its update-list entry
+		// (aurora-store/candidate:<id>) would be another's.
+		bad = append(bad, "id is the name of something the server already runs")
+	}
 	bad = append(bad, a.proxyNetProblems()...)
 	targets := map[string]bool{}
 	for _, v := range a.Volumes {
