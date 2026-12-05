@@ -22,7 +22,8 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   steps, as `stack` does on the server; either way, each operation is recorded with who
   started it (`aurora-store activity`).
 - Drafts (Store drafts): an app from LinuxServer's list that nobody has written a Store
-  entry for, proposed by root on the command line, or by Lumi once Phase 2 wires it up.
+  entry for, proposed by root on the command line, or by Lumi when the owner presses its
+  card in his DMs (since Dec 4).
   A draft waits a week to be installed, and the engine builds everything it would
   install from the draft itself. The Store page lists the waiting drafts with the
   proposer's words set apart, and reviews, installs or discards one; once installed, a

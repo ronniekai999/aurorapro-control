@@ -5,8 +5,8 @@ the media server, check the proposer's socket, and try a draft on the Store page
 to undo.
 
 **Done (Dec 2; 1.8a the same day).** The backups these steps keep (`*.bak-d18`, `*.bak-d18a`,
-`/root/d18-backup` and 1.8's `stack.bak.<date>`) were removed on Dec 4, at Store drafts 2.7's
-step 7, once Phase 2 was live. So the rollbacks below (8.8 and R) can't run now: they read those
+`/root/d18-backup` and 1.8's `stack.bak.<date>`) were removed on Dec 4, at step 7 of Store
+drafts 2.7's runbook (Lumi's README), once Phase 2 was live. So the rollbacks below (8.8 and R) can't run now: they read those
 copies. The steps stay as the record of what was run.
 
 **What changes on the server**
@@ -533,7 +533,7 @@ above. Every part can be run again.
    print what step 6 says (`list same`, and Speedtest Tracker as step 0.2's answer says).
 8. **Rollback to 1.8's programs** (only if a step above says to; it can't run since Dec 4, when
    its copies were removed). Section R goes back further,
-   to before 1.8, and still works after this. Undo freshrss first if it's installed (on the page,
+   to before 1.8, and worked after this while its copies were kept. Undo freshrss first if it's installed (on the page,
    or `stack undo freshrss`), and check that 8.1's first line prints `0`. Then:
    ```
    systemctl stop aurora-store-page.socket aurora-store-page aurora-store
@@ -555,7 +555,7 @@ above. Every part can be run again.
    `OK` for both programs, `0`, then `403` (the page answers, and refuses a request with no
    name).
 
-Keep `/usr/local/sbin/*.bak-d18a` with the other backups, until step 2.7.
+Keep `/usr/local/sbin/*.bak-d18a` with the other backups, until step 2.7. They went on Dec 4.
 
 ## R. Rollback
 

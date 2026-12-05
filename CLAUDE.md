@@ -4,9 +4,10 @@ The AuroraPro server's stack scripts (`server/`) and the Store (`store/`, `cmd/`
 `deploy/`). One Go module at the repo root. Plan: `plans/archive/store-plan.md` (S0 to
 S3, done and deployed by Nov 29; its follow-ups are in ClickUp); Store drafts:
 `plans/archive/store-drafts.md` (done: Phase 1 deployed Dec 2, Phase 2 Dec 4; Phase 2's
-code is in the lumi repo, and here it brought `store/catalog/testdata/linuxserver-drafts.json`
-(step 2.1; any later refresh of LinuxServer's snapshot comes here too); its follow-ups are
-in ClickUp); tracker: ClickUp (AuroraPro › Lumi › Server).
+code is in the lumi repo, and here it brought
+`store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
+LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker: ClickUp
+(AuroraPro › Lumi › Server).
 
 ## Workflow
 
@@ -384,10 +385,11 @@ in ClickUp); tracker: ClickUp (AuroraPro › Lumi › Server).
     Store drafts' deploys use the same scheme with a `d` and the step's dot dropped
     (`.bak-d18` for 1.8, named for the deploy that made the copy). Store drafts' copies
     (`.bak-d18`, `.bak-d18a`, `/root/d18-backup` and install.sh's
-    `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at Store drafts
-    2.7's step 7, once Phase 2 was live: `docs/store-drafts-deploy.md`'s rollbacks (8.8 and
-    R) can't run now, and the live programs are 1.8a's, with no copy of an older one on the
-    server. The next deploy of the programs takes its own copies first.
+    `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at step 7 of Store
+    drafts 2.7's runbook (Lumi's README), once Phase 2 was live:
+    `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. The live programs
+    are 1.8a's, and no Store drafts copy of an older one remains. The next deploy of the
+    programs takes its own copies first.
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
     can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
