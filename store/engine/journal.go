@@ -164,9 +164,11 @@ type Op struct {
 	AdminAgain bool `json:"admin_again,omitempty"`
 	// AdminMadeBy is, for an install of an app that makes its first admin
 	// from its settings, what its review said made the database it found
-	// there (FirstAdmin.MadeBy: MadeByLast, MadeByStore or MadeByUnknown),
-	// for its done screen; "" for a new database, or an op from an engine
-	// before it was recorded.
+	// there (FirstAdmin.MadeBy: MadeByNone when there was none, MadeByLast,
+	// MadeByStore or MadeByUnknown), for its done screen and later reviews
+	// (madeByOf). "" for a users file, and for every op from an engine
+	// before it was recorded, which later reviews then can't tell apart
+	// (MadeByUnknown).
 	AdminMadeBy string `json:"admin_made_by,omitempty"`
 	// DatabaseLeft is, for such an install that typed the password, that it
 	// was put back once its first start, with the password, was under way
@@ -466,16 +468,17 @@ func (e *Engine) keyInUse(id string) bool {
 // then has that password (Op.DatabaseLeft). There, a database the install's
 // review found none of was made by that start; one already there
 // (Op.AdminAgain) may hold an admin of its own instead.
+//
+// Only for an op this engine or a later one started, which records what its
+// review found (Op.AdminMadeBy): one from an engine before it (3.3's has no
+// AdminAgain either) can't say whether the database was there before it, so
+// nothing is claimed for it, and its page reads as it did.
 func (e *Engine) leftDatabase(op *Op) {
-	if op.Kind != "install" || op.Admin != "typed" || op.DatabaseLeft {
+	if op.Kind != "install" || op.Admin != "typed" || op.DatabaseLeft || op.AdminMadeBy == "" || !firstStartBegan(op) {
 		return
 	}
-	started := false
-	for _, u := range op.Undo {
-		started = started || u.Kind == "compose_down"
-	}
 	a, ok := catalog.Get(op.App)
-	if !started || !ok || a.FirstLogin == nil || a.FirstLogin.Users {
+	if !ok || a.FirstLogin == nil || a.FirstLogin.Users {
 		return
 	}
 	st, err := e.stack()
@@ -484,11 +487,11 @@ func (e *Engine) leftDatabase(op *Op) {
 	}
 	op.DatabaseLeft = true
 	db := filepath.Join(render.AppDataDir(a, st), a.FirstLogin.Database)
-	if op.AdminAgain {
-		e.logf(op.ID, "✓ kept %s: it was there before this install, whose first start may have run over it with the password typed for it (the Store never deletes app data)", db)
+	if op.AdminMadeBy == MadeByNone && !op.AdminAgain {
+		e.logf(op.ID, "✓ kept %s: this install's first start made it, with the password typed for it (the Store never deletes app data)", db)
 		return
 	}
-	e.logf(op.ID, "✓ kept %s: this install's first start made it, with the password typed for it (the Store never deletes app data)", db)
+	e.logf(op.ID, "✓ kept %s: it was there before this install, whose first start may have run over it with the password typed for it (the Store never deletes app data)", db)
 }
 
 // Recover puts back what didn't end cleanly: an op still "running" (the

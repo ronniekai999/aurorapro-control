@@ -328,7 +328,7 @@ func (e *Engine) install(ctx context.Context, op *Op, a catalog.App, s catalog.S
 		e.logf(op.ID, "→ asking %s, in its container, whether its first admin is made", a.Name)
 		if err := e.adminMade(ctx, a); err != nil {
 			err = fmt.Errorf("%s answers, but it doesn't say its first admin is made, so this install doesn't go on and the next one asks for the password again: %v", a.Name, err)
-			if !op.AdminAgain {
+			if op.AdminMadeBy == MadeByNone && !op.AdminAgain {
 				// Its first start made the database, which stays (the Store
 				// never deletes app data), and its key with it (remove_key
 				// keeps a new one): the admin, if its migration ran, has this

@@ -76,16 +76,22 @@ type FirstAdmin struct {
 	// no install the journal records had the app confirm its admin in it
 	// (firstAdminMade): the admin may be there, or not.
 	Again bool `json:"again,omitempty"`
-	// MadeBy is, for a database the settings folder holds already (Ask
-	// false, or Again), what the journal says made it, so what's told about
-	// an admin in it names no more than that: MadeByLast, MadeByStore or
-	// MadeByUnknown. "" for a new database and a users file.
+	// MadeBy is, for an app that makes its first admin from its settings,
+	// what made the database its settings folder holds, as far as the
+	// journal says, so what's told about an admin in it names no more than
+	// that: MadeByNone (no database yet), MadeByLast, MadeByStore or
+	// MadeByUnknown. "" for a users file.
 	MadeBy string `json:"made_by,omitempty"`
 }
 
 // What made the database an app keeps its first admin in, as a review tells
-// it (FirstAdmin.MadeBy; an op keeps its review's in Op.AdminMadeBy).
+// it (FirstAdmin.MadeBy; an op keeps its review's in Op.AdminMadeBy, which
+// engines before these values recorded none of).
 const (
+	// MadeByNone: there's no database yet, so the install's own first start
+	// makes it. An op that records it is one whose own first start made the
+	// database it left (madeByOf).
+	MadeByNone = "none"
 	// MadeByLast: the first start of the newest install that typed the
 	// password, whose review found no database: a first admin in it is the
 	// catalog's login (FirstLogin.User), with the password typed then.
@@ -913,12 +919,16 @@ func stackNetworkRisk(a catalog.App) string {
 // app keeps an admin it has, with its password).
 // unrecorded is a database with no such install (asked again; the review
 // says why). The journal unread counts as no record. madeBy is what the
-// journal says made the database (FirstAdmin.MadeBy): for one it vouches
-// for, and for one the newest such install left when it was put back after
-// its first start began (Op.DatabaseLeft); else MadeByUnknown.
+// journal says made the database (FirstAdmin.MadeBy): MadeByNone when there
+// isn't one; for one it vouches for, and for one the newest such install
+// left when it was put back once its first start was under way
+// (Op.DatabaseLeft), madeByOf; for one the newest such install never
+// started over (put back before its first start, so the database is as its
+// review found it), what that review said, seen from after it; else
+// MadeByUnknown.
 func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded bool, madeBy string) {
 	if !e.hasDatabase(a, st) {
-		return false, false, ""
+		return false, false, MadeByNone
 	}
 	ops, err := e.ops()
 	if err != nil {
@@ -937,22 +947,42 @@ func (e *Engine) firstAdminMade(a catalog.App, st stack.Stack) (made, unrecorded
 		return true, false, madeByOf(newest)
 	case newest.DatabaseLeft:
 		return false, true, madeByOf(newest)
+	case newest.AdminAgain && !firstStartBegan(newest) &&
+		(newest.AdminMadeBy == MadeByLast || newest.AdminMadeBy == MadeByStore):
+		// Asked again over a Store install's database and put back (or
+		// stopped) before its first start: the database is as that review
+		// found it, made by an install before it.
+		return false, true, MadeByStore
 	}
 	return false, true, MadeByUnknown
 }
 
+// firstStartBegan says whether an install's first start was under way: its
+// undo, compose_down, is pushed just before it. Before then the install
+// hasn't touched the app's database.
+func firstStartBegan(op *Op) bool {
+	for _, u := range op.Undo {
+		if u.Kind == "compose_down" {
+			return true
+		}
+	}
+	return false
+}
+
 // madeByOf is what made the database op left (an install that typed the
 // password, whose app confirmed its admin or whose put-back left the
-// database): op's own first start when its review found none (MadeByLast);
-// an earlier install when its review found one and said a Store install
-// made that (MadeByStore); else MadeByUnknown. Every engine that writes
-// AdminMade (3.4's on) or DatabaseLeft records AdminAgain too, so its
-// absence there means the review found no database.
+// database): op's own first start when its review found none (it recorded
+// MadeByNone: MadeByLast); an earlier install when its review found one and
+// said a Store install made that (MadeByStore); else MadeByUnknown. Only an
+// op this engine or a later one wrote records AdminMadeBy: one from an
+// engine before it (3.4's AdminMade, or one an engine like this one put
+// back, whatever its AdminAgain says: 3.3's recorded none) is MadeByUnknown,
+// never MadeByLast.
 func madeByOf(op *Op) string {
 	switch {
-	case !op.AdminAgain:
+	case op.AdminMadeBy == MadeByNone && !op.AdminAgain:
 		return MadeByLast
-	case op.AdminMadeBy == MadeByLast || op.AdminMadeBy == MadeByStore:
+	case op.AdminAgain && (op.AdminMadeBy == MadeByLast || op.AdminMadeBy == MadeByStore):
 		return MadeByStore
 	}
 	return MadeByUnknown

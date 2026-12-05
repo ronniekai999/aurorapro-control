@@ -119,7 +119,7 @@ func fileChange(r Review, suffix string) (FileChange, bool) {
 func TestSpeedtestsReviewAsksForTheFirstAdminsPasswordOnANewFolder(t *testing.T) {
 	w := newWorld(t)
 	r := w.speedtestReview()
-	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || r.FirstAdmin.User != "admin@example.com" || r.AppDataKept || r.FirstAdmin.MadeBy != "" {
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || r.FirstAdmin.User != "admin@example.com" || r.AppDataKept || r.FirstAdmin.MadeBy != MadeByNone {
 		t.Fatalf("first admin: %+v, kept %v", r.FirstAdmin, r.AppDataKept)
 	}
 	// Its secret files, by name: its key generated, the password typed at
@@ -670,7 +670,7 @@ func TestAFailedCheckSaysItsDatabaseStaysWithThePasswordTypedThen(t *testing.T) 
 	w.e.Rand = fixedRand(0x11)
 	w.run.fail = map[string]error{"migrate:status": errors.New("exit status 1")}
 	op, err := w.installSpeedtest(fakePassword)
-	if err == nil || op.State != "rolled_back" || op.AdminMade || op.AdminAgain || !op.DatabaseLeft || op.AdminMadeBy != "" ||
+	if err == nil || op.State != "rolled_back" || op.AdminMade || op.AdminAgain || !op.DatabaseLeft || op.AdminMadeBy != MadeByNone ||
 		!strings.HasSuffix(err.Error(), "(everything was put back but what its log says is kept)") {
 		t.Fatalf("install: %v %+v", err, op)
 	}
@@ -784,13 +784,113 @@ func TestAnUnvouchedAdminMayBeAnother(t *testing.T) {
 	if !w.e.AdminOther("speedtest-tracker") {
 		t.Error("an install from before 3.4 vouches for its login")
 	}
+	// 3.4's engine confirmed its admin but recorded no admin_made_by: it
+	// can't be told from an install over a database already there.
 	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte(`{"id":"20261129T164547740081060-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"done","admin":"typed","admin_confirmed":true,"steps":[],"undo":[]}`), 0o600))
+	if !w.e.AdminOther("speedtest-tracker") {
+		t.Error("a 3.4-style confirmed install names its login")
+	}
+	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte(`{"id":"20261129T164547740081060-install-speedtest-tracker","kind":"install","app":"speedtest-tracker","state":"done","admin":"typed","admin_confirmed":true,"admin_made_by":"none","steps":[],"undo":[]}`), 0o600))
 	if w.e.AdminOther("speedtest-tracker") {
 		t.Error("a confirmed install that made its database doesn't name its login")
 	}
+	// The stack's settings unread: it can't tell, so it may be another.
+	stackDir := w.e.StackDir
+	w.e.StackDir = filepath.Join(w.root, "no-stack-here")
+	if !w.e.AdminOther("speedtest-tracker") {
+		t.Error("an engine that can't read the stack names its login")
+	}
+	w.e.StackDir = stackDir
 	must(t, os.WriteFile(filepath.Join(op, "op.json"), []byte("{not json"), 0o600))
 	if !w.e.AdminOther("speedtest-tracker") {
 		t.Error("an unreadable journal vouches for its login")
+	}
+}
+
+// An op from an engine before this one (3.3's: no admin_again, and no
+// admin_made_by) that this engine puts back is never taken for one whose
+// first start made the database there: its put-back claims nothing of the
+// database, the next review credits no install with it, and the install
+// asked again over it records "unknown", so its done screen keeps the
+// warning about the app's default password. A 3.4-style confirmed install,
+// which recorded no admin_made_by either, names no login. (#38's review,
+// low 1, as the reviewer set it up.)
+func TestAnOlderEnginesOpIsNeverTakenForOneThatMadeTheDatabase(t *testing.T) {
+	w := newWorld(t)
+	dir := filepath.Join(w.appdata, "speedtest-tracker")
+	must(t, os.MkdirAll(dir, 0o755))
+	db := filepath.Join(dir, "database.sqlite")
+	must(t, os.WriteFile(db, []byte("SQLite format 3\x00 (there before)"), 0o644))
+	const id = "20261129T220000000000000-install-speedtest-tracker"
+	opDir := filepath.Join(w.e.journalDir(), id)
+	must(t, os.MkdirAll(opDir, 0o700))
+	must(t, os.WriteFile(filepath.Join(opDir, "op.json"), []byte(`{"id":"`+id+`","kind":"install","app":"speedtest-tracker","state":"running","admin":"typed","steps":[],"undo":[{"kind":"compose_down","app":"speedtest-tracker"}]}`), 0o600))
+	if errs := w.e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	op, ok, err := w.e.OpByID(id)
+	if err != nil || !ok || op.State != "rolled_back" || op.DatabaseLeft {
+		t.Fatalf("the older op put back: %v %+v", err, op)
+	}
+	for _, l := range w.logs {
+		if strings.Contains(l, db) {
+			t.Errorf("the put-back says something of a database it can't tell about: %q", l)
+		}
+	}
+	r := w.speedtestReview()
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again || r.FirstAdmin.MadeBy != MadeByUnknown {
+		t.Fatalf("the next review: %+v", r.FirstAdmin)
+	}
+	for _, n := range r.Notes {
+		if strings.Contains(n, "the last install") || strings.Contains(n, "an earlier install") {
+			t.Errorf("the review credits an install with the database: %q", n)
+		}
+	}
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err != nil || op.State != "done" || !op.AdminAgain || op.AdminMadeBy != MadeByUnknown {
+		t.Fatalf("the install asked again over it: %v %+v", err, op)
+	}
+
+	// 3.4's confirmed install, which recorded no admin_made_by.
+	w = newWorld(t)
+	must(t, os.MkdirAll(filepath.Join(w.appdata, "speedtest-tracker"), 0o755))
+	must(t, os.WriteFile(filepath.Join(w.appdata, "speedtest-tracker", "database.sqlite"), []byte("SQLite format 3\x00"), 0o644))
+	opDir = filepath.Join(w.e.journalDir(), id)
+	must(t, os.MkdirAll(opDir, 0o700))
+	must(t, os.WriteFile(filepath.Join(opDir, "op.json"), []byte(`{"id":"`+id+`","kind":"install","app":"speedtest-tracker","state":"done","admin":"typed","admin_confirmed":true,"steps":[],"undo":[]}`), 0o600))
+	if r := w.speedtestReview(); r.FirstAdmin == nil || r.FirstAdmin.Ask || r.FirstAdmin.MadeBy != MadeByUnknown || !w.e.AdminOther("speedtest-tracker") {
+		t.Fatalf("a 3.4-style confirmed install: %+v", r.FirstAdmin)
+	}
+}
+
+// An install asked again over a Store install's database and put back
+// before its first start leaves that database as its review found it: the
+// next review still says a Store install made it (MadeByStore), rather than
+// forgetting it. (#38's review, low 2.)
+func TestAnInstallThatNeverStartedKeepsWhatMadeTheDatabase(t *testing.T) {
+	w := newWorld(t)
+	w.run.fail = map[string]error{"migrate:status": errors.New("exit status 1")}
+	if op, err := w.installSpeedtest(fakePassword); err == nil || !op.DatabaseLeft || op.AdminMadeBy != MadeByNone {
+		t.Fatalf("the first install: %v %+v", err, op)
+	}
+	delete(w.run.fail, "migrate:status")
+	r := w.speedtestReview()
+	if r.FirstAdmin == nil || !r.FirstAdmin.Again || r.FirstAdmin.MadeBy != MadeByLast {
+		t.Fatalf("the review after it: %+v", r.FirstAdmin)
+	}
+	w.run.fail["pull"] = errors.New("registry down")
+	w.run.failOnce["pull"] = true
+	op, err := w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err == nil || op.State != "rolled_back" || op.DatabaseLeft || op.AdminMadeBy != MadeByLast {
+		t.Fatalf("the install asked again that never started: %v %+v", err, op)
+	}
+	r = w.speedtestReview()
+	if r.FirstAdmin == nil || !r.FirstAdmin.Ask || !r.FirstAdmin.Again || r.FirstAdmin.MadeBy != MadeByStore {
+		t.Fatalf("the review after the one that never started: %+v", r.FirstAdmin)
+	}
+	op, err = w.e.InstallWithPassword(context.Background(), "speedtest-tracker", speedtestDefaults(), r.Hash, fakePassword, Root, nil)
+	if err != nil || op.State != "done" || op.AdminMadeBy != MadeByStore || w.e.AdminOther("speedtest-tracker") {
+		t.Fatalf("the install after it: %v %+v", err, op)
 	}
 }
 

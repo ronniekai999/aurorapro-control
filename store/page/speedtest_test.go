@@ -365,7 +365,7 @@ func TestTheDoneScreenSaysHowToSignIn(t *testing.T) {
 		// Over the database the last install made: the login is the Store's
 		// either way, with one of the two passwords (the S3.4 review's low 2).
 		"typed, asked again over the last install's": {"typed", true, engine.MadeByLast, false, []string{
-			"Its settings folder already had the database the last install that asked for its password made. If Speedtest Tracker made its admin then, it kept that account: sign in at https://speedtest-tracker.example.org as admin@example.com with the password typed for that install. If not, it made admin@example.com now, with the password you just typed.",
+			"Its settings folder already had the database made by the install before this one that asked for its password. If Speedtest Tracker made its admin then, it kept that account: sign in at https://speedtest-tracker.example.org as admin@example.com with the password typed for that install. If not, it made admin@example.com now, with the password you just typed.",
 			"If Speedtest Tracker kept its account, it never used it"},
 			[]string{"if the Store made it", "default one (password)"}},
 		"typed, asked again over earlier installs'": {"typed", true, engine.MadeByStore, false, []string{
@@ -400,22 +400,26 @@ func TestTheDoneScreenSaysHowToSignIn(t *testing.T) {
 func TestAPutBackInstallSaysItsDatabaseStays(t *testing.T) {
 	st := fakeOp(stInstall, "install", "rolled_back", "Started container speedtest-tracker", "Health check passed: 127.0.0.1:8765/api/healthcheck")
 	st.Settings = speedtestApp().Defaults
-	st.Admin = "typed"
+	st.Admin, st.AdminMadeBy = "typed", engine.MadeByNone
 	st.Error = "Speedtest Tracker answers, but it doesn't say its first admin is made"
 	st.Undo = []engine.Undo{{Kind: "remove_key", Path: "/opt/mediastack/apps/speedtest-tracker/secrets/app_key", App: "speedtest-tracker", Done: true}}
 	for name, c := range map[string]struct {
 		left, again, made bool
+		madeBy            string // what its review said made a database there ("": none)
 		wants, never      []string
 	}{
-		"nothing left": {false, false, false, []string{"everything the install had changed was put back"}, []string{"keeps the database"}},
-		"its check failed": {true, false, false, []string{"A step failed, so the install was put back: nothing of Speedtest Tracker is left running. Its settings folder keeps the database its first start made, and the key this install made for it (the Store never deletes app data): if it holds Speedtest Tracker's first admin, that's admin@example.com with the password you typed for this install. Its next install asks for the password again, and Speedtest Tracker keeps that account if it has it, without using the new one. What failed is below."},
+		"nothing left": {false, false, false, "", []string{"everything the install had changed was put back"}, []string{"keeps the database"}},
+		"its check failed": {true, false, false, "", []string{"A step failed, so the install was put back: nothing of Speedtest Tracker is left running. Its settings folder keeps the database its first start made, and the key this install made for it (the Store never deletes app data): if it holds Speedtest Tracker's first admin, that's admin@example.com with the password you typed for this install. Its next install asks for the password again, and Speedtest Tracker keeps that account if it has it, without using the new one. What failed is below."},
 			[]string{"everything the install had changed", "held before"}},
-		"after its check":              {true, false, true, []string{"Speedtest Tracker said its first admin is made in it: admin@example.com with the password you typed for this install. Its next install asks for no password, and Speedtest Tracker keeps that account."}, []string{"asks for the password again"}},
-		"over a database there before": {true, true, false, []string{"Its settings folder keeps its database, which was there before this install, and the key this install made for it (the Store never deletes app data): if it holds Speedtest Tracker's first admin, that's the one it held before, or admin@example.com with the password you typed for this install."}, nil},
+		"after its check":              {true, false, true, "", []string{"Speedtest Tracker said its first admin is made in it: admin@example.com with the password you typed for this install. Its next install asks for no password, and Speedtest Tracker keeps that account."}, []string{"asks for the password again"}},
+		"over a database there before": {true, true, false, engine.MadeByLast, []string{"Its settings folder keeps its database, which was there before this install, and the key this install made for it (the Store never deletes app data): if it holds Speedtest Tracker's first admin, that's the one it held before, or admin@example.com with the password you typed for this install."}, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := st
 			s.DatabaseLeft, s.AdminAgain, s.AdminMade = c.left, c.again, c.made
+			if c.madeBy != "" {
+				s.AdminMadeBy = c.madeBy
+			}
 			eng := speedtestEngine()
 			eng.ops = map[string]api.OpStatus{stInstall: s}
 			page := newHarness(t, eng).do("GET", "/apps/speedtest-tracker/ops/"+stInstall, "", as(allowed)).Body.String()

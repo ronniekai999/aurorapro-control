@@ -1100,7 +1100,7 @@ func installNext(st api.OpStatus, a *appView, address string) (next []string, ti
 			case st.AdminAgain && (st.AdminMadeBy == engine.MadeByLast || st.AdminMadeBy == engine.MadeByStore):
 				// Asked again over a database a Store install made: its admin,
 				// whichever start made it, is the Store's login.
-				made := "the database the last install that asked for its password made. If " + a.Name + " made its admin then, it kept that account: sign in at " + address + " as " + a.Admin + " with the password typed for that install."
+				made := "the database made by the install before this one that asked for its password. If " + a.Name + " made its admin then, it kept that account: sign in at " + address + " as " + a.Admin + " with the password typed for that install."
 				if st.AdminMadeBy == engine.MadeByStore {
 					made = "a database from earlier installs. If " + a.Name + " made its admin at one of them, it kept that account: sign in at " + address + " as " + a.Admin + " with the password typed for that one."
 				}
@@ -1137,7 +1137,9 @@ func installNext(st api.OpStatus, a *appView, address string) (next []string, ti
 func databaseLeft(st api.OpStatus, a *appView) string {
 	kept := "the database its first start made"
 	admin := a.Admin + " with the password you typed for this install"
-	if st.AdminAgain {
+	if st.AdminAgain || st.AdminMadeBy != engine.MadeByNone {
+		// A database its review found there (the engine sets DatabaseLeft
+		// only on an op that records what its review found).
 		kept = "its database, which was there before this install"
 		admin = "the one it held before, or " + admin
 	}
