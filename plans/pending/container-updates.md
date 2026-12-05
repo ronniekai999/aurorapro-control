@@ -169,7 +169,8 @@ These rules hold in every step below.
    containers; any other line refuses, and a refusal runs the put-back. It also runs before
    every compose command a put-back (rule 5.3) or `settings_up` runs, since a project-level
    change deployed meanwhile (a network's settings) is in no service's hash; its pinned lines
-   include compose's lines for making a missing container as well as recreating one. A
+   include compose's lines for making a missing container, and for starting or leaving
+   running an up-to-date container of the named service, as well as recreating one. A
    put-back's refusal is rule 5.3's; `settings_up`'s starts a container left stopped (`docker
    start`, no compose) and ends the op `done` with a warning naming the refusal (and a
    missing container, if one is). After a compose upgrade on the server the guard refuses
@@ -291,8 +292,8 @@ These rules hold in every step below.
       restart` between 5.1 and here) may have run the new image on the restored files: the
       put-back goes back to 5.1 and restores it again, which counts as 5.1's one more
       restore, so a second time ends `rollback_failed` as 5.1 says. Then, for each service
-      of the entry (a pair has two), judged on its own; here a container that updates
-      itself (5.1) counts as not made from the rollback image:
+      of the entry (a pair has two), judged on its own (a container that updates itself is
+      judged here like any other; the exception is in the refusal and removal below):
       - A service whose container exists, is made from the rollback image, and whose
         `com.docker.compose.config-hash` label still equals rule 3's hash (taken with the
         reference it was made from) is started if stopped, and no compose command names it
@@ -304,12 +305,16 @@ These rules hold in every step below.
         so in fixed words. The dry-run guard runs for those services (rule 3, with the same
         scratch override as the compose command after it): a refusal starts any of their
         containers made from the rollback image as they are (the log says the changed
-        settings weren't applied), and ends the op `rollback_failed` when any container
-        isn't one of those, changing nothing more (a self-updating one left stopped). Each
-        stopped container not made from the rollback image that has no anonymous volume
-        is removed (`docker rm`, never forced: Docker refuses one that's running, which
-        sends the put-back back to 5.1 the same way), its `State.FinishedAt` checked again
-        just before (one that changed since the check is sent back to 5.1 too), so compose
+        settings weren't applied), but never one that updates itself and that this pass
+        restored (it could start the failed version on the restored files: it's left
+        stopped), and ends the op `rollback_failed` when any container wasn't started,
+        changing nothing more. Each stopped container not made from the rollback image,
+        and each stopped self-updating one this pass restored, that has no anonymous
+        volume is removed (`docker rm`, never forced: Docker refuses one that's running,
+        which sends the put-back back to 5.1 the same way), its `State.FinishedAt` checked
+        again just before against the value read at the start of 5.3 (one that changed is
+        sent back to 5.1 too, when `restored` is recorded; without it, nothing was
+        restored and it's simply recreated), so compose
         makes it afresh from the rolled-back tag and no outside start can run the new
         image on the restored files after the check; one with an anonymous volume is left
         for compose's own recreate, which carries the volume over, and keeps the moment
@@ -481,8 +486,11 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     again, then recreated with the pinned value); a project-level change before recover
     that the dry-run guard refuses (nothing recreated, `rollback_failed`); a shared pair
     with one container back on the rollback image and running and the other missing (compose
-    runs for the missing one's service alone, the guard passes, the entry ends running); a
-    journal and settings folder on one filesystem with room for the copies but not
+    runs for the missing one's service alone, the guard passes, the entry ends running); for
+    the Plex stand-in, a dry-run guard refusal at rule 4.4 (`rolled_back`, the Store not
+    locked, no compose run) and an engine stop mid-copy (the old container running again,
+    no compose run); `settings_up` in recover with the container made but not started, and
+    already running (the guard passes, the probe runs); a journal and settings folder on one filesystem with room for the copies but not
     for a restore too (refused before anything stops); a container started after the
     put-back's last check (refused removal, restored again); compose failing after the
     put-back removed a container, then recover (the container made, nothing restored
