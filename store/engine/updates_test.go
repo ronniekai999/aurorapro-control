@@ -760,8 +760,8 @@ func TestACandidateReplacedAfterAnEarlyStateIsStillRemoved(t *testing.T) {
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if s := stateOf(t, e, "sonarr"); s.State != StateStopped || s.Candidate != "" {
-		t.Fatalf("stopped: %+v", s)
+	if s := stateOf(t, e, "sonarr"); s.State != StateStopped || s.Candidate != iid("e") {
+		t.Fatalf("stopped, keeping its last candidate: %+v", s)
 	}
 	c.running = true
 	d.containers["sonarr"] = c
@@ -948,7 +948,7 @@ func TestDozzleCopiesNothingAndReferencesHaveNoDotParts(t *testing.T) {
 
 // ---- the second review's cases ----
 
-func TestEnvFilesAreReadInEveryFormComposeTakes(t *testing.T) {
+func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
 	for text, want := range map[string]string{
 		"services:\n  a:\n    env_file: ./a.env\n":                                                       "a.env",
 		"services:\n  a:\n    env_file: [\"x.env\", 'y.env']\n":                                          "x.env y.env",
@@ -969,6 +969,14 @@ func TestEnvFilesAreReadInEveryFormComposeTakes(t *testing.T) {
 		"services:\n  a:\n    env_file: /etc/x.env\n",
 		"services:\n  a:\n    env_file: {path: x.env}\n",
 		"services:\n  a:\n    env_file:\n      - path: x.env\n        other: y\n",
+		"services:\n  a:\n    \"env_file\": ./s.env\n",
+		"services:\n  a:\n    'env_file': ./s.env\n",
+		"services:\n  a: {image: x, env_file: ./s.env}\n",
+		"x-e: &e {env_file: ./s.env}\nservices:\n  a:\n    <<: *e\n",
+		"{\"services\": {\"a\": {\"env_file\": \"./s.env\"}}}\n",
+		"{include: [other.yaml]}\n",
+		"\"include\":\n  - other.yaml\n",
+		"services:\n  a:\n    env_file:\n    - ./i.env\n    - {path: k.env}\n",
 	} {
 		if _, err := composeEnvFiles(text); err == nil {
 			t.Errorf("%q should refuse", text)
@@ -990,7 +998,8 @@ func TestEnvFilesAreReadInEveryFormComposeTakes(t *testing.T) {
 func TestAnEnvFileTheStackDoesntKnowIsCaughtThoughItKnowsAnother(t *testing.T) {
 	e, _, _ := updFixture(t)
 	override := filepath.Join(e.StackDir, "docker-compose.override.yml")
-	if err := os.WriteFile(override, []byte("services:\n  sonarr:\n    env_file: ./sonarr-extra.env\n"), 0o644); err != nil {
+	// An indentless list, as a hand-written override may have it.
+	if err := os.WriteFile(override, []byte("services:\n  sonarr:\n    env_file:\n    - ./sonarr-extra.env\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	tiny := filepath.Join(e.StackDir, "tinyauth", "compose.yaml")
@@ -1167,5 +1176,66 @@ func TestTheSoonAnswerSaysUnderAMinute(t *testing.T) {
 	}
 	if got := (&ErrCheckSoon{Wait: 61 * time.Second}).Error(); !strings.HasSuffix(got, "1 minute") {
 		t.Error(got)
+	}
+}
+
+func TestTheFailedMarkSurvivesAnEarlyStateInBetween(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+		t.Fatal(err)
+	}
+	c := d.containers["sonarr"]
+	c.running = false
+	d.containers["sonarr"] = c
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.running = true
+	d.containers["sonarr"] = c
+	d.images[ref] = iid("e") // then the failed image is pulled onto the tag
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed {
+		t.Errorf("a stopped check in between forgot which image failed: %+v", s)
+	}
+}
+
+func TestADraftWhoseFileIsGoneHasUnknownCopies(t *testing.T) {
+	e, _, _ := updFixture(t)
+	if err := os.MkdirAll(e.appDir("someapp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.recordPath("someapp"), []byte(`{"app":"someapp","draft":"20261201T120000000000000-someapp"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok, err := e.Lookup("someapp"); err != nil || !ok || f.App.ID != "" {
+		t.Fatalf("the draft's record alone, its file gone: %+v %v %v", f, ok, err)
+	}
+	ent, ok, err := e.Entry("someapp")
+	if err != nil || !ok || ent.Settings != SettingsUnknown {
+		t.Fatalf("%+v %v %v", ent, ok, err)
+	}
+}
+
+func TestARecordedCandidateTheTagLeftIsStillRemoved(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	// The last check recorded candidate e, but a stop cut its removal short
+	// after the tag had moved on to 8.
+	d.images[candidateTag("sonarr")] = iid("8")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.removed[iid("e")] || !d.removed[iid("8")] {
+		t.Errorf("both the recorded and the tagged old candidates go: %v", d.removed)
 	}
 }

@@ -230,9 +230,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
   In a project the engine didn't write, compose runs only when its folder, compose
   files, `.env` and the env files the list knows (the stack's `wg-easy-init.env`) are
-  root's alone, and every env file its compose files name (each `env_file` form) is
-  `.env` or one the list knows; one that names another, uses `include:` or `extends:`,
-  or can't be read that way gets no compose run at all: the entry reads `not root's`. The Store's own projects
+  root's alone, and every env file its compose files name (the plain `env_file` key, in
+  each of its forms) is `.env` or one the list knows. A project that names another, uses
+  `include:` or `extends:`, or names any of the three keys another way (quoted, inside a
+  `{...}` mapping, as JSON), gets no compose run at all: the entry reads `not root's`
+  (it fails closed, so a harmless form there needs the list or the file changed). The Store's own projects
   (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
   socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.

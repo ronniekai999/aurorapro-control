@@ -176,7 +176,7 @@ func (e *Engine) Entries() ([]UpdateEntry, error) {
 			Files: []string{"compose.yaml"}, Probes: map[string]UpdateProbe{r.App: {Kind: "store"}}, Own: true}
 		switch f, ok, err := e.Lookup(r.App); {
 		case copiesNothing[r.App]:
-		case err != nil || !ok:
+		case err != nil || !ok || f.App.ID == "": // an installed draft whose draft file is gone, say
 			ent.Settings = SettingsUnknown
 		default:
 			for _, v := range f.App.Volumes {

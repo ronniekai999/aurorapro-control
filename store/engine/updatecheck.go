@@ -189,7 +189,7 @@ func (p *pullRoom) ok(ctx context.Context) bool {
 		return false
 	}
 	if p.root == "" {
-		out, err := p.e.Run.Run(ctx, "docker", "info", "--format", "{{.DockerRootDir}}")
+		out, err := p.e.stdout(ctx, "docker", "info", "--format", "{{.DockerRootDir}}")
 		root := strings.TrimSpace(out)
 		if err != nil || !filepath.IsAbs(root) {
 			p.short, p.why = true, roomUnknown // can't tell: don't fill an unknown disk
@@ -283,8 +283,8 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 			return fmt.Errorf("%s can't be read", p)
 		case fi.Mode()&fs.ModeSymlink != 0:
 			return fmt.Errorf("%s is a link", p)
-		case fi.IsDir() != dir:
-			return fmt.Errorf("%s isn't a %s", p, map[bool]string{true: "folder", false: "file"}[dir])
+		case dir && !fi.IsDir(), !dir && !fi.Mode().IsRegular():
+			return fmt.Errorf("%s isn't a %s", p, map[bool]string{true: "folder", false: "regular file"}[dir])
 		}
 		st, ok := fi.Sys().(*syscall.Stat_t)
 		if !ok || int(st.Uid) != e.ownerUID {
@@ -338,7 +338,13 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 	return nil
 }
 
-var yamlKeyRE = regexp.MustCompile(`^([A-Za-z0-9_.<-]+):(?:\s+(.*))?$`)
+var (
+	yamlKeyRE = regexp.MustCompile(`^([A-Za-z0-9_.<-]+):(?:\s+(.*))?$`)
+	// riskyKeyRE finds env_file, include or extends written as a key in any
+	// form (quoted, in a {...} mapping, JSON): composeEnvFiles reads only the
+	// plain env_file key, and refuses every other line this finds.
+	riskyKeyRE = regexp.MustCompile(`(^|[\s{,"'])(env_file|include|extends)["']?\s*:`)
+)
 
 // yamlLine is a compose file's line without its comment, its indent, and,
 // when it's a key (after any "- "), the key and its value.
@@ -369,16 +375,19 @@ func readYAMLLine(l string) yamlLine {
 	return y
 }
 
-// composeEnvFiles is the env files a compose file names, cleaned, in each of
-// env_file's forms (a path, a list of paths, a list of path:/required:
-// items). include: and extends: refuse (they pull in files the check never
-// sees), and so does a form it doesn't know or a path with ${...} in it.
+// composeEnvFiles is the env files a compose file names, cleaned, from the
+// plain env_file key in each of its forms (a path, a [..] list, a block list,
+// indented or not, of paths or path:/required: items). include: and extends:
+// refuse (they pull in files the check never sees), and so does any other
+// line that names env_file, include or extends as a key (quoted, inside a
+// {...} mapping, JSON) or a path with ${...} in it: it fails closed.
 func composeEnvFiles(text string) ([]string, error) {
-	lines := strings.Split(strings.ReplaceAll(text, "\t", "    "), "\n")
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\t", "    ")
+	lines := strings.Split(text, "\n")
 	var out []string
 	add := func(v string) error {
 		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		if v == "" || strings.Contains(v, "$") || filepath.IsAbs(v) {
+		if v == "" || strings.ContainsAny(v, "${}[]") || filepath.IsAbs(v) {
 			return errors.New("it names an env file the Store can't check")
 		}
 		out = append(out, filepath.Clean(v))
@@ -386,10 +395,12 @@ func composeEnvFiles(text string) ([]string, error) {
 	}
 	for i := 0; i < len(lines); i++ {
 		y := readYAMLLine(lines[i])
-		switch y.key {
-		case "include", "extends":
+		switch {
+		case y.key == "include" || y.key == "extends":
 			return nil, fmt.Errorf("it uses %s:, which pulls in files the Store doesn't check", y.key)
-		case "env_file":
+		case y.key == "env_file":
+		case riskyKeyRE.MatchString(y.text):
+			return nil, errors.New("it names env_file, include or extends in a form the Store can't check")
 		default:
 			continue
 		}
@@ -413,15 +424,19 @@ func composeEnvFiles(text string) ([]string, error) {
 			}
 			continue
 		}
-		// A block: every line indented under it.
+		// A block: every line indented under it, and list items at its own
+		// indent (YAML's indentless sequence).
 		for i+1 < len(lines) {
 			n := readYAMLLine(lines[i+1])
 			if n.text == "" {
 				i++
 				continue
 			}
-			if n.indent <= y.indent {
+			if n.indent < y.indent || (n.indent == y.indent && !n.item) {
 				break
+			}
+			if riskyKeyRE.MatchString(n.text) {
+				return nil, errors.New("it names env_file, include or extends in a form the Store can't check")
 			}
 			i++
 			switch n.key {
@@ -560,7 +575,7 @@ func (e *Engine) settingsHash(ctx context.Context, ent UpdateEntry, svc, image s
 
 // imageID is the image a reference names here (ok false when there's none).
 func (e *Engine) imageID(ctx context.Context, ref string) (string, bool, error) {
-	out, err := e.Run.Run(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", ref)
+	out, err := e.stdout(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", ref)
 	if err != nil {
 		if strings.Contains(out, "No such") {
 			return "", false, nil
@@ -652,6 +667,10 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 	if !digestRE.MatchString(id) {
 		return
 	}
+	// A stop mustn't leave a replaced image behind for good: the removal
+	// runs on, briefly, past the check's cancelled context.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	out, err := e.Run.Run(ctx, "docker", "image", "inspect", "--format", "{{len .RepoTags}}", id)
 	if err != nil || strings.TrimSpace(out) != "0" {
 		return
@@ -667,7 +686,11 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 
 // checkEntry is one entry's state (rule 2: the first that applies).
 func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryState, room *pullRoom) EntryState {
-	s := EntryState{Name: ent.Name, Group: ent.Group, Services: ent.Services, Failed: prev.Failed}
+	// An early state keeps the last candidate and its mark: a check that
+	// reads stopped or unreadable in between mustn't forget which image
+	// failed.
+	s := EntryState{Name: ent.Name, Group: ent.Group, Services: ent.Services,
+		Failed: prev.Failed, Candidate: prev.Candidate, Digest: prev.Digest}
 	unreadable := func(err error) EntryState {
 		var f fixedErr
 		if !errors.As(err, &f) {
@@ -739,9 +762,15 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	if err != nil {
 		return unreadable(err)
 	}
+	// The candidate recorded last time, if it's neither this one nor the
+	// running image, goes by its recorded id (rule 1) once nothing holds it:
+	// the tag may have moved on without its removal (a stop in between).
+	if prev.Candidate != "" && prev.Candidate != cand && prev.Candidate != cs[0].ID {
+		defer e.removeIfUnused(ctx, prev.Candidate)
+	}
 	if cand == "" || cand == cs[0].ID {
 		e.untagCandidate(ctx, ent.Name)
-		s.State, s.Failed = StateCurrent, ""
+		s.State, s.Failed, s.Candidate, s.Digest = StateCurrent, "", "", ""
 		return s
 	}
 	s.Candidate, s.Digest = cand, digest
