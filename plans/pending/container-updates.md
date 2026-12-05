@@ -59,7 +59,7 @@ settings path, each SQLite file with its `-wal`, `-shm` and `-journal` files:
 | autokuma | `/data` (`/srv/appdata/autokuma`) | every file under it | nothing (its login is under `/config/autokuma`, outside it) |
 | tinyauth, wg-easy | read at pickup | their database files, if any (wg-easy's hold its WireGuard private keys) | everything else |
 | homepage, dozzle, caddy, beszel-agent | — | nothing (no database an update migrates) | — |
-| any other Store app or draft (no row of its own) | its catalog settings path | every regular file under it, never following a link; refused above 2 GiB | nothing |
+| any other Store app or draft (no row of its own) | its catalog settings path | every regular file under it; links, sockets and FIFOs are skipped (never followed or opened) and listed on the op's page; refused above 2 GiB | nothing |
 
 A test fails for any entry on the list, and any catalog app, without a row here (a draft
 falls under the last row).
@@ -83,7 +83,8 @@ These rules hold in every step below.
 
 1. **A check** (Check now, or the nightly one at 03:17 America/Indiana/Indianapolis) holds
    the engine's one-op lock while it runs, but isn't a journaled op: it changes no
-   container. Check now answers 202 at once and runs in the background; `GET /v1/updates`
+   container. Check now answers 202 at once and runs in the background (its goroutine
+   tracked in `s.wg`, so a stop waits for it as for an op); `GET /v1/updates`
    shows `checking` with its start time until it ends. While another op or an update-all run
    holds the lock, Check now answers "busy" (409); the nightly check waits for an op, and is
    skipped (saying so) during an update-all run. Its outcome is
@@ -155,8 +156,9 @@ These rules hold in every step below.
    1. check the settings hash again (rule 3), run rule 6's path and link checks, and check
       room: the journal's filesystem for the copies, and the settings folder's own
       filesystem for the listed files' total (all a restore could write beside the files it
-      sets aside); for Caddy, also that Tinyauth answers on 127.0.0.1:3010. Any of these
-      refuses before anything changes (a skip in Update all, the entry left `update`);
+      sets aside); for Caddy, also that Tinyauth answers on 127.0.0.1:3010. These run
+      before the op is created, so a refusal here journals nothing and adds no Activity
+      line (a skip in Update all, the entry left `update`);
    2. tag the running image `aurora-store/rollback:<entry>-<op>`, and, for an `update` to
       another reference, what that reference names now (`…-<op>-ref`; none recorded when it
       names nothing);
@@ -199,9 +201,13 @@ These rules hold in every step below.
    between its files: a restore once begun finishes. Whenever `restore_db` runs it clears the
    done marks of `retag_image` and `update_up`, so a retried put-back always tags and starts
    again after it; `retag_image` tags the rollback image back onto the app's reference; `update_up`
-   recreates the container(s) from it, starts any that are stopped, and waits for the probe
-   again (a container that never left the old image is still started and probed, never
-   left down). A put-back after a failed probe or start reads `failed last time` (except
+   first checks no container was started since `restore_db`'s check (one that was ends the
+   put-back `rollback_failed`, so recover runs `restore_db` again), then recreates the
+   container(s) from the rollback image, starts any that are stopped, and waits for the
+   probe again. When the op never reached the stop (rule 4.6) or the recreate (4.7), as
+   after a dry-run guard or Caddy validate refusal, `update_up` runs no compose command at
+   all: the container never left the old image, so it only checks it's running and probes
+   it, and a refused compose action never runs on the way back. A put-back after a failed probe or start reads `failed last time` (except
    step 1.3's "can't tell" cases, which leave it `update`); one caused
    by an engine stop, a crash or a refusal before any container changed leaves the entry
    `update` (but for Caddy's validate refusal, rule 4.5).
@@ -210,8 +216,10 @@ These rules hold in every step below.
    `update_up` recreates it with the scratch override naming that reference (rule 3), so it
    runs and says the old reference again. The new reference (`:beta`) is put back where it
    was before the update: rule 4.2 records what it named then (tagged
-   `aurora-store/rollback:<entry>-<op>-ref`), or untagged if it named nothing, so no later
-   `stack update` or deploy starts the failed candidate unchecked. If the old
+   `aurora-store/rollback:<entry>-<op>-ref`), so no later `stack update` or deploy starts the
+   failed candidate from it unchecked; when it named nothing before, it's untagged, and a
+   later `compose up` or `stack update` pulls that reference afresh from its registry (the
+   runbook says so). If the old
    image doesn't answer either, the op ends `rollback_failed`: the app may be down, and, as
    with any such op today, the Store refuses new ops until `aurora-store recover` (or
    `abandon`) on the server; the page, Lumi and the op's log say so plainly. An engine stop
@@ -242,10 +250,13 @@ These rules hold in every step below.
    judged on their own, whatever their main file's comparison said: every `-wal`, `-shm` or
    `-journal` there now that the copy lacks or that differs from the copy is renamed aside
    (a `-wal` the new version left holds its migration, which the old image would replay),
-   and the copy's own put back. For a row that copies every file (AutoKuma's, and the
-   whole-folder fallback), every regular file there now that the copy lacks (a new database,
-   a new snapshot) is renamed aside too, so the old image never reads the new version's
-   files beside its own. A rename replaces a link and never writes through one, and
+   and the copy's own put back. Every file there now that matches the row's names or
+   patterns (`*.db`, `data/*.db`, `admin/*.db`, …) but that the copy lacks, with its side
+   files, is renamed aside too (a new database the failed version made would otherwise sit
+   beside the restored ones, and a later try of that version could take its migration as
+   done). For a row that copies every file (AutoKuma's, and the whole-folder fallback),
+   every regular file there now that the copy lacks is renamed aside the same way, so the
+   old image never reads the new version's files beside its own. A rename replaces a link and never writes through one, and
    it stays within the folder, so it never crosses filesystems. Nothing is deleted: the Store never
    deletes app data. The op's page lists the files set aside, and they stay until someone
    removes them. A set-aside name never replaces another (`renameat2` with
@@ -275,7 +286,7 @@ These rules hold in every step below.
    only 127.0.0.1), with each app's URL base from the stack's compose header: Prowlarr
    `/prowlarr`, Sonarr `/sonarr`, Sonarr 4K `/sonarr4k`, Radarr `/radarr`, Radarr 4K
    `/radarr4k` (each `/ping`); SABnzbd at its root (its version API); Emby's
-   `/System/Info/Public`; Plex's `/identity`; Homepage's and Seerr's status paths; with no
+   `/System/Info/Public`; Plex's `/identity`; Homepage's `/api/healthcheck`; Seerr's `/api/v1/status`; with no
    published port, running and not restarted for 60 s. Tinyauth runs on the host network and
    publishes none: its probe dials 127.0.0.1:3010 (the Caddyfile's `forward_auth`) and its
    health path (step 1.3). AutoKuma's 60 s can pass while a broken new AutoKuma has deleted
@@ -283,8 +294,9 @@ These rules hold in every step below.
    from its monitor files, with their history lost, and the op says so.
 9. **Projects the engine didn't write**: an entry whose project fails this reads `not root's`
    (judged before any state but `missing` and `stopped`, as rule 2 says), and the runbook checks Seerr's and Tinyauth's folders before the
-   first check. It runs compose there only when the project folder, its compose files and
-   its `.env` are root's alone (not links, nobody else may write); the apps' own settings
+   first check. It runs compose there only when the project folder, its compose files, its
+   `.env` and every `env_file` they name (wg-easy's `./wg-easy-init.env`, when it's there)
+   are root's alone (not links, nobody else may write); the apps' own settings
    folders, which their own users own (Seerr's is 1000's, the arrs' `media`'s), aren't part
    of this rule. It never logs compose's output for them (it can quote `.env` values): every
    reason it gives, the dry-run guard's and the update list's included, on either socket, is
@@ -392,7 +404,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
     put-back's probe of the old Caddy is the summary route alone, so a Tinyauth outage
     mid-update never turns a put-back into `rollback_failed`.
-  - Tinyauth: its own health path (read at pickup), the same guard checks, and the engine's
+  - Tinyauth (a put-back's probe of the old Tinyauth is its health path alone, never the
+    guard checks, so a Caddy or gate "can't tell" never turns a put-back into
+    `rollback_failed`): its own health path (read at pickup), the same guard checks, and the engine's
     local-users check (`store/api/gate.go`) run again before the op ends, its result handed
     to the gate (through a callback the API gives the engine at start: `api` imports
     `engine`, not the other way); a change from page-on before the update to page-off after
@@ -493,7 +507,8 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
 #### Step 3.1: the proposer socket's routes (Size: S)
 - Acceptance criteria:
   - The proposer's socket answers `GET /v1/updates`, `POST /v1/updates/check` (202),
-    `POST /v1/update`, `POST /v1/update-all`, and `GET /v1/ops/{id}` for ops and runs it
+    `POST /v1/update`, `POST /v1/update-all`, `GET /v1/requests/{id}` (read-only: the op or
+    run started for that request id, if any), and `GET /v1/ops/{id}` for ops and runs it
     started (state and each entry's outcome in fixed fields: no person's name, Discord id or engine
     words), on its positive list, to the proposer's uid alone. Every entry the page may
     update, plumbing included (Ronnie, Dec 5). Its 30 s write timeout holds: every write
@@ -507,7 +522,9 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
     journaled ops whose `Who` is `lumi` (so a restart doesn't reset it); a repeat of a
     request id doesn't count again, and an Update all run counts once for each entry it
     updates. A third is refused, saying so in fixed words, so a misbehaving mcp-store
-    can't keep updating a failing plumbing image (a proposer test covers it).
+    can't keep updating a failing plumbing image (a proposer test covers it). In an Update
+    all run, an entry past its limit is skipped (listed with that reason) and the run goes
+    on.
   - Ops started there are recorded as Lumi's (`Who` gains `lumi`), with the owner's Discord
     user id for the record only (rule 10): `Who.Check` accepts it, the log's `from()` says
     "from Lumi" (never "from the command line"), and the page's From column says "Lumi".
@@ -545,10 +562,14 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
     the same request again, with the same request id and image ids, but only within 15
     minutes of the press: the engine answers the op or run it already started for that
     press, starts it if it never got it, or refuses it as stale; the answer's id goes to the
-    follower. Past 15 minutes the card says plainly it can't tell whether the update started,
-    and to look at the Store page, and sends nothing (unlike storedraft's `settle`, which only
-    reads; implementer's choice, so no update starts long after the press). One card's press
-    never picks up another card's op.
+    follower. Past 15 minutes it sends nothing (implementer's choice, so no update starts
+    long after the press): it looks the request id up (`GET /v1/requests/{id}`, read-only,
+    like storedraft's `settle`), hands an op or run it finds to the follower, and otherwise
+    says plainly it can't tell whether the update started, and to look at the Store page.
+    One card's press never picks up another card's op.
+  - As Store drafts 2.6's claim checks do for drafts: a reply that says an entry was
+    updated, or is up to date, is checked in code against the op's outcome and the engine's
+    list, and corrected when they don't back it (a card being up isn't an update).
   - The card also covers an entry in `failed last time` ("Try again"), as the page does,
     and says so plainly when the engine refuses a press for its daily limit (step 3.1).
 - Verification command: `go vet ./... && go test -count=1 ./...` (lumi)
@@ -567,7 +588,10 @@ entry's first update is run from the server's command line (`aurora-store update
 with a root SSH session kept open as the way back in (for wg-easy, one that doesn't run
 through the VPN), before the page or Lumi is used for it. The runbook also says what a
 compose upgrade does (rule 3: the dry-run guard refuses until its lines are added, and every
-entry may read `settings changed`), how to bring a `split` pair level, and that an engine
+entry may read `settings changed`), how to bring a `split` pair level, how to free an entry
+that reads `settings changed` while its tag has also moved (neither an update nor
+apply-settings takes it: tag the running image back onto its reference by hand, run
+apply-settings, then update), and that an engine
 start with an update to put back runs that put-back's probes (up to 10 minutes) before it
 serves, so meanwhile the page and Lumi read the engine as not answering. A rollback of the programs to an engine without updates: first turn off Lumi's update
 card (3.2's lines in `lumi.yaml`), check no `update` op or update-all run is open (also
@@ -577,7 +601,7 @@ engine can't put one back), then roll back as CLAUDE.md says.
 ## CLAUDE.md, as the steps change it
 
 Each step's PR updates the invariants it changes: what the page may ask and its routes (2.1);
-the proposer's positive list, now nine routes, and what it can change (3.1); `Who` (`lumi`);
+the proposer's positive list, now ten routes, and what it can change (3.1); `Who` (`lumi`);
 the tile's counts (2.2); Activity; "On the server the engine writes only" (it now also pulls
 and tags images, stops and recreates the listed containers in their projects, restores
 database files with their owners and modes in the listed apps' settings folders, and keeps
@@ -621,9 +645,9 @@ and put back (rule 4.6); the programs' backup names
 
 ## Not yet specified
 
-- Step 1.2: the rows marked "read at pickup" in "What each entry copies" (Speedtest
-  Tracker's database path, Tinyauth's and wg-easy's settings paths and
-  database files), and the databases' sizes, read on the server at pickup:
+- Step 1.2: the rows marked "read at pickup" in "What each entry copies" (Tinyauth's and
+  wg-easy's settings paths and database files), and the databases' sizes, read on the server
+  at pickup:
   `find /srv/appdata -maxdepth 8 \( -name '*.db' -o -name '*.sqlite*' \) -printf '%s\t%p\n'`
   (names and sizes only).
 - Step 1.2: the server's compose version and its `--dry-run` output, captured for the guard's
