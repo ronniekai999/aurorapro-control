@@ -74,7 +74,7 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
   and it exits 0 the install is put back before anything starts the app without the
   password. An op records it as `admin_confirmed`; older engines' installs vouch for
   nothing, finished or not (the 3.3 engine's `admin_made` was set on its health check
-  with the database there; the engines from 3.4 to before #38, the live one among them,
+  with the database there; the engines from 3.4 to before #38 (the live one until Dec 5)
   drop it from an op they write again, while engines from #38 on keep it; nothing reads
   it), so after 3.4's deploy the live Speedtest Tracker's next reinstall asks for the
   password again, and keeps the admin it has, with its password (the op's `admin_again`;
@@ -298,9 +298,9 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
   Dec 2, 2026: every step through 3.4 is deployed, and Store drafts' Phase 1 (1.1 to 1.8a:
   the engine and page, `stack` `0d240f31…`, and the proposer's user, group and tmpfiles
-  entry). The live Caddyfile is also edited in
-  place by `install-phase1.sh` and `install-aurora-hud.sh`; the stack's README and
-  `docker-compose.override.yml` stay on the server only.
+  entry). Dec 5: #38's engine and page (S3.4's review lows; `stack` unchanged). The live
+  Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
+  the stack's README and `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
   (from `stack install plex`'s template) and `seerr.caddy` (from Lumi's Phase 0
   installer). Both strip Tinyauth's cookies; re-running Lumi's installer would write
@@ -402,17 +402,23 @@ LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); tracker:
     (`.bak-d18`, `.bak-d18a`, `/root/d18-backup` and install.sh's
     `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at step 7 of Store
     drafts 2.7's runbook (Lumi's README), once Phase 2 was live:
-    `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. The live programs
-    are 1.8a's, and no Store drafts copy of an older one remains. The next deploy of the
-    programs takes its own copies first.
+    `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. #38's deploy
+    (Dec 5) copied 1.8a's programs to `.bak-s34l` (named for S3.4's review lows; the `l`
+    keeps it apart from PR #18's `.bak-s34`), with their sha256s and the source and
+    `install.sh` it replaced in `/root/s34l-backup`: those are the one rollback to 1.8a
+    (`docs/store-s34l-deploy.md`, "Rollback"; it brings back 1.8a's first-admin wording,
+    which names the login whatever made the database), and they stay until the next
+    deploy of the programs, which takes its own copies first. (Whether older copies,
+    such as S3's `.bak-s34`, are still on the server isn't recorded; any holds an engine
+    from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
     can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
-    files didn't change in between (neither S3 nor Store drafts changed any); and see
-    above: an older engine writes public health routes with `path` alone. And an
+    files didn't change in between (neither S3, Store drafts nor #38 changed any); and
+    see above: an older engine writes public health routes with `path` alone. And an
     engine older than 3.4 takes Speedtest Tracker's database as holding its first admin
     without the app's word (3.3's on its health check, older ones on the database
     alone): after rolling the programs back to one, don't install Speedtest Tracker
