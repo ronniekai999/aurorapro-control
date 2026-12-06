@@ -1,0 +1,24 @@
+# freshrss. Written by the Store (aurora-store); "stack remove freshrss" takes it out.
+# Its settings and data are in /srv/appdata/freshrss, kept when it's removed.
+name: "freshrss"
+services:
+  freshrss:
+    image: "lscr.io/linuxserver/freshrss:latest"
+    container_name: "freshrss"
+    restart: unless-stopped
+    environment:
+      PUID: "999"
+      PGID: "986"
+      TZ: "America/Indiana/Indianapolis"
+      UMASK: "002"
+    volumes:
+      - "/srv/appdata/freshrss:/config"
+    ports:
+      - "127.0.0.1:9105:80"
+    labels:
+      aurora-store.app: "freshrss"
+      homepage.group: "Run the server"
+      homepage.name: "freshrss"
+      homepage.icon: "mdi-package-variant"
+      homepage.href: "https://freshrss.aurorapro.app"
+      homepage.description: "A free, self-hostable aggregator for RSS feeds."

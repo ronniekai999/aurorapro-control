@@ -114,10 +114,18 @@ These rules hold in every step below.
    - when none matches, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
      a candidate whose image id equals the running one's reads `current`. A candidate it
      replaces is removed once no tag or container holds it, by its digest references
-     (`repo@sha256:…`, by name), never by its id, which would also take a tag added in between.
+     (`repo@sha256:…`, by name, each right after reading its tags again), never by its id,
+     which would also take a tag added in between. On Docker's containerd image store
+     (Docker 29's default for new installs), removing `repo@sha256:D` also takes every tag
+     of that same repository naming the image (moby's `getSameReferences`), so a tag of
+     that repository added in the moment between that last read and the removal would go
+     with it; another repository's never, and on the classic store no tag at all. A pinned
+     entry's candidate from before it was pinned goes the same way; its failed-last-time
+     mark stays.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
-   Check now runs at most once every 15 minutes (Docker Hub's anonymous limits).
+   Check now runs at most once every 15 minutes (Docker Hub's anonymous limits), counted
+   from a check that got past its first reads (`updates.json` and the list).
 2. **An entry's state**, one at a time, the first that applies in this order: `missing` (no
    container); `stopped` (its container isn't running: an update never starts one);
    `not root's` (rule 9: judged before every state below it, so none of them runs compose
@@ -828,7 +836,8 @@ journal's database copies); `stack update` and the other pulls (the decision log
 and that a restart during an update (Lumi's `ops.restart`, a `docker restart`) is caught
 and put back (rule 4.6); the programs' backup names
 (`.bak-u<step>`) and the rollback order above; and, in the Workflow section, that Phase 1
-of this plan deploys as one (the decision log's row).
+of this plan deploys as one (the decision log's row), except 1.1, which went with desktop
+drafts 3.2 (`plans/pending/desktop-drafts.md`).
 
 ## Decision log
 

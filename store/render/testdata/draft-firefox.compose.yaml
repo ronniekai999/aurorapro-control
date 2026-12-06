@@ -1,0 +1,25 @@
+# firefox. Written by the Store (aurora-store); "stack remove firefox" takes it out.
+# Its settings and data are in /srv/appdata/firefox, kept when it's removed.
+name: "firefox"
+services:
+  firefox:
+    image: "lscr.io/linuxserver/firefox:latest"
+    container_name: "firefox"
+    restart: unless-stopped
+    shm_size: "1024m"
+    environment:
+      PUID: "999"
+      PGID: "986"
+      TZ: "America/Indiana/Indianapolis"
+      UMASK: "002"
+    volumes:
+      - "/srv/appdata/firefox:/config"
+    ports:
+      - "127.0.0.1:9107:3000"
+    labels:
+      aurora-store.app: "firefox"
+      homepage.group: "Run the server"
+      homepage.name: "firefox"
+      homepage.icon: "mdi-package-variant"
+      homepage.href: "https://firefox.aurorapro.app"
+      homepage.description: "Firefox Browser is a free and open-source web browser."

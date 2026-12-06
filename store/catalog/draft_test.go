@@ -26,6 +26,23 @@ func freshRSS() Draft {
 	}
 }
 
+// firefox is a desktop's draft as Lumi proposes LinuxServer's Firefox: the
+// HTTP port of its 3000/3001 pair, and the 1 GB of shared memory its list
+// asks for.
+func firefox() Draft {
+	return Draft{
+		Image:    "firefox",
+		Summary:  "Firefox Browser is a free and open-source web browser.",
+		Category: "Web Browser",
+		Version:  "1460.0.0-ls12",
+		Built:    "2026-11-15",
+		Port:     3000,
+		Volumes:  []string{"/config"},
+		Desktop:  true,
+		ShmMiB:   1024,
+	}
+}
+
 func TestADraftPasses(t *testing.T) {
 	if err := CheckDraft(freshRSS()); err != nil {
 		t.Fatal(err)
@@ -55,6 +72,24 @@ func TestADraftPasses(t *testing.T) {
 	d.Category, d.Volumes = "Storage,Media Management", []string{"/config", "/data"}
 	if err := CheckDraft(d); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A desktop draft passes on either port of a desktop pair, with shared
+// memory from 64 MiB to 2 GB, or none.
+func TestADesktopDraftPasses(t *testing.T) {
+	for _, edit := range []func(*Draft){
+		func(d *Draft) {},
+		func(d *Draft) { d.Image, d.Port = "boinc", 8080 },
+		func(d *Draft) { d.ShmMiB = 0 },
+		func(d *Draft) { d.ShmMiB = MinShmMiB },
+		func(d *Draft) { d.ShmMiB = MaxShmMiB },
+	} {
+		d := firefox()
+		edit(&d)
+		if err := CheckDraft(d); err != nil {
+			t.Errorf("%+v: %v", d, err)
+		}
 	}
 }
 
@@ -88,6 +123,40 @@ func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("draft app:\n got %+v\nwant %+v", got, want)
+	}
+	if err := got.Check(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A desktop's: the same, with its flag and its shared memory.
+	got = firefox().App(9107, Choices{}, ProposerRoot)
+	want = App{
+		ID:          "firefox",
+		Name:        "firefox",
+		Summary:     "Firefox Browser is a free and open-source web browser.",
+		Icon:        "mdi-package-variant",
+		Image:       "lscr.io/linuxserver/firefox:latest",
+		Port:        3000,
+		HostPort:    9107,
+		Group:       "Run the server",
+		LinuxServer: true,
+		Volumes:     []Volume{{Kind: "appdata", Target: "/config"}},
+		Health:      Health{Path: "/", FrontPage: true},
+		Login:       "none",
+		Desktop:     true,
+		ShmMiB:      1024,
+		Proposed: &Proposed{By: "root", Label: "Proposed from the command line", Summary: "Firefox Browser is a free and open-source web browser.",
+			Category: "Web Browser", Version: "1460.0.0-ls12", Built: "2026-11-15"},
+		Notes: []string{
+			"Proposed from the command line from LinuxServer's list (lscr.io/linuxserver/firefox:latest). Nobody has written a Store entry for it, so check its own setup steps once it's running.",
+			"The install pulls whatever lscr.io/linuxserver/firefox:latest is when you install it, which may be newer than the version proposed.",
+		},
+		Risks: []string{
+			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("desktop draft app:\n got %+v\nwant %+v", got, want)
 	}
 	if err := got.Check(); err != nil {
 		t.Fatal(err)
@@ -347,8 +416,11 @@ func TestDraftGroupsAreDashboardGroups(t *testing.T) {
 // look at Draft.App and TestADraftsAppIsOnlyWhatTheEngineFixes, then change
 // the count.
 func TestAppsFieldsAreTheOnesDraftsWereCheckedAgainst(t *testing.T) {
-	if n := reflect.TypeOf(App{}).NumField(); n != 24 {
-		t.Errorf("App has %d fields; drafts were checked against 24", n)
+	if n := reflect.TypeOf(App{}).NumField(); n != 26 {
+		t.Errorf("App has %d fields; drafts were checked against 26", n)
+	}
+	if n := reflect.TypeOf(Draft{}).NumField(); n != 10 {
+		t.Errorf("Draft has %d fields; Draft.App and CheckDraft were checked against 10", n)
 	}
 	if n := reflect.TypeOf(Health{}).NumField(); n != 3 {
 		t.Errorf("Health has %d fields; drafts were checked against 3", n)
@@ -493,6 +565,8 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"an ID too long for an address", func(d *Draft) { d.Image = strings.Repeat("a", 32) }, "id must be"},
 		{"no port", func(d *Draft) { d.Port = 0 }, "port out of range"},
 		{"a port past the end", func(d *Draft) { d.Port = 70000 }, "port out of range"},
+		{"shared memory without a desktop", func(d *Draft) { d.ShmMiB = 1024 }, "desktop apps only"},
+		{"a desktop on another port", func(d *Draft) { d.Desktop = true }, "a desktop's port"},
 	}
 	for _, c := range cases {
 		d := freshRSS()
@@ -500,6 +574,48 @@ func TestCheckDraftRefuses(t *testing.T) {
 		err := CheckDraft(d)
 		if err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: got %v, want an error with %q", c.name, err, c.want)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		edit func(*Draft)
+		want string
+	}{
+		{"a desktop on its HTTPS port", func(d *Draft) { d.Port = 3001 }, "a desktop's port"},
+		{"BOINC's HTTPS port", func(d *Draft) { d.Port = 8181 }, "a desktop's port"},
+		{"a desktop on a web port", func(d *Draft) { d.Port = 80 }, "a desktop's port"},
+		{"shared memory under Docker's default", func(d *Draft) { d.ShmMiB = MinShmMiB - 1 }, "64 to 2048 MiB"},
+		{"shared memory over 2 GB", func(d *Draft) { d.ShmMiB = MaxShmMiB + 1 }, "64 to 2048 MiB"},
+		{"negative shared memory", func(d *Draft) { d.ShmMiB = -1 }, "64 to 2048 MiB"},
+		{"shared memory on a desktop no longer one", func(d *Draft) { d.Desktop = false }, "desktop apps only"},
+	} {
+		d := firefox()
+		c.edit(&d)
+		err := CheckDraft(d)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want an error with %q", c.name, err, c.want)
+		}
+	}
+}
+
+// A catalog app may carry shared memory under the same bounds as a draft.
+func TestCheckRefusesSharedMemoryOutOfBounds(t *testing.T) {
+	a, _ := Get("bazarr")
+	for _, n := range []int{MinShmMiB, 1024, MaxShmMiB} {
+		a.ShmMiB = n
+		if err := a.Check(); err != nil {
+			t.Errorf("%d MiB: %v", n, err)
+		}
+	}
+	for _, n := range []int{-1, 1, MinShmMiB - 1, MaxShmMiB + 1, 1 << 30} {
+		a.ShmMiB = n
+		if err := a.Check(); err == nil || !strings.Contains(err.Error(), "64 to 2048 MiB") {
+			t.Errorf("%d MiB: %v", n, err)
+		}
+	}
+	for _, a := range Apps {
+		if a.Desktop || a.ShmMiB != 0 {
+			t.Errorf("%s: a catalog app is a desktop or has shared memory", a.ID)
 		}
 	}
 }
@@ -510,22 +626,30 @@ func TestCheckDraftRefuses(t *testing.T) {
 // is anything after the draft or a draft past the size limit.
 func TestDecodeDraft(t *testing.T) {
 	good := `{"image":"freshrss","summary":"An RSS reader.","category":"RSS","version":"1.30.4-ls331","built":"2026-11-15","port":80,"volumes":["/config"]}`
-	if d, err := DecodeDraft(strings.NewReader(good)); err != nil || d.Image != "freshrss" {
+	if d, err := DecodeDraft(strings.NewReader(good)); err != nil || d.Image != "freshrss" || d.Desktop || d.ShmMiB != 0 {
 		t.Fatalf("good draft: %+v, %v", d, err)
 	}
+	desktop := `{"image":"firefox","summary":"A web browser.","category":"Web Browser","version":"1460.0.0-ls12","built":"2026-11-15","port":3000,"volumes":["/config"],"desktop":true,"shm_mib":1024}`
+	if d, err := DecodeDraft(strings.NewReader(desktop)); err != nil || !d.Desktop || d.ShmMiB != 1024 {
+		t.Fatalf("desktop draft: %+v, %v", d, err)
+	}
 	for name, body := range map[string]string{
-		"DOCKER_MODS":         strings.TrimSuffix(good, "}") + `,"env":[{"name":"DOCKER_MODS","value":"linuxserver/mods:universal-package-install"}]}`,
-		"a FILE__ variable":   strings.TrimSuffix(good, "}") + `,"env":[{"name":"FILE__PASSWORD","value":"/run/secrets/x"}]}`,
-		"an S6_ variable":     strings.TrimSuffix(good, "}") + `,"env":[{"name":"S6_BEHAVIOUR_IF_STAGE2_FAILS","value":"0"}]}`,
-		"a setting by name":   strings.TrimSuffix(good, "}") + `,"DOCKER_MODS":"x"}`,
-		"a health path":       strings.TrimSuffix(good, "}") + `,"health":{"path":"/x","public":true}}`,
-		"a host port":         strings.TrimSuffix(good, "}") + `,"host_port":8080}`,
-		"a name":              strings.TrimSuffix(good, "}") + `,"name":"FreshRSS"}`,
-		"a full image":        strings.Replace(good, `"freshrss"`, `"ghcr.io/x/freshrss:latest"`, 1),
-		"two drafts":          good + good,
-		"a draft and garbage": good + ` x`,
-		"not an object":       `["freshrss"]`,
-		"too big":             strings.TrimSuffix(good, "}") + strings.Repeat(" ", MaxDraftBytes) + "}",
+		"shared memory as text":  strings.Replace(desktop, `1024}`, `"1g"}`, 1),
+		"shared memory in bytes": strings.Replace(desktop, `"shm_mib":1024`, `"shm_size":"1gb"`, 1),
+		"a desktop as text":      strings.Replace(desktop, `"desktop":true`, `"desktop":"yes"`, 1),
+		"shared memory too big":  strings.Replace(desktop, `1024}`, `4096}`, 1),
+		"DOCKER_MODS":            strings.TrimSuffix(good, "}") + `,"env":[{"name":"DOCKER_MODS","value":"linuxserver/mods:universal-package-install"}]}`,
+		"a FILE__ variable":      strings.TrimSuffix(good, "}") + `,"env":[{"name":"FILE__PASSWORD","value":"/run/secrets/x"}]}`,
+		"an S6_ variable":        strings.TrimSuffix(good, "}") + `,"env":[{"name":"S6_BEHAVIOUR_IF_STAGE2_FAILS","value":"0"}]}`,
+		"a setting by name":      strings.TrimSuffix(good, "}") + `,"DOCKER_MODS":"x"}`,
+		"a health path":          strings.TrimSuffix(good, "}") + `,"health":{"path":"/x","public":true}}`,
+		"a host port":            strings.TrimSuffix(good, "}") + `,"host_port":8080}`,
+		"a name":                 strings.TrimSuffix(good, "}") + `,"name":"FreshRSS"}`,
+		"a full image":           strings.Replace(good, `"freshrss"`, `"ghcr.io/x/freshrss:latest"`, 1),
+		"two drafts":             good + good,
+		"a draft and garbage":    good + ` x`,
+		"not an object":          `["freshrss"]`,
+		"too big":                strings.TrimSuffix(good, "}") + strings.Repeat(" ", MaxDraftBytes) + "}",
 	} {
 		if d, err := DecodeDraft(strings.NewReader(body)); err == nil || !reflect.DeepEqual(d, Draft{}) {
 			t.Errorf("%s: got %+v, %v; want an error and no draft", name, d, err)

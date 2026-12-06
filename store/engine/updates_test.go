@@ -50,6 +50,14 @@ type updDocker struct {
 	onPs        func()
 	warn        bool // the CLI prints a warning on stderr before every answer
 	strict      bool // refuse a command whose context is done, as a cut-short exec would
+	// containerd models Docker's containerd image store: removing
+	// repo@sha256:D also removes every tag of that repository naming the
+	// same image (moby's getSameReferences). Off, the fake is the classic
+	// store, where removing a reference never takes a tag.
+	containerd bool
+	// afterTagsRead runs after each read of an image's tag count, with the
+	// fake's lock held (it may change the maps, not call the fake).
+	afterTagsRead func(id string)
 }
 
 // Output is stdout alone, as system.Exec's: a failed command prints nothing
@@ -140,6 +148,9 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 				n++
 			}
 		}
+		if d.afterTagsRead != nil {
+			d.afterTagsRead(last)
+		}
 		return fmt.Sprintf("%d\n", n), nil
 	case args[0] == "image" && args[1] == "rm" && strings.HasPrefix(last, "sha256:"):
 		if d.removed == nil {
@@ -156,6 +167,13 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		// A tag or a digest reference: the image goes only with its last name.
 		id, ok := d.images[last]
 		delete(d.images, last)
+		if ok && d.containerd && strings.Contains(last, "@sha256:") {
+			for ref, other := range d.images {
+				if other == id && !strings.Contains(ref, "@") && repoOf(ref) == repoOf(last) {
+					delete(d.images, ref)
+				}
+			}
+		}
 		if ok {
 			named := false
 			for _, other := range d.images {
@@ -793,13 +811,17 @@ func TestTheNightlyCheckIsAt0317InIndianapolis(t *testing.T) {
 func TestTheNightlyCleanUpTakesOnlyTheCandidatesOfEntriesGoneFromTheList(t *testing.T) {
 	e, d, reg := updFixture(t)
 	d.images[candidateTag("gone-app")] = iid("9")
-	reg.digests["example.com/sonarr:latest"] = dg("b") // sonarr has a candidate of its own, which stays
+	d.images["example.com/gone-app@"+dg("9")] = iid("9") // pulled by its digest, as the check pulls
+	reg.digests["example.com/sonarr:latest"] = dg("b")   // sonarr has a candidate of its own, which stays
 	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if !d.saw("image rm " + candidateTag("gone-app")) {
 		t.Error("a removed app's candidate goes")
+	}
+	if _, ok := d.images["example.com/gone-app@"+dg("9")]; ok || !d.removed[iid("9")] {
+		t.Error("a removed app's candidate image goes, not just its tag: its digest reference too")
 	}
 	for _, c := range d.calls {
 		if c == "docker image rm "+candidateTag("sonarr") {
@@ -2035,5 +2057,147 @@ func TestUpdateCountCountsUpdatesAlone(t *testing.T) {
 	u := Updates{Entries: []EntryState{{State: StateUpdate}, {State: StateFailed}, {State: StateCurrent}, {State: StateSettings}, {State: StateUpdate}}}
 	if n := u.UpdateCount(); n != 2 {
 		t.Errorf("UpdateCount = %d, want 2", n)
+	}
+}
+
+// ---- PR #42's last review's lows (desktop drafts 1.1) ----
+
+// A check that fails at its first reads (updates.json unreadable) asks
+// nothing of a registry, so it spends no Check now window: the next asks at
+// once. One that gets past them spends it.
+func TestCheckNowsWindowIsSpentOnlyPastTheFirstReads(t *testing.T) {
+	e, _, _ := updFixture(t)
+	now := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return now }
+	if err := os.WriteFile(e.updatesPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := e.CheckNow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(context.Background())
+	if b, _ := os.ReadFile(e.updatesPath()); string(b) != "{not json" {
+		t.Fatal("the unreadable list was overwritten")
+	}
+	must(t, os.Remove(e.updatesPath())) // a person fixes it
+	now = now.Add(time.Minute)
+	run, _, err = e.CheckNow()
+	if err != nil {
+		t.Fatalf("after a check that read nothing: %v", err)
+	}
+	run(context.Background())
+	if u, _ := e.UpdateList(); u.Asked != "person" || u.Checked.IsZero() {
+		t.Fatalf("the check ran: %+v", u)
+	}
+	now = now.Add(time.Minute)
+	var soon *ErrCheckSoon
+	if _, _, err := e.CheckNow(); !errors.As(err, &soon) {
+		t.Fatalf("after a check that got past its reads: %v", err)
+	}
+}
+
+// An entry pinned since its candidate was downloaded loses the candidate:
+// its tag and, once nothing holds it, its image. Its failed-last-time mark
+// stays, so the same image is still marked if the entry is unpinned.
+func TestAPinnedEntrysOldCandidateGoesAndItsMarkStays(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	u, err := e.UpdateList()
+	must(t, err)
+	for i := range u.Entries {
+		if u.Entries[i].Name == "sonarr" {
+			u.Entries[i].Failed = u.Entries[i].Digest
+		}
+	}
+	must(t, e.writeUpdates(u))
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("e") || s.Failed != dg("b") {
+		t.Fatalf("before: %+v", s)
+	}
+	d.compose["sonarr"] = "example.com/sonarr:latest@" + dg("a") // and its pair's
+	d.compose["sonarr4k"] = d.compose["sonarr"]
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := stateOf(t, e, "sonarr")
+	if s.State != StatePinned || s.Candidate != "" || s.Digest != "" || s.Failed != dg("b") {
+		t.Errorf("pinned: %+v", s)
+	}
+	if _, ok := d.images[candidateTag("sonarr")]; ok || !d.removed[iid("e")] {
+		t.Error("its candidate's tag and image go")
+	}
+	// Unpinned, the same image comes back as the candidate: still marked.
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Candidate != iid("e") {
+		t.Errorf("unpinned: %+v", s)
+	}
+	neverChanged(t, d)
+}
+
+// A replaced candidate's image is removed by its digest reference. Its tags
+// are read again right before that, so a tag of the very repository the
+// reference names, added since the first read (a pull of the app's own tag
+// landing on it), keeps it, with the tag, on either image store. On the
+// containerd store a tag of that repository added after that last read
+// would go with the reference (the gap the engine's comment names); on the
+// classic store a removal never takes a tag.
+func TestATagOfTheSameRepositoryAddedBeforeTheRemovalStays(t *testing.T) {
+	replace := func(t *testing.T, containerd bool, add func(d *updDocker, id string, reads int)) *updDocker {
+		e, d, reg := updFixture(t)
+		d.containerd = containerd
+		ref := "example.com/sonarr:latest"
+		reg.digests[ref] = dg("b")
+		d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		reads := 0
+		d.afterTagsRead = func(id string) {
+			if id == iid("e") {
+				reads++
+				add(d, id, reads)
+			}
+		}
+		reg.digests[ref] = dg("7")
+		d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		neverChanged(t, d)
+		return d
+	}
+	const pulled = "example.com/sonarr:pulled"
+	for _, containerd := range []bool{false, true} {
+		// Added between the first read and the last: the image stays.
+		d := replace(t, containerd, func(d *updDocker, id string, reads int) {
+			if reads == 1 {
+				d.images[pulled] = id
+			}
+		})
+		if d.images[pulled] != iid("e") || d.removed[iid("e")] {
+			t.Errorf("containerd %v: a same-repository tag added before the last read was taken", containerd)
+		}
+		// Nothing added: it goes.
+		d = replace(t, containerd, func(*updDocker, string, int) {})
+		if !d.removed[iid("e")] {
+			t.Errorf("containerd %v: the replaced candidate stays", containerd)
+		}
+		// Added after the last read: the gap, on the containerd store only.
+		d = replace(t, containerd, func(d *updDocker, id string, reads int) {
+			if reads == 2 {
+				d.images[pulled] = id
+			}
+		})
+		if _, kept := d.images[pulled]; kept == containerd {
+			t.Errorf("containerd %v: a same-repository tag added after the last read kept %v", containerd, kept)
+		}
 	}
 }
