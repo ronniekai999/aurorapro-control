@@ -459,7 +459,8 @@ port 3000.
     deploy, so the deploy never carries an update without 1.3's probes.
   - **Pre-checks, from container updates' rule 9** (names, owners and modes only):
     - `/`, `/opt`, `/opt/mediastack`, `seerr/`, `tinyauth/` and `monitoring/` are
-      root's and writable by nobody else, sticky folders aside;
+      root's and writable by nobody else (`/` and `/opt`, above the projects, may be
+      sticky instead; a project folder may not);
     - the stack's compose file, override, `.env` and `wg-easy-init.env`, Seerr's and
       Tinyauth's compose files and `.env`s, and `monitoring/compose.yaml` are root's
       and writable by nobody else;
