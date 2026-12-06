@@ -8,7 +8,8 @@ code is in the lumi repo, and here it brought
 `store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
 `plans/pending/container-updates.md` (planned Dec 5; Phase 3's tools are in the lumi repo);
-tracker: ClickUp (AuroraPro › Lumi › Server).
+LinuxServer's desktop apps as drafts: `plans/pending/desktop-drafts.md` (planned Dec 5;
+step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
 
 ## Workflow
 
@@ -31,6 +32,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   the proposer's user and group with its tmpfiles entry; never the compose files, the
   Caddyfile or `setup.sh`) runs once, in the later step,
   after that step backs up what it replaces.
+- No deploy of the Store's programs until desktop drafts' step 3.2
+  (`plans/pending/desktop-drafts.md`): `main` holds container updates 1.1 (#42), whose first
+  deploy needs 3.2's rule-9 pre-checks, and from desktop drafts 1.1 on a deploy would take
+  desktop drafts without their route's origin check. 3.2 removes this line; lifting it
+  earlier is Ronnie's call.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex

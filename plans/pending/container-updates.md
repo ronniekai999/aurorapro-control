@@ -535,7 +535,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   `cmd/aurora-store/main.go`, `.github/workflows/*`, `CLAUDE.md`
 - Test seams: fakes for each branch; the real-Docker job for the mechanism; the dry-run
   guard's test against the pinned compose version's output.
-- Blocked by: 1.1
+- Blocked by: 1.1. Its work can start any time, but it merges only once
+  `plans/pending/desktop-drafts.md`'s step 3.2 is deployed (1.1 reaches the server with that
+  deploy, which must carry no update op; Ronnie, Dec 5).
 
 #### Step 1.2b: apply-settings (Size: S)
 - Acceptance criteria:
@@ -778,7 +780,10 @@ Each step deploys from merged `main` in order, with its own runbook, after copyi
 Store's programs (`.bak-u<step>`, as earlier deploys did). Steps 1.1 to 1.4 (with 1.2b and
 1.2c) ship as one deploy, from `main` at 1.4's merge: a deliberate choice, not CLAUDE.md's
 rule for steps merged together (each of these merges on its own), so there's one backup of
-the programs and one runbook, and no deploy with updates but without 1.3's probes. Its
+the programs and one runbook, and no deploy with updates but without 1.3's probes. The one
+exception (Ronnie, Dec 5): step 1.1 alone reaches the server earlier, with
+`plans/pending/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
+the check and no update op, so that deploy needs no probes, and 1.2 merges only after it. Its
 first real update is a Store app (Bazarr), then one media app. Each plumbing
 entry's first update is run from the server's command line (`aurora-store updates apply`),
 with a root SSH session kept open as the way back in (for wg-easy, one that doesn't run
@@ -852,7 +857,7 @@ of this plan deploys as one (the decision log's row).
 | Projects not root's alone | Read `not root's` and refused (implementer's choice) | Compose there would act on files someone else may change |
 | What a put-back replaces | Renamed aside in the app's own folder and kept, listed on the op's page (implementer's choice) | The Store never deletes app data |
 | Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune (implementer's choice, for Ronnie's sign-off) | A week for a manual rollback, like the Recycling Bin |
-| Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes |
+| Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
 | A failed-last-time entry | Update all skips it; its own Update ("Try again") retries it (implementer's choice, for Ronnie's sign-off) | A known-bad image shouldn't stop every night's run |
@@ -870,6 +875,12 @@ of this plan deploys as one (the decision log's row).
   test and CI.
 - Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010).
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
+- Step 1.2: desktop drafts (`plans/pending/desktop-drafts.md`). A desktop app's `/config`
+  is its home folder (a browser's cache, Steam's games). The "any other Store app or
+  draft" row copies all of it and refuses above 2 GiB, so many desktops will read as not
+  updatable. 1.2 decides whether a desktop's copy leaves out caches or the update says so
+  up front; it's Ronnie's call at pickup. (The check's downloads of large desktop images
+  start earlier, with desktop drafts' 3.2 deploy, which says so.)
 
 ## Always / Never
 
@@ -885,7 +896,7 @@ of this plan deploys as one (the decision log's row).
 
 | Step | Status |
 | --- | --- |
-| 1.1 the list and the check | in review (#42) |
+| 1.1 the list and the check | merged (#42, Dec 5); deploys with desktop drafts 3.2 |
 | 1.2 update one | planned |
 | 1.2b apply-settings | planned |
 | 1.2c the deployed page names the new ops | planned |
