@@ -266,7 +266,8 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 // no-referrer page's own form posts say "null", marked same-origin; a
 // websocket handshake is a GET, or a CONNECT, so a null one never passes).
 // Caddy runs a handle with a matcher before the catch-all one. A request
-// with no Origin at all (a link, an image, a script) isn't refused here.
+// with no Origin at all (a link, an image, a script, or another page of the
+// domain framing the app) isn't refused here.
 func otherOrigin(w func(string, ...any), subdomain string) {
 	w("\t# Only this app's own pages may call it: another page of the domain\n")
 	w("\t# carries Tinyauth's cookie too (a desktop's websocket, say). A page's\n")

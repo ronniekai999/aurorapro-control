@@ -333,10 +333,12 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   is refused whatever the method, and so is `null`, except on a POST the browser doesn't
   mark `Sec-Fetch-Site` `same-site` or `cross-site` (a `no-referrer` page's own form
   posts say `null`, marked `same-origin`; ZNC logs in so). It can't stop a request with
-  no `Origin` (a link, an image, a script), nor a `null` POST from a browser that sends
+  no `Origin` (a link, an image, a script, or another page of the domain framing the
+  app, which leaves clickjacking), nor a `null` POST from a browser that sends
   no `Sec-Fetch-Site`; it refuses an outside sign-in service posting back, other sites'
   and extensions' calls, and those of a page the app serves sandboxed. A catalog app's
-  route has none. A draft installed before keeps its route until it's reinstalled.
+  route has none. A draft installed before keeps its route until it's undone and a new
+  draft of it is installed.
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
   step).
 - Every file is backed up before it is changed. A step that fails puts everything back.

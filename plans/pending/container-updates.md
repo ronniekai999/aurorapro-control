@@ -113,8 +113,9 @@ These rules hold in every step below.
      image's repository, and compared with the running image by id;
    - when none matches, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
      a candidate whose image id equals the running one's reads `current`. A candidate it
-     replaces is removed once no tag (its `RepoTags` but for the digest references the
-     containerd store lists there too) or container holds it, by its digest references
+     replaces is removed if, at that check, no tag (its `RepoTags` but for the digest
+     references the containerd store lists there too) or container holds it, by its digest
+     references
      (`repo@sha256:…`, by name, each right after reading its tags again, and only while
      all of them are in one repository: one also known under another repository's name
      was pulled there by someone else, and stays), never by its id,
@@ -133,8 +134,9 @@ These rules hold in every step below.
      recorded by. One whose digests can't
      be read keeps its tag, and the record unless the tagged one keeps it (an older
      recorded one that can't be read is then left in the image store, named by nothing of
-     the Store's: a known leak, as is a replaced candidate of an unpinned entry that can't
-     be read when the check moves its record on); one that's gone leaves the record. Its failed-last-time mark
+     the Store's: a known leak, as is a replaced candidate of an unpinned entry that
+     something holds, or that can't be read, when the check moves its record on); one
+     that's gone leaves the record. Its failed-last-time mark
      stays, and still holds if that image comes back on the app's own tag. The candidate
      tag is taken off by name before it names a new candidate, so an image it alone named
      (no digest reference: a pull by tag outside the Store, on the containerd store, or a

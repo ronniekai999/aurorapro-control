@@ -98,6 +98,13 @@ func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 // op wasn't finished or put back (ready()).
 func (e *Engine) NightlyCheck(ctx context.Context) error {
 	e.mu.Lock()
+	// The lock goes before the check's mark, as in CheckNow.
+	var n uint64 // 0: no check started (they're numbered from 1)
+	defer func() {
+		if n != 0 {
+			e.endCheck(n)
+		}
+	}()
 	defer e.mu.Unlock()
 	if e.stopping() {
 		return errNotNow
@@ -106,9 +113,8 @@ func (e *Engine) NightlyCheck(ctx context.Context) error {
 		return fmt.Errorf("skipped: %v", err)
 	}
 	e.checks.mu.Lock()
-	n := e.startCheck(e.Now())
+	n = e.startCheck(e.Now())
 	e.checks.mu.Unlock()
-	defer e.endCheck(n)
 	if err := e.check(ctx, "schedule", nil); err != nil {
 		return err // cut short or failed: no clean-up on a list that isn't whole
 	}
@@ -1049,10 +1055,11 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 		return unreadable(err)
 	}
 	// The candidate recorded last time, if it's neither this one nor the
-	// running image, goes (rule 1, removeIfUnused) once nothing holds it:
+	// running image, goes (rule 1, removeIfUnused) if nothing holds it now:
 	// the tag may have moved on without its removal (a stop in between).
-	// One that can't be read then stays in the image store, and the record
-	// moves on without it (a known leak, rare: a read that fails then).
+	// One that something holds now (a container, another tag), or that can't
+	// be read, stays in the image store, and the record moves on without it
+	// (a known leak, rare: a container made from it, or a read that fails).
 	if prev.Candidate != "" && prev.Candidate != cand && prev.Candidate != cs[0].ID {
 		defer e.removeIfUnused(ctx, prev.Candidate)
 	}
