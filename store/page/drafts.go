@@ -16,6 +16,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,9 @@ type draftPage struct {
 	Image    string // the image the install pulls: lscr.io/linuxserver/<app>:latest
 	Library  bool   // it mounts a library or downloads folder, so library writes change something
 	Choices  catalog.Choices
+	Desktop  bool // one of LinuxServer's desktop apps, as its proposer says
+	Port     int  // its port inside the container
+	ShmMiB   int  // its shared memory, in MiB (0: Docker's default)
 }
 
 // clipWords clips a proposer's words for the page: at most n runes, on one
@@ -201,7 +205,8 @@ func mountsLibrary(d engine.DraftView) bool {
 func draftViews(d engine.DraftView, c catalog.Choices, domain string) (*appView, *draftPage) {
 	built := d.Draft.App(0, c, d.By)
 	dp := &draftPage{draftCard: newDraftCard(d), Category: clipWords(d.Draft.Category, maxShownCategory),
-		Image: built.Image, Library: mountsLibrary(d), Choices: c}
+		Image: built.Image, Library: mountsLibrary(d), Choices: c,
+		Desktop: built.Desktop, Port: built.Port, ShmMiB: built.ShmMiB}
 	for j, item := range d.Draft.LeftOut {
 		if j == maxShownLeftOut {
 			dp.LeftOut = append(dp.LeftOut, "…and more")
@@ -320,10 +325,19 @@ func (p *Page) reviewDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 // draftRows are what a draft's review adds to its summary: the image it
-// pulls, and the two choices as the engine reviewed them.
+// pulls, a desktop's shared memory and port, and the two choices as the
+// engine reviewed them.
 func draftRows(c catalog.Choices, dp *draftPage) []reviewRow {
 	rows := []reviewRow{{Icon: "box", Title: "Its image, from LinuxServer", Detail: dp.Image + ", as it is when you install",
 		Note: "LinuxServer's version was " + dp.Version + " (built " + dp.Built + ") when it was proposed. The install pulls whatever :latest is then, which may be newer, and records the image it pulled."}}
+	if dp.ShmMiB != 0 {
+		rows = append(rows, reviewRow{Icon: "chip", Title: "Shared memory", Detail: shmWords(dp.ShmMiB),
+			Note: "Its container's /dev/shm, which a browser needs more of than Docker's 64 MB. The Store gives at most 2 GB."})
+	}
+	if https, ok := catalog.DesktopHTTPSPort(dp.Port); dp.Desktop && ok {
+		rows = append(rows, reviewRow{Icon: "plug", Title: "Its port", Detail: strconv.Itoa(dp.Port) + ", behind Caddy's HTTPS",
+			Note: "LinuxServer also lists " + strconv.Itoa(https) + " (HTTPS with its own certificate), which the Store doesn't publish."})
+	}
 	if dp.Library {
 		row := reviewRow{Icon: "folder", Title: "Its library and downloads folders", Detail: "Read-only: it can read them, not change them"}
 		if c.LibraryWrite {
@@ -336,6 +350,15 @@ func draftRows(c catalog.Choices, dp *draftPage) []reviewRow {
 		row.Detail = "Joined (mediastack_default): you turned it on. It can reach the stack's apps' web ports, and they can reach it"
 	}
 	return append(rows, row)
+}
+
+// shmWords is shared memory in MiB as the review says it: whole GB as GB,
+// otherwise MB.
+func shmWords(mib int) string {
+	if mib%1024 == 0 {
+		return strconv.Itoa(mib/1024) + " GB"
+	}
+	return strconv.Itoa(mib) + " MB"
 }
 
 // installDraft starts the install of a waiting draft, as reviewed (its

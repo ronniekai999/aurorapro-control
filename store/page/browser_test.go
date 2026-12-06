@@ -394,7 +394,8 @@ const layoutScript = `window.addEventListener("load", function () {
 var layoutResultRE = regexp.MustCompile(`LAYOUT(\{.*?\})LAYOUT`)
 
 // TestADraftsTextStaysInItsBoxes draws the catalog, a draft's page and its
-// review, an installed draft's page, its install's op page and its undo,
+// review (a desktop's, with its shared memory and port), an installed
+// draft's page, its install's op page and its undo,
 // the Installed and Activity tabs, a discarded draft's page, the notice of
 // another draft's install running, and the pages when the engine won't list
 // the drafts, in Chrome,
@@ -428,6 +429,9 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		odd.Draft.LeftOut = append(odd.Draft.LeftOut, strings.Repeat("y", 120))
 	}
+	// A desktop (BOINC's pair), with shared memory in MB: the review's
+	// rows for both, and, installed, a desktop's panel.
+	odd.Draft.Desktop, odd.Draft.Port, odd.Draft.ShmMiB = true, 8080, 1536
 	// Another App ID as long, installed from its draft, with both choices
 	// on, and one discarded.
 	const long2, long3 = "zyxwvutsrqponmlkjihgfedcbazyxwv", "discardedabcdefghijklmnopqrstuv"
@@ -517,6 +521,9 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 	defer srv.Close()
 
 	review := "/post/drafts/" + odd.ID + "/review?" + url.Values{"subdomain": {long}, "group": {"Find and add"}, "library_write": {"on"}, "stack_network": {"on"}}.Encode()
+	if w := httptestGet(t, srv.URL+review); !strings.Contains(w, "1536 MB") || !strings.Contains(w, "LinuxServer also lists 8181") {
+		t.Fatal("the review has no desktop rows to draw")
+	}
 	for path, want := range map[string]string{"/": `id="drafts"`, "/drafts/" + odd.ID: `id="proposed"`, review: `action="/drafts/` + odd.ID + `/install"`,
 		"/apps/" + long2: "stack undo " + long2, "/apps/" + long2 + "/ops/" + opLong: "Open " + long2, "/apps/" + long2 + "/undo": "Take " + long2 + " out?",
 		"/installed": "from a draft", "/activity": "Undo " + long3 + ", from a draft", "/drafts/" + gone.ID: "This draft was discarded",

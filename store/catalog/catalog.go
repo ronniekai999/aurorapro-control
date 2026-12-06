@@ -77,6 +77,15 @@ type App struct {
 	// app alone, at the one address that proxy answers; nil for none.
 	ProxyNet *ProxyNet
 
+	// Desktop says the app is one of LinuxServer's desktop apps (Selkies): a
+	// whole desktop shown in a web page, with no login of its own. Only a
+	// draft's App has it (catalog.Draft's Desktop, its proposer's word).
+	Desktop bool
+	// ShmMiB is the container's shared memory in MiB (/dev/shm, compose's
+	// shm_size): 0 for Docker's default (64 MiB), otherwise MinShmMiB to
+	// MaxShmMiB.
+	ShmMiB int
+
 	// Proposed is, for a draft's App, what its proposer wrote and who that
 	// was, which the review sets apart from the Store's own words (Notes and
 	// Risks hold none of it); nil for a hand-made entry.
@@ -85,6 +94,13 @@ type App struct {
 	Notes []string // shown in the review, plain sentences: the Store's own
 	Risks []string // shown in the review as things this app can reach
 }
+
+// Shared memory's bounds, in MiB: Docker's default (less would shrink it),
+// and 2 GB (Ronnie, Dec 5).
+const (
+	MinShmMiB = 64
+	MaxShmMiB = 2048
+)
 
 // Proposed is a draft's proposer's words, as the draft holds them (each
 // checked by CheckDraft), and who proposed it, as the engine recorded it.
@@ -432,6 +448,9 @@ func (a App) Check() error {
 				bad = append(bad, "first login's database must be a clean relative path")
 			}
 		}
+	}
+	if a.ShmMiB != 0 && (a.ShmMiB < MinShmMiB || a.ShmMiB > MaxShmMiB) {
+		bad = append(bad, fmt.Sprintf("shared memory is 0 (Docker's default), or %d to %d MiB", MinShmMiB, MaxShmMiB))
 	}
 	if !strings.HasPrefix(a.Health.Path, "/") || strings.ContainsAny(a.Health.Path, " \n\"{}*") || path.Clean(a.Health.Path) != a.Health.Path {
 		bad = append(bad, "health path must be a clean absolute path")

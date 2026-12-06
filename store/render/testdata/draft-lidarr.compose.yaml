@@ -1,0 +1,31 @@
+# lidarr. Written by the Store (aurora-store); "stack remove lidarr" takes it out.
+# Its settings and data are in /srv/appdata/lidarr, kept when it's removed.
+name: "lidarr"
+services:
+  lidarr:
+    image: "lscr.io/linuxserver/lidarr:latest"
+    container_name: "lidarr"
+    restart: unless-stopped
+    environment:
+      PUID: "999"
+      PGID: "986"
+      TZ: "America/Indiana/Indianapolis"
+      UMASK: "002"
+    volumes:
+      - "/srv/appdata/lidarr:/config"
+      - "/data/media:/music"
+      - "/data:/downloads"
+    ports:
+      - "127.0.0.1:9106:8686"
+    networks: [stack]
+    labels:
+      aurora-store.app: "lidarr"
+      homepage.group: "Download"
+      homepage.name: "lidarr"
+      homepage.icon: "mdi-package-variant"
+      homepage.href: "https://lidarr.aurorapro.app"
+      homepage.description: "Lidarr is a music collection manager for Usenet and BitTorrent users."
+networks:
+  stack:
+    external: true
+    name: "mediastack_default"

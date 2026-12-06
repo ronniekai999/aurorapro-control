@@ -95,6 +95,11 @@ func ComposeParts(a catalog.App, s catalog.Settings, st stack.Stack, p Parts) st
 	w("    image: %s\n", q(a.Image))
 	w("    container_name: %s\n", q(a.ID))
 	w("    restart: unless-stopped\n")
+	if a.ShmMiB != 0 {
+		// The container's /dev/shm, in MiB ("m" is compose's binary unit).
+		// None for an app that doesn't ask, so its file is as it was.
+		w("    shm_size: %s\n", q(strconv.Itoa(a.ShmMiB)+"m"))
+	}
 	env := environment(a, s, st, p)
 	if len(env) > 0 {
 		w("    environment:\n")

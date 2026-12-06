@@ -179,6 +179,17 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   accept gives its place back). install.sh checks, last, that it answers the proposer
   (`runuser -u`) and refuses root; CI calls it as another uid over a real socket
   (`TestTheProposerIsAnsweredOverARealSocket`).
+- A draft (`catalog.Draft`, read by `DecodeDraft`, which refuses any other field) carries
+  only LinuxServer's name for its image, its summary, categories, version and build date,
+  one port, the container paths it mounts from the Store's own table, what it left out,
+  and, from desktop drafts 1.1, `desktop` (one of LinuxServer's desktop apps: its port
+  is then 3000 or 8080, the HTTP one of LinuxServer's pairs) and `shm_mib` (shared
+  memory, 64 to 2048 MiB, for a desktop only, written as compose's `shm_size`). Every
+  value is checked (`CheckDraft`), and the rest is the engine's (`Draft.App`): no
+  setting, secret, device, capability, security option, sysctl, network, second port, or
+  choice beyond the review's two. `desktop` is the proposer's word: it decides the
+  port rule, whether `shm_mib` may be set (2 GB at most either way) and the review's
+  wording, never a safety control.
 - The page (`aurora-store-page.service`) runs as its own system user, in its own group
   and aurora-store only, sandboxed (no network, no capabilities, writes nowhere). Its
   socket is systemd's (`aurora-store-page.socket`): `/var/lib/aurora-store-page/sock/
@@ -255,9 +266,24 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   It writes `/var/lib/aurora-store/updates.json` (root's 0600; one it can't read stops
   every check until a person fixes or removes it, since it holds the failed-last-time
   marks), and removes only its own candidates: their tag by name, never forced, then,
-  when no tag names that image and no container uses it, its digest references by name
-  (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), never the
-  image by its id, so a tag added in between is never taken. An image a pull or build
+  when no tag names that image (its `RepoTags` but for the digest references the
+  containerd store lists there too: counted whole, an image known only by its digest
+  would never read untagged there) and no container uses it, its digest references by name,
+  only while they're all in one repository (an image someone also pulled under another
+  name stays)
+  (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), each
+  right after reading its tags again, never the image by its id. On Docker's classic
+  image store removing a reference never takes a tag; on the containerd store (Docker
+  29's default for new installs) it also takes every tag of that same repository naming
+  the image (moby's `getSameReferences`), so one added in the moment between that last
+  read and the removal would go with it; another repository's (the Store's own candidate
+  tag among them) never. The candidate tag is taken off by name before it names a new
+  candidate, so an image it alone named goes with it. A pinned entry's candidate from
+  before it was pinned goes the same way, but for an image read whole as having the
+  pin's digest, which keeps its candidate tag and record (one whose digests can't be read
+  stays as it was); its failed-last-time mark stays, and still holds if that image comes
+  back on the app's own tag. A Check now that fails at its first
+  reads (`updates.json`, the list) spends no 15 minutes. An image a pull or build
   outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
   goes the same way once it's replaced or the entry is current and nothing else names
   or uses it: removing the Store's tag deletes an image that tag alone named. `GET /v1/updates` is root's until the page's tab (step 2.1).

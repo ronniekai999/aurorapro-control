@@ -113,11 +113,33 @@ These rules hold in every step below.
      image's repository, and compared with the running image by id;
    - when none matches, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
      a candidate whose image id equals the running one's reads `current`. A candidate it
-     replaces is removed once no tag or container holds it, by its digest references
-     (`repo@sha256:…`, by name), never by its id, which would also take a tag added in between.
+     replaces is removed once no tag (its `RepoTags` but for the digest references the
+     containerd store lists there too) or container holds it, by its digest references
+     (`repo@sha256:…`, by name, each right after reading its tags again, and only while
+     all of them are in one repository: one also known under another repository's name
+     was pulled there by someone else, and stays), never by its id,
+     which would also take a tag added in between. On Docker's containerd image store
+     (Docker 29's default for new installs), removing `repo@sha256:D` also takes every tag
+     of that same repository naming the image (moby's `getSameReferences`), so a tag of
+     that repository added in the moment between that last read and the removal would go
+     with it; another repository's never, and on the classic store no tag at all. A pinned
+     entry's candidate from before it was pinned goes the same way, but for an image the
+     pin itself names, read whole as having the pin's digest (pinned to the candidate's
+     digest): it keeps its candidate tag and its record, so the check that replaces it, or
+     rule 7, removes it. A pin to a platform manifest's digest rather than the index
+     digest it was pulled by doesn't count on the containerd store (another digest is
+     another image there), nor on the classic store until that pin has been pulled; once
+     it has, the image carries that digest too and is kept, under the digest it was
+     recorded by. One whose digests can't
+     be read stays as it was; one that's gone leaves the record. Its failed-last-time mark
+     stays, and still holds if that image comes back on the app's own tag. The candidate
+     tag is taken off by name before it names a new candidate, so an image it alone named
+     (no digest reference: a pull by tag outside the Store, on the containerd store, or a
+     local build) goes with it when nothing uses it.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
-   Check now runs at most once every 15 minutes (Docker Hub's anonymous limits).
+   Check now runs at most once every 15 minutes (Docker Hub's anonymous limits), counted
+   from a check that got past its first reads (`updates.json` and the list).
 2. **An entry's state**, one at a time, the first that applies in this order: `missing` (no
    container); `stopped` (its container isn't running: an update never starts one);
    `not root's` (rule 9: judged before every state below it, so none of them runs compose
@@ -144,9 +166,10 @@ These rules hold in every step below.
    again from the containers as they are), so the tab, the tile and Lumi never offer an
    update that's already applied. `failed last time` is a mark on the candidate's digest:
    every rewrite (a check's, a recover's, an abandon's) keeps it while that digest is still
-   the candidate and the entry doesn't run it; a check that finds another digest drops it,
-   and so does an update of that digest that ends `done` (an entry running its candidate
-   reads `current`).
+   the candidate and the entry doesn't run it, and while the entry is pinned, whatever it
+   runs then (rule 1: so the same image is still marked if it's unpinned); a check of the
+   unpinned entry that finds another digest drops it, and so does an update of that digest
+   that ends `done` (an entry running its candidate reads `current`).
 3. **Settings changed**: the hash compose would give the service with its image set to the
    reference the running container was made from (`docker compose config --hash <service>`
    with a scratch override in the engine's own folder naming the container's own
@@ -400,7 +423,8 @@ These rules hold in every step below.
    copies may be the only database from before the update), it untags the
    engine's own tags by name (never by id, never forced), removes the database copies in the
    journal, and removes each image a removed tag held (its digest references, by name; never
-   by its id), only when it has no tags left and no container uses it. Candidates of entries gone from the list (an app
+   by its id), only when it has no tags left and no container uses it, with rule 1's caveat
+   for the containerd image store. Candidates of entries gone from the list (an app
    removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check, and, for one whose catalog has
@@ -657,7 +681,8 @@ work on the server, and the dashboard's Store tile shows the count.
 - Acceptance criteria:
   - A tab listing the four groups: each entry's state and its reason, both images' dates, an
     Update button per entry in `update` or `failed last time` (labelled "Try again"), Update
-    all, Check now (greyed while a check runs and for 15 minutes after one), and the last
+    all, Check now (greyed while a check runs and for the wait a 429 gives, which counts from
+    the last check that got past its first reads), and the last
     check's time and whether it was the nightly one. Checks aren't in Activity; update ops
     are, as any op.
   - The page sends only entry names with the image ids it showed. The routes (`GET
@@ -828,7 +853,8 @@ journal's database copies); `stack update` and the other pulls (the decision log
 and that a restart during an update (Lumi's `ops.restart`, a `docker restart`) is caught
 and put back (rule 4.6); the programs' backup names
 (`.bak-u<step>`) and the rollback order above; and, in the Workflow section, that Phase 1
-of this plan deploys as one (the decision log's row).
+of this plan deploys as one (the decision log's row), except 1.1, which goes with desktop
+drafts 3.2 (`plans/pending/desktop-drafts.md`).
 
 ## Decision log
 

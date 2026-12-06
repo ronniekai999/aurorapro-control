@@ -30,6 +30,29 @@ type Draft struct {
 	Port     int      `json:"port"`     // its web port inside the container
 	Volumes  []string `json:"volumes"`  // the container paths it mounts: LinuxServer's required ones, plus its optional ones the engine accepts
 	LeftOut  []string `json:"left_out"` // what LinuxServer lists as optional that the draft leaves out, for the review
+	// Desktop says it's one of LinuxServer's desktop apps (Selkies): a whole
+	// desktop shown in a web page, on the HTTP port of LinuxServer's pair
+	// (3000, or BOINC's 8080), which Caddy's HTTPS fronts. The proposer's
+	// word, as every field here is: it decides the port rule, whether
+	// ShmMiB may be set (bounded at 2 GB either way) and the review's
+	// wording, and nothing the server's safety rests on.
+	Desktop bool `json:"desktop,omitempty"`
+	// ShmMiB is the container's shared memory in MiB (0: Docker's default),
+	// for a desktop only: a browser needs more than Docker's 64 MiB.
+	ShmMiB int `json:"shm_mib,omitempty"`
+}
+
+// desktopPairs are LinuxServer's desktop port pairs, each HTTP port (the one
+// a desktop draft may have) to the HTTPS one beside it: 3000 and 3001, and
+// BOINC's 8080 and 8181. The HTTPS port, with its own self-signed
+// certificate, is never published: Caddy gives every Store app HTTPS.
+var desktopPairs = map[int]int{3000: 3001, 8080: 8181}
+
+// DesktopHTTPSPort is the HTTPS port LinuxServer lists beside a desktop's
+// HTTP port, and whether port is one a desktop draft may have.
+func DesktopHTTPSPort(port int) (int, bool) {
+	https, ok := desktopPairs[port]
+	return https, ok
 }
 
 // Who proposed a draft, as the engine records it in the draft's file.
@@ -197,6 +220,8 @@ func (d Draft) App(hostPort int, c Choices, by string) App {
 		Login:       "none",
 		Proposed: &Proposed{By: by, Label: ProposerLabel(by), Summary: d.Summary, Category: d.Category,
 			Version: d.Version, Built: d.Built, LeftOut: append([]string(nil), d.LeftOut...)},
+		Desktop: d.Desktop,
+		ShmMiB:  d.ShmMiB,
 		Notes: []string{
 			ProposerLabel(by) + " from LinuxServer's list (" + DraftImage(d.Image) + "). Nobody has written a Store entry for it, so check its own setup steps once it's running.",
 			"The install pulls whatever " + DraftImage(d.Image) + " is when you install it, which may be newer than the version proposed.",
@@ -308,6 +333,15 @@ func CheckDraft(d Draft) error {
 	}
 	if !config {
 		bad = append(bad, "a draft mounts /config, LinuxServer's settings folder")
+	}
+	if _, ok := DesktopHTTPSPort(d.Port); d.Desktop && !ok {
+		bad = append(bad, "a desktop's port is the HTTP one of LinuxServer's pair: 3000, or 8080 (BOINC's)")
+	}
+	if d.ShmMiB != 0 && !d.Desktop {
+		bad = append(bad, "shared memory is for LinuxServer's desktop apps only")
+	}
+	if d.ShmMiB != 0 && (d.ShmMiB < MinShmMiB || d.ShmMiB > MaxShmMiB) {
+		bad = append(bad, fmt.Sprintf("shared memory is 0 (Docker's default), or %d to %d MiB", MinShmMiB, MaxShmMiB))
 	}
 	if len(d.LeftOut) > maxDraftLeftOut {
 		bad = append(bad, fmt.Sprintf("at most %d left-out items", maxDraftLeftOut))

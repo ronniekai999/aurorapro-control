@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	draftFresh  = "20261128T110000123456789-freshrss"
-	draftLidarr = "20261128T113000123456789-lidarr"
+	draftFresh   = "20261128T110000123456789-freshrss"
+	draftLidarr  = "20261128T113000123456789-lidarr"
+	draftFirefox = "20261205T120000123456789-firefox"
+	draftBOINC   = "20261205T121500123456789-boinc"
 )
 
 // freshRSSDraft is a waiting draft Lumi proposed: one folder, /config.
@@ -32,6 +34,22 @@ func lidarrDraft() engine.DraftView {
 	return engine.DraftView{ID: draftLidarr, App: "lidarr", State: engine.DraftWaiting, Proposed: noon.Add(-30 * time.Minute), By: catalog.ProposerRoot,
 		Draft: catalog.Draft{Image: "lidarr", Summary: "A music collection manager for Usenet and BitTorrent users.", Category: "Media Management, Music",
 			Version: "2.13.3.4711-ls52", Built: "2026-11-20", Port: 8686, Volumes: []string{"/config", "/music", "/downloads"}}}
+}
+
+// firefoxDraft is a waiting desktop draft Lumi proposed: the HTTP port of
+// LinuxServer's 3000/3001 pair, and 1 GB of shared memory.
+func firefoxDraft() engine.DraftView {
+	return engine.DraftView{ID: draftFirefox, App: "firefox", State: engine.DraftWaiting, Proposed: noon.Add(-20 * time.Minute), By: catalog.ProposerLumi,
+		Draft: catalog.Draft{Image: "firefox", Summary: "Firefox Browser is a free and open-source web browser.", Category: "Web Browser",
+			Version: "1460.0.0-ls12", Built: "2026-12-01", Port: 3000, Volumes: []string{"/config"}, Desktop: true, ShmMiB: 1024}}
+}
+
+// boincDraft is BOINC's: the 8080/8181 pair, and shared memory that isn't
+// a whole number of GB.
+func boincDraft() engine.DraftView {
+	return engine.DraftView{ID: draftBOINC, App: "boinc", State: engine.DraftWaiting, Proposed: noon.Add(-10 * time.Minute), By: catalog.ProposerRoot,
+		Draft: catalog.Draft{Image: "boinc", Summary: "BOINC is a platform for high-throughput computing.", Category: "Science",
+			Version: "8.2.4-ls247", Built: "2026-12-01", Port: 8080, Volumes: []string{"/config"}, Desktop: true, ShmMiB: 1536}}
 }
 
 func draftsEngine(ds ...engine.DraftView) *fakeEngine {
@@ -234,7 +252,8 @@ func TestADraftsReview(t *testing.T) {
 		// The form keeps the choices.
 		`name="stack_network" checked`, "Review again")
 	mustNotHave(t, "the review", page, `action="/apps/freshrss/install"`, "Its library and downloads folders", `name="kuma"`,
-		`name="library_write" value="on"`, `name="password"`, "Installing a draft from this page comes with")
+		`name="library_write" value="on"`, `name="password"`, "Installing a draft from this page comes with",
+		"Shared memory", "Its port", "behind Caddy's HTTPS")
 
 	// Lidarr: library writes on; what it can reach says so, from the
 	// engine's review.
@@ -247,6 +266,69 @@ func TestADraftsReview(t *testing.T) {
 	mustHave(t, "Lidarr's review", page, "Read and write: you turned writes on", "It can read and change everything under /music (the library folder).",
 		"Not joined: it reaches none of the stack's apps by name", `name="library_write" checked`, `name="library_write" value="on"`)
 	mustNotHave(t, "Lidarr's review", page, "but not change it", `name="stack_network" value="on"`)
+}
+
+// A desktop draft's review says its shared memory and which of
+// LinuxServer's pair of ports it publishes; neither is in the proposer's
+// words or in what it left out.
+func TestADesktopDraftsReview(t *testing.T) {
+	eng := draftsEngine(firefoxDraft(), boincDraft())
+	hs := newHarness(t, eng)
+	for _, c := range []struct {
+		id, sub string
+		want    []string
+		not     []string
+	}{
+		{draftFirefox, "firefox", []string{"Shared memory", `<span class="row-detail">1 GB</span>`, "Its port", "3000, behind Caddy's HTTPS",
+			"LinuxServer also lists 3001 (HTTPS with its own certificate), which the Store doesn't publish."},
+			[]string{"8181", "1024 MB"}},
+		{draftBOINC, "boinc", []string{"Shared memory", "1536 MB", "8080, behind Caddy's HTTPS", "LinuxServer also lists 8181"},
+			[]string{"3001", "1.5 GB"}},
+	} {
+		r := hs.post("/drafts/"+c.id+"/review", draftForm(c.sub, "Run the server"))
+		page := body(r)
+		if r.StatusCode != 200 {
+			t.Fatalf("%s: %d\n%s", c.sub, r.StatusCode, page)
+		}
+		mustHave(t, c.sub+"'s review", page, c.want...)
+		mustNotHave(t, c.sub+"'s review", page, c.not...)
+		// The rows are the review's, after the image's, not in the
+		// proposer's words or what it left out.
+		page = strings.ReplaceAll(page, "&#39;", "'")
+		img := strings.Index(page, "Its image, from LinuxServer")
+		shm := strings.Index(page, "Shared memory")
+		port := strings.Index(page, "Its port")
+		netw := strings.Index(page, "The stack's network")
+		if img < 0 || !(img < shm && shm < port && port < netw) {
+			t.Errorf("%s: rows out of order: image %d, shared memory %d, port %d, network %d", c.sub, img, shm, port, netw)
+		}
+	}
+	// A draft that isn't a desktop has neither row, though its port is one
+	// of a desktop pair's.
+	plain := freshRSSDraft()
+	plain.Draft.Port = 8080
+	hs = newHarness(t, draftsEngine(plain))
+	r := hs.post("/drafts/"+draftFresh+"/review", draftForm("rss", "Run the server"))
+	if page := body(r); r.StatusCode != 200 || !strings.Contains(page, "Its image, from LinuxServer") {
+		t.Fatalf("a draft on 8080: %d\n%s", r.StatusCode, page)
+	} else {
+		mustNotHave(t, "a draft on 8080", page, "Shared memory", "Its port", "8181")
+	}
+	// The draft's page, before a review, has neither row.
+	hs = newHarness(t, eng)
+	w := hs.do("GET", "/drafts/"+draftFirefox, "", as(allowed))
+	if w.Code != 200 {
+		t.Fatalf("Firefox's page: %d", w.Code)
+	}
+	mustNotHave(t, "Firefox's page", text(w), "Shared memory", "Its port")
+}
+
+func TestShmWords(t *testing.T) {
+	for mib, want := range map[int]string{64: "64 MB", 1024: "1 GB", 1536: "1536 MB", 2048: "2 GB"} {
+		if got := shmWords(mib); got != want {
+			t.Errorf("%d MiB: %q, want %q", mib, got, want)
+		}
+	}
 }
 
 func TestADraftsReviewRefused(t *testing.T) {

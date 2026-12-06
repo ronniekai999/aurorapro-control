@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type updDocker struct {
 	failPull    bool
 	failTag     bool
 	failInspect map[string]bool // containers whose inspect fails other than "No such"
+	failImage   map[string]bool // image ids whose digests can't be read (not "No such")
 	hangPull    chan struct{}   // closed when a pull starts; the pull then waits for its ctx
 	onInspect   func(name string)
 	onTag       func()
@@ -50,6 +52,16 @@ type updDocker struct {
 	onPs        func()
 	warn        bool // the CLI prints a warning on stderr before every answer
 	strict      bool // refuse a command whose context is done, as a cut-short exec would
+	// containerd models Docker's containerd image store: RepoTags lists an
+	// image's digest references beside its tags, RepoDigests lists
+	// <repo>@<target> for each tag, and removing repo@sha256:D also removes
+	// every tag of that repository naming the same image (moby's
+	// getSameReferences). Off, the fake is the classic store, where
+	// RepoTags holds tags alone and removing a reference never takes a tag.
+	containerd bool
+	// afterTagsRead runs after each read of an image's tag count, with the
+	// fake's lock held (it may change the maps, not call the fake).
+	afterTagsRead func(id string)
 }
 
 // Output is stdout alone, as system.Exec's: a failed command prints nothing
@@ -124,23 +136,60 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		return id + "\n", nil
 	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{json .RepoDigests}}":
+		if !d.known(last) {
+			return "Error response from daemon: No such image: " + last, errors.New("exit 1")
+		}
+		if d.failImage[last] {
+			return "permission denied while trying to connect to the Docker daemon", errors.New("exit 1")
+		}
 		ds := append([]string(nil), d.digests[last]...)
 		for ref, id := range d.images {
 			if id == last && strings.Contains(ref, "@") {
 				ds = append(ds, ref)
 			}
 		}
-		sort.Strings(ds)
-		b, _ := json.Marshal(ds)
-		return string(b) + "\n", nil
-	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{len .RepoTags}}":
-		n := d.tags[last]
-		for ref, id := range d.images {
-			if id == last && !strings.Contains(ref, "@") {
-				n++
+		if d.containerd {
+			// The containerd store lists <repo>@<its target> for each tag
+			// too: the target is the digest the image is known by.
+			var targets []string
+			for _, r := range ds {
+				if i := strings.LastIndex(r, "@"); i >= 0 {
+					targets = append(targets, r[i+1:])
+				}
+			}
+			for ref, id := range d.images {
+				if id == last && !strings.Contains(ref, "@") {
+					for _, t := range targets {
+						ds = append(ds, repoOf(ref)+"@"+t)
+					}
+				}
 			}
 		}
-		return fmt.Sprintf("%d\n", n), nil
+		sort.Strings(ds)
+		ds = slices.Compact(ds)
+		b, _ := json.Marshal(ds)
+		return string(b) + "\n", nil
+	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{json .RepoTags}}":
+		if !d.known(last) {
+			return "Error response from daemon: No such image: " + last, errors.New("exit 1")
+		}
+		// Tags, then (on the containerd store alone) the image's digest
+		// references, which that store lists here too.
+		names := []string{}
+		for i := 0; i < d.tags[last]; i++ {
+			names = append(names, fmt.Sprintf("other.example/tag:%d", i))
+		}
+		for ref, id := range d.images {
+			if id == last && (!strings.Contains(ref, "@") || d.containerd) {
+				names = append(names, ref)
+			}
+		}
+		if d.afterTagsRead != nil {
+			d.afterTagsRead(last)
+		}
+		sort.Strings(names)
+		b, _ := json.Marshal(names)
+		return string(b) + "\n", nil
 	case args[0] == "image" && args[1] == "rm" && strings.HasPrefix(last, "sha256:"):
 		if d.removed == nil {
 			d.removed = map[string]bool{}
@@ -156,6 +205,13 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		// A tag or a digest reference: the image goes only with its last name.
 		id, ok := d.images[last]
 		delete(d.images, last)
+		if ok && d.containerd && strings.Contains(last, "@sha256:") {
+			for ref, other := range d.images {
+				if other == id && !strings.Contains(ref, "@") && repoOf(ref) == repoOf(last) {
+					delete(d.images, ref)
+				}
+			}
+		}
 		if ok {
 			named := false
 			for _, other := range d.images {
@@ -234,6 +290,32 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 func hasArg(ss []string, s string) bool {
 	for _, x := range ss {
 		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// known says whether Docker has image id (called with the lock held): one
+// a name knows, or a container or the fixture's digests or tag counts and
+// not removed since. Docker answers any other with "No such image".
+func (d *updDocker) known(id string) bool {
+	for _, other := range d.images {
+		if other == id {
+			return true // named, if only again (a pull after a removal)
+		}
+	}
+	if d.removed[id] {
+		return false
+	}
+	if _, ok := d.digests[id]; ok {
+		return true
+	}
+	if _, ok := d.tags[id]; ok {
+		return true
+	}
+	for _, c := range d.containers {
+		if c.id == id {
 			return true
 		}
 	}
@@ -793,13 +875,17 @@ func TestTheNightlyCheckIsAt0317InIndianapolis(t *testing.T) {
 func TestTheNightlyCleanUpTakesOnlyTheCandidatesOfEntriesGoneFromTheList(t *testing.T) {
 	e, d, reg := updFixture(t)
 	d.images[candidateTag("gone-app")] = iid("9")
-	reg.digests["example.com/sonarr:latest"] = dg("b") // sonarr has a candidate of its own, which stays
+	d.images["example.com/gone-app@"+dg("9")] = iid("9") // pulled by its digest, as the check pulls
+	reg.digests["example.com/sonarr:latest"] = dg("b")   // sonarr has a candidate of its own, which stays
 	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if !d.saw("image rm " + candidateTag("gone-app")) {
 		t.Error("a removed app's candidate goes")
+	}
+	if _, ok := d.images["example.com/gone-app@"+dg("9")]; ok || !d.removed[iid("9")] {
+		t.Error("a removed app's candidate image goes, not just its tag: its digest reference too")
 	}
 	for _, c := range d.calls {
 		if c == "docker image rm "+candidateTag("sonarr") {
@@ -2036,4 +2122,551 @@ func TestUpdateCountCountsUpdatesAlone(t *testing.T) {
 	if n := u.UpdateCount(); n != 2 {
 		t.Errorf("UpdateCount = %d, want 2", n)
 	}
+}
+
+// ---- PR #42's last review's lows (desktop drafts 1.1) ----
+
+// A check that fails at its first reads (updates.json unreadable) asks
+// nothing of a registry, so it spends no Check now window: the next asks at
+// once. One that gets past them spends it.
+func TestCheckNowsWindowIsSpentOnlyPastTheFirstReads(t *testing.T) {
+	e, _, _ := updFixture(t)
+	now := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return now }
+	if err := os.WriteFile(e.updatesPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := e.CheckNow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(context.Background())
+	if b, _ := os.ReadFile(e.updatesPath()); string(b) != "{not json" {
+		t.Fatal("the unreadable list was overwritten")
+	}
+	must(t, os.Remove(e.updatesPath())) // a person fixes it
+	// One that fails at the list (an installed app's record unreadable)
+	// spends none either.
+	bad := filepath.Join(e.StackDir, "apps", "broken", "store.json")
+	must(t, os.MkdirAll(filepath.Dir(bad), 0o755))
+	must(t, os.WriteFile(bad, []byte("{not json"), 0o600))
+	now = now.Add(time.Minute)
+	run, _, err = e.CheckNow()
+	if err != nil {
+		t.Fatalf("after a check that read nothing: %v", err)
+	}
+	run(context.Background())
+	if u, _ := e.UpdateList(); !u.Checked.IsZero() {
+		t.Fatalf("a check whose list is unreadable wrote one: %+v", u)
+	}
+	must(t, os.RemoveAll(filepath.Dir(bad)))
+	now = now.Add(time.Minute)
+	run, _, err = e.CheckNow()
+	if err != nil {
+		t.Fatalf("after a check that read nothing: %v", err)
+	}
+	run(context.Background())
+	if u, _ := e.UpdateList(); u.Asked != "person" || u.Checked.IsZero() {
+		t.Fatalf("the check ran: %+v", u)
+	}
+	now = now.Add(time.Minute)
+	var soon *ErrCheckSoon
+	if _, _, err := e.CheckNow(); !errors.As(err, &soon) {
+		t.Fatalf("after a check that got past its reads: %v", err)
+	}
+}
+
+// An entry pinned since its candidate was downloaded loses the candidate:
+// its tag and, once nothing holds it, its image. Its failed-last-time mark
+// stays, so the same image is still marked if the entry is unpinned.
+func TestAPinnedEntrysOldCandidateGoesAndItsMarkStays(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	u, err := e.UpdateList()
+	must(t, err)
+	for i := range u.Entries {
+		if u.Entries[i].Name == "sonarr" {
+			u.Entries[i].Failed = u.Entries[i].Digest
+		}
+	}
+	must(t, e.writeUpdates(u))
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("e") || s.Failed != dg("b") {
+		t.Fatalf("before: %+v", s)
+	}
+	d.compose["sonarr"] = "example.com/sonarr:latest@" + dg("a") // and its pair's
+	d.compose["sonarr4k"] = d.compose["sonarr"]
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := stateOf(t, e, "sonarr")
+	if s.State != StatePinned || s.Candidate != "" || s.Digest != "" || s.Failed != dg("b") {
+		t.Errorf("pinned: %+v", s)
+	}
+	if _, ok := d.images[candidateTag("sonarr")]; ok || !d.removed[iid("e")] {
+		t.Error("its candidate's tag and image go")
+	}
+	// Unpinned, the same image comes back as the candidate: still marked.
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Candidate != iid("e") {
+		t.Errorf("unpinned: %+v", s)
+	}
+	neverChanged(t, d)
+}
+
+// pinnedFixture is sonarr with a candidate (iid e, digest b) downloaded by
+// a first check, then its pair pinned to ref; want is the candidate the
+// pinned entry still records ("" for none).
+func pinnedFixture(t *testing.T, pin, want string, between func(d *updDocker)) (*Engine, *updDocker, *updRegistry) {
+	t.Helper()
+	e, d, reg := updFixture(t)
+	reg.digests["example.com/sonarr:latest"] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("e") || s.Digest != dg("b") {
+		t.Fatalf("before: %+v", s)
+	}
+	between(d)
+	d.compose["sonarr"], d.compose["sonarr4k"] = pin, pin
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != want || (want == "") != (s.Digest == "") {
+		t.Errorf("pinned: %+v", s)
+	}
+	neverChanged(t, d)
+	return e, d, reg
+}
+
+// Pinned to its candidate's own digest, before its containers are made
+// again: the image the pin names stays for them, not downloaded again, with
+// its candidate tag and its record, so the check that replaces it once it's
+// unpinned removes it (and rule 7's clean-up, were the app removed).
+func TestAnEntryPinnedToItsCandidateKeepsThatImage(t *testing.T) {
+	e, d, reg := pinnedFixture(t, "example.com/sonarr:latest@"+dg("b"), iid("e"), func(*updDocker) {})
+	if d.images[candidateTag("sonarr")] != iid("e") {
+		t.Error("the kept image lost its candidate tag")
+	}
+	if d.removed[iid("e")] || d.images["example.com/sonarr@"+dg("b")] != iid("e") {
+		t.Error("the image the pin names was removed")
+	}
+	// Checked again while pinned: still kept, still recorded.
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != iid("e") || d.removed[iid("e")] {
+		t.Errorf("pinned again: %+v", s)
+	}
+	// Unpinned after the registry moved on: the new candidate replaces it.
+	ref := "example.com/sonarr:latest"
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("7") || !d.removed[iid("e")] {
+		t.Errorf("unpinned: %+v, the kept image removed %v", s, d.removed[iid("e")])
+	}
+	neverChanged(t, d)
+}
+
+// A pinned entry's failed-last-time mark holds when, unpinned, the image
+// that failed comes back on the app's own tag by a pull outside the Store:
+// it's known by the marked digest.
+func TestAPinnedEntrysMarkHoldsWhenTheImageComesBackOnItsTag(t *testing.T) {
+	e, d, _ := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e"), Digest: dg("b")}}}))
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref+"@"+dg("a"), ref+"@"+dg("a")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != "" || s.Failed != dg("b") {
+		t.Fatalf("pinned: %+v", s)
+	}
+	// A pull outside the Store puts the failed image on the tag; unpinned.
+	d.images[ref] = iid("e")
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Candidate != iid("e") || s.Failed != dg("b") {
+		t.Errorf("unpinned, the image that failed on its tag: %+v", s)
+	}
+	neverChanged(t, d)
+}
+
+// On either image store, a replaced candidate goes, and an entry gone from
+// the list loses its candidate: on the containerd store RepoTags lists the
+// image's digest references too, which aren't tags.
+func TestOldCandidatesGoOnEitherImageStore(t *testing.T) {
+	for _, containerd := range []bool{false, true} {
+		e, d, reg := updFixture(t)
+		d.containerd = containerd
+		ref := "example.com/sonarr:latest"
+		reg.digests[ref] = dg("b")
+		d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+		d.images[candidateTag("gone-app")] = iid("9")
+		d.images["example.com/gone-app@"+dg("9")] = iid("9")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		reg.digests[ref] = dg("7")
+		d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !d.removed[iid("e")] || !d.removed[iid("9")] {
+			t.Errorf("containerd %v: replaced %v, gone entry's %v", containerd, d.removed[iid("e")], d.removed[iid("9")])
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("7") {
+			t.Errorf("containerd %v: %+v", containerd, s)
+		}
+		for _, name := range []string{"emby", "homepage"} {
+			if s := stateOf(t, e, name); s.State != StateCurrent {
+				t.Errorf("containerd %v: %s %+v", containerd, name, s)
+			}
+		}
+		neverChanged(t, d)
+	}
+}
+
+// A candidate whose tag went already (a stop between the tag moving and the
+// list being written) still goes once pinned: the recorded one, by its
+// digest reference.
+func TestAPinnedEntrysRecordedCandidateGoesWithoutItsTag(t *testing.T) {
+	_, d, _ := pinnedFixture(t, "example.com/sonarr:latest@"+dg("a"), "", func(d *updDocker) {
+		delete(d.images, candidateTag("sonarr"))
+	})
+	if _, ok := d.images["example.com/sonarr@"+dg("b")]; ok || !d.removed[iid("e")] {
+		t.Error("the recorded candidate stays")
+	}
+}
+
+// A replaced candidate's image is removed by its digest reference. Its tags
+// are read again right before that, so a tag of the very repository the
+// reference names, added since the first read (a pull of the app's own tag
+// landing on it), keeps it, with the tag, on either image store. On the
+// containerd store a tag of that repository added after that last read
+// would go with the reference (the gap the engine's comment names); on the
+// classic store a removal never takes a tag.
+func TestATagOfTheSameRepositoryAddedBeforeTheRemovalStays(t *testing.T) {
+	replace := func(t *testing.T, containerd bool, add func(d *updDocker, id string, reads int)) *updDocker {
+		e, d, reg := updFixture(t)
+		d.containerd = containerd
+		ref := "example.com/sonarr:latest"
+		reg.digests[ref] = dg("b")
+		d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		reads := 0
+		d.afterTagsRead = func(id string) {
+			if id == iid("e") {
+				reads++
+				add(d, id, reads)
+			}
+		}
+		reg.digests[ref] = dg("7")
+		d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		neverChanged(t, d)
+		return d
+	}
+	const pulled = "example.com/sonarr:pulled"
+	for _, containerd := range []bool{false, true} {
+		// Added between the first read and the last: the image stays.
+		d := replace(t, containerd, func(d *updDocker, id string, reads int) {
+			if reads == 1 {
+				d.images[pulled] = id
+			}
+		})
+		if d.images[pulled] != iid("e") || d.removed[iid("e")] {
+			t.Errorf("containerd %v: a same-repository tag added before the last read was taken", containerd)
+		}
+		// Nothing added: it goes.
+		d = replace(t, containerd, func(*updDocker, string, int) {})
+		if !d.removed[iid("e")] {
+			t.Errorf("containerd %v: the replaced candidate stays", containerd)
+		}
+		// Added after the last read: the gap, on the containerd store only.
+		d = replace(t, containerd, func(d *updDocker, id string, reads int) {
+			if reads == 2 {
+				d.images[pulled] = id
+			}
+		})
+		if _, kept := d.images[pulled]; kept == containerd {
+			t.Errorf("containerd %v: a same-repository tag added after the last read kept %v", containerd, kept)
+		}
+	}
+}
+
+// PR #44's third review: an image whose digests can't be read is never
+// taken for one the pin names. One that's gone is dropped from the record,
+// so its failed mark still holds when it comes back on the app's tag; one
+// that can't be read stays as it was, tag and record.
+func TestAPinnedEntryRecordsOnlyAnImageReadAsThePinsOwn(t *testing.T) {
+	ref := "example.com/sonarr:latest"
+	pin := func(d *updDocker, to string) { d.compose["sonarr"], d.compose["sonarr4k"] = to, to }
+
+	// Gone (pruned by hand), then pinned to another digest.
+	e, d, _ := updFixture(t)
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e"), Digest: dg("b")}}}))
+	pin(d, ref+"@"+dg("a"))
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != "" || s.Digest != "" || s.Failed != dg("b") {
+		t.Fatalf("pinned, its candidate gone: %+v", s)
+	}
+	// Unpinned; a pull outside the Store puts that image back on the tag.
+	pin(d, ref)
+	d.images[ref] = iid("e")
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Digest != dg("b") {
+		t.Errorf("unpinned, the image that failed back on its tag: %+v", s)
+	}
+	neverChanged(t, d)
+
+	// There, but its digests can't be read: kept as it was.
+	e, d, _ = updFixture(t)
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.images[candidateTag("sonarr")] = iid("e")
+	d.failImage = map[string]bool{iid("e"): true}
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}))
+	pin(d, ref+"@"+dg("a"))
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != iid("e") || s.Digest != dg("b") {
+		t.Errorf("pinned, its candidate unreadable: %+v", s)
+	}
+	if d.removed[iid("e")] || d.images[candidateTag("sonarr")] != iid("e") {
+		t.Error("an image whose digests couldn't be read was untagged or removed")
+	}
+	neverChanged(t, d)
+}
+
+// A candidate its tag alone named (a pull by tag outside the Store, with no
+// digest reference, as the containerd store leaves one; or a local build)
+// goes when a newer one replaces it: its tag is taken off by name, which
+// removes such an image, before the tag names the new one.
+func TestACandidateItsTagAloneNamedGoesWhenReplaced(t *testing.T) {
+	for _, containerd := range []bool{false, true} {
+		e, d, _ := updFixture(t)
+		d.containerd = containerd
+		ref := "example.com/sonarr:latest"
+		d.images[ref] = iid("f") // a pull outside the Store, no digest reference
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.Candidate != iid("f") {
+			t.Fatalf("containerd %v: %+v", containerd, s)
+		}
+		d.images[ref] = iid("d") // and again
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.Candidate != iid("d") || !d.removed[iid("f")] {
+			t.Errorf("containerd %v: %+v, the old one removed %v", containerd, s, d.removed[iid("f")])
+		}
+		neverChanged(t, d)
+	}
+}
+
+// The failed mark's digest is looked for on an image a pull outside the
+// Store put on the tag only by reading its digests whole: one that can't be
+// read leaves the entry unreadable, its mark kept, and the next check reads
+// it again.
+func TestAMarkOnATagMovedImageIsNeverGuessed(t *testing.T) {
+	e, d, _ := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b")}}}))
+	d.images[ref] = iid("e")
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.failImage = map[string]bool{iid("e"): true}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable || s.Failed != dg("b") {
+		t.Fatalf("its digests unreadable: %+v", s)
+	}
+	d.failImage = nil
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Candidate != iid("e") || s.Digest != dg("b") {
+		t.Errorf("read again: %+v", s)
+	}
+	// Another image on the tag, read whole: the mark goes.
+	d.images[ref] = iid("d")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Failed != "" {
+		t.Errorf("another image: %+v", s)
+	}
+	neverChanged(t, d)
+}
+
+// PR #44's fourth review: a candidate that failed, then pinned by a platform
+// manifest's digest of the same image (on the classic store, once that pin
+// is pulled, the image carries both digests), keeps the digest its mark was
+// recorded by; and wherever the tag-moved path finds the image that failed,
+// by any of its digests, the mark holds.
+func TestTheMarkHoldsThroughAPinByAnotherDigestOfTheSameImage(t *testing.T) {
+	ref := "example.com/sonarr:latest"
+	for _, recorded := range []string{dg("b"), dg("c")} { // as this engine records it; as an older record could
+		e, d, _ := updFixture(t)
+		d.images["example.com/sonarr@"+dg("b")] = iid("e") // its index digest, which failed
+		d.images["example.com/sonarr@"+dg("c")] = iid("e") // a platform manifest's, pulled for the pin
+		d.images[candidateTag("sonarr")] = iid("e")
+		must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: recorded, Failed: dg("b")}}}))
+		d.compose["sonarr"], d.compose["sonarr4k"] = ref+"@"+dg("c"), ref+"@"+dg("c")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != iid("e") || s.Digest != recorded || s.Failed != dg("b") {
+			t.Errorf("recorded %s, pinned: %+v", recorded[:12], s)
+		}
+		// Unpinned; a pull outside the Store has put that image on the tag.
+		d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+		d.images[ref] = iid("e")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Failed != dg("b") {
+			t.Errorf("recorded %s, unpinned with the failed image on its tag: %+v", recorded[:12], s)
+		}
+		neverChanged(t, d)
+	}
+}
+
+// A pinned entry whose containers already run its candidate (the pin
+// applied) records no candidate and keeps no candidate tag; the image stays,
+// in use.
+func TestAPinnedEntryRunningItsCandidateRecordsNone(t *testing.T) {
+	e, d, _ := updFixture(t)
+	ref := "example.com/sonarr:latest@" + dg("b")
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.images[candidateTag("sonarr")] = iid("e")
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}))
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		c := d.containers[svc]
+		c.image, c.id = ref, iid("e")
+		d.containers[svc] = c
+		d.compose[svc] = ref
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != "" || s.Digest != "" {
+		t.Errorf("pinned, running its candidate: %+v", s)
+	}
+	if _, ok := d.images[candidateTag("sonarr")]; ok || d.removed[iid("e")] {
+		t.Error("the candidate tag stays, or the image it runs went")
+	}
+	neverChanged(t, d)
+}
+
+// An old candidate someone also pulled under another repository's name (the
+// same digest on another registry, say) is left with every name it has: that
+// name isn't the Store's. Its candidate tag still goes.
+func TestAnOldCandidateAnotherRepositoryHoldsStays(t *testing.T) {
+	for _, containerd := range []bool{false, true} {
+		e, d, reg := updFixture(t)
+		d.containerd = containerd
+		ref := "example.com/sonarr:latest"
+		reg.digests[ref] = dg("b")
+		d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		d.images["other.example/sonarr@"+dg("b")] = iid("e") // someone's own pull
+		reg.digests[ref] = dg("7")
+		d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if d.removed[iid("e")] || d.images["other.example/sonarr@"+dg("b")] != iid("e") || d.images["example.com/sonarr@"+dg("b")] != iid("e") {
+			t.Errorf("containerd %v: an image another repository holds lost a name", containerd)
+		}
+		if s := stateOf(t, e, "sonarr"); s.Candidate != iid("7") || d.images[candidateTag("sonarr")] != iid("7") {
+			t.Errorf("containerd %v: %+v", containerd, s)
+		}
+		neverChanged(t, d)
+	}
+}
+
+// A recorded candidate with the pin's digest that the candidate tag no
+// longer names (a stop between the tag's move and the list's write) is kept
+// under the candidate tag again, so rule 7 still finds it; with the tag on
+// another image, it goes.
+func TestAPinnedEntrysUntaggedCandidateIsKeptOnlyUnderTheTag(t *testing.T) {
+	ref := "example.com/sonarr:latest"
+	pin := ref + "@" + dg("b")
+	setup := func(t *testing.T) (*Engine, *updDocker) {
+		e, d, _ := updFixture(t)
+		d.images["example.com/sonarr@"+dg("b")] = iid("e")
+		must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}))
+		d.compose["sonarr"], d.compose["sonarr4k"] = pin, pin
+		return e, d
+	}
+	// No candidate tag at all: it's tagged again and recorded.
+	e, d := setup(t)
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("e") || d.images[candidateTag("sonarr")] != iid("e") || d.removed[iid("e")] {
+		t.Errorf("no tag: %+v", s)
+	}
+	neverChanged(t, d)
+	// The tag on another image (one the pin doesn't name): both go.
+	e, d = setup(t)
+	d.images[candidateTag("sonarr")] = iid("d")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != "" || !d.removed[iid("e")] || !d.removed[iid("d")] {
+		t.Errorf("the tag elsewhere: %+v, removed e %v d %v", s, d.removed[iid("e")], d.removed[iid("d")])
+	}
+	neverChanged(t, d)
+}
+
+// Pinned with the candidate tag on the image the pin names and an older
+// recorded candidate that can't be read: the tagged one keeps the record,
+// and the unreadable one is left as it is.
+func TestAPinnedEntrysTaggedCandidateKeepsTheRecord(t *testing.T) {
+	e, d, _ := updFixture(t)
+	ref := "example.com/sonarr:latest@" + dg("b")
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.images[candidateTag("sonarr")] = iid("e")
+	d.images["example.com/sonarr@"+dg("c")] = iid("f")
+	d.failImage = map[string]bool{iid("f"): true}
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("f"), Digest: dg("c")}}}))
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("e") || s.Digest != dg("b") || d.removed[iid("f")] {
+		t.Errorf("%+v, the unreadable one removed %v", s, d.removed[iid("f")])
+	}
+	neverChanged(t, d)
 }
