@@ -135,7 +135,11 @@ from another real origin of any method, and a `null` form post another site's pa
 What it can't stop: a request that carries no `Origin` at all (a link, an image, a
 script, or another page of the domain framing the app: the frame's navigation carries no
 `Origin` and Tinyauth's cookie goes with it, which leaves clickjacking), and a `null` POST from a browser that sends no `Sec-Fetch-Site` (every current
-major browser sends it). What it refuses besides attacks: an outside sign-in service
+major browser sends it). For framing, every draft's route also sends
+`X-Frame-Options: SAMEORIGIN` on each answer that has no rule of its own (`header
+?X-Frame-Options SAMEORIGIN`, after the block; Ronnie, Dec 6, built in 3.1), so a browser
+shows the app in a frame only on its own pages. An app's own `X-Frame-Options`, or a
+`Content-Security-Policy` `frame-ancestors` (which browsers read first), wins. What it refuses besides attacks: an outside sign-in service
 posting back to a draft app, another site's cross-origin call, a browser extension's, and
 the calls of a page the app serves sandboxed (a CSP `sandbox`, or a sandboxed frame): such a
 page has an opaque origin, so its `fetch()` and XHR calls, form posts, CORS preflights and
@@ -419,6 +423,11 @@ port 3000.
     one, Firefox's and Chrome's included. LinuxServer's list is fetched again then and
     run through Lumi's fit by hand; a count other than 119 is explained in the PR (the
     tests keep the vendored Nov 17 list).
+  - **The frame rule** (Ronnie, Dec 6): every draft's route sends `X-Frame-Options:
+    SAMEORIGIN` unless the app sends its own rule (`header ?X-Frame-Options SAMEORIGIN`,
+    after the origin check). Catalog apps' routes stay byte for byte. Pinned through
+    the real Caddy in `TestTheDraftRouteRefusesOtherOrigins`: every answer, refused or
+    passed, carries it once, and an app's own `DENY` stays alone.
   - **The runbook:** `docs/desktop-drafts-deploy.md` holds 3.2's steps, with a named
     command for every check, and its rollback.
     - The rollback puts Lumi back first, by its `deploy/install.sh` from
@@ -521,7 +530,7 @@ port 3000.
       change.
     - `curl` from the server, through Caddy: a GET and a websocket upgrade with another
       subdomain's `Origin` get 403. The app's own origin and no origin get Tinyauth's
-      answer.
+      answer. Each answer carries `X-Frame-Options: SAMEORIGIN` (or the app's own).
     - Ronnie then keeps each or undoes it.
   - **After it:**
     - CLAUDE.md's `server/` paragraph records the deploy, the new backup, and that
@@ -554,7 +563,8 @@ port 3000.
 | Container updates 1.1 on the server early | Ships with 3.2's deploy, after its pre-checks (Ronnie, Dec 5) | It changes no container, and its first live run answers 1.2's real-Docker questions; its cost is disk for candidate images until container updates' deploy (3.2 says so) |
 | Origin check strictness | Refuse another real origin always, and `null` except on a POST the browser doesn't mark `same-site` or `cross-site` (Ronnie, Dec 5, twice) | Closes the websocket hole (`null` included), refuses forged form posts from other pages of the domain, and keeps the form logins of `no-referrer` pages, ZNC's among them, working |
 | Root's files on the server's disk | A risk line, and 3.2 reports the appdata disk's `nosuid,nodev` (Ronnie, Dec 5) | No container option is added; he sees whether the disk already blocks them |
-| How CI gets Caddy (1.2) | Built from its module at the server's version (`go install …@v2.11.9`), every module checked against the Go checksum database and Caddy's module hash pinned in the step (implementer's choice, Dec 6, for Ronnie to confirm) | The release tarball pinned by sha256 couldn't be fetched to hash in the implementer's workspace; the module route needs no download there and its hash is checked by Go's own database |
+| How CI gets Caddy (1.2) | Built from its module at the server's version (`go install …@v2.11.9`; Ronnie confirmed the server runs 2.11.9, Dec 6), every module checked against the Go checksum database and Caddy's module hash pinned in the step (Ronnie, Dec 6) | The release tarball pinned by sha256 couldn't be fetched to hash in the implementer's workspace; the module route needs no download there and its hash is checked by Go's own database. It's built with CI's Go, so the tests hold for Caddy's own code, not the release's Go beneath it |
+| A frame rule on drafts' routes (3.1) | `header ?X-Frame-Options SAMEORIGIN` in every draft's route (Ronnie, Dec 6) | The origin check can't see a frame (no `Origin`), and another page of the domain could frame a desktop and trick a click; `?` keeps an app's own rule |
 
 ## Not yet specified
 
@@ -617,7 +627,7 @@ port 3000.
 | Step | Status |
 | --- | --- |
 | 1.1 desktop and shared-memory fields | merged (#44) |
-| 1.2 the origin check and a desktop's review | in review |
-| 2.1 Lumi's fit | planned |
-| 3.1 the fixture and the runbook | planned |
+| 1.2 the origin check and a desktop's review | merged (#45) |
+| 2.1 Lumi's fit | merged (lumi #78) |
+| 3.1 the fixture, the frame rule and the runbook | in review |
 | 3.2 deploy, Firefox and Chrome | planned |

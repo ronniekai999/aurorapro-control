@@ -1,0 +1,439 @@
+# Desktop drafts deploy (3.2): the Store's engine and page, then Lumi
+
+**Not run yet.** This is desktop drafts' step 3.2 (`plans/pending/desktop-drafts.md`), written at step 3.1.
+
+**What changes:**
+- **The Store's engine and page** (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built by `deploy/install.sh` from merged `main` at 3.1's merge. They bring:
+  - **Container updates 1.1** (#42): the update check, run nightly at 03:17 or by hand. It changes no container, and there is no update op yet.
+  - **Desktop drafts 1.1, 1.2 and 3.1** (#44, #45, 3.1's PR): a draft's `desktop` and `shm_mib`, a desktop's review, and every draft's route refusing other origins and other pages' frames.
+  - Nothing else changes: `stack`, the units, the page's route and tile, and the proposer's user stay as #38's deploy left them, and step 1 checks that.
+- **Lumi** (`/opt/mediastack/lumi`), from `master` by Lumi's own `deploy/install.sh`: the bot and mcp-store together, from one image.
+  - Lumi PRs merged since its last deploy (Dec 5, #75 to #77): **#78** (desktop drafts 2.1, Lumi's fit), and no other. Step 0 checks that #76 is live and #78 isn't.
+  - #78 changes no `lumi.yaml`, compose file or `.env`. Lumi's README names no deploy step for it.
+
+**What it changes for you:**
+- **Firefox, Chrome and 81 more of LinuxServer's desktop apps** can be Lumi's Store drafts. Each has a desktop's review and 1 GB of shared memory. Every draft installed from now on refuses other origins and other pages' frames.
+- **The update check runs every night at 03:17.**
+  - It downloads each newer image under the Store's own name (`aurora-store/candidate:<entry>`). Until container updates' own deploy, it updates nothing.
+  - Each outdated entry keeps one candidate image on Docker's disk. A desktop's is 1 to 5 GB, refreshed as LinuxServer rebuilds it.
+  - It downloads nothing while Docker's disk has less than 10 GiB free.
+- **Drafts installed before this deploy keep the route they were installed with,** which has no origin check. Step 0 lists them, and reinstalling each is your call.
+
+**How to run it:**
+- As root, in bash, at a quiet time: step 3 restarts the engine, and step 5 recreates Lumi's containers.
+- If a check doesn't match, stop there and send me what it printed. Every step can be run again.
+- Nothing here prints a secret: `.env` files are copied, never printed, and only single named lines are read from them.
+
+Which failures stop what:
+- **The deploy stops** on a failed `git log` check (mine, before I send the source), a failed step 0 state check, or a failed `DOMAIN` check.
+- **The desktop installs (steps 7 and 8) are held** by a failed Docker check or less than 10 GiB free, until you decide. Everything else goes ahead.
+- **Nothing is held** by a failed ownership or compose-file check (rule 9). The update check refuses that entry on its own, and the failure goes into container updates 1.2's task.
+- **Mount options are information only:** whether the appdata and library disks hold `nosuid` and `nodev` is for you to know, not a gate.
+
+## 0. Before
+
+I check the commit before I send its source: `git log` of `main` at 3.1's merge holds no commit of container updates 1.2. That plan's 1.2 is blocked by this deploy, so nothing here can update a container.
+
+### 0.1 The state
+
+```
+install -d -m 0700 /root/dd32-backup
+grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
+sha256sum /opt/mediastack/stack | cut -c1-16
+grep -ac admin_made_by /usr/local/sbin/aurora-store; grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store
+if [ ! -e /root/dd32-backup/programs.sha256 ] && [ "$(grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store)" = 0 ]; then
+  t="$(mktemp /root/dd32-backup/.programs.XXXXXX)" &&
+    sha256sum /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page > "$t" &&
+    mv "$t" /root/dd32-backup/programs.sha256
+fi
+wc -l < /root/dd32-backup/programs.sha256
+docker cp mcp-arr:/usr/local/bin/mcp-arr - | grep -ac regrab-list
+docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps"
+a=$(docker inspect --type container -f '{{.Image}}' lumi); b=$(docker image inspect -f '{{.Id}}' lumi:local); [ -n "$a" ] && [ "$a" = "$b" ] && echo "lumi:local is live" || echo "lumi:local is NOT live"
+aurora-store drafts | awk '$3 == "installed" {print $2}'
+```
+
+It prints:
+- `0`: no op is running or waiting to be put back.
+- `0d240f3177d3b8ca`: 1.8's `stack`, which this deploy keeps.
+- `1` or more, then `0`: the live engine is #38's. On a second try after step 3, the second count is `1` or more.
+- `2`: the record of the live programs, written once, while #38's engine is live. Step 2 and the rollback check against it.
+- `1` or more: Lumi #76 is live, so its Dec 5 deploy is.
+- `0`: Lumi #78 isn't live. On a second try after step 5, it's `1` or more.
+- `lumi:local is live`: the image Lumi's install.sh built last is what Lumi runs.
+- Then the App IDs of the drafts installed before this deploy, one a line, or nothing. They keep their route without the origin check, and I note them in CLAUDE.md.
+
+If the Lumi counts disagree with this, an earlier deploy stopped part-way: stop and tell me.
+
+### 0.2 Rule 9's pre-checks
+
+These read names, owners and modes only:
+```
+cd /opt/mediastack
+for d in / /opt /opt/mediastack /opt/mediastack/seerr /opt/mediastack/tinyauth /opt/mediastack/monitoring; do stat -c '%n %U %A' "$d"; done
+for f in docker-compose.yml docker-compose.override.yml .env wg-easy-init.env seerr/compose.yaml seerr/.env tinyauth/compose.yaml tinyauth/.env monitoring/compose.yaml; do
+  [ -e "$f" ] && stat -c '%n %U %A' "$f" || echo "$f none"
+done
+c="docker-compose.yml docker-compose.override.yml seerr/compose.yaml tinyauth/compose.yaml monitoring/compose.yaml"
+for f in $c; do [ -e "$f" ] && printf '%s %s\n' "$f" "$(grep -cE '^[[:space:]]*-?[[:space:]]*(include|extends|label_file)[[:space:]]*:' "$f")"; done
+for f in $c; do [ -e "$f" ] && grep -A6 -E '^[[:space:]]*env_file[[:space:]]*:' "$f" | grep -oE '[[:alnum:]_./-]*\.env\b'; done | sort | uniq -c
+```
+
+It prints:
+- **The folders:** each owned by `root`. No `w` in the group's or others' places of its mode (the 6th and 9th characters), except where the last character is `t`, a sticky folder.
+- **The files:** each `root`, with no `w` but the owner's. A file that isn't there prints `none`. That's fine for an override or `.env` a project doesn't have: say which.
+- **`include`, `extends` and `label_file`:** each compose file with `0`.
+- **The env files the compose files name:** only `.env` and `wg-easy-init.env`, with counts.
+
+A failure here doesn't stop the deploy: the check reads that project's entries as `not root's`, and I put it into container updates 1.2's task.
+
+### 0.3 Docker, `DOMAIN` and the disks
+
+```
+df -BG --output=avail "$(docker info -f '{{.DockerRootDir}}')" | tail -1
+v=$(docker version -f '{{.Server.Version}}'); fw=$(systemctl is-active firewalld 2>/dev/null)
+if printf '28.3.3\n%s\n' "$v" | sort -VC; then echo "docker $v: ok"
+elif printf '28.0.0\n%s\n' "$v" | sort -VC && [ "$fw" != active ]; then echo "docker $v, firewalld $fw: ok"
+else echo "docker $v, firewalld $fw: HOLD"; fi
+docker info 2>/dev/null | grep -i 'firewall backend' || echo "no Firewall Backend line"
+cat /etc/docker/daemon.json 2>/dev/null | grep -cE 'allow-direct-routing|"iptables"[[:space:]]*:[[:space:]]*false'
+ps -o args= -C dockerd | grep -cE -- '--allow-direct-routing|--iptables=false'
+systemctl cat docker 2>/dev/null | grep -cE -- '--allow-direct-routing|--iptables=false'
+tr '\0' '\n' < "/proc/$(pidof dockerd)/environ" | grep -c '^DOCKER_INSECURE_NO_IPTABLES_RAW=1$'
+docker network ls -q | xargs docker network inspect -f '{{.Name}}{{with index .Options "com.docker.network.bridge.trusted_host_interfaces"}} {{.}}{{end}}' | awk 'NF > 1' | wc -l
+e() { grep -m1 "^$1=" /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'"; }
+[ "$(docker exec caddy printenv DOMAIN)" = "$(e DOMAIN)" ] && echo "DOMAIN same" || echo "DOMAIN differs"
+for p in "$(e APPDATA)" "$(e DATA_ROOT)"; do
+  findmnt -no TARGET,OPTIONS -T "$p" | awk '{n=split($2,o,","); s=""; for(i=1;i<=n;i++) if(o[i]=="nosuid"||o[i]=="nodev") s=s" "o[i]; print $1":"(s==""?" neither":s)}'
+done
+docker info --format '{{json .DriverStatus}}' | grep -c io.containerd.snapshotter.v1
+```
+
+It prints:
+- **Docker's free space,** like `250G`: 10 or more. Below 10, the desktop installs are held: a desktop's image is 1 to 5 GB, and an install checks no free space.
+- **The Docker verdict:** `docker <version>: ok`, or `…, firewalld inactive: ok`. A `HOLD` holds the desktop installs. Docker 28.0.0 stopped neighbour hosts reaching ports published on a loopback address, and 28.3.3 fixed a firewalld reload reopening them (CVE-2025-54388). A desktop has no login of its own, so this matters.
+- **The firewall backend:** `Firewall Backend: iptables` (or `iptables+firewalld`). `nftables` holds the desktop installs: whether that backend keeps loopback-published ports closed to the network isn't known. `no Firewall Backend line` counts as iptables when the Docker version is below 29, which has no other backend; on 29 or later it holds them.
+- **The settings,** `0` five times:
+  - `allow-direct-routing` or `"iptables": false` in `daemon.json`;
+  - either one on dockerd's command line;
+  - either one in its unit;
+  - `DOCKER_INSECURE_NO_IPTABLES_RAW=1` in its environment;
+  - a bridge with `trusted_host_interfaces`.
+
+  Anything else holds the desktop installs. With Docker's firewall rules off, the backend line still says iptables, so only these counts show it.
+- **`DOMAIN same`:** the routes read `{$DOMAIN}` from Caddy's environment, so `differs` stops the deploy.
+- **The two disks' mount points,** each with `nosuid`, `nodev`, both, or `neither`. This is for you to know, not a gate. A desktop's root can leave files owned by root on these disks, and `nosuid,nodev` stops them working.
+- **The image store:** `1` for the containerd store (Docker 29's default for new installs), `0` for the classic one. The update check's removals differ between the two (container updates' rule 1), and I note which in container updates 1.2's task.
+
+## 1. The sources
+
+I send two files and their fingerprints, the first 16 hex of each sha256:
+- `aurorapro-control-src-dd32.tar.gz`, a `git archive --prefix=aurorapro-control/` of merged `main` at 3.1's merge;
+- `lumi-src-dd32.tar.gz`, a `git archive --prefix=src/` of merged `master`.
+
+```
+sha256sum /root/aurorapro-control-src-dd32.tar.gz /root/lumi-src-dd32.tar.gz | cut -c1-16
+tar -tzf /root/aurorapro-control-src-dd32.tar.gz | cut -d/ -f1 | sort -u
+tar -tzf /root/lumi-src-dd32.tar.gz | cut -d/ -f1 | sort -u
+cd /opt/mediastack/store
+rm -rf src.new && mkdir src.new && tar -xzf /root/aurorapro-control-src-dd32.tar.gz -C src.new --strip-components=1
+grep -c 'X-Frame-Options SAMEORIGIN' src.new/store/render/render.go
+old=src; [ -e /root/dd32-backup/src.before ] && old=/root/dd32-backup/src.before
+diff -rq "$old/deploy" src.new/deploy >/dev/null && cmp -s "$old/server/stack" src.new/server/stack && echo "deploy files and stack same"
+```
+
+It prints:
+- the two fingerprints I sent;
+- `aurorapro-control`;
+- `src`;
+- `1`;
+- `deploy files and stack same`: only the programs change.
+
+## 2. Back up
+
+### 2.1 The Store's source and programs
+
+Do this once: a second try keeps the first try's copies, which are from before this deploy. A copy gets its name only once it's whole.
+```
+cd /opt/mediastack/store
+[ -e /root/dd32-backup/install.sh.before ] || cp -p install.sh /root/dd32-backup/install.sh.before
+if [ -d src.new ]; then
+  if [ -e /root/dd32-backup/src.before ]; then rm -rf src; else mv src /root/dd32-backup/src.before; fi && mv src.new src
+else echo "no src.new: run step 1 first"; fi
+for f in /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page; do
+  if [ -e "$f.bak-dd32" ]; then echo "$f.bak-dd32 kept from before"
+  else cp -p "$f" "$f.bak-dd32.new" && cmp -s "$f" "$f.bak-dd32.new" && mv "$f.bak-dd32.new" "$f.bak-dd32" && echo "$f backed up"; fi
+done
+awk '{print $1 "  " $2 ".bak-dd32"}' /root/dd32-backup/programs.sha256 | sha256sum -c
+grep -ac admin_made_by /usr/local/sbin/aurora-store.bak-dd32; grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store.bak-dd32
+grep -c 'X-Frame-Options SAMEORIGIN' src/store/render/render.go
+```
+
+It prints:
+- `… backed up` for both programs, or `… kept from before`;
+- `OK` for both: the copies match step 0's record;
+- `1` or more, then `0`: they're #38's;
+- `1`: the new source is in place.
+
+### 2.2 Lumi
+
+```
+cd /opt/mediastack/lumi
+[ -e /root/dd32-backup/lumi-src.before ] || { rm -rf /root/dd32-backup/lumi-src.tmp && cp -a src /root/dd32-backup/lumi-src.tmp && mv /root/dd32-backup/lumi-src.tmp /root/dd32-backup/lumi-src.before; }
+for f in lumi.yaml compose.yaml .env install.sh; do [ -e /root/dd32-backup/lumi-$f.before ] || cp -p $f /root/dd32-backup/lumi-$f.before; done
+grep -c '^[A-Za-z_][A-Za-z0-9_]*=' /root/dd32-backup/lumi-.env.before
+docker image inspect lumi:before-dd32 >/dev/null 2>&1 || docker tag "$(docker inspect -f '{{.Image}}' lumi)" lumi:before-dd32
+docker image inspect -f '{{.Id}}' lumi:before-dd32 | cut -c1-19
+[ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && tar -xzf /root/lumi-src-dd32.tar.gz && grep -c WhyShmNotDesktop src/internal/store/fit.go
+```
+
+It prints:
+- the number of lines with a setting in Lumi's `.env` copy (counted, never printed);
+- the start of the image ID now tagged `lumi:before-dd32`;
+- a count of `1` or more: #78's source is in place.
+
+A copy cut short, by a full disk say, leaves no `lumi-src.before`, and the live `src` stays in place.
+
+## 3. Install the Store
+
+```
+cd /opt/mediastack/store && cp src/deploy/install.sh . && bash install.sh
+grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store; grep -ac "Its own login: none" /usr/local/sbin/aurora-store-page
+aurora-store updates
+```
+
+It asks nothing. Among its lines, check for:
+- the units `unchanged`;
+- `aurora-store is running`;
+- `aurora-store-page is running`, `no name: 403` and `an allowed name: 200, with the catalog from the engine`;
+- `/opt/mediastack/caddy-apps/store.caddy unchanged`;
+- `/opt/mediastack/stack unchanged`;
+- the Store tile `unchanged`;
+- under `== the catalog`, the three apps, `on`;
+- `the proposer's socket answers the proposer only`;
+- `Done.`
+
+Its `WARN couldn't read Tinyauth's user list` line, if it prints one, is the same as at #38's deploy.
+
+Then:
+- `1` or more, twice: the new engine and page are live.
+- `no check has run yet: aurora-store updates check`, unless 03:17 has passed since.
+
+If it stops with a `FAIL` line, don't go on, and send it to me:
+- **before `== the engine`:** nothing is replaced but the source and `install.sh` (step 2.1), so don't roll back yet;
+- **under `== the engine` or later:** roll back the programs (the rollback's step R3) first;
+- **under `== the proposer's socket`, at the very end:** everything else is installed and working, so send it to me before rolling back.
+
+## 4. Lumi's tests
+
+As Develop runs them on the server, on at most 8 CPUs (about ten minutes):
+```
+docker run --rm --cpus 8 -v lumi-gomod:/go/pkg/mod -v lumi-gocache:/root/.cache/go-build -v /opt/mediastack/lumi/src:/src -w /src \
+  golang:1.26.11-alpine go test -count=1 -timeout 30m ./... 2>&1 | grep -vE '^ok|no test files|^go: downloading'; echo "exit ${PIPESTATUS[0]}"
+```
+
+It prints only `exit 0`.
+
+## 5. Install Lumi
+
+```
+cd /opt/mediastack/lumi && cp src/deploy/install.sh . && bash install.sh --no-model
+docker exec mcp-store mcp-store check
+docker ps --filter label=com.docker.compose.project=lumi --format '{{.Names}} {{.Status}}' | sort
+docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps"
+```
+
+Among install.sh's lines:
+- `config ok`;
+- `lumi-gate is running.`;
+- the containers, with `lumi` and `mcp-store` among them;
+- under `== Store drafts check (mcp-store)`, `OK    the Store's proposer socket answers: ...` and `OK    LinuxServer's list: N images ...`.
+
+Then:
+- `mcp-store check`'s two `OK` lines;
+- each Lumi container `Up` (`(healthy)` where it has a check);
+- `1` or more: #78 is live.
+
+## 6. The update check, once by hand
+
+```
+aurora-store updates check
+df -BG --output=avail "$(docker info -f '{{.DockerRootDir}}')" | tail -1
+docker image ls aurora-store/candidate --format '{{.Tag}} {{.Size}}'
+```
+
+It prints:
+- `checking ...`, then the list: each entry's name, group, state and why, and `N to update`;
+- Docker's free space again;
+- each candidate the check downloaded, with its size.
+
+Send me the list. It's the first real-Docker answer: the settings hash against the containers' labels, profiles, and the registry. It goes into container updates 1.2's task.
+
+- **`not root's`:** an entry here is step 0.2's failure, if any.
+- **`settings changed`:** an entry here means its running container doesn't match its compose files.
+- **`unreadable`:** an entry here means a read failed, and `journalctl -u aurora-store --since -10min` says why.
+
+A check asked within 15 minutes of another answers `xx a check was asked for less than 15 minutes ago (Docker Hub's limits); try again in …`: wait that long and run it again.
+
+## 7. Firefox
+
+Run this only with step 0.3's free space at 10 GiB or more, and its Docker checks passed. Otherwise wait for your call.
+
+1. **In your DMs with Lumi,** ask "can you add Firefox to the Store?".
+   - Lumi offers Firefox's card. The port line ends "behind Caddy's HTTPS (LinuxServer's HTTPS port 3001 isn't published)", and a line reads "Shared memory: 1 GB (Docker's default is 64 MB)".
+   - Press **Add as a draft**. The card ends "Added to the Store page as a draft ✅ ...".
+2. **On the Store page,** open Firefox under Drafts.
+   - It says "Its own login: none", with rows for its port (3000, behind Caddy's HTTPS) and its shared memory (1 GB).
+   - Its "What to know" has the five desktop lines, the first starting "It runs a whole desktop on the server with no login of its own".
+   - Review it with both choices off, and install. Its first start can take several minutes.
+3. **The checks:**
+   ```
+   docker inspect -f '{{.HostConfig.ShmSize}}' firefox
+   e() { grep -m1 "^$1=" /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'"; }; D=$(e DOMAIN); A=$(e APPDATA)
+   ws=(-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+   for o in "https://other.$D" "" "https://firefox.$D"; do
+     for w in plain ws; do
+       if [ $w = ws ]; then x=("${ws[@]}"); else x=(); fi
+       curl -q -s --http1.1 -o /dev/null -D - -m 10 --resolve "firefox.$D:443:127.0.0.1" ${o:+-H "Origin: $o"} "${x[@]}" "https://firefox.$D/websockify" |
+         awk -v o="${o:-none}" -v w=$w 'NR==1{c=$2} tolower($1)=="x-frame-options:"{f=$2} END{print o" "w": "c" "f}'
+     done
+   done
+   find "$A/firefox/.mozilla" -type f -perm /044 2>/dev/null | wc -l
+   ls -d "$A/firefox/.mozilla" 2>/dev/null | wc -l
+   ```
+   It prints:
+   - `1073741824`: 1 GiB of shared memory.
+   - Six lines, each ending `SAMEORIGIN`:
+     - `https://other.… plain: 403` and `… ws: 403`, refused before Tinyauth;
+     - `none …: 401` twice, and `https://firefox.… : 401` twice: Tinyauth's answer.
+   - A count of the files in the browser's profile that the group or others may read: a count, never names. If it's above `0`, tell me: the `/config` risk line then gains "and other logins on the server may read them", by a follow-up change.
+   - `1`: the profile folder is where the count looked. A `0` means it's elsewhere: send me `ls -A "$A/firefox"`, which prints folder names only.
+4. **In a fresh private window,** open `https://firefox.<your domain>`.
+   - It asks for Tinyauth's login, then shows Firefox's desktop.
+   - A YouTube video plays.
+   - In the desktop's side panel, a file uploads and one downloads, and the clipboard works both ways.
+5. **Keep it or undo it** on the Store page.
+
+## 8. Chrome
+
+Chromium's sandbox behaves differently, so Chrome gets its own run of step 7:
+- ask Lumi for Chrome;
+- read `firefox` as `chrome` in every command;
+- for the profile, count `"$A/chrome/.config/google-chrome"` in place of `.mozilla`.
+
+## 9. The morning after
+
+After the first nightly check with Firefox and Chrome kept (03:17, Indianapolis time):
+```
+aurora-store updates | head -1
+df -BG --output=avail "$(docker info -f '{{.DockerRootDir}}')" | tail -1
+docker image ls aurora-store/candidate --format '{{.Tag}} {{.Size}}'
+```
+
+It prints:
+- `checked <date> 03:17 (asked by the schedule)`;
+- Docker's free space;
+- each candidate, with its size.
+
+If space runs short, remove a candidate by name with the commands below. The check downloads one again only while its entry is still outdated and 10 GiB are free. Removing the tag alone leaves an image pulled by its digest in place, so the block also removes its digest names, once no tag names it and no container uses it:
+```
+t=aurora-store/candidate:<entry>
+id=$(docker image inspect -f '{{.Id}}' "$t") && docker rmi "$t"
+tags=$(docker image inspect -f '{{range .RepoTags}}{{println .}}{{end}}' "$id" 2>/dev/null | grep -vc '@')
+used=$(docker ps -a -q --filter "ancestor=$id" | wc -l)
+echo "tags $tags, containers $used"
+[ "$tags" = 0 ] && [ "$used" = 0 ] && docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$id" | grep . | xargs -r docker rmi
+```
+
+## Afterwards
+
+Send me what steps 0 to 9 printed. Then I record the deploy in CLAUDE.md:
+- the deploy itself, the new backup, and that container updates 1.1 is live with its nightly check;
+- the drafts from step 0 that keep their old route;
+- dropping its "no deploy of the Store's programs until desktop drafts 3.2" line.
+
+Once Firefox is accepted, three sets of copies can go:
+- **#38's copies:** this deploy's copies replace them as the way back:
+  ```
+  rm /usr/local/sbin/aurora-store.bak-s34l /usr/local/sbin/aurora-store-page.bak-s34l && rm -r /root/s34l-backup
+  ```
+- **Lumi's 2.7 deploy copies** (Lumi's README says they go at the next Lumi deploy, which this one is):
+  ```
+  docker rmi lumi:before-d27 && rm -rf /root/d27-backup
+  ```
+- **This deploy's copies** (`*.bak-dd32`, `/root/dd32-backup`, `lumi:before-dd32`) stay until the next deploy of the Store's programs and of Lumi. Until then, the rollback below is the way back.
+
+## Rollback
+
+Use it if a step above says to, or later to go back while the copies remain. Run its steps in order:
+1. **Lumi first.** An older engine refuses a desktop draft's new fields, so Lumi goes back before the engine.
+2. **Then the waiting desktop drafts.** An older engine would read a kept desktop draft without its new fields, and install it without its shared memory, without the origin check and frame rule on its route, and with the generic draft review.
+3. **Then the programs.**
+
+**R1. Lumi:**
+```
+cd /opt/mediastack/lumi
+[ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src
+for f in lumi.yaml compose.yaml .env install.sh; do cp -p /root/dd32-backup/lumi-$f.before $f; done
+bash install.sh --no-model
+docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps"
+```
+install.sh rebuilds the old image from the old source and starts it, with mcp-store, the bot and the rest. The last line prints `0`.
+
+If that build fails, put back the image that was live, and recreate Lumi's containers as install.sh would (Ollama left alone, so it keeps its model):
+```
+docker tag lumi:before-dd32 lumi:local && docker compose up -d --force-recreate lumi mcp-seerr mcp-ops $(docker compose config --services | grep -E '^mcp-(accounts|github|merge|review|arr|sab|store)$')
+```
+
+A Store card for a desktop that's up then can't be pressed into a draft: the old mcp-store binds it differently and leaves it as it is.
+
+**R2. The waiting desktop drafts,** with this deploy's engine still live:
+```
+aurora-store drafts | awk '$3 == "waiting" {print $1}' | while read -r id; do
+  grep -q '"desktop": true' "/var/lib/aurora-store/drafts/$id.json" && echo "$id"
+done
+```
+It prints the waiting desktop drafts' ids, or nothing. Discard each with `aurora-store discard <id> -y`.
+
+An installed desktop draft stays. An older engine can undo it from its record, and its route file stays as written, with its origin check and frame rule.
+
+**R3. The programs.** First check that no op is running or waiting to be put back:
+```
+grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
+```
+- `0`: go on.
+- Anything else: run `aurora-store recover` with this deploy's engine first, because an older engine can't finish or put back an op a newer one started, then check again.
+- Still above `0`: stop, and send me the count.
+
+Then:
+```
+systemctl stop aurora-store-page.socket aurora-store-page aurora-store
+for f in aurora-store aurora-store-page; do
+  cp -p /usr/local/sbin/$f.bak-dd32 /usr/local/sbin/$f.new && mv -f /usr/local/sbin/$f.new /usr/local/sbin/$f
+  cmp -s /usr/local/sbin/$f /usr/local/sbin/$f.bak-dd32 && echo "$f put back" || echo "$f NOT put back"
+done
+cd /opt/mediastack/store && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh
+systemctl reset-failed aurora-store aurora-store-page.service aurora-store-page.socket 2>/dev/null
+systemctl start aurora-store
+SECONDS=0; while [ "$SECONDS" -lt 60 ] && ! aurora-store list >/dev/null 2>&1; do sleep 1; done
+systemctl start aurora-store-page.socket aurora-store-page.service
+systemctl is-active aurora-store aurora-store-page.socket aurora-store-page.service
+sha256sum -c /root/dd32-backup/programs.sha256
+grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store
+curl -q -s -o /dev/null -m 10 -w '%{http_code}\n' --unix-socket /var/lib/aurora-store-page/sock/page.sock http://store.aurorapro.app/
+```
+
+It prints:
+- `aurora-store put back` and `aurora-store-page put back`;
+- `active` three times;
+- `OK` for both programs;
+- `0`;
+- `403`: the page answers, and refuses a request with no name.
+
+**What stays behind the older engine:**
+- **Installed drafts' routes** keep the origin check and frame rule (their files stay as written).
+- **Ops this deploy's engine wrote** keep their new fields. The old engine ignores them.
+- **The update check's state:** its `aurora-store/candidate:*` images and `/var/lib/aurora-store/updates.json`. The older engine neither reads nor removes them, and has no check. To remove them:
+  - each candidate as step 9 does;
+  - then `rm -f /var/lib/aurora-store/updates.json`;
+  - then `rmdir /var/lib/aurora-store/updates 2>/dev/null`, the check's scratch folder, which is empty between checks.

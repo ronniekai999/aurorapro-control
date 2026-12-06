@@ -18,6 +18,9 @@ firefox.{$DOMAIN} {
 	handle @other_origin {
 		respond 403
 	}
+	# Only this app's own pages may show it in a frame (a frame carries no
+	# Origin), unless the app sends a rule of its own.
+	header ?X-Frame-Options SAMEORIGIN
 	# Everything else needs the Tinyauth login first. Tinyauth sees its
 	# cookies; the app gets the request without them.
 	handle {

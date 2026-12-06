@@ -68,6 +68,11 @@ func passingDraftReview(ds []engine.DraftView, id string, c catalog.Choices, s c
 		}
 	}
 	a := d.Draft.App(catalog.DraftPortMin, c, d.By)
+	if a.Desktop && c.StackNetwork {
+		// The engine's own sentence (stackNetworkRisk), so the layout test
+		// draws the longest review a desktop gets.
+		a.Risks = append(a.Risks, "It joins the stack's network (mediastack_default) as you chose in the review, to reach the stack's apps by name. "+catalog.DesktopStackNetwork)
+	}
 	return engine.Review{
 		App: a.ID, Name: a.Name, Settings: s,
 		Address: "https://" + s.Subdomain + ".example.org", AppData: "/srv/appdata/" + a.ID,

@@ -217,7 +217,10 @@ const TinyauthCookieRE = `(^|;)\s*tinyauth-[^=;]*=[^;]*`
 // (Proposed set) first refuses a request from another origin (desktop
 // drafts, step 1.2): every page of the domain carries Tinyauth's cookie, so
 // without it another app's page could open a draft's websocket or post to
-// it as Ronnie. A catalog app's route is as before.
+// it as Ronnie. It also tells browsers that only the app's own pages may
+// frame it, unless the app says otherwise (desktop drafts, step 3.1): a
+// frame's navigation carries no Origin, so the check can't refuse one. A
+// catalog app's route is as before.
 func Caddy(a catalog.App, s catalog.Settings) string {
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
@@ -231,6 +234,7 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 	}
 	if a.Proposed != nil {
 		otherOrigin(w, s.Subdomain)
+		ownFrames(w)
 	}
 	if a.Health.Public {
 		// "path" alone also takes other cases, escapes, doubled slashes and
@@ -287,6 +291,18 @@ func otherOrigin(w func(string, ...any), subdomain string) {
 	w("\thandle @other_origin {\n")
 	w("\t\trespond 403\n")
 	w("\t}\n")
+}
+
+// ownFrames writes a draft's frame rule: X-Frame-Options SAMEORIGIN on
+// every answer that doesn't set its own ("?" leaves an app's own rule, and
+// a Content-Security-Policy frame-ancestors the app sends wins in browsers
+// that read both). Another page of the domain shows Tinyauth's cookie
+// through a frame, which the origin check can't see (no Origin), so without
+// it that page could frame a desktop and trick a click.
+func ownFrames(w func(string, ...any)) {
+	w("\t# Only this app's own pages may show it in a frame (a frame carries no\n")
+	w("\t# Origin), unless the app sends a rule of its own.\n")
+	w("\theader ?X-Frame-Options SAMEORIGIN\n")
 }
 
 // environment is the container's environment, in order: the stack's own

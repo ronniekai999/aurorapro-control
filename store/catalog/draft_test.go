@@ -319,10 +319,12 @@ func TestTheVolumeTableHoldsOnlyLibraryAndSettingsFolders(t *testing.T) {
 // change the sum, and the failure says to copy both from the other repo.
 // Lumi's test compares the two files when AURORAPRO_CONTROL names a
 // checkout of this repo.
-const sharedDraftsSHA256 = "d32329d10c9e7d86457377e8be49267de0d9d756f142947e974981baa41ada45"
+const sharedDraftsSHA256 = "6a322404776e3ef710a19cfc7f24de9d10c48833af049adac3cebd9587f26e7f"
 
-// LinuxServer's Nov 17 list gives 36 drafts, with the optional folders
-// the engine accepts: each decodes, passes and builds an App that passes.
+// LinuxServer's Nov 17 list gives 119 drafts, with the optional folders
+// the engine accepts: each decodes, passes and builds an App that passes,
+// with neither review choice and with both. 83 are desktops (desktop
+// drafts 2.1, Lumi #78; 36 before), Firefox's and Chrome's among them.
 // Lumi's builder made the file (internal/store, Store drafts 2.1): its test
 // checks its copy against what the builder makes, and both tests pin the
 // same sha256. A change is made there with that test's -update flag, then
@@ -339,18 +341,31 @@ func TestLinuxServersDraftsPass(t *testing.T) {
 	if err := json.Unmarshal(b, &drafts); err != nil {
 		t.Fatal(err)
 	}
-	if len(drafts) != 36 {
-		t.Fatalf("%d drafts, want LinuxServer's 36", len(drafts))
+	if len(drafts) != 119 {
+		t.Fatalf("%d drafts, want LinuxServer's 119", len(drafts))
 	}
+	desktops := 0
+	browsers := map[string]bool{}
 	for _, raw := range drafts {
 		d, err := DecodeDraft(bytes.NewReader(raw))
 		if err != nil {
 			t.Error(err)
 			continue
 		}
-		if err := d.App(DraftPortMin, Choices{}, ProposerLumi).Check(); err != nil {
-			t.Error(err)
+		for _, c := range []Choices{{}, {LibraryWrite: true, StackNetwork: true}} {
+			if err := d.App(DraftPortMin, c, ProposerLumi).Check(); err != nil {
+				t.Errorf("%s, choices %+v: %v", d.Image, c, err)
+			}
 		}
+		if d.Desktop {
+			desktops++
+		}
+		if (d.Image == "firefox" || d.Image == "chrome") && d.Desktop && d.ShmMiB == 1024 && d.Port == 3000 {
+			browsers[d.Image] = true
+		}
+	}
+	if desktops != 83 || len(browsers) != 2 {
+		t.Errorf("%d desktops, want 83; Firefox's and Chrome's desktop drafts (1024 MiB, port 3000): %v", desktops, browsers)
 	}
 }
 
