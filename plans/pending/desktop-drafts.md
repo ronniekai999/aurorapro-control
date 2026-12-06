@@ -195,18 +195,21 @@ gets this block only when it's reinstalled (3.2 lists them).
   - two such entries;
   - any other required `custom` entry (WireGuard's `sysctls`, say).
 
-  An optional shared-memory entry on an app that isn't a desktop stays left out and
-  listed, as today.
+  The entry it takes is never listed in `left_out`, optional or not. An optional
+  shared-memory entry on an app that isn't a desktop stays left out and listed, as today.
 - **Lumi's own words:** the "may have no web page" hint doesn't fire for a desktop. Lumi's
   model view (`internal/store/view.go`'s `View`) gains `Desktop bool`
-  (`json:"desktop,omitempty"`), set for any image with a desktop pair, draftable or not
-  (VS Code too), so the model can say "a whole desktop, shown in a web page" and what
-  Lumi says matches the card.
-- **Lumi's search:** in `Search`, a desktop's score is multiplied by 0.85, so a
-  single-purpose app that matches nearly as well comes first. Checked on the Nov 17 list
+  (`json:"desktop,omitempty"`), set by the same test the fit uses (the required ports are
+  exactly a desktop pair), draftable or not (VS Code too; not Calibre or Bitcoin Knots,
+  whose third port means the fit doesn't call them desktops), so the model can say "a
+  whole desktop, shown in a web page" and what Lumi says matches the card.
+- **Lumi's search:** in `Search`, a desktop's score (by the same test) is multiplied by
+  0.85, so a single-purpose app that matches nearly as well comes first. Checked on the Nov 17 list
   with the new fit (a scratch copy, Dec 5): "rss reader" and "RSS feed reader" offer
   FreshRSS first (Thunderbird second), "email client" still offers Thunderbird first, and
-  "firefox", "chrome" and "office suite" are unchanged.
+  "firefox", "chrome" and "office suite" are unchanged. "web browser" offers DB Browser
+  for SQLite first, with or without the factor (it matches "browser" in its name); that
+  quirk is accepted, as "firefox" and "chrome" by name work.
 
 **Nothing else about these apps changes.** Their other optional settings, BOINC's optional
 `/dev/dri`, and the optional security options (Steam's and ScummVM's
@@ -238,8 +241,13 @@ and real-Caddy tests named below and sees each one PASS.
     file, and a draft without the fields, byte for byte against today's.
   - **The page's rows and docs:**
     - `draftRows` shows the "Shared memory" and "Its port" rows as "What changes" says.
+    - `store/page/browser_test.go`'s drafts (its odd and installed ones) include a
+      desktop with `shm_mib`, so the new rows, and from 1.2 the chip, risk lines and
+      stack-network sentence, are drawn at phone widths in CI's Chromium.
     - CLAUDE.md's Store invariants say a draft may carry `desktop` and `shm_mib`, and
-      nothing else beyond its fields.
+      nothing else beyond its fields. Its workflow section says no deploy of the Store's
+      programs until desktop drafts 3.2 (a deploy before it would take desktop drafts
+      without their route's origin check); 3.2 removes that line.
 - Verification command:
   - `go vet ./... && go test -count=1 ./...`.
   - CI's real-compose job runs a new test, `TestComposeTakesADesktopDraftsSharedMemory`,
@@ -270,7 +278,8 @@ and real-Caddy tests named below and sees each one PASS.
     - Each passed to Tinyauth: no origin; the app's own origin; a `null` form POST.
     - The app's own origin's websocket upgrade comes back 101 through `forward_auth`.
     - Also each 403: `null` on a POST marked `Sec-Fetch-Site: same-site`, and on one
-      marked `cross-site`. Each passed: a `null` POST marked `same-origin`, and one with
+      marked `cross-site`; a `CONNECT` (HTTP/1.1 form) with `null`, which pins that only
+      POST is let through. Each passed: a `null` POST marked `same-origin`, and one with
       no `Sec-Fetch-Site`.
     - CLAUDE.md's Store invariants say every draft's route, from this engine on, refuses
       another origin first, with the `null` POST exception and what the check can't stop
@@ -320,7 +329,8 @@ port 3000.
       - "it lists shared memory twice".
     - The edge cases are table tests in `fit_test.go`, never edits to the vendored
       `linuxserver.json`: binary units, a decimal, a value that isn't whole MiB, under
-      64 MiB, over 2 GB, two entries, an optional entry, required shared memory without
+      64 MiB, over 2 GB, two entries, an optional entry (taken, and not in `left_out`),
+      required shared memory without
       a pair (Pelorus), the 8080/8181 pair, and a pair plus a third port.
     - The required-`custom` check moves from its place today (after devices, before
       security options) to right after the port check; every other check keeps its
@@ -335,8 +345,10 @@ port 3000.
       port" lines.
     - `View` gains `Desktop`, as "What changes" says.
     - `Search` multiplies a desktop's score by 0.85. `TestViewsAndSearch`'s RSS cases
-      (`linuxserver_test.go`) hold unchanged (its comment says why), and new cases pin
-      "email client" (Thunderbird is the first draft) and "firefox" (Firefox first).
+      (`linuxserver_test.go`) hold unchanged (its comment says why), and they bound the
+      factor from above. New cases bound it from below: "email client" has Thunderbird
+      as its first result overall (at 0.5, ddclient moves ahead), and "firefox" has
+      Firefox first. Its check of `View`'s JSON keys gains `desktop`.
     - The snapshot tests' count goes from 36 to 119: `TestTheSnapshotGivesTheSharedDrafts`
       and `internal/bot/storedraft_test.go`'s `TestEverySnapshotDraftsCardFits`, whose
       every card must still fit its 1900 units with the new lines.
@@ -350,10 +362,14 @@ port 3000.
 - Test seams: `Judge` on the snapshot, `TestTheSnapshotGivesTheSharedDrafts`, and the
   card's render.
 - Blocked by: 1.1 merged. The engine refuses a draft field it doesn't know
-  (`DisallowUnknownFields`), so it has to know them first. Lumi's mcp-store is deployed
-  at 3.2, after the engine. If another Lumi change deploys from master before then, the
-  live engine refuses its desktop drafts as an unknown field, which is harmless: Lumi
-  says the Store refused the draft, and nothing is kept.
+  (`DisallowUnknownFields`), so it has to know them first. Lumi is deployed at 3.2, after
+  the engine, from master at or after 2.1's merge, by Lumi's `deploy/install.sh`: one
+  image, so the `lumi` bot and mcp-store are recreated together. Both must be: the bot
+  recomputes a card's bind (`internal/bot/storedraft.go`) and compares it with
+  mcp-store's, so a new mcp-store beside an old bot fails every desktop card. If another
+  Lumi change deploys from master before 3.2, the live engine refuses its desktop drafts
+  as an unknown field, which is harmless: Lumi says the Store refused the draft, and
+  nothing is kept.
 
 ### Phase 3: the fixture, the runbook, the deploys and the first desktop apps
 
@@ -364,8 +380,9 @@ port 3000.
     one, Firefox's and Chrome's included.
   - **The runbook:** `docs/desktop-drafts-deploy.md` holds 3.2's steps, with a named
     command for every check, and its rollback.
-    - The rollback puts Lumi's mcp-store back first (an older engine refuses its desktop
-      drafts' new fields).
+    - The rollback puts Lumi back first, by its `deploy/install.sh` from the previous
+      source (the bot and mcp-store together; an older engine refuses its desktop drafts'
+      new fields).
     - Then it discards any waiting desktop draft, because an older engine reads a kept
       draft without its new fields and would install it without its shared memory.
     - Then the programs. It says that an installed draft's route keeps its origin check
@@ -393,6 +410,9 @@ port 3000.
     - those compose files name no env file but `.env` and `wg-easy-init.env`, and use
       no `include`, `extends` or `label_file`;
     - Docker's disk has 10 GiB free;
+    - `docker version`'s server version, recorded and checked against Docker's own
+      release notes on publishing to 127.0.0.1 (older engines had cases where such a
+      port was reachable from other machines; a desktop has no login of its own);
     - Caddy's container has the same `DOMAIN` as the stack's `.env` (`docker exec caddy
       printenv DOMAIN` compared, printing only "same" or "differs"), since routes read
       it from Caddy's environment;
@@ -405,7 +425,8 @@ port 3000.
   - **The deploy, by the runbook:**
     - Back up first: the programs to `.bak-dd32`, and their sha256s, the source and
       `install.sh` to `/root/dd32-backup`.
-    - Then `deploy/install.sh`, then Lumi's mcp-store by its own runbook.
+    - Then `deploy/install.sh`, then Lumi from master by Lumi's `deploy/install.sh` (the
+      bot and mcp-store together, as 2.1 says).
     - Then `aurora-store updates check` once by hand. Its list goes into container
       updates 1.2's task: the first real-Docker answers (the settings hash against the
       containers' labels, profiles, the registry).
@@ -421,13 +442,18 @@ port 3000.
     - `https://<app>.<domain>` opens behind Tinyauth from a fresh private window (the
       login round trip), and a YouTube video plays.
     - File upload and download work, and the clipboard both ways.
+    - A count (never a list of names) of the files under the browser's profile in
+      `APPDATA/<app>` that the group or others may read. If there are any, the risk line
+      on `/config` gains "and other logins on the server may read them", by a follow-up
+      change.
     - `curl` from the server, through Caddy: a GET and a websocket upgrade with another
       subdomain's `Origin` get 403. The app's own origin and no origin get Tinyauth's
       answer.
     - Ronnie then keeps each or undoes it.
   - **After it:**
     - CLAUDE.md's `server/` paragraph records the deploy, the new backup, and that
-      container updates 1.1 is live with its nightly check.
+      container updates 1.1 is live with its nightly check, and the workflow section's
+      "no deploy of the Store's programs until desktop drafts 3.2" line goes.
     - The runbook lists the drafts installed before this deploy (`aurora-store
       activity`), which keep their old route without the origin check. Reinstalling
       each is Ronnie's call; CLAUDE.md names the ones he keeps as they are.
