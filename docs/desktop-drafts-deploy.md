@@ -20,7 +20,7 @@
 - **Drafts installed before this deploy keep the route they were installed with,** which has no origin check. Step 0 lists them, and reinstalling each is your call.
 
 **How to run it:**
-- As root, in bash, at a quiet time: step 3 restarts the engine, and step 5 recreates Lumi's containers.
+- As root, in bash, at a quiet time: step 4 restarts the engine, and step 5 recreates Lumi's containers.
 - If a check doesn't match, stop there and send me what it printed. Every step can be run again.
 - Nothing here prints a secret: `.env` files are copied, never printed, and only single named lines are read from them.
 
@@ -61,7 +61,7 @@ aurora-store list | awk '$2 == "on" && /Installed from a draft/ {print $1}'
 It prints:
 - `0`: no op is running or waiting to be put back.
 - `0d240f3177d3b8ca`: 1.8's `stack`, which this deploy keeps.
-- `1` or more, then `0`: the live engine is #38's. On a second try after step 3, the second count is `1` or more.
+- `1` or more, then `0`: the live engine is #38's. On a second try after step 4, the second count is `1` or more.
 - `2`: the record of the live programs, written once, and only while #38's engine is live. Step 2 and the rollback check against it.
 - `1` or more: Lumi #76 is live, so its Dec 5 deploy is.
 - `0`: Lumi #78 isn't live. On a second try after step 5, it's `1` or more.
@@ -88,7 +88,7 @@ It prints:
 - **The folders:** each owned by `root`, with no `w` in the group's or others' places of its mode (the 6th and 9th characters). Only `/` and `/opt`, the folders above the projects, may instead end in `t` (sticky), as the engine allows; a project folder (`/opt/mediastack`, `seerr`, `tinyauth`, `monitoring`) gets no such exception.
 - **The files:** each `root`, with no `w` but the owner's. A file that isn't there prints `none`. That's fine for an override or a project's `.env` it doesn't have (`monitoring/.env`), and for `wg-easy-init.env` once `setup.sh` has removed it: say which.
 - **`include`, `extends` and `label_file`:** each compose file with `0`.
-- **The env files the compose files name:** only `.env` and `wg-easy-init.env` (written `./wg-easy-init.env` in the stack's file), with counts. This shows names ending in `.env` only, so nothing else of the files is printed; the engine reads every `env_file` itself and refuses a project naming any other (`not root's`).
+- **The env files the compose files name:** only `.env` and `wg-easy-init.env` (written `./wg-easy-init.env` in the stack's file), with counts. This shows names ending in `.env` only, so nothing else of the files is printed; the engine reads every `env_file` itself and refuses a project naming any other, so another name shows at step 6, as that project's entries reading `not root's`.
 
 A failure here doesn't stop the deploy: the check reads that project's entries as `not root's`, and I put it into container updates 1.2's task.
 
@@ -189,9 +189,9 @@ cd /opt/mediastack/lumi
 [ -e /root/dd32-backup/lumi-src.before ] || { rm -rf /root/dd32-backup/lumi-src.tmp && cp -a src /root/dd32-backup/lumi-src.tmp && mv /root/dd32-backup/lumi-src.tmp /root/dd32-backup/lumi-src.before; }
 for f in lumi.yaml compose.yaml .env install.sh; do [ -e /root/dd32-backup/lumi-$f.before ] || cp -p $f /root/dd32-backup/lumi-$f.before; done
 grep -c '^[A-Za-z_][A-Za-z0-9_]*=' /root/dd32-backup/lumi-.env.before
-docker image inspect lumi:before-dd32 >/dev/null 2>&1 || docker tag "$(docker inspect -f '{{.Image}}' lumi)" lumi:before-dd32
+docker image inspect lumi:before-dd32 >/dev/null 2>&1 || docker tag "$(docker inspect --type container -f '{{.Image}}' lumi)" lumi:before-dd32
 docker image inspect -f '{{.Id}}' lumi:before-dd32 | cut -c1-19
-[ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && tar -xzf /root/lumi-src-dd32.tar.gz && grep -c WhyShmNotDesktop src/internal/store/fit.go
+cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && tar -xzf /root/lumi-src-dd32.tar.gz && grep -c WhyShmNotDesktop src/internal/store/fit.go
 ```
 
 It prints:
@@ -201,7 +201,23 @@ It prints:
 
 A copy cut short, by a full disk say, leaves no `lumi-src.before`, and the live `src` stays in place.
 
-## 3. Install the Store
+## 3. Lumi's tests
+
+As Develop runs them on the server, on at most 8 CPUs (about ten minutes):
+```
+docker run --rm --cpus 8 -v lumi-gomod:/go/pkg/mod -v lumi-gocache:/root/.cache/go-build -v /opt/mediastack/lumi/src:/src -w /src \
+  golang:1.26.11-alpine go test -count=1 -timeout 30m ./... 2>&1 | grep -vE '^ok|no test files|^go: downloading'; echo "exit ${PIPESTATUS[0]}"
+```
+
+It prints only `exit 0`.
+
+If it prints anything else, stop and send it to me. Nothing live has changed yet. If you stop the deploy here, put both sources back, so that a later run of the Store's install.sh can't deploy this release without these checks:
+```
+cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src && echo "Lumi's source put back"
+cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back"
+```
+
+## 4. Install the Store
 
 ```
 cd /opt/mediastack/store && cp src/deploy/install.sh . && bash install.sh
@@ -227,19 +243,9 @@ Then:
 - `no check has run yet: aurora-store updates check`, unless 03:17 has passed since.
 
 If it stops with a `FAIL` line, don't go on, and send it to me:
-- **before `== the engine`:** nothing is replaced but the Store's source and `install.sh` (step 2.1) and Lumi's source (step 2.2), and Lumi runs on, so don't roll back yet. If you stop the deploy there, put Lumi's source back: `cd /opt/mediastack/lumi && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src`;
-- **under `== the engine` or later:** roll back the programs (the rollback's steps R2 and R3: R2's op check first, and its list prints nothing yet), then put Lumi's source back as above. Lumi still runs its old release, so the rollback's step R1 isn't needed;
+- **before `== the engine`:** nothing is replaced but the Store's source and `install.sh` (step 2.1) and Lumi's source (step 2.2), and Lumi runs on, so don't roll back yet. If you stop the deploy there, put both sources back with step 3's two lines;
+- **under `== the engine` or later:** roll back the programs (the rollback's steps R2 and R3: R2's op check first, and its list prints nothing yet; R3 puts the Store's source back too), then put Lumi's source back with step 3's first line. Lumi still runs its old release, so the rollback's step R1 isn't needed;
 - **under `== the proposer's socket`, at the very end:** everything else is installed and working, so send it to me before rolling back.
-
-## 4. Lumi's tests
-
-As Develop runs them on the server, on at most 8 CPUs (about ten minutes):
-```
-docker run --rm --cpus 8 -v lumi-gomod:/go/pkg/mod -v lumi-gocache:/root/.cache/go-build -v /opt/mediastack/lumi/src:/src -w /src \
-  golang:1.26.11-alpine go test -count=1 -timeout 30m ./... 2>&1 | grep -vE '^ok|no test files|^go: downloading'; echo "exit ${PIPESTATUS[0]}"
-```
-
-It prints only `exit 0`.
 
 ## 5. Install Lumi
 
@@ -310,16 +316,12 @@ Otherwise wait for your call.
          tr -d '\r' | awk -v l=$l -v w=$w 'NR==1{c=$2} tolower($1)=="x-frame-options:"{f=$2} END{print l" "w": "c" "f}'
      done
    done
-   find "$A/firefox/.mozilla" -type f -perm /044 2>/dev/null | wc -l
-   ls -d "$A/firefox/.mozilla" 2>/dev/null | wc -l
    ```
    It prints:
    - `1073741824`: 1 GiB of shared memory.
    - Six lines, each ending `SAMEORIGIN` (they name no address). A `401` line may end in Tinyauth's own value instead, if Tinyauth sends one: tell me which.
      - `other plain: 403` and `other ws: 403`: another subdomain's origin, refused before Tinyauth;
      - `none plain: 401`, `none ws: 401`, `own plain: 401` and `own ws: 401`: Tinyauth's answer, for no origin and the app's own.
-   - A count of the files in the browser's profile that the group or others may read: a count, never names. If it's above `0`, tell me: the `/config` risk line then gains "and other logins on the server may read them", by a follow-up change.
-   - `1`: the profile folder is where the count looked. A `0` means it's elsewhere: send me `ls -A "$A/firefox"`, which prints the names in the app's folder (no contents).
 4. **In a fresh private window,** open `https://firefox.<your domain>`.
    - It asks for Tinyauth's login, then shows Firefox's desktop.
    - In your browser's developer tools (Network), the desktop page's own answer: tell me its `X-Frame-Options` and, if it has one, whether its `Content-Security-Policy` has `frame-ancestors`. The app's own rule wins over the route's, so this is the one place it shows.
@@ -327,14 +329,23 @@ Otherwise wait for your call.
    - In the desktop's side panel, a file uploads and one downloads, and the clipboard works both ways.
    - **A saved HTML file:** in the desktop's own browser, save any page as HTML into `~/Desktop`, then open it from the side panel's file browser. If your browser shows it as a page (rather than downloading a file), undo Firefox and tell me: a link to that file would run its script as the desktop's own address. This is one of the plan's two unknowns about Selkies.
    - **A sharing link:** the side panel's sharing section lists links that end in a `#` part. Open one in a second private window, after Tinyauth's login, and note what it gives you: watching only, or control of the desktop. Tell me either way. It's behind Tinyauth like the rest, so this records what a link from another page could open, not a hole by itself.
-5. **Keep it or undo it** on the Store page.
+5. **The profile, after that use** (the browser may make some of its files only once it's used):
+   ```
+   A=$(grep -m1 '^APPDATA=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
+   find "$A/firefox/.mozilla" -type f -perm /044 2>/dev/null | wc -l
+   ls -d "$A/firefox/.mozilla" 2>/dev/null | wc -l
+   ```
+   It prints:
+   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. If it's above `0`, tell me: I check the folders above them, and if others can reach them, the `/config` risk line gains "and other logins on the server may read them", by a follow-up change.
+   - `1`: the profile folder is where the count looked. A `0` means it isn't there, even after that use: send me `ls -A "$A/firefox"`, which prints the names in the app's folder (no contents).
+6. **Keep it or undo it** on the Store page.
 
 ## 8. Chrome
 
 Chromium's sandbox behaves differently, so Chrome gets its own run of step 7:
 - ask Lumi for Chrome;
-- read `firefox` as `chrome` in every command;
-- for the profile, count `"$A/chrome/.config/google-chrome"` in place of `.mozilla`.
+- read `firefox` as `chrome` in every command, step 7.5's two profile lines included;
+- in both of those lines, read `.config/google-chrome` in place of `.mozilla`.
 
 ## 9. The morning after
 
@@ -384,25 +395,24 @@ Once Firefox is accepted, two sets of copies can go, and this deploy's stay:
 
 ## Rollback
 
-Use it if a step above says to, or later to go back while the copies remain. Run its steps in order:
+Use it if a step above says to, or later to go back while the copies remain. R1 puts back the Lumi from before this deploy (#76's merge), so run it only while #78's is the live Lumi: after a later Lumi deploy, roll that one back instead. Run its steps in order:
 1. **Lumi first.** An older engine refuses a desktop draft's new fields, so Lumi goes back before the engine.
 2. **Then any op left unfinished, and the waiting desktop drafts.** An op the engine puts back can leave a draft waiting again, so the ops come first. An older engine would read a kept desktop draft without its new fields, and install it without its shared memory, without the origin check and frame rule on its route, and with the generic draft review.
 3. **Then the programs.**
 
 **R1. Lumi:**
 ```
-cd /opt/mediastack/lumi
-[ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src
-cp -p /root/dd32-backup/lumi-install.sh.before install.sh
+cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src
+cp -p /root/dd32-backup/lumi-install.sh.before /opt/mediastack/lumi/install.sh
 for f in lumi.yaml compose.yaml .env; do cmp -s "$f" "/root/dd32-backup/lumi-$f.before" && echo "$f unchanged" || echo "$f differs"; done
 bash install.sh --no-model
 docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps"
 ```
-- The loop prints `unchanged` three times. This deploy changes none of them: install.sh writes `compose.yaml` from the source, the same file in both releases, and the same lines of `.env`. A file that `differs` was changed since the backup, by hand; it's left as it is, so tell me its name, never its contents.
+- The loop prints `lumi.yaml unchanged` and `compose.yaml unchanged`: install.sh leaves `lumi.yaml` alone and writes `compose.yaml` from the source, the same file in both releases. `.env` may print either: install.sh deletes and re-adds three of its lines (`STORE_PROPOSE_UID`, `STORE_PROPOSE_GID` and `COMPOSE_PROFILES`) at every run, so a difference there can be its own. Whatever differs is left as it is: tell me its name, never its contents.
 - install.sh rebuilds the old image from the old source and starts it, with mcp-store, the bot and the rest.
 - The last line prints `0`.
 
-If that build fails, put back the image that was live, and recreate Lumi's containers as install.sh would (Ollama left alone, so it keeps its model):
+If that build fails, put back the image that was live, and recreate Lumi's containers as install.sh would (Ollama left alone, so it keeps its model). This leaves the `lumi-gate` step 5 installed in `/usr/local/sbin`, which #78 didn't change:
 ```
 cd /opt/mediastack/lumi && docker tag lumi:before-dd32 lumi:local && docker compose up -d --force-recreate lumi mcp-seerr mcp-ops $(docker compose config --services | grep -E '^mcp-(accounts|github|merge|review|arr|sab|store)$')
 ```
@@ -425,7 +435,7 @@ done
 ```
 It prints the waiting desktop drafts' ids, or nothing. Discard each with `aurora-store discard <id> -y`.
 
-An installed desktop draft stays. An older engine can undo it from its record, and its route file stays as written, with its origin check and frame rule.
+An installed desktop draft stays. An older engine can undo it from its record, and its route file stays as written, with its origin check and frame rule. Its panel then shows the generic draft review, without the desktop lines. A waiting draft that isn't a desktop stays waiting: an older engine installs it without the origin check and frame rule, as before this deploy.
 
 **R3. The programs.** Run R2's op check once more: it prints `0` (else stop, and send me the count). Then:
 ```
