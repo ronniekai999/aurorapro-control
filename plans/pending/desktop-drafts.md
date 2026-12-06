@@ -20,9 +20,9 @@ them from being drafts:
    - BOINC uses 8080 and 8181 the same way.
 
    A draft has one port, so once their shared memory is taken, Lumi would refuse them:
-   "it needs 2 ports, and the Store gives an app one". (Today 78 of them are refused
-   first by their shared-memory entry, below; the 5 without a required one get the
-   two-port reason.)
+   "it needs 2 ports, and the Store gives an app one". (Today 78 of the 83 that open are
+   refused first by their shared-memory entry, below; the 5 without a required one get
+   the two-port reason.)
 2. **Shared memory.** Nearly all of them list a `custom` entry `shm_size: 1gb`, required
    for most and optional for a few ("needed for any modern website to function like
    youtube"). Lumi's fit refuses any required `custom` entry (`WhyCustom`), and a draft
@@ -149,7 +149,7 @@ gets this block only when it's reinstalled (3.2 lists them).
   install") or in "What it left out" (which lists optional items).
 - **Login chip** (`templates/draft.html` and `templates/icons.html`'s `login-chips`, which
   installed drafts use too): "Its own login: none" instead of "Its own login: not known".
-  An installed draft's panel (`store/page/drafts.go`'s `appView`) gains a desktop flag for
+  An installed draft's panel (`appView`, in `store/page/page.go`) gains a desktop flag for
   it, read from the engine's draft list; when the engine doesn't list that draft any more,
   the chip stays "not known".
 - **Risks** (`catalog.Draft.App`'s `Risks`), instead of the draft's generic login risk:
@@ -245,9 +245,8 @@ and real-Caddy tests named below and sees each one PASS.
       desktop with `shm_mib`, so the new rows, and from 1.2 the chip, risk lines and
       stack-network sentence, are drawn at phone widths in CI's Chromium.
     - CLAUDE.md's Store invariants say a draft may carry `desktop` and `shm_mib`, and
-      nothing else beyond its fields. Its workflow section says no deploy of the Store's
-      programs until desktop drafts 3.2 (a deploy before it would take desktop drafts
-      without their route's origin check); 3.2 removes that line.
+      nothing else beyond its fields. (The no-deploy-until-3.2 line is already in
+      CLAUDE.md's workflow section, from this plan's own PR.)
 - Verification command:
   - `go vet ./... && go test -count=1 ./...`.
   - CI's real-compose job runs a new test, `TestComposeTakesADesktopDraftsSharedMemory`,
@@ -255,8 +254,9 @@ and real-Caddy tests named below and sees each one PASS.
     and its PASS-line check. `docker compose config` takes a rendered desktop draft with
     `shm_mib: 1024` and normalises `shm_size` to `1073741824`.
 - Files likely touched: `store/catalog/draft.go`, `store/catalog/catalog.go`,
-  `store/render/render.go`, `store/page/drafts.go`, their tests,
-  `.github/workflows/ci.yml`, `CLAUDE.md`.
+  `store/render/render.go`, `store/page/drafts.go`, `store/page/browser_test.go`, their
+  tests, `store/engine/` (the new real-compose test), `.github/workflows/ci.yml`,
+  `CLAUDE.md`.
 - Test seams: `DecodeDraft` and `CheckDraft`, `render.Compose`, the page's review
   render.
 - Blocked by: container updates 1.1 (PR #42) merged, and this plan merged.
@@ -300,8 +300,10 @@ and real-Caddy tests named below and sees each one PASS.
   with its PASS lines.
 - Files likely touched: `store/render/render.go`, `store/catalog/draft.go` (the risks),
   `store/engine/review.go`, `store/page/templates/draft.html`,
-  `store/page/templates/icons.html`, `store/page/drafts.go`, their tests,
-  `.github/workflows/ci.yml`, `CLAUDE.md`.
+  `store/page/templates/icons.html`, `store/page/drafts.go`, `store/page/page.go`
+  (`appView`), their tests, `.github/workflows/ci.yml` (its real-Caddy step runs
+  `./store/page/` for `TestTheRouteThroughARealCaddy` and `./store/render/` for the
+  other two), `CLAUDE.md`.
 - Test seams: the rendered route through a real Caddy; the page's review render; the
   engine's review.
 - Blocked by: 1.1 merged.
@@ -317,7 +319,9 @@ port 3000.
   - **Fields and Bind:** `internal/store`'s `Draft` gains `Desktop` and `ShmMiB` with the
     engine's JSON names, both `omitempty`, so a draft without them sends nothing new
     and today's 36 drafts keep their bytes. `Bind` covers each only when it's set, so
-    today's cards keep their bind.
+    today's cards keep their bind. `TestBind` (`internal/store/draft_test.go`) pins
+    both: each field changes the bind when set, and a draft without them binds as
+    today.
   - **Fit, builder and reasons:** they follow "What changes".
     - `WhyCustom` becomes "it needs a container option the Store doesn't give (such as
       kernel settings)".
@@ -329,9 +333,11 @@ port 3000.
       - "it lists shared memory twice".
     - The edge cases are table tests in `fit_test.go`, never edits to the vendored
       `linuxserver.json`: binary units, a decimal, a value that isn't whole MiB, under
-      64 MiB, over 2 GB, two entries, an optional entry (taken, and not in `left_out`),
-      required shared memory without
-      a pair (Pelorus), the 8080/8181 pair, and a pair plus a third port.
+      64 MiB, over 2 GB, exactly 2048 MiB (taken), upper-case units (`1GB`), two
+      entries, an optional entry (taken, and not in `left_out`), required shared memory
+      without a pair (Pelorus), the 8080/8181 pair, a pair written with `/tcp`, a pair
+      plus a third port, and a desktop with another required `custom` entry (the only
+      case that reaches the reworded `WhyCustom`: no image on the list does).
     - The required-`custom` check moves from its place today (after devices, before
       security options) to right after the port check; every other check keeps its
       place. So a pair plus a third port (Calibre) is refused as "it needs 3 ports, and
@@ -343,12 +349,18 @@ port 3000.
   - **The card, the model view and the snapshot:**
     - The Store card (`internal/bot/storedraft.go`) shows the "Shared memory" and "Its
       port" lines.
-    - `View` gains `Desktop`, as "What changes" says.
+    - `View` gains `Desktop`, as "What changes" says, and the `store.search` and
+      `store.inspect` tool descriptions (`internal/store/server.go`) say what it means:
+      a whole desktop, shown in a web page.
+    - `TestTheSnapshotsRealShapes` pins that the "may have no web page" hint doesn't
+      fire for desktops whose descriptions would trip it (Blender, ONLYOFFICE, Opera).
     - `Search` multiplies a desktop's score by 0.85. `TestViewsAndSearch`'s RSS cases
-      (`linuxserver_test.go`) hold unchanged (its comment says why), and they bound the
-      factor from above. New cases bound it from below: "email client" has Thunderbird
-      as its first result overall (at 0.5, ddclient moves ahead), and "firefox" has
-      Firefox first. Its check of `View`'s JSON keys gains `desktop`.
+      (`linuxserver_test.go`) hold unchanged, and they bound the factor from above (they
+      fail at 0.91). Their comment, which says Thunderbird comes first "as no draft", is
+      rewritten to cite the factor. A new case bounds it from below: "email client" has
+      Thunderbird as its first result overall (at 0.41 or below, ddclient moves ahead).
+      So the tests allow about 0.42 to 0.905. Its check of `View`'s JSON keys gains
+      `desktop`.
     - The snapshot tests' count goes from 36 to 119: `TestTheSnapshotGivesTheSharedDrafts`
       and `internal/bot/storedraft_test.go`'s `TestEverySnapshotDraftsCardFits`, whose
       every card must still fit its 1900 units with the new lines.
@@ -356,7 +368,9 @@ port 3000.
     - Lumi's README and `fit.go`'s "What mcp-store enforces" comments say the new rules.
 - Verification command: Lumi's `go vet ./... && go test -count=1 ./...`.
 - Files likely touched: `internal/store/fit.go`, `internal/store/draft.go`,
-  `internal/store/view.go`, `internal/store/linuxserver_test.go`, `internal/bot/storedraft.go`, `internal/bot/storedraft_test.go`,
+  `internal/store/view.go`, `internal/store/server.go`, `internal/store/draft_test.go`,
+  `internal/store/linuxserver_test.go`, `internal/bot/storedraft.go`,
+  `internal/bot/storedraft_test.go`,
   `internal/store/testdata/linuxserver-drafts.json`, `snapshot_test.go`, `fit_test.go`,
   `README.md`.
 - Test seams: `Judge` on the snapshot, `TestTheSnapshotGivesTheSharedDrafts`, and the
@@ -380,9 +394,9 @@ port 3000.
     one, Firefox's and Chrome's included.
   - **The runbook:** `docs/desktop-drafts-deploy.md` holds 3.2's steps, with a named
     command for every check, and its rollback.
-    - The rollback puts Lumi back first, by its `deploy/install.sh` from the previous
-      source (the bot and mcp-store together; an older engine refuses its desktop drafts'
-      new fields).
+    - The rollback puts Lumi back first, by its `deploy/install.sh` from
+      `/root/dd32-backup/lumi-src.before`, or by retagging `lumi:before-dd32` (the bot and
+      mcp-store together; an older engine refuses its desktop drafts' new fields).
     - Then it discards any waiting desktop draft, because an older engine reads a kept
       draft without its new fields and would install it without its shared memory.
     - Then the programs. It says that an installed draft's route keeps its origin check
@@ -410,23 +424,34 @@ port 3000.
     - those compose files name no env file but `.env` and `wg-easy-init.env`, and use
       no `include`, `extends` or `label_file`;
     - Docker's disk has 10 GiB free;
-    - `docker version`'s server version, recorded and checked against Docker's own
-      release notes on publishing to 127.0.0.1 (older engines had cases where such a
-      port was reachable from other machines; a desktop has no login of its own);
+    - Docker's server version is 28.3.3 or later, or 28.0.0 or later with no firewalld
+      running, and none of `allow-direct-routing` (daemon), a bridge's
+      `trusted_host_interfaces`, or `DOCKER_INSECURE_NO_IPTABLES_RAW=1` is in use. Docker's
+      28 release notes: 28.0.0 stopped neighbour hosts reaching ports published on a
+      loopback address; 28.3.3 fixed CVE-2025-54388 (after a firewalld reload, such
+      ports were reachable from the network); the three settings reopen it. A desktop
+      has no login of its own, so a failure here holds the desktop installs (not the
+      deploy) until Ronnie decides;
     - Caddy's container has the same `DOMAIN` as the stack's `.env` (`docker exec caddy
       printenv DOMAIN` compared, printing only "same" or "differs"), since routes read
       it from Caddy's environment;
-    - the appdata disk's mount options (`findmnt -T <APPDATA>`), and whether they hold
-      `nosuid` and `nodev`, told to Ronnie (the desktops' server-disk risk).
+    - the appdata and library disks' mount options (`findmnt -T <APPDATA>` and
+      `findmnt -T <DATA_ROOT>`), and whether they hold `nosuid` and `nodev`, told to
+      Ronnie (the desktops' server-disk risk).
 
     A failed rule-9 pre-check doesn't stop the deploy, because the check refuses that
     entry on its own. It goes into container updates 1.2's task. A failed `git log` or
-    `DOMAIN` check stops it. The mount options are for Ronnie to know, not a gate.
+    `DOMAIN` check stops it. A failed Docker check holds the desktop installs. The mount
+    options are for Ronnie to know, not a gate. (Rule 9's other conditions, links, one
+    document and 1 MiB, the engine checks itself.)
   - **The deploy, by the runbook:**
     - Back up first: the programs to `.bak-dd32`, and their sha256s, the source and
-      `install.sh` to `/root/dd32-backup`.
+      `install.sh` to `/root/dd32-backup`; Lumi's live source to
+      `/root/dd32-backup/lumi-src.before` (as Lumi's README does for its own deploys),
+      and its running image tagged `lumi:before-dd32`. The rollback runs from these.
     - Then `deploy/install.sh`, then Lumi from master by Lumi's `deploy/install.sh` (the
-      bot and mcp-store together, as 2.1 says).
+      bot and mcp-store together, as 2.1 says). The runbook lists every Lumi PR merged
+      since Lumi's last deploy, since they ship too.
     - Then `aurora-store updates check` once by hand. Its list goes into container
       updates 1.2's task: the first real-Docker answers (the settings hash against the
       containers' labels, profiles, the registry).
@@ -454,8 +479,8 @@ port 3000.
     - CLAUDE.md's `server/` paragraph records the deploy, the new backup, and that
       container updates 1.1 is live with its nightly check, and the workflow section's
       "no deploy of the Store's programs until desktop drafts 3.2" line goes.
-    - The runbook lists the drafts installed before this deploy (`aurora-store
-      activity`), which keep their old route without the origin check. Reinstalling
+    - The runbook lists the drafts installed before this deploy (`aurora-store drafts`,
+      the installed ones), which keep their old route without the origin check. Reinstalling
       each is Ronnie's call; CLAUDE.md names the ones he keeps as they are.
     - `.bak-s34l` and `/root/s34l-backup` are removed once Firefox is accepted, and
       CLAUDE.md says so.
@@ -498,7 +523,11 @@ port 3000.
   script as the desktop's own origin), and whether its page checks where a `postMessage`
   comes from, are unknown. Both need Ronnie's Tinyauth session and are left as known
   gaps.
-- Whether Selkies' page acts on query or fragment parameters is unknown. A link into a
+- LinuxServer's configuration guide says uploads land in the desktop's `~/Desktop`, which
+  its file browser also serves, and that the page reads a URL fragment for sharing roles
+  when no master token is set. Both bear on the two items above and are checked by hand
+  at 3.2 (a saved HTML file opened from the file browser; a link with a fragment).
+- Beyond that, whether Selkies' page acts on query or fragment parameters is unknown. A link into a
   desktop carries no `Origin`, so the origin check doesn't cover a link from another page;
   it still needs Ronnie's Tinyauth session.
 - A desktop's `/config` grows without bound on APPDATA's disk, images are 1 to 5 GB, an
@@ -517,8 +546,11 @@ port 3000.
     browser doesn't mark as from another site aside), before Tinyauth;
   - a desktop's review says it has no login of its own, gives a root terminal, keeps a
     profile, reaches the home network, and can leave root's files on the server's disk;
-  - no deploy of the Store's programs between this plan's 1.1 merge and 3.2: a deploy in
-    that window would take desktop drafts without their route's origin check.
+  - no deploy of the Store's programs from #42's merge until 3.2 (CLAUDE.md says so from
+    this plan's PR on): before 3.2, a deploy would ship the update check without 3.2's
+    rule-9 pre-checks, and from 1.1 on it would take desktop drafts without their route's
+    origin check. If this plan stalls, lifting that line is Ronnie's call, by a reviewed
+    change to CLAUDE.md.
 - **Never:**
   - a draft that carries another container option (devices, capabilities, security
     options, sysctls, privileged mode, host networking);
