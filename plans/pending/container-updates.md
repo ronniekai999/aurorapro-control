@@ -124,8 +124,11 @@ These rules hold in every step below.
      entry's candidate from before it was pinned goes the same way, but for an image the
      pin itself names, read whole as having the pin's digest (pinned to the candidate's
      digest): it keeps its candidate tag and its record, so the check that replaces it, or
-     rule 7, removes it; a pin to a platform manifest's digest rather than the index
-     digest it was pulled by doesn't count, and that image goes. One whose digests can't
+     rule 7, removes it. A pin to a platform manifest's digest rather than the index
+     digest it was pulled by doesn't count on the containerd store (another digest is
+     another image there), nor on the classic store until that pin has been pulled; once
+     it has, the image carries that digest too and is kept, under the digest it was
+     recorded by. One whose digests can't
      be read stays as it was; one that's gone leaves the record. Its failed-last-time mark
      stays, and still holds if that image comes back on the app's own tag. The candidate
      tag is taken off by name before it names a new candidate, so an image it alone named
@@ -676,7 +679,8 @@ work on the server, and the dashboard's Store tile shows the count.
 - Acceptance criteria:
   - A tab listing the four groups: each entry's state and its reason, both images' dates, an
     Update button per entry in `update` or `failed last time` (labelled "Try again"), Update
-    all, Check now (greyed while a check runs and for 15 minutes after one), and the last
+    all, Check now (greyed while a check runs and for the wait a 429 gives, which counts from
+    the last check that got past its first reads), and the last
     check's time and whether it was the nightly one. Checks aren't in Activity; update ops
     are, as any op.
   - The page sends only entry names with the image ids it showed. The routes (`GET
@@ -847,7 +851,7 @@ journal's database copies); `stack update` and the other pulls (the decision log
 and that a restart during an update (Lumi's `ops.restart`, a `docker restart`) is caught
 and put back (rule 4.6); the programs' backup names
 (`.bak-u<step>`) and the rollback order above; and, in the Workflow section, that Phase 1
-of this plan deploys as one (the decision log's row), except 1.1, which went with desktop
+of this plan deploys as one (the decision log's row), except 1.1, which goes with desktop
 drafts 3.2 (`plans/pending/desktop-drafts.md`).
 
 ## Decision log

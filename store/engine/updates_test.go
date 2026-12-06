@@ -2525,3 +2525,63 @@ func TestAMarkOnATagMovedImageIsNeverGuessed(t *testing.T) {
 	}
 	neverChanged(t, d)
 }
+
+// PR #44's fourth review: a candidate that failed, then pinned by a platform
+// manifest's digest of the same image (on the classic store, once that pin
+// is pulled, the image carries both digests), keeps the digest its mark was
+// recorded by; and wherever the tag-moved path finds the image that failed,
+// by any of its digests, the mark holds.
+func TestTheMarkHoldsThroughAPinByAnotherDigestOfTheSameImage(t *testing.T) {
+	ref := "example.com/sonarr:latest"
+	for _, recorded := range []string{dg("b"), dg("c")} { // as this engine records it; as an older record could
+		e, d, _ := updFixture(t)
+		d.images["example.com/sonarr@"+dg("b")] = iid("e") // its index digest, which failed
+		d.images["example.com/sonarr@"+dg("c")] = iid("e") // a platform manifest's, pulled for the pin
+		d.images[candidateTag("sonarr")] = iid("e")
+		must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: recorded, Failed: dg("b")}}}))
+		d.compose["sonarr"], d.compose["sonarr4k"] = ref+"@"+dg("c"), ref+"@"+dg("c")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != iid("e") || s.Digest != recorded || s.Failed != dg("b") {
+			t.Errorf("recorded %s, pinned: %+v", recorded[:12], s)
+		}
+		// Unpinned; a pull outside the Store has put that image on the tag.
+		d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+		d.images[ref] = iid("e")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Failed != dg("b") {
+			t.Errorf("recorded %s, unpinned with the failed image on its tag: %+v", recorded[:12], s)
+		}
+		neverChanged(t, d)
+	}
+}
+
+// A pinned entry whose containers already run its candidate (the pin
+// applied) records no candidate and keeps no candidate tag; the image stays,
+// in use.
+func TestAPinnedEntryRunningItsCandidateRecordsNone(t *testing.T) {
+	e, d, _ := updFixture(t)
+	ref := "example.com/sonarr:latest@" + dg("b")
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.images[candidateTag("sonarr")] = iid("e")
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}))
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		c := d.containers[svc]
+		c.image, c.id = ref, iid("e")
+		d.containers[svc] = c
+		d.compose[svc] = ref
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != "" || s.Digest != "" {
+		t.Errorf("pinned, running its candidate: %+v", s)
+	}
+	if _, ok := d.images[candidateTag("sonarr")]; ok || d.removed[iid("e")] {
+		t.Error("the candidate tag stays, or the image it runs went")
+	}
+	neverChanged(t, d)
+}

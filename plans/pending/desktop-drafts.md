@@ -456,8 +456,13 @@ port 3000.
       backend (experimental from Docker 29) keeps loopback-published ports closed to the
       network isn't known, so it counts as a failure. A `docker info` with no such line
       (the field came in 2025, after the first 28 releases) counts as iptables when the
-      daemon is older than 29, which has no other backend. A desktop has no login of its own, so
-      a failure here holds the desktop installs (not the deploy) until Ronnie decides;
+      daemon is older than 29, which has no other backend. And Docker's own firewall rules
+      are on: `"iptables": false` in `/etc/docker/daemon.json`, or `--iptables=false` on
+      dockerd's command line (`ps -o args= -C dockerd`, and the unit's `ExecStart`), is a
+      failure. With it off Docker writes none of the filtering 28.0.0 and 28.3.3 rely on,
+      and "Firewall Backend" still says iptables (measured on 29.9.3), so that line
+      can't show it. A desktop has no login of its own, so a failure here holds the
+      desktop installs (not the deploy) until Ronnie decides;
     - Caddy's container has the same `DOMAIN` as the stack's `.env` (`docker exec caddy
       printenv DOMAIN` compared, printing only "same" or "differs"), since routes read
       it from Caddy's environment;

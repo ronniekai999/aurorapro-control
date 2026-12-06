@@ -961,7 +961,13 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 					s.Digest = prev.Digest
 				}
 			case has:
+				// Its registry digest stays the one it was recorded by (the
+				// failed mark's), if any: the pin may name another digest of
+				// the same image (a platform manifest's, on the classic store).
 				s.Candidate, s.Digest = old, pinDigest(ref)
+				if old == prev.Candidate && prev.Digest != "" {
+					s.Digest = prev.Digest
+				}
 			case isTag:
 				e.untagCandidate(ctx, ent.Name)
 			default:
@@ -1041,15 +1047,15 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 				return "", "", "", err
 			}
 			digest := ""
-			switch {
-			case tagID == prev.Candidate:
+			if tagID == prev.Candidate {
 				digest = prev.Digest // the same candidate, pulled onto the tag: its mark holds
-			case digestRE.MatchString(prev.Failed):
+			}
+			if digestRE.MatchString(prev.Failed) && digest != prev.Failed {
 				// The image that failed, put on the tag by a pull outside the
-				// Store after its candidate went (a pin in between): known by
-				// that digest, read whole, so its mark holds. One whose
-				// digests can't be read leaves the entry unreadable this time,
-				// mark and all, rather than guess either way.
+				// Store (after its candidate went, or recorded by another of
+				// its digests): known by that digest, read whole, so its mark
+				// holds. One whose digests can't be read leaves the entry
+				// unreadable this time, mark and all, rather than guess.
 				has, err := e.hasDigest(ctx, tagID, prev.Failed)
 				if err != nil && err != errImageGone {
 					return "", "", "", err
