@@ -41,11 +41,18 @@ type Draft struct {
 	ShmMiB int `json:"shm_mib,omitempty"`
 }
 
-// DesktopPairs are LinuxServer's desktop port pairs, each HTTP port (the one
+// desktopPairs are LinuxServer's desktop port pairs, each HTTP port (the one
 // a desktop draft may have) to the HTTPS one beside it: 3000 and 3001, and
 // BOINC's 8080 and 8181. The HTTPS port, with its own self-signed
 // certificate, is never published: Caddy gives every Store app HTTPS.
-var DesktopPairs = map[int]int{3000: 3001, 8080: 8181}
+var desktopPairs = map[int]int{3000: 3001, 8080: 8181}
+
+// DesktopHTTPSPort is the HTTPS port LinuxServer lists beside a desktop's
+// HTTP port, and whether port is one a desktop draft may have.
+func DesktopHTTPSPort(port int) (int, bool) {
+	https, ok := desktopPairs[port]
+	return https, ok
+}
 
 // Who proposed a draft, as the engine records it in the draft's file.
 const (
@@ -326,7 +333,7 @@ func CheckDraft(d Draft) error {
 	if !config {
 		bad = append(bad, "a draft mounts /config, LinuxServer's settings folder")
 	}
-	if _, ok := DesktopPairs[d.Port]; d.Desktop && !ok {
+	if _, ok := DesktopHTTPSPort(d.Port); d.Desktop && !ok {
 		bad = append(bad, "a desktop's port is the HTTP one of LinuxServer's pair: 3000, or 8080 (BOINC's)")
 	}
 	if d.ShmMiB != 0 && !d.Desktop {

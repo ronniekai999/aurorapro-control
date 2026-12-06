@@ -334,7 +334,7 @@ func draftRows(c catalog.Choices, dp *draftPage) []reviewRow {
 		rows = append(rows, reviewRow{Icon: "chip", Title: "Shared memory", Detail: shmWords(dp.ShmMiB),
 			Note: "Its container's /dev/shm, which a browser needs more of than Docker's 64 MB. The Store gives at most 2 GB."})
 	}
-	if https, ok := catalog.DesktopPairs[dp.Port]; dp.Desktop && ok {
+	if https, ok := catalog.DesktopHTTPSPort(dp.Port); dp.Desktop && ok {
 		rows = append(rows, reviewRow{Icon: "plug", Title: "Its port", Detail: strconv.Itoa(dp.Port) + ", behind Caddy's HTTPS",
 			Note: "LinuxServer also lists " + strconv.Itoa(https) + " (HTTPS with its own certificate), which the Store doesn't publish."})
 	}

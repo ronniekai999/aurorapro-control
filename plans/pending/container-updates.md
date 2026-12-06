@@ -120,8 +120,9 @@ These rules hold in every step below.
      of that same repository naming the image (moby's `getSameReferences`), so a tag of
      that repository added in the moment between that last read and the removal would go
      with it; another repository's never, and on the classic store no tag at all. A pinned
-     entry's candidate from before it was pinned goes the same way; its failed-last-time
-     mark stays.
+     entry's candidate from before it was pinned goes the same way, but for an image the
+     pin itself names (pinned to the candidate's digest: only its tag goes); its
+     failed-last-time mark stays.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits), counted
@@ -152,7 +153,8 @@ These rules hold in every step below.
    again from the containers as they are), so the tab, the tile and Lumi never offer an
    update that's already applied. `failed last time` is a mark on the candidate's digest:
    every rewrite (a check's, a recover's, an abandon's) keeps it while that digest is still
-   the candidate and the entry doesn't run it; a check that finds another digest drops it,
+   the candidate and the entry doesn't run it, or while the entry is pinned (its candidate
+   gone, rule 1: so the same image is still marked if it's unpinned); a check that finds another digest drops it,
    and so does an update of that digest that ends `done` (an entry running its candidate
    reads `current`).
 3. **Settings changed**: the hash compose would give the service with its image set to the
@@ -408,7 +410,8 @@ These rules hold in every step below.
    copies may be the only database from before the update), it untags the
    engine's own tags by name (never by id, never forced), removes the database copies in the
    journal, and removes each image a removed tag held (its digest references, by name; never
-   by its id), only when it has no tags left and no container uses it. Candidates of entries gone from the list (an app
+   by its id), only when it has no tags left and no container uses it, with rule 1's caveat
+   for the containerd image store. Candidates of entries gone from the list (an app
    removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check, and, for one whose catalog has

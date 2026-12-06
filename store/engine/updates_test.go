@@ -2142,6 +2142,56 @@ func TestAPinnedEntrysOldCandidateGoesAndItsMarkStays(t *testing.T) {
 	neverChanged(t, d)
 }
 
+// pinnedFixture is sonarr with a candidate (iid e, digest b) downloaded by
+// a first check, then its pair pinned to ref.
+func pinnedFixture(t *testing.T, pin string, between func(d *updDocker)) (*Engine, *updDocker) {
+	t.Helper()
+	e, d, reg := updFixture(t)
+	reg.digests["example.com/sonarr:latest"] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("e") || s.Digest != dg("b") {
+		t.Fatalf("before: %+v", s)
+	}
+	between(d)
+	d.compose["sonarr"], d.compose["sonarr4k"] = pin, pin
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != "" || s.Digest != "" {
+		t.Errorf("pinned: %+v", s)
+	}
+	neverChanged(t, d)
+	return e, d
+}
+
+// Pinned to its candidate's own digest, before its containers are made
+// again: the candidate's tag goes, but the image the pin names stays for
+// them, not downloaded again.
+func TestAnEntryPinnedToItsCandidateKeepsThatImage(t *testing.T) {
+	_, d := pinnedFixture(t, "example.com/sonarr:latest@"+dg("b"), func(*updDocker) {})
+	if _, ok := d.images[candidateTag("sonarr")]; ok {
+		t.Error("the candidate's tag stays")
+	}
+	if d.removed[iid("e")] || d.images["example.com/sonarr@"+dg("b")] != iid("e") {
+		t.Error("the image the pin names was removed")
+	}
+}
+
+// A candidate whose tag went already (a stop between the tag moving and the
+// list being written) still goes once pinned: the recorded one, by its
+// digest reference.
+func TestAPinnedEntrysRecordedCandidateGoesWithoutItsTag(t *testing.T) {
+	_, d := pinnedFixture(t, "example.com/sonarr:latest@"+dg("a"), func(d *updDocker) {
+		delete(d.images, candidateTag("sonarr"))
+	})
+	if _, ok := d.images["example.com/sonarr@"+dg("b")]; ok || !d.removed[iid("e")] {
+		t.Error("the recorded candidate stays")
+	}
+}
+
 // A replaced candidate's image is removed by its digest reference. Its tags
 // are read again right before that, so a tag of the very repository the
 // reference names, added since the first read (a pull of the app's own tag

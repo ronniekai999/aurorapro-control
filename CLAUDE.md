@@ -186,8 +186,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   is then 3000 or 8080, the HTTP one of LinuxServer's pairs) and `shm_mib` (shared
   memory, 64 to 2048 MiB, for a desktop only, written as compose's `shm_size`). Every
   value is checked (`CheckDraft`), and the rest is the engine's (`Draft.App`): no
-  setting, secret, device, capability, security option, sysctl, network choice beyond
-  the review's two, or second port. `desktop` is the proposer's word: it decides the
+  setting, secret, device, capability, security option, sysctl, network, second port, or
+  choice beyond the review's two. `desktop` is the proposer's word: it decides the
   port rule and the review's wording, never a safety control.
 - The page (`aurora-store-page.service`) runs as its own system user, in its own group
   and aurora-store only, sandboxed (no network, no capabilities, writes nowhere). Its
@@ -273,7 +273,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   the image (moby's `getSameReferences`), so one added in the moment between that last
   read and the removal would go with it; another repository's (the Store's own candidate
   tag among them) never. A pinned entry's candidate from before it was pinned goes the
-  same way (its failed-last-time mark stays), and a Check now that fails at its first
+  same way (but for an image the pin names, which keeps all but its candidate tag; its
+  failed-last-time mark stays), and a Check now that fails at its first
   reads (`updates.json`, the list) spends no 15 minutes. An image a pull or build
   outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
   goes the same way once it's replaced or the entry is current and nothing else names

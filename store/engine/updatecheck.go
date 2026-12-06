@@ -714,15 +714,47 @@ func (e *Engine) tagCandidate(ctx context.Context, name, id string, pulled bool)
 // untagCandidate takes the entry's candidate tag off, by name, never forced,
 // then removes the image it named (removeIfUnused) when nothing holds it.
 func (e *Engine) untagCandidate(ctx context.Context, name string) {
+	if id := e.dropCandidateTag(ctx, name); id != "" {
+		e.removeIfUnused(ctx, id)
+	}
+}
+
+// dropCandidateTag takes the entry's candidate tag off, by name, never
+// forced, and says which image it named ("" when there was none, or the tag
+// stays).
+func (e *Engine) dropCandidateTag(ctx context.Context, name string) string {
 	id := e.candidateID(ctx, name)
 	if id == "" {
-		return
+		return ""
 	}
 	if _, err := e.Run.Run(ctx, "docker", "image", "rm", candidateTag(name)); err != nil {
 		e.checkLog("update check: %s's old candidate tag stays (Docker refused to remove it)", name)
-		return
+		return ""
 	}
-	e.removeIfUnused(ctx, id)
+	return id
+}
+
+// pinDigest is the digest a pinned reference names.
+func pinDigest(ref string) string {
+	if i := strings.LastIndex(ref, "@"); i >= 0 {
+		return ref[i+1:]
+	}
+	return ""
+}
+
+// imageHasDigest says whether image id is known by digest dg (one of its
+// RepoDigests); when that can't be read it says yes, so the image stays.
+func (e *Engine) imageHasDigest(ctx context.Context, id, dg string) bool {
+	refs, err := e.repoDigests(ctx, id)
+	if err != nil {
+		return true
+	}
+	for _, r := range refs {
+		if strings.HasSuffix(r, "@"+dg) {
+			return true
+		}
+	}
+	return false
 }
 
 // removeIfUnused removes an image only when no tag names it and no container
@@ -842,12 +874,16 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	if pinned(ref) {
 		// Never asked about: a candidate from before it was pinned goes
 		// (rule 1, as for a current entry), its tag and then its image once
-		// nothing holds it. Its failed-last-time mark stays: the mark is the
-		// image's digest, so it still holds if the entry is unpinned and the
-		// same image comes back.
-		e.untagCandidate(ctx, ent.Name)
-		if prev.Candidate != "" && prev.Candidate != cs[0].ID {
-			e.removeIfUnused(ctx, prev.Candidate)
+		// nothing holds it, but for an image the pin names (pinned to the
+		// candidate's own digest, its containers not yet made again): its
+		// tag goes, and the image stays for them. Its failed-last-time mark
+		// stays: the mark is the image's digest, so it still holds if the
+		// entry is unpinned and the same image comes back.
+		id := e.dropCandidateTag(ctx, ent.Name)
+		for _, old := range []string{id, prev.Candidate} {
+			if old != "" && old != cs[0].ID && !e.imageHasDigest(ctx, old, pinDigest(ref)) {
+				e.removeIfUnused(ctx, old)
+			}
 		}
 		s.State, s.Candidate, s.Digest = StatePinned, "", ""
 		return s

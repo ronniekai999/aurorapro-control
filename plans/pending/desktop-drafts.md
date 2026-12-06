@@ -135,11 +135,14 @@ What it can't stop: a request that carries no `Origin` at all (a link, an image,
 script), and a `null` POST from a browser that sends no `Sec-Fetch-Site` (every current
 major browser sends it). What it refuses besides attacks: an outside sign-in service
 posting back to a draft app, another site's cross-origin call, a browser extension's, and
-an app's own PUT, PATCH or DELETE from one of its pages whose referrer policy is
-`no-referrer` (the browser sends `Origin: null` with `Sec-Fetch-Site: same-origin`, and
-only a POST is let through). No Store app does that today, and a draft that needs it
-shows it at its install's acceptance (3.2's upload and download check, for a desktop). Installed drafts keep the route they were installed with: an existing draft
-gets this block only when it's reinstalled (3.2 lists them).
+every call from a page the app serves sandboxed (a CSP `sandbox`, or a sandboxed frame):
+such a page has an opaque origin, so its requests, form posts and CORS preflights carry
+`Origin: null` marked `cross-site`. (A `no-referrer` page's own `fetch()` and XHR calls,
+of any method, still carry its real origin: the browser blanks it only for its form
+posts.) No Store app does that today, and a draft that needs it shows it at its
+install's acceptance (3.2's upload and download check, for a desktop). Installed drafts
+keep the route they were installed with: an existing draft gets this block only when
+it's reinstalled (3.2 lists them).
 
 **The page and the engine's review, for a desktop draft:**
 - **Rows** (`store/page/drafts.go`'s `draftRows`, after the image row):
@@ -446,7 +449,9 @@ port 3000.
       ports were reachable from the network); the three settings reopen it. `docker info`'s
       "Firewall Backend" is iptables (with or without firewalld): whether the nftables
       backend (experimental from Docker 29) keeps loopback-published ports closed to the
-      network isn't known, so it counts as a failure. A desktop has no login of its own, so
+      network isn't known, so it counts as a failure. A `docker info` with no such line
+      (the field came in 2025, after the first 28 releases) counts as iptables when the
+      daemon is older than 29, which has no other backend. A desktop has no login of its own, so
       a failure here holds the desktop installs (not the deploy) until Ronnie decides;
     - Caddy's container has the same `DOMAIN` as the stack's `.env` (`docker exec caddy
       printenv DOMAIN` compared, printing only "same" or "differs"), since routes read
@@ -575,7 +580,8 @@ port 3000.
 - **Never:**
   - a draft that carries another container option (devices, capabilities, security
     options, sysctls, privileged mode, host networking);
-  - shared memory over 2 GB, or on an app that isn't a desktop;
+  - shared memory over 2 GB, or on a draft that isn't a desktop (a hand-written catalog
+    entry may carry it, under the same bounds);
   - a second published port.
 
 ## Progress

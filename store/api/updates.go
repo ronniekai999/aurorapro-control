@@ -33,7 +33,8 @@ func (s *Server) updates(w http.ResponseWriter, _ *http.Request) {
 // checkUpdates is Check now: 202 at once, the check running in the
 // background on the engine's lifetime (tracked, so a stop waits for it as
 // for an op); 409 while an op or another check holds the engine's lock; 429
-// within 15 minutes of the last one asked for.
+// within 15 minutes of the last one asked for that got past its first reads
+// (engine.CheckNow).
 func (s *Server) checkUpdates(w http.ResponseWriter, _ *http.Request) {
 	run, started, err := s.Engine.CheckNow()
 	var soon *engine.ErrCheckSoon
