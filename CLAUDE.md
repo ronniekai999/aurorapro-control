@@ -268,7 +268,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   marks), and removes only its own candidates: their tag by name, never forced, then,
   when no tag names that image (its `RepoTags` but for the digest references the
   containerd store lists there too: counted whole, an image known only by its digest
-  would never read untagged there) and no container uses it, its digest references by name
+  would never read untagged there) and no container uses it, its digest references by name,
+  only while they're all in one repository (an image someone also pulled under another
+  name stays)
   (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), each
   right after reading its tags again, never the image by its id. On Docker's classic
   image store removing a reference never takes a tag; on the containerd store (Docker

@@ -2585,3 +2585,88 @@ func TestAPinnedEntryRunningItsCandidateRecordsNone(t *testing.T) {
 	}
 	neverChanged(t, d)
 }
+
+// An old candidate someone also pulled under another repository's name (the
+// same digest on another registry, say) is left with every name it has: that
+// name isn't the Store's. Its candidate tag still goes.
+func TestAnOldCandidateAnotherRepositoryHoldsStays(t *testing.T) {
+	for _, containerd := range []bool{false, true} {
+		e, d, reg := updFixture(t)
+		d.containerd = containerd
+		ref := "example.com/sonarr:latest"
+		reg.digests[ref] = dg("b")
+		d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		d.images["other.example/sonarr@"+dg("b")] = iid("e") // someone's own pull
+		reg.digests[ref] = dg("7")
+		d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if d.removed[iid("e")] || d.images["other.example/sonarr@"+dg("b")] != iid("e") || d.images["example.com/sonarr@"+dg("b")] != iid("e") {
+			t.Errorf("containerd %v: an image another repository holds lost a name", containerd)
+		}
+		if s := stateOf(t, e, "sonarr"); s.Candidate != iid("7") || d.images[candidateTag("sonarr")] != iid("7") {
+			t.Errorf("containerd %v: %+v", containerd, s)
+		}
+		neverChanged(t, d)
+	}
+}
+
+// A recorded candidate with the pin's digest that the candidate tag no
+// longer names (a stop between the tag's move and the list's write) is kept
+// under the candidate tag again, so rule 7 still finds it; with the tag on
+// another image, it goes.
+func TestAPinnedEntrysUntaggedCandidateIsKeptOnlyUnderTheTag(t *testing.T) {
+	ref := "example.com/sonarr:latest"
+	pin := ref + "@" + dg("b")
+	setup := func(t *testing.T) (*Engine, *updDocker) {
+		e, d, _ := updFixture(t)
+		d.images["example.com/sonarr@"+dg("b")] = iid("e")
+		must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}))
+		d.compose["sonarr"], d.compose["sonarr4k"] = pin, pin
+		return e, d
+	}
+	// No candidate tag at all: it's tagged again and recorded.
+	e, d := setup(t)
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("e") || d.images[candidateTag("sonarr")] != iid("e") || d.removed[iid("e")] {
+		t.Errorf("no tag: %+v", s)
+	}
+	neverChanged(t, d)
+	// The tag on another image (one the pin doesn't name): both go.
+	e, d = setup(t)
+	d.images[candidateTag("sonarr")] = iid("d")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != "" || !d.removed[iid("e")] || !d.removed[iid("d")] {
+		t.Errorf("the tag elsewhere: %+v, removed e %v d %v", s, d.removed[iid("e")], d.removed[iid("d")])
+	}
+	neverChanged(t, d)
+}
+
+// Pinned with the candidate tag on the image the pin names and an older
+// recorded candidate that can't be read: the tagged one keeps the record,
+// and the unreadable one is left as it is.
+func TestAPinnedEntrysTaggedCandidateKeepsTheRecord(t *testing.T) {
+	e, d, _ := updFixture(t)
+	ref := "example.com/sonarr:latest@" + dg("b")
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.images[candidateTag("sonarr")] = iid("e")
+	d.images["example.com/sonarr@"+dg("c")] = iid("f")
+	d.failImage = map[string]bool{iid("f"): true}
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("f"), Digest: dg("c")}}}))
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("e") || s.Digest != dg("b") || d.removed[iid("f")] {
+		t.Errorf("%+v, the unreadable one removed %v", s, d.removed[iid("f")])
+	}
+	neverChanged(t, d)
+}

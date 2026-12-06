@@ -115,7 +115,9 @@ These rules hold in every step below.
      a candidate whose image id equals the running one's reads `current`. A candidate it
      replaces is removed once no tag (its `RepoTags` but for the digest references the
      containerd store lists there too) or container holds it, by its digest references
-     (`repo@sha256:…`, by name, each right after reading its tags again), never by its id,
+     (`repo@sha256:…`, by name, each right after reading its tags again, and only while
+     all of them are in one repository: one also known under another repository's name
+     was pulled there by someone else, and stays), never by its id,
      which would also take a tag added in between. On Docker's containerd image store
      (Docker 29's default for new installs), removing `repo@sha256:D` also takes every tag
      of that same repository naming the image (moby's `getSameReferences`), so a tag of

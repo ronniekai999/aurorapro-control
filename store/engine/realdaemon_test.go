@@ -35,7 +35,9 @@ func (r realDocker) Output(ctx context.Context, name string, args ...string) (st
 // entries would keep every old candidate for good (PR #44's second review,
 // measured on dockerd 29.9.3). It pulls hello-world from Docker Hub. Run it
 // against each store: dockerd --feature containerd-snapshotter=true, and
-// =false, each with its own --data-root, --exec-root and -H.
+// =false, each with its own --data-root, --exec-root and -H. STORE_SCRATCH_IMAGE
+// names another image to use (a tag on a local registry, away from Docker
+// Hub's anonymous limit).
 func TestOldCandidatesGoOnARealDaemon(t *testing.T) {
 	host := os.Getenv("STORE_SCRATCH_DOCKER")
 	if host == "" {
@@ -63,10 +65,14 @@ func TestOldCandidatesGoOnARealDaemon(t *testing.T) {
 		}
 	}
 	const entry = "zz-scratch-test"
-	pull("hello-world:latest")
-	rd := sh("image", "inspect", "--format", "{{index .RepoDigests 0}}", "hello-world:latest")
-	ref := "hello-world@" + rd[strings.LastIndex(rd, "@")+1:]
-	sh("image", "rm", "hello-world:latest")
+	img := os.Getenv("STORE_SCRATCH_IMAGE") // a tag on a local registry, say, away from Docker Hub's limit
+	if img == "" {
+		img = "hello-world:latest"
+	}
+	pull(img)
+	rd := sh("image", "inspect", "--format", "{{index .RepoDigests 0}}", img)
+	ref := rd // repo@sha256:...: the repository's own name for it
+	sh("image", "rm", img)
 	pull(ref)
 	id := sh("image", "inspect", "--format", "{{.Id}}", ref)
 	sh("tag", id, candidateTag(entry))

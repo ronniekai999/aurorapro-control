@@ -143,7 +143,8 @@ pass. (In Chrome 153, measured Dec 5, a `no-referrer` page's own
 `fetch()` and XHR calls carry its real origin, and a GET none at all; only its form posts
 say `null`. The Fetch standard also blanks the origin of a non-GET, non-HEAD request in a
 mode other than `cors`, such as `fetch()` with `mode: 'same-origin'`, which a browser that
-follows it would send as `null`, and the check would refuse. Firefox and Safari weren't
+follows it would send as `null`: the check lets such a POST through (marked
+`same-origin`) and refuses any other method. Firefox and Safari weren't
 tried.) No Store app does that today, and a draft that needs it shows it at its
 install's acceptance (3.2's upload and download check, for a desktop). Installed drafts
 keep the route they were installed with: an existing draft gets this block only when

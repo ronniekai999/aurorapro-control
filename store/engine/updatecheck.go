@@ -819,6 +819,21 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 	if err != nil {
 		return
 	}
+	// The Store pulls a candidate by digest in one repository, the entry's.
+	// An image whose digest references span more than one was also pulled
+	// under another name by someone else (LinuxServer's images carry the
+	// same digests on docker.io, ghcr.io and lscr.io): that name isn't the
+	// Store's to remove, so the image stays.
+	repos := map[string]bool{}
+	for _, ref := range refs {
+		if strings.Contains(ref, "@sha256:") {
+			repos[normRepo(repoOf(ref))] = true
+		}
+	}
+	if len(repos) > 1 {
+		e.checkLog("update check: an old candidate image stays (another name holds it too)")
+		return
+	}
 	for _, ref := range refs {
 		if !strings.Contains(ref, "@sha256:") {
 			continue
@@ -953,12 +968,25 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 				continue
 			}
 			has, err := e.hasDigest(ctx, old, pinDigest(ref))
+			if has && !isTag {
+				// A recorded candidate the tag no longer names (a stop
+				// between a tag's move and the list's write): kept only
+				// under the candidate tag, so rule 7 still finds it; with
+				// the tag on another image, it goes.
+				if tagged != "" {
+					has = false
+				} else if _, terr := e.Run.Run(ctx, "docker", "tag", old, candidateTag(ent.Name)); terr != nil {
+					has = false
+				}
+			}
 			switch {
 			case err == errImageGone:
 			case err != nil:
-				s.Candidate, s.Digest = old, ""
-				if old == prev.Candidate {
-					s.Digest = prev.Digest
+				if s.Candidate == "" { // the tagged one's record wins
+					s.Candidate, s.Digest = old, ""
+					if old == prev.Candidate {
+						s.Digest = prev.Digest
+					}
 				}
 			case has:
 				// Its registry digest stays the one it was recorded by (the
