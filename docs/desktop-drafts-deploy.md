@@ -211,11 +211,12 @@ docker run --rm --cpus 8 -v lumi-gomod:/go/pkg/mod -v lumi-gocache:/root/.cache/
 
 It prints only `exit 0`.
 
-If it prints anything else, stop and send it to me. Nothing live has changed yet. If you stop the deploy here, put both sources back, so that a later run of the Store's install.sh can't deploy this release without these checks:
+If it prints anything else, stop and send it to me. On a first try, nothing live has changed yet. If you stop the deploy here, put both sources back, so that a later run of either install.sh can't deploy this release without these checks. To go on later, start again at step 1.
 ```
 cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src && echo "Lumi's source put back"
 cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back"
 ```
+On a second try after step 4, this deploy's engine and page are already live: send me the output instead of putting the Store's source back.
 
 ## 4. Install the Store
 
@@ -243,7 +244,7 @@ Then:
 - `no check has run yet: aurora-store updates check`, unless 03:17 has passed since.
 
 If it stops with a `FAIL` line, don't go on, and send it to me:
-- **before `== the engine`:** nothing is replaced but the Store's source and `install.sh` (step 2.1) and Lumi's source (step 2.2), and Lumi runs on, so don't roll back yet. If you stop the deploy there, put both sources back with step 3's two lines;
+- **before `== the engine`:** nothing is replaced but the Store's source (step 2.1), its `install.sh` (step 4's copy) and Lumi's source (step 2.2), and Lumi runs on, so don't roll back yet. If you stop the deploy there on a first try, put both sources back with step 3's two lines; on a second try, send it to me first;
 - **under `== the engine` or later:** roll back the programs (the rollback's steps R2 and R3: R2's op check first, and its list prints nothing yet; R3 puts the Store's source back too), then put Lumi's source back with step 3's first line. Lumi still runs its old release, so the rollback's step R1 isn't needed;
 - **under `== the proposer's socket`, at the very end:** everything else is installed and working, so send it to me before rolling back.
 
@@ -266,6 +267,8 @@ Then:
 - `mcp-store check`'s two `OK` lines;
 - each Lumi container `Up` (`(healthy)` where it has a check);
 - `1` or more: #78 is live.
+
+If install.sh stops part-way, send me what it printed. To go back, the rollback's step R1 puts Lumi back on its own; the Store can stay.
 
 ## 6. The update check, once by hand
 
@@ -336,7 +339,7 @@ Otherwise wait for your call.
    ls -d "$A/firefox/.mozilla" 2>/dev/null | wc -l
    ```
    It prints:
-   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. If it's above `0`, tell me: I check the folders above them, and if others can reach them, the `/config` risk line gains "and other logins on the server may read them", by a follow-up change.
+   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. If it's above `0`, tell me: the `/config` risk line then gains "and other logins on the server may read them", by a follow-up change.
    - `1`: the profile folder is where the count looked. A `0` means it isn't there, even after that use: send me `ls -A "$A/firefox"`, which prints the names in the app's folder (no contents).
 6. **Keep it or undo it** on the Store page.
 
@@ -345,7 +348,8 @@ Otherwise wait for your call.
 Chromium's sandbox behaves differently, so Chrome gets its own run of step 7:
 - ask Lumi for Chrome;
 - read `firefox` as `chrome` in every command, step 7.5's two profile lines included;
-- in both of those lines, read `.config/google-chrome` in place of `.mozilla`.
+- in both of those lines, read `.config/google-chrome` in place of `.mozilla`;
+- if the second prints `0`, send me `ls -A "$A/chrome" "$A/chrome/.config"` in place of step 7.5's, which prints the names in the app's folder and its `.config` (no contents).
 
 ## 9. The morning after
 
@@ -395,20 +399,21 @@ Once Firefox is accepted, two sets of copies can go, and this deploy's stay:
 
 ## Rollback
 
-Use it if a step above says to, or later to go back while the copies remain. R1 puts back the Lumi from before this deploy (#76's merge), so run it only while #78's is the live Lumi: after a later Lumi deploy, roll that one back instead. Run its steps in order:
+Use it if a step above says to, or later to go back while the copies remain. It puts back what was live before this deploy: Lumi at #76's merge and #38's programs. So run R1 only while no later Lumi deploy has run (#78 is live, or step 5 stopped part-way), and R2 and R3 only while no later deploy of the Store's programs has run; after one, roll that one back instead. Run its steps in order:
 1. **Lumi first.** An older engine refuses a desktop draft's new fields, so Lumi goes back before the engine.
 2. **Then any op left unfinished, and the waiting desktop drafts.** An op the engine puts back can leave a draft waiting again, so the ops come first. An older engine would read a kept desktop draft without its new fields, and install it without its shared memory, without the origin check and frame rule on its route, and with the generic draft review.
 3. **Then the programs.**
 
 **R1. Lumi:**
 ```
-cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src
+cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src && echo "Lumi's source put back"
 cp -p /root/dd32-backup/lumi-install.sh.before /opt/mediastack/lumi/install.sh
 for f in lumi.yaml compose.yaml .env; do cmp -s "$f" "/root/dd32-backup/lumi-$f.before" && echo "$f unchanged" || echo "$f differs"; done
 bash install.sh --no-model
 docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps"
 ```
-- The loop prints `lumi.yaml unchanged` and `compose.yaml unchanged`: install.sh leaves `lumi.yaml` alone and writes `compose.yaml` from the source, the same file in both releases. `.env` may print either: install.sh deletes and re-adds three of its lines (`STORE_PROPOSE_UID`, `STORE_PROPOSE_GID` and `COMPOSE_PROFILES`) at every run, so a difference there can be its own. Whatever differs is left as it is: tell me its name, never its contents.
+- The first line prints `Lumi's source put back`. If it doesn't, stop the rest (the next lines would rebuild #78) and send me what it printed.
+- The loop prints `lumi.yaml unchanged` and `compose.yaml unchanged`: install.sh leaves `lumi.yaml` alone and writes `compose.yaml` from the source, the same file in both releases. `.env` may print either: install.sh deletes and re-adds three of its lines (`STORE_PROPOSE_UID`, `STORE_PROPOSE_GID` and `COMPOSE_PROFILES`) at every run, so a difference there can be its own. R1 copies none of them back (install.sh writes `compose.yaml` again from the old source): tell me the name of any that differs, never its contents.
 - install.sh rebuilds the old image from the old source and starts it, with mcp-store, the bot and the rest.
 - The last line prints `0`.
 
