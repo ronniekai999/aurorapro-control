@@ -406,13 +406,15 @@ Use it if a step above says to, or later to go back while the copies remain. It 
 
 **R1. Lumi:**
 ```
-cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src && echo "Lumi's source put back"
-cp -p /root/dd32-backup/lumi-install.sh.before /opt/mediastack/lumi/install.sh
-for f in lumi.yaml compose.yaml .env; do cmp -s "$f" "/root/dd32-backup/lumi-$f.before" && echo "$f unchanged" || echo "$f differs"; done
-bash install.sh --no-model
-docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps"
+if cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src; then
+  echo "Lumi's source put back"
+  cp -p /root/dd32-backup/lumi-install.sh.before install.sh
+  for f in lumi.yaml compose.yaml .env; do cmp -s "$f" "/root/dd32-backup/lumi-$f.before" && echo "$f unchanged" || echo "$f differs"; done
+  bash install.sh --no-model
+  docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps"
+else echo "Lumi's source NOT put back: nothing else ran"; fi
 ```
-- The first line prints `Lumi's source put back`. If it doesn't, stop the rest (the next lines would rebuild #78) and send me what it printed.
+- It prints `Lumi's source put back` first. `NOT put back` means nothing else ran: send me what it printed.
 - The loop prints `lumi.yaml unchanged` and `compose.yaml unchanged`: install.sh leaves `lumi.yaml` alone and writes `compose.yaml` from the source, the same file in both releases. `.env` may print either: install.sh deletes and re-adds three of its lines (`STORE_PROPOSE_UID`, `STORE_PROPOSE_GID` and `COMPOSE_PROFILES`) at every run, so a difference there can be its own. R1 copies none of them back (install.sh writes `compose.yaml` again from the old source): tell me the name of any that differs, never its contents.
 - install.sh rebuilds the old image from the old source and starts it, with mcp-store, the bot and the rest.
 - The last line prints `0`.
