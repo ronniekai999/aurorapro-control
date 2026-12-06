@@ -61,7 +61,7 @@ aurora-store list | awk '$2 == "on" && /Installed from a draft/ {print $1}'
 It prints:
 - `0`: no op is running or waiting to be put back.
 - `0d240f3177d3b8ca`: 1.8's `stack`, which this deploy keeps.
-- `1` or more, then `0`: the live engine is #38's. On a second try whose step 4 got past `== the engine`, the second count is `1` or more.
+- `1` or more, then `0`: the live engine is #38's. If an earlier try's step 4 got past `== the engine` and R3 hasn't run since, the second count is `1` or more: this deploy's engine is live.
 - `2`: the record of the live programs, written once, and only while #38's engine is live. Step 2 and the rollback check against it.
 - `1` or more: Lumi #76 is live, so its Dec 5 deploy is.
 - `0`: Lumi #78 isn't live. On a second try after step 5, it's `1` or more.
@@ -160,7 +160,7 @@ It prints:
 
 ### 2.1 The Store's source and programs
 
-Do this once: a second try keeps the first try's copies, which are from before this deploy. A program's copy gets its `.bak-dd32` name only once it's whole.
+Run it on every try: a second try keeps the first try's copies, which are from before this deploy, and puts the new source in place again. A program's copy gets its `.bak-dd32` name only once it's whole.
 ```
 cd /opt/mediastack/store
 [ -e /root/dd32-backup/install.sh.before ] || cp -p install.sh /root/dd32-backup/install.sh.before
@@ -212,15 +212,15 @@ docker run --rm --cpus 8 -v lumi-gomod:/go/pkg/mod -v lumi-gocache:/root/.cache/
 It prints only `exit 0`.
 
 If it prints anything else, stop and send it to me. If you stop the deploy here, put the sources back, so that a later run of either install.sh can't deploy this release without these checks. To go on later, start again at step 0.
-
-Lumi's source, always:
 ```
-cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src && echo "Lumi's source put back"
+if [ "$(docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps")" = 0 ]; then
+  cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src && echo "Lumi's source put back" || echo "Lumi's source NOT put back"
+else echo "#78 is live: Lumi's source stays"; fi
+if [ "$(grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store)" = 0 ]; then
+  cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back" || echo "the Store's source NOT put back"
+else echo "this deploy's engine is live: the Store's source stays"; fi
 ```
-The Store's source and `install.sh`, only when this try's step 0.1 printed `0` for the engine's `X-Frame-Options` count, the second of its two (#38's engine is live). With `1` or more there, this deploy's engine is live: don't run it, and send me the output.
-```
-cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back"
-```
+It puts each source back only while the release from before this deploy is the live one, and otherwise leaves it and says so. It prints two lines: send them to me.
 
 ## 4. Install the Store
 
@@ -248,9 +248,11 @@ Then:
 - `no check has run yet: aurora-store updates check`, unless 03:17 has passed since.
 
 If it stops with a `FAIL` line, don't go on, and send it to me:
-- **before `== the engine`:** nothing is replaced but the Store's source (step 2.1), its `install.sh` (step 4's copy) and Lumi's source (step 2.2), and Lumi runs on, so don't roll back yet. If you stop the deploy there, put the sources back as step 3 says;
-- **under `== the engine` or later:** roll back the programs (the rollback's steps R2 and R3: R2's op check first, and its list prints nothing yet; R3 puts the Store's source back too), then put Lumi's source back with step 3's first block. Lumi still runs its old release, so the rollback's step R1 isn't needed;
+- **before `== the engine`:** nothing is replaced but the Store's source (step 2.1), its `install.sh` (step 4's copy) and Lumi's source (step 2.2), and Lumi runs on, so don't roll back yet. If you stop the deploy there, run step 3's put-back block;
+- **under `== the engine` or later:** roll back in the rollback's order. Run R1 first only if #78 is live (step 0.1's mcp-store line, run now, prints `1` or more); on a first try it isn't. Then R2 (its op check first; its list prints nothing yet) and R3, which puts the Store's source back too. Then step 3's put-back block, for Lumi's source;
 - **under `== the proposer's socket`, at the very end:** everything else is installed and working, so send it to me before rolling back.
+
+To go on later, start again at step 0.
 
 ## 5. Install Lumi
 
@@ -455,7 +457,7 @@ for f in aurora-store aurora-store-page; do
   cp -p /usr/local/sbin/$f.bak-dd32 /usr/local/sbin/$f.new && mv -f /usr/local/sbin/$f.new /usr/local/sbin/$f
   cmp -s /usr/local/sbin/$f /usr/local/sbin/$f.bak-dd32 && echo "$f put back" || echo "$f NOT put back"
 done
-cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back"
+cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back" || echo "the Store's source NOT put back"
 systemctl reset-failed aurora-store aurora-store-page.service aurora-store-page.socket 2>/dev/null
 systemctl start aurora-store
 SECONDS=0; while [ "$SECONDS" -lt 60 ] && ! aurora-store list >/dev/null 2>&1; do sleep 1; done
