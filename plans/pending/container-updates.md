@@ -535,8 +535,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   `cmd/aurora-store/main.go`, `.github/workflows/*`, `CLAUDE.md`
 - Test seams: fakes for each branch; the real-Docker job for the mechanism; the dry-run
   guard's test against the pinned compose version's output.
-- Blocked by: 1.1, and `plans/pending/desktop-drafts.md`'s step 3.2 deployed (1.1 reaches the
-  server with that deploy, which must carry no update op; Ronnie, Dec 5)
+- Blocked by: 1.1. Its work can start any time, but it merges only once
+  `plans/pending/desktop-drafts.md`'s step 3.2 is deployed (1.1 reaches the server with that
+  deploy, which must carry no update op; Ronnie, Dec 5).
 
 #### Step 1.2b: apply-settings (Size: S)
 - Acceptance criteria:
@@ -895,7 +896,7 @@ of this plan deploys as one (the decision log's row).
 
 | Step | Status |
 | --- | --- |
-| 1.1 the list and the check | in review (#42) |
+| 1.1 the list and the check | merged (#42, Dec 5); deploys with desktop drafts 3.2 |
 | 1.2 update one | planned |
 | 1.2b apply-settings | planned |
 | 1.2c the deployed page names the new ops | planned |

@@ -19,8 +19,10 @@ them from being drafts:
      proxy) and 3001 (HTTPS, with its own self-signed certificate);
    - BOINC uses 8080 and 8181 the same way.
 
-   A draft has one port, so Lumi refuses them: "it needs 2 ports, and the Store gives an
-   app one".
+   A draft has one port, so once their shared memory is taken, Lumi would refuse them:
+   "it needs 2 ports, and the Store gives an app one". (Today 78 of them are refused
+   first by their shared-memory entry, below; the 5 without a required one get the
+   two-port reason.)
 2. **Shared memory.** Nearly all of them list a `custom` entry `shm_size: 1gb`, required
    for most and optional for a few ("needed for any modern website to function like
    youtube"). Lumi's fit refuses any required `custom` entry (`WhyCustom`), and a draft
@@ -85,13 +87,16 @@ the engine builds).
 compose file. A compose file for anything else is byte for byte as today.
 
 **The engine, for every draft's Caddy route** (an app with `Proposed` set, so never a
-catalog app), refuses a request that carries another origin, before Tinyauth. Two cases,
-by Ronnie's choice (Dec 5):
+catalog app), refuses a request that carries another origin, before Tinyauth. By Ronnie's
+choices (Dec 5):
 - An `Origin` that isn't exactly the app's own is refused, whatever the method.
-- `Origin: null` is refused too, except on a POST. A browser sends `null` with a page's
-  own form posts when that page's referrer policy is `no-referrer`, and ZNC (one of
-  today's drafts) logs in that way. A websocket handshake is a GET (HTTP/1.1) or a CONNECT
-  (HTTP/2), so `null` is refused there.
+- `Origin: null` is refused too, except on a POST that the browser doesn't mark as from
+  another site. A browser sends `null` with a page's own form posts when that page's
+  referrer policy is `no-referrer`, and ZNC (one of today's drafts) logs in that way; its
+  `Sec-Fetch-Site` then says `same-origin`. A page on another subdomain can make its own
+  form posts say `null` too, but the browser marks them `same-site` or `cross-site`, and
+  those are refused. A websocket handshake is a GET (HTTP/1.1), or a CONNECT (HTTP/2 or
+  HTTP/3), so `null` is always refused there.
 
 `render.Caddy` writes this first in the site block, before the catch-all `handle`:
 
@@ -99,13 +104,16 @@ by Ronnie's choice (Dec 5):
 	# Only this app's own pages may call it: another page of the domain
 	# carries Tinyauth's cookie too (a desktop's websocket, say). A page's
 	# own form posts may say "null" (a no-referrer page's), so a null POST
-	# passes; a null websocket handshake doesn't.
+	# passes unless the browser marks it as from another site; a null
+	# websocket handshake never does.
 	@other_origin {
 		header Origin *
 		not header Origin https://<subdomain>.{$DOMAIN}
 		not {
 			header Origin null
 			method POST
+			not header Sec-Fetch-Site same-site
+			not header Sec-Fetch-Site cross-site
 		}
 	}
 	handle @other_origin {
@@ -113,18 +121,23 @@ by Ronnie's choice (Dec 5):
 	}
 ```
 
-Caddy puts `handle` blocks with a single path matcher first, longest path first, then the
-others in file order. A draft's route has no other matcher of its own (a draft's health
-check is never public, so it has no `@health` block), so this block runs before the
-catch-all `handle` with `forward_auth`. A request with no `Origin`, or its own, or a
-`null` POST, goes on to Tinyauth as today. `{$DOMAIN}` is the stack's `.env` value, which
+Caddy puts a `handle` with a matcher before one with none (handles with a single path
+matcher are also ordered among themselves by path length; the rest keep file order). A
+draft's route has no other matcher of its own (a draft's health check is never public, so
+it has no `@health` block), so this block runs before the catch-all `handle` with
+`forward_auth`. A request with no `Origin`, or its own, or a `null` POST the browser
+doesn't mark as from another site, goes on to Tinyauth as today. `{$DOMAIN}` is the stack's `.env` value, which
 the engine's stack check already holds to lower case, as browsers send `Origin`.
 
-What it refuses besides the attack: any call from another real origin, of any method,
-such as an outside sign-in service posting back to a draft app, another site's
-cross-origin call, or a browser extension's. No Store app does that today, and a draft
-that needs it shows it at its install's acceptance. Installed drafts keep the route they
-were installed with: an existing draft gets this block only when it's reinstalled.
+What it stops: a websocket from another page of the domain (the desktop hole), any call
+from another real origin of any method, and a `null` form post another site's page makes.
+What it can't stop: a request that carries no `Origin` at all (a link, an image, a
+script), and a `null` POST from a browser that sends no `Sec-Fetch-Site` (every current
+major browser sends it). What it refuses besides attacks: an outside sign-in service
+posting back to a draft app, another site's cross-origin call, or a browser extension's.
+No Store app does that today, and a draft that needs it shows it at its install's
+acceptance. Installed drafts keep the route they were installed with: an existing draft
+gets this block only when it's reinstalled (3.2 lists them).
 
 **The page and the engine's review, for a desktop draft:**
 - **Rows** (`store/page/drafts.go`'s `draftRows`, after the image row):
@@ -151,7 +164,8 @@ were installed with: an existing draft gets this block only when it's reinstalle
   - From it, the server's home network is reachable: other devices, the router's page,
     and the stack's ports on the server's own address.
   - As root in it, whatever runs there can leave files owned by root in its settings
-    folder on the server's own disk, programs that run as root among them. Anyone with a
+    folder on the server's own disk, and in any library folder it may write (writes
+    turned on), programs that run as root among them. Anyone with a
     login on the server who can reach that folder could use them to become root on the
     server, and they stay after an undo (the Store never deletes app data). 3.2's
     pre-checks say whether the appdata disk is mounted `nosuid,nodev`, which stops them
@@ -184,8 +198,15 @@ were installed with: an existing draft gets this block only when it's reinstalle
   An optional shared-memory entry on an app that isn't a desktop stays left out and
   listed, as today.
 - **Lumi's own words:** the "may have no web page" hint doesn't fire for a desktop. Lumi's
-  model view (`internal/store/view.go`) says an image is a desktop app, so what Lumi says
-  matches the card.
+  model view (`internal/store/view.go`'s `View`) gains `Desktop bool`
+  (`json:"desktop,omitempty"`), set for any image with a desktop pair, draftable or not
+  (VS Code too), so the model can say "a whole desktop, shown in a web page" and what
+  Lumi says matches the card.
+- **Lumi's search:** in `Search`, a desktop's score is multiplied by 0.85, so a
+  single-purpose app that matches nearly as well comes first. Checked on the Nov 17 list
+  with the new fit (a scratch copy, Dec 5): "rss reader" and "RSS feed reader" offer
+  FreshRSS first (Thunderbird second), "email client" still offers Thunderbird first, and
+  "firefox", "chrome" and "office suite" are unchanged.
 
 **Nothing else about these apps changes.** Their other optional settings, BOINC's optional
 `/dev/dri`, and the optional security options (Steam's and ScummVM's
@@ -193,6 +214,8 @@ were installed with: an existing draft gets this block only when it's reinstalle
 draft.
 
 ## Phases
+
+Steps 1.1, 1.2, 2.1 and 3.1 have no deploys of their own; 3.2 deploys them together.
 
 ### Phase 1: the engine (aurorapro-control)
 Verified when: `go vet ./... && go test -count=1 ./...` pass, and CI runs the real-compose
@@ -246,7 +269,12 @@ and real-Caddy tests named below and sees each one PASS.
       host; `null` on a GET and on a websocket upgrade.
     - Each passed to Tinyauth: no origin; the app's own origin; a `null` form POST.
     - The app's own origin's websocket upgrade comes back 101 through `forward_auth`.
-    - CLAUDE.md's Store invariants say every draft's route refuses another origin first.
+    - Also each 403: `null` on a POST marked `Sec-Fetch-Site: same-site`, and on one
+      marked `cross-site`. Each passed: a `null` POST marked `same-origin`, and one with
+      no `Sec-Fetch-Site`.
+    - CLAUDE.md's Store invariants say every draft's route, from this engine on, refuses
+      another origin first, with the `null` POST exception and what the check can't stop
+      (requests with no `Origin`).
   - **CI:** a CI step fetches the Caddy release the server runs (`docker exec caddy caddy
     version` at pickup; the stack's image is the floating `caddy:2`), pinned by version
     and sha256 and noted in the PR. It runs the real-Caddy tests with `STORE_CADDY` set
@@ -294,19 +322,21 @@ port 3000.
       `linuxserver.json`: binary units, a decimal, a value that isn't whole MiB, under
       64 MiB, over 2 GB, two entries, an optional entry, required shared memory without
       a pair (Pelorus), the 8080/8181 pair, and a pair plus a third port.
-    - The fit judges ports before shared memory, so a pair plus a third port (Calibre) is
-      refused as "it needs 3 ports, and the Store gives an app one", as today, not by a
-      shared-memory reason.
+    - The required-`custom` check moves from its place today (after devices, before
+      security options) to right after the port check; every other check keeps its
+      place. So a pair plus a third port (Calibre) is refused as "it needs 3 ports, and
+      the Store gives an app one", not by a shared-memory reason. The snapshot's
+      reasons change for calibre, doublecommander, mame, pelorus, qdirstat and shadps4,
+      and the PR lists each change.
     - Its existing cases change where they named `WhyCustom` for desktops (`firefox`,
       `webtop`, the `shm_size` case).
   - **The card, the model view and the snapshot:**
     - The Store card (`internal/bot/storedraft.go`) shows the "Shared memory" and "Its
       port" lines.
-    - `internal/store/view.go` says an image is a desktop app.
-    - `Search` ranks a desktop after a single-purpose app that matches as well, so a
-      person asking for an RSS reader is offered FreshRSS before Thunderbird.
-      `TestViewsAndSearch`'s RSS cases (`linuxserver_test.go`) hold unchanged, and its
-      comment says why.
+    - `View` gains `Desktop`, as "What changes" says.
+    - `Search` multiplies a desktop's score by 0.85. `TestViewsAndSearch`'s RSS cases
+      (`linuxserver_test.go`) hold unchanged (its comment says why), and new cases pin
+      "email client" (Thunderbird is the first draft) and "firefox" (Firefox first).
     - The snapshot tests' count goes from 36 to 119: `TestTheSnapshotGivesTheSharedDrafts`
       and `internal/bot/storedraft_test.go`'s `TestEverySnapshotDraftsCardFits`, whose
       every card must still fit its 1900 units with the new lines.
@@ -320,8 +350,10 @@ port 3000.
 - Test seams: `Judge` on the snapshot, `TestTheSnapshotGivesTheSharedDrafts`, and the
   card's render.
 - Blocked by: 1.1 merged. The engine refuses a draft field it doesn't know
-  (`DisallowUnknownFields`), so it has to know them first. Lumi isn't deployed until 3.2,
-  after the engine.
+  (`DisallowUnknownFields`), so it has to know them first. Lumi's mcp-store is deployed
+  at 3.2, after the engine. If another Lumi change deploys from master before then, the
+  live engine refuses its desktop drafts as an unknown field, which is harmless: Lumi
+  says the Store refused the draft, and nothing is kept.
 
 ### Phase 3: the fixture, the runbook, the deploys and the first desktop apps
 
@@ -396,6 +428,9 @@ port 3000.
   - **After it:**
     - CLAUDE.md's `server/` paragraph records the deploy, the new backup, and that
       container updates 1.1 is live with its nightly check.
+    - The runbook lists the drafts installed before this deploy (`aurora-store
+      activity`), which keep their old route without the origin check. Reinstalling
+      each is Ronnie's call; CLAUDE.md names the ones he keeps as they are.
     - `.bak-s34l` and `/root/s34l-backup` are removed once Firefox is accepted, and
       CLAUDE.md says so.
 - Verification command: the runbook's named checks, then each install's own checks.
@@ -418,7 +453,7 @@ port 3000.
 | Which port | The HTTP one (3000 or 8080) behind Caddy's HTTPS (implementer's choice) | LinuxServer says it's for a TLS-terminating proxy; the HTTPS one's self-signed certificate would need Caddy to skip verification |
 | Lower bound | 64 MiB (implementer's choice) | Docker's default; less would shrink it |
 | Container updates 1.1 on the server early | Ships with 3.2's deploy, after its pre-checks (Ronnie, Dec 5) | It changes no container, and its first live run answers 1.2's real-Docker questions; its cost is disk for candidate images until container updates' deploy (3.2 says so) |
-| Origin check strictness | Refuse another real origin always, and `null` except on a POST (Ronnie, Dec 5) | Closes the websocket hole (`null` included) and keeps the form logins of `no-referrer` pages, ZNC's among them, working |
+| Origin check strictness | Refuse another real origin always, and `null` except on a POST the browser doesn't mark `same-site` or `cross-site` (Ronnie, Dec 5, twice) | Closes the websocket hole (`null` included), refuses forged form posts from other pages of the domain, and keeps the form logins of `no-referrer` pages, ZNC's among them, working |
 | Root's files on the server's disk | A risk line, and 3.2 reports the appdata disk's `nosuid,nodev` (Ronnie, Dec 5) | No container option is added; he sees whether the disk already blocks them |
 
 ## Not yet specified
@@ -429,8 +464,14 @@ port 3000.
     Tinyauth redirect, and a draft's front-page check takes 2xx, 3xx, 401 and 403.
   - So a websocket failure shows only at 3.2's acceptance, as a page that loads and never
     connects. The app is then undone, and the fix is a plan change.
-  - Caddy proxies websocket upgrades on its own; whether they pass `forward_auth` is what
-    the acceptance shows.
+  - 1.2's real-Caddy test shows an HTTP/1.1 websocket upgrade passing `forward_auth` to
+    a fake app. What only the acceptance shows is the real Tinyauth, Selkies itself, and
+    a browser that opens websockets over HTTP/3 (Caddy offers them there; over HTTP/2,
+    Go's server doesn't by default).
+- Whether Selkies' download path serves a saved HTML file inline (a link to it would run
+  script as the desktop's own origin), and whether its page checks where a `postMessage`
+  comes from, are unknown. Both need Ronnie's Tinyauth session and are left as known
+  gaps.
 - Whether Selkies' page acts on query or fragment parameters is unknown. A link into a
   desktop carries no `Origin`, so the origin check doesn't cover a link from another page;
   it still needs Ronnie's Tinyauth session.
@@ -446,8 +487,8 @@ port 3000.
   - a draft carries only its fields, and the engine checks every value;
   - Lumi's builder keeps to the engine's rules, so a draft it builds is one the engine
     takes;
-  - every draft's route refuses a request that carries another origin (a `null` POST
-    aside), before Tinyauth;
+  - every draft's route refuses a request that carries another origin (a `null` POST the
+    browser doesn't mark as from another site aside), before Tinyauth;
   - a desktop's review says it has no login of its own, gives a root terminal, keeps a
     profile, reaches the home network, and can leave root's files on the server's disk;
   - no deploy of the Store's programs between this plan's 1.1 merge and 3.2: a deploy in
