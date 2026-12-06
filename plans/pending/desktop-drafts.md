@@ -95,8 +95,9 @@ choices (Dec 5):
   referrer policy is `no-referrer`, and ZNC (one of today's drafts) logs in that way; its
   `Sec-Fetch-Site` then says `same-origin`. A page on another subdomain can make its own
   form posts say `null` too, but the browser marks them `same-site` or `cross-site`, and
-  those are refused. A websocket handshake is a GET (HTTP/1.1), or a CONNECT (HTTP/2 or
-  HTTP/3), so `null` is always refused there.
+  those are refused. A websocket handshake is a GET over HTTP/1.1, or a CONNECT over
+  HTTP/3 (Caddy 2.11.9 offers websockets there; over HTTP/2, Go's server doesn't by
+  default), so `null` is always refused there.
 
 `render.Caddy` writes this first in the site block, before the catch-all `handle`:
 
@@ -132,7 +133,8 @@ the engine's stack check already holds to lower case, as browsers send `Origin`.
 What it stops: a websocket from another page of the domain (the desktop hole), any call
 from another real origin of any method, and a `null` form post another site's page makes.
 What it can't stop: a request that carries no `Origin` at all (a link, an image, a
-script), and a `null` POST from a browser that sends no `Sec-Fetch-Site` (every current
+script, or another page of the domain framing the app: the frame's navigation carries no
+`Origin` and Tinyauth's cookie goes with it, which leaves clickjacking), and a `null` POST from a browser that sends no `Sec-Fetch-Site` (every current
 major browser sends it). What it refuses besides attacks: an outside sign-in service
 posting back to a draft app, another site's cross-origin call, a browser extension's, and
 the calls of a page the app serves sandboxed (a CSP `sandbox`, or a sandboxed frame): such a
@@ -148,7 +150,7 @@ follows it would send as `null`: the check lets such a POST through (marked
 tried.) No Store app does that today, and a draft that needs it shows it at its
 install's acceptance (3.2's upload and download check, for a desktop). Installed drafts
 keep the route they were installed with: an existing draft gets this block only when
-it's reinstalled (3.2 lists them).
+it's undone and a new draft of it is installed (a draft installs once; 3.2 lists them).
 
 **The page and the engine's review, for a desktop draft:**
 - **Rows** (`store/page/drafts.go`'s `draftRows`, after the image row):
@@ -178,9 +180,12 @@ it's reinstalled (3.2 lists them).
     folder on the server's own disk, and in any library folder it may write (writes
     turned on), programs that run as root among them. Anyone with a
     login on the server who can reach that folder could use them to become root on the
-    server, and they stay after an undo (the Store never deletes app data). 3.2's
-    pre-checks say whether the appdata disk is mounted `nosuid,nodev`, which stops them
-    working (Ronnie, Dec 5).
+    server, and they stay after an undo (the Store never deletes app data). (The line
+    ends there. 3.2's pre-checks say whether the appdata disk is mounted
+    `nosuid,nodev`, which stops them working: Ronnie, Dec 5.)
+- **Done screen** (`store/page/flow.go`, an install's op page once it's done): "It has no
+  login of its own: Tinyauth is the only thing in front of it, and past it is a root
+  terminal." instead of a draft's unknown login (added at 1.2's review).
 - **Stack network**, when that choice is on: the engine's review (`store/engine/review.go`'s
   `stackNetworkRisk`) gets a desktop branch, and the installed draft's panel, whose own
   stack-network sentence is in `store/page/drafts.go`, says the same: "It joins the stack's network (mediastack_default). Every app
@@ -296,10 +301,13 @@ and real-Caddy tests named below and sees each one PASS.
     - CLAUDE.md's Store invariants say every draft's route, from this engine on, refuses
       another origin first, with the `null` POST exception and what the check can't stop
       (requests with no `Origin`).
-  - **CI:** a CI step fetches the Caddy release the server runs (`docker exec caddy caddy
-    version` at pickup; the stack's image is the floating `caddy:2`), pinned by version
-    and sha256 and noted in the PR. It runs the real-Caddy tests with `STORE_CADDY` set
-    and `-v`, and checks each one's `--- PASS:` line:
+  - **CI:** a CI step gets the Caddy the server runs (`docker exec caddy caddy version`
+    at pickup; the stack's image is the floating `caddy:2`), pinned by version and hash
+    and noted in the PR. As built (pending Ronnie's choice, see the decision log): `go
+    install` of Caddy's module at that version, every module checked against the Go
+    checksum database, and Caddy's own module hash checked by the step. It runs the
+    real-Caddy tests with `STORE_CADDY` set and `-v`, and checks each one's `--- PASS:`
+    line:
     - `TestTheRouteThroughARealCaddy`;
     - `TestEveryPublicHealthPathIsExactThroughARealCaddy`;
     - `TestTheDraftRouteRefusesOtherOrigins`.
@@ -307,7 +315,7 @@ and real-Caddy tests named below and sees each one PASS.
     Until now nothing in CI set `STORE_CADDY`, so the first two always skipped.
   - **Review:** a desktop draft gets the login chip, the five risk lines, and the
     stack-network wording, as "What changes" says, in both the draft's review and an
-    installed draft's panel.
+    installed draft's panel, and the done screen's line.
 - Verification command: `go vet ./... && go test -count=1 ./...`, and CI's real-Caddy step
   with its PASS lines.
 - Files likely touched: `store/render/render.go`, `store/catalog/draft.go` (the risks),
@@ -546,6 +554,7 @@ port 3000.
 | Container updates 1.1 on the server early | Ships with 3.2's deploy, after its pre-checks (Ronnie, Dec 5) | It changes no container, and its first live run answers 1.2's real-Docker questions; its cost is disk for candidate images until container updates' deploy (3.2 says so) |
 | Origin check strictness | Refuse another real origin always, and `null` except on a POST the browser doesn't mark `same-site` or `cross-site` (Ronnie, Dec 5, twice) | Closes the websocket hole (`null` included), refuses forged form posts from other pages of the domain, and keeps the form logins of `no-referrer` pages, ZNC's among them, working |
 | Root's files on the server's disk | A risk line, and 3.2 reports the appdata disk's `nosuid,nodev` (Ronnie, Dec 5) | No container option is added; he sees whether the disk already blocks them |
+| How CI gets Caddy (1.2) | Built from its module at the server's version (`go install …@v2.11.9`), every module checked against the Go checksum database and Caddy's module hash pinned in the step (implementer's choice, Dec 6, for Ronnie to confirm) | The release tarball pinned by sha256 couldn't be fetched to hash in the implementer's workspace; the module route needs no download there and its hash is checked by Go's own database |
 
 ## Not yet specified
 
@@ -557,8 +566,13 @@ port 3000.
     connects. The app is then undone, and the fix is a plan change.
   - 1.2's real-Caddy test shows an HTTP/1.1 websocket upgrade passing `forward_auth` to
     a fake app. What only the acceptance shows is the real Tinyauth, Selkies itself, and
-    a browser that opens websockets over HTTP/3 (Caddy offers them there; over HTTP/2,
-    Go's server doesn't by default).
+    a browser that opens the websocket over HTTP/3. Caddy 2.11.9 offers websockets there
+    (quic-go v0.63.0's server advertises extended CONNECT, and Caddy's `reverse_proxy`
+    turns one into an HTTP/1.1 upgrade; over HTTP/2, Go's server offers it only with
+    `GODEBUG=http2xconnect=1`), read from the sources at review (Dec 6). The check sees
+    such a handshake as a CONNECT and refuses it with another origin or `null`; whether
+    the conversion also turns `forward_auth`'s request to Tinyauth into an upgrade is
+    untested.
 - Whether Selkies' download path serves a saved HTML file inline (a link to it would run
   script as the desktop's own origin), and whether its page checks where a `postMessage`
   comes from, are unknown. Both need Ronnie's Tinyauth session and are left as known
@@ -602,8 +616,8 @@ port 3000.
 
 | Step | Status |
 | --- | --- |
-| 1.1 desktop and shared-memory fields | in review |
-| 1.2 the origin check and a desktop's review | planned |
+| 1.1 desktop and shared-memory fields | merged (#44) |
+| 1.2 the origin check and a desktop's review | in review |
 | 2.1 Lumi's fit | planned |
 | 3.1 the fixture and the runbook | planned |
 | 3.2 deploy, Firefox and Chrome | planned |

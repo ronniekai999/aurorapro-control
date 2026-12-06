@@ -323,6 +323,80 @@ func TestADesktopDraftsReview(t *testing.T) {
 	mustNotHave(t, "Firefox's page", text(w), "Shared memory", "Its port")
 }
 
+// A desktop draft's login chip says it has none, and its risks are a
+// desktop's (desktop drafts, step 1.2): on its page, and on an installed
+// one's, where the stack network's sentence is the desktop's too, and its
+// install's done screen says so. An installed desktop the engine no longer
+// lists reads as any such draft.
+func TestADesktopDraftSaysItHasNoLogin(t *testing.T) {
+	risks := []string{"It runs a whole desktop on the server with no login of its own.",
+		"Whoever gets past Tinyauth gets a root terminal in its container (passwordless sudo)",
+		"A page or file opened in it is one passwordless sudo away from root in its container.",
+		"Its /config is the desktop's home",
+		"From it, the server's home network is reachable",
+		"they stay after an undo (the Store never deletes app data)."}
+	generic := "Whether it has a login of its own is unknown"
+
+	hs := newHarness(t, draftsEngine(firefoxDraft(), freshRSSDraft()))
+	page := text(hs.do("GET", "/drafts/"+draftFirefox, "", as(allowed)))
+	mustHave(t, "Firefox's page", page, append([]string{"Its own login: none"}, risks...)...)
+	mustNotHave(t, "Firefox's page", page, "Its own login: not known", generic)
+	r := hs.post("/drafts/"+draftFirefox+"/review", draftForm("firefox", "Run the server"))
+	page = body(r)
+	if r.StatusCode != 200 {
+		t.Fatalf("Firefox's review: %d\n%s", r.StatusCode, page)
+	}
+	mustHave(t, "Firefox's review", page, "Its own login: none")
+	mustNotHave(t, "Firefox's review", page, "Its own login: not known")
+	page = text(hs.do("GET", "/drafts/"+draftFresh, "", as(allowed)))
+	mustHave(t, "FreshRSS's page", page, "Its own login: not known", generic)
+	mustNotHave(t, "FreshRSS's page", page, "Its own login: none", "root terminal")
+
+	stack := "It's on the stack's network (mediastack_default), as you chose. Every app there (the arrs, Seerr, Lumi and its tools, " +
+		"other Store apps) can open its desktop directly, without Tinyauth: it has no login of its own, so they get a root terminal in it."
+	plainStack := "It's on the stack's network (mediastack_default), as you chose: it can reach the stack's apps' web ports"
+	for _, listed := range []bool{true, false} {
+		d := firefoxDraft()
+		d.State = engine.DraftInstalled
+		eng := draftsEngine(freshRSSDraft())
+		if listed {
+			eng.drafts = append(eng.drafts, d)
+		}
+		c := catalog.Choices{StackNetwork: true}
+		set := catalog.Settings{Subdomain: "firefox", Group: "Run the server"}
+		const opFirefox = "20261205T121000123456789-install-firefox"
+		eng.recs = []api.InstalledApp{{Record: engine.Record{App: "firefox", Settings: set,
+			Image: "lscr.io/linuxserver/firefox:latest", Installed: noon, Op: opFirefox, Draft: draftFirefox, HostPort: catalog.DraftPortMin, Choices: c},
+			Address: "https://firefox.example.org", AppData: "/srv/appdata/firefox"}}
+		st := fakeOp(opFirefox, "install", "done", "Image pulled: lscr.io/linuxserver/firefox:latest", "Started: firefox")
+		st.Draft, st.Choices, st.Settings = draftFirefox, c, set
+		eng.ops = map[string]api.OpStatus{opFirefox: st}
+		eng.activity = []engine.Op{st.Op}
+		hs := newHarness(t, eng)
+		w := hs.do("GET", "/apps/firefox", "", as(allowed))
+		page := text(w)
+		if w.Code != 200 {
+			t.Fatalf("installed Firefox (listed %v): %d\n%s", listed, w.Code, page)
+		}
+		w = hs.do("GET", "/apps/firefox/ops/"+opFirefox, "", as(allowed))
+		done := text(w)
+		if w.Code != 200 {
+			t.Fatalf("Firefox's install (listed %v): %d\n%s", listed, w.Code, done)
+		}
+		if listed {
+			mustHave(t, "installed Firefox", page, append([]string{"Its own login: none", stack}, risks...)...)
+			mustNotHave(t, "installed Firefox", page, "Its own login: not known", generic, plainStack)
+			mustHave(t, "Firefox's install", done, "It has no login of its own: Tinyauth is the only thing in front of it, and past it is a root terminal.")
+			mustNotHave(t, "Firefox's install", done, "Whether it has a login of its own is unknown")
+		} else {
+			mustHave(t, "installed Firefox, no longer listed", page, "Its own login: not known", generic, plainStack)
+			mustNotHave(t, "installed Firefox, no longer listed", page, "Its own login: none", "root terminal")
+			mustHave(t, "Firefox's install, no longer listed", done, "Whether it has a login of its own is unknown: until it has one")
+			mustNotHave(t, "Firefox's install, no longer listed", done, "root terminal")
+		}
+	}
+}
+
 func TestShmWords(t *testing.T) {
 	for mib, want := range map[int]string{64: "64 MB", 1024: "1 GB", 1536: "1536 MB", 2048: "2 GB"} {
 		if got := shmWords(mib); got != want {

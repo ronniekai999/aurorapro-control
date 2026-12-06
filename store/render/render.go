@@ -213,7 +213,11 @@ var NoTinyauthCookie = []string{
 const TinyauthCookieRE = `(^|;)\s*tinyauth-[^=;]*=[^;]*`
 
 // Caddy renders the app's route for caddy-apps/<id>.caddy: its own name,
-// Tinyauth in front of everything but the public health path.
+// Tinyauth in front of everything but the public health path. A draft's
+// (Proposed set) first refuses a request from another origin (desktop
+// drafts, step 1.2): every page of the domain carries Tinyauth's cookie, so
+// without it another app's page could open a draft's websocket or post to
+// it as Ronnie. A catalog app's route is as before.
 func Caddy(a catalog.App, s catalog.Settings) string {
 	var b strings.Builder
 	w := func(format string, args ...any) { fmt.Fprintf(&b, format, args...) }
@@ -224,6 +228,9 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 		for _, l := range NoTinyauthCookie {
 			w("\t\t%s\n", l)
 		}
+	}
+	if a.Proposed != nil {
+		otherOrigin(w, s.Subdomain)
 	}
 	if a.Health.Public {
 		// "path" alone also takes other cases, escapes, doubled slashes and
@@ -251,6 +258,35 @@ func Caddy(a catalog.App, s catalog.Settings) string {
 	w("\t}\n")
 	w("}\n")
 	return b.String()
+}
+
+// otherOrigin writes a draft's origin check, first in its site: an Origin
+// that isn't exactly the app's own is refused, whatever the method, and so
+// is "null" but on a POST the browser doesn't mark as from another site (a
+// no-referrer page's own form posts say "null", marked same-origin; a
+// websocket handshake is a GET, or a CONNECT, so a null one never passes).
+// Caddy runs a handle with a matcher before the catch-all one. A request
+// with no Origin at all (a link, an image, a script, or another page of the
+// domain framing the app) isn't refused here.
+func otherOrigin(w func(string, ...any), subdomain string) {
+	w("\t# Only this app's own pages may call it: another page of the domain\n")
+	w("\t# carries Tinyauth's cookie too (a desktop's websocket, say). A page's\n")
+	w("\t# own form posts may say \"null\" (a no-referrer page's), so a null POST\n")
+	w("\t# passes unless the browser marks it as from another site; a null\n")
+	w("\t# websocket handshake never does.\n")
+	w("\t@other_origin {\n")
+	w("\t\theader Origin *\n")
+	w("\t\tnot header Origin https://%s.{$DOMAIN}\n", subdomain)
+	w("\t\tnot {\n")
+	w("\t\t\theader Origin null\n")
+	w("\t\t\tmethod POST\n")
+	w("\t\t\tnot header Sec-Fetch-Site same-site\n")
+	w("\t\t\tnot header Sec-Fetch-Site cross-site\n")
+	w("\t\t}\n")
+	w("\t}\n")
+	w("\thandle @other_origin {\n")
+	w("\t\trespond 403\n")
+	w("\t}\n")
 }
 
 // environment is the container's environment, in order: the stack's own

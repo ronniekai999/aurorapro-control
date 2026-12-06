@@ -215,7 +215,7 @@ func draftViews(d engine.DraftView, c catalog.Choices, domain string) (*appView,
 		dp.LeftOut = append(dp.LeftOut, clipWords(item, maxShownItem))
 	}
 	a := &appView{ID: built.ID, DraftID: d.ID, Name: built.Name, Image: built.Image, Login: built.Login,
-		Group: built.Group, Defaults: built.Defaults(), Notes: built.Notes, Risks: built.Risks,
+		Desktop: built.Desktop, Group: built.Group, Defaults: built.Defaults(), Notes: built.Notes, Risks: built.Risks,
 		Badge: dp.Badge, Tone: dp.Tone}
 	if d.State == engine.DraftWaiting {
 		// Its page is the draft's only while it waits: once installing,
@@ -492,7 +492,7 @@ func (p *Page) installedDraftView(ctx context.Context, rec api.InstalledApp, ds 
 	for _, d := range ds {
 		if d.ID == rec.Draft && d.App == rec.App {
 			built := d.Draft.App(rec.HostPort, rec.Choices, d.By)
-			a.Notes, a.Risks = nil, built.Risks
+			a.Notes, a.Risks, a.Desktop = nil, built.Risks, built.Desktop
 			for _, n := range built.Notes {
 				if !strings.HasPrefix(n, "The install pulls") { // said before an install, not after
 					a.Notes = append(a.Notes, n)
@@ -502,7 +502,11 @@ func (p *Page) installedDraftView(ctx context.Context, rec api.InstalledApp, ds 
 		}
 	}
 	if rec.Choices.StackNetwork {
-		a.Risks = append(a.Risks, "It's on the stack's network (mediastack_default), as you chose: it can reach the stack's apps' web ports, and they can reach it.")
+		if a.Desktop {
+			a.Risks = append(a.Risks, "It's on the stack's network (mediastack_default), as you chose. "+catalog.DesktopStackNetwork)
+		} else {
+			a.Risks = append(a.Risks, "It's on the stack's network (mediastack_default), as you chose: it can reach the stack's apps' web ports, and they can reach it.")
+		}
 	}
 	a.Search = strings.ToLower(strings.Join([]string{a.Name, a.ID, a.Group}, " "))
 	return a

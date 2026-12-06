@@ -151,15 +151,34 @@ func TestADraftsAppIsOnlyWhatTheEngineFixes(t *testing.T) {
 			"Proposed from the command line from LinuxServer's list (lscr.io/linuxserver/firefox:latest). Nobody has written a Store entry for it, so check its own setup steps once it's running.",
 			"The install pulls whatever lscr.io/linuxserver/firefox:latest is when you install it, which may be newer than the version proposed.",
 		},
-		Risks: []string{
-			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
-		},
+		Risks: desktopRisks(),
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("desktop draft app:\n got %+v\nwant %+v", got, want)
 	}
 	if err := got.Check(); err != nil {
 		t.Fatal(err)
+	}
+
+	// A desktop's library line comes after its own.
+	d := firefox()
+	d.Volumes = []string{"/config", "/downloads"}
+	got = d.App(9107, Choices{LibraryWrite: true}, ProposerRoot)
+	wantRisks := append(desktopRisks(), "It can read and change everything under /downloads (the downloads and library folder).")
+	if !reflect.DeepEqual(got.Risks, wantRisks) {
+		t.Fatalf("desktop with a library:\n got %q\nwant %q", got.Risks, wantRisks)
+	}
+}
+
+// desktopRisks is a desktop draft's risk lines (desktop drafts, step 1.2),
+// written out so the test pins their words.
+func desktopRisks() []string {
+	return []string{
+		"It runs a whole desktop on the server with no login of its own. Whoever gets past Tinyauth gets a root terminal in its container (passwordless sudo), file upload and download, the clipboard and sharing links. So does anything on the server itself, at 127.0.0.1 on its port, with no login at all.",
+		"A page or file opened in it is one passwordless sudo away from root in its container.",
+		"Its /config is the desktop's home: a browser keeps its saved logins and cookies there, and whoever gets past Tinyauth uses them.",
+		"From it, the server's home network is reachable: other devices, the router's page, and the stack's ports on the server's own address.",
+		"As root in it, whatever runs there can leave files owned by root in its settings folder on the server's own disk, and in any library folder it may write (writes turned on), programs that run as root among them. Anyone with a login on the server who can reach that folder could use them to become root on the server, and they stay after an undo (the Store never deletes app data).",
 	}
 }
 

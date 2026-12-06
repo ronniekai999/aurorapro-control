@@ -1034,6 +1034,9 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 	case "done":
 		v.Tone = "ok"
 		switch {
+		case install && a.DraftID != "" && a.Desktop:
+			v.Eyebrow, v.Headline = "Installed", a.Name+" is running"
+			v.Next = []string{"Nobody has written a Store entry for it, so check its own setup steps, on LinuxServer's page for it. It has no login of its own: Tinyauth is the only thing in front of it, and past it is a root terminal."}
 		case install && a.DraftID != "":
 			v.Eyebrow, v.Headline = "Installed", a.Name+" is running"
 			v.Next = []string{"Nobody has written a Store entry for it, so check its own setup steps, on LinuxServer's page for it. Whether it has a login of its own is unknown: until it has one, Tinyauth may be the only thing in front of it."}

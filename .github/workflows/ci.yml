@@ -61,6 +61,29 @@ jobs:
           [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
           grep -q -- '--- PASS: TestComposeShowsTheSecretsFilesNeverTheirValues' /tmp/compose-test.log || { echo "TestComposeShowsTheSecretsFilesNeverTheirValues didn't run and pass"; exit 1; }
           grep -q -- '--- PASS: TestComposeTakesADesktopDraftsSharedMemory' /tmp/compose-test.log || { echo "TestComposeTakesADesktopDraftsSharedMemory didn't run and pass"; exit 1; }
+      - name: routes through a real Caddy
+        run: |
+          # The Store page's route, every public health path and a draft's
+          # origin check (desktop drafts, step 1.2), each run in Caddy 2.11.9
+          # (the server's, to be confirmed at 1.2's merge: its caddy:2 image
+          # floats): each test skips unless STORE_CADDY names a binary, so the
+          # step needs each test's own PASS line. Caddy is
+          # built from its module at that version; go checks every module it
+          # fetches against the Go checksum database (sum.golang.org), and the
+          # step checks Caddy's own module hash besides. A Caddy built this way
+          # says "unknown" to caddy version: go version -m names its module.
+          GOBIN=/tmp/caddy go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9
+          caddy=/tmp/caddy/caddy
+          go version -m "$caddy" > /tmp/caddy-version
+          grep -Eq '^[[:space:]]+mod[[:space:]]+github.com/caddyserver/caddy/v2[[:space:]]+v2[.]11[.]9[[:space:]]+h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=$' /tmp/caddy-version || { cat /tmp/caddy-version; echo "not Caddy v2.11.9 with the pinned module hash"; exit 1; }
+          status=0
+          STORE_CADDY="$caddy" go test -count=1 -v -run 'TestTheRouteThroughARealCaddy$' ./store/page/ > /tmp/caddy-test.log 2>&1 || status=$?
+          STORE_CADDY="$caddy" go test -count=1 -v -run 'TestEveryPublicHealthPathIsExactThroughARealCaddy$|TestTheDraftRouteRefusesOtherOrigins$' ./store/render/ >> /tmp/caddy-test.log 2>&1 || status=$?
+          cat /tmp/caddy-test.log
+          [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
+          for t in TestTheRouteThroughARealCaddy TestEveryPublicHealthPathIsExactThroughARealCaddy TestTheDraftRouteRefusesOtherOrigins; do
+            grep -q -- "^--- PASS: $t " /tmp/caddy-test.log || { echo "$t didn't run and pass"; exit 1; }
+          done
       - name: the page's forms from a real browser
         run: |
           # store/page/browser_test.go sends the page's forms from Chromium,

@@ -14,7 +14,7 @@
 <span class="eyebrow">Draft</span>
 <h1>{{.Name}}</h1>
 <p class="lede">An app from LinuxServer's list that nobody has written a Store entry for. The Store builds everything it would install; the words in the box below are the proposer's, not the Store's.</p>
-<div class="chips"><span class="chip">{{.Group}}</span><span class="chip chip-mono">{{.Image}}</span><span class="chip chip-teal">{{template "icon-lock-small"}}Tinyauth</span><span class="chip">Its own login: not known</span></div>
+<div class="chips"><span class="chip">{{.Group}}</span><span class="chip chip-mono">{{.Image}}</span>{{template "login-chips" .}}</div>
 </div>
 </section>
 {{template "proposed" (args $v $d)}}
