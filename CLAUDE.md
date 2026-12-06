@@ -8,7 +8,8 @@ code is in the lumi repo, and here it brought
 `store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
 `plans/pending/container-updates.md` (planned Dec 5; Phase 3's tools are in the lumi repo);
-tracker: ClickUp (AuroraPro › Lumi › Server).
+LinuxServer's desktop apps as drafts: `plans/pending/desktop-drafts.md` (planned Dec 5;
+step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
 
 ## Workflow
 
