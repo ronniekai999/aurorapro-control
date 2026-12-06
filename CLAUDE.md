@@ -338,8 +338,10 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   outside sign-in service posting back, other sites' and extensions' calls, and those of
   a page the app serves sandboxed. For framing, from step 3.1's engine on, the route
   also sends `X-Frame-Options: SAMEORIGIN` on every answer without a rule of its own
-  (`header ?X-Frame-Options SAMEORIGIN`, after the check; Ronnie, Dec 6), so browsers
-  frame the app only on its own pages: an app's own `X-Frame-Options`, or a
+  (`header ?X-Frame-Options SAMEORIGIN`, after the check; Ronnie, Dec 6): the check's
+  403, Tinyauth's answers and the app's, a websocket's 101 included, but not Caddy's own
+  error answers (a 502 while the app starts), which have no body. So browsers frame the
+  app only on its own pages: an app's own `X-Frame-Options`, or a
   `Content-Security-Policy` `frame-ancestors`, which browsers read first, wins. A
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed.

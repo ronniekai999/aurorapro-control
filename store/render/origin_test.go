@@ -75,7 +75,10 @@ func TestTheDraftRouteRefusesOtherOrigins(t *testing.T) {
 	}
 	var asked, reached atomic.Int32
 	tinyauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		asked.Add(1) // signed in
+		asked.Add(1) // signed in, but for one path: Tinyauth's 401 carries the frame rule too
+		if r.Header.Get("X-Forwarded-Uri") == "/tinyauth-refuses" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
 	}))
 	defer tinyauth.Close()
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -158,7 +161,7 @@ func TestTheDraftRouteRefusesOtherOrigins(t *testing.T) {
 	cases := []struct {
 		name, method, target, headers, body string
 		want                                int    // 403: refused before Tinyauth
-		frame                               string // X-Frame-Options, when not SAMEORIGIN ("-": not checked)
+		frame                               string // X-Frame-Options, when not SAMEORIGIN
 	}{
 		{"another origin's GET", "GET", "/", "Origin: " + other + "\r\n", "", 403, ""},
 		{"another origin's POST", "POST", "/", "Origin: " + other + "\r\n" + form, "a=b", 403, ""},
@@ -177,7 +180,8 @@ func TestTheDraftRouteRefusesOtherOrigins(t *testing.T) {
 		{"its own origin's POST", "POST", "/", "Origin: " + own + "\r\n" + form, "a=b", 200, ""},
 		{"a null form POST marked same-origin", "POST", "/", "Origin: null\r\nSec-Fetch-Site: same-origin\r\n" + form, "a=b", 200, ""},
 		{"a null form POST with no Sec-Fetch-Site", "POST", "/", "Origin: null\r\n" + form, "a=b", 200, ""},
-		{"its own origin's websocket", "GET", "/websockify", "Origin: " + own + "\r\n" + ws, "", 101, "-"},
+		{"its own origin's websocket", "GET", "/websockify", "Origin: " + own + "\r\n" + ws, "", 101, ""},
+		{"Tinyauth refusing its own origin", "GET", "/tinyauth-refuses", "Origin: " + own + "\r\n", "", 401, ""},
 		{"the app's own frame rule", "GET", "/own-frame-rule", "Origin: " + own + "\r\n", "", 200, "DENY"},
 	}
 	for _, c := range cases {
@@ -204,13 +208,12 @@ func TestTheDraftRouteRefusesOtherOrigins(t *testing.T) {
 		conn.Close()
 		// Every answer, refused or passed, carries the frame rule: Caddy's
 		// (SAMEORIGIN), or the app's own, never both.
-		if frame := c.frame; frame != "-" {
-			if frame == "" {
-				frame = "SAMEORIGIN"
-			}
-			if got := resp.Header.Values("X-Frame-Options"); len(got) != 1 || got[0] != frame {
-				t.Errorf("%s: X-Frame-Options %q, want %q", c.name, got, frame)
-			}
+		frame := c.frame
+		if frame == "" {
+			frame = "SAMEORIGIN"
+		}
+		if got := resp.Header.Values("X-Frame-Options"); len(got) != 1 || got[0] != frame {
+			t.Errorf("%s: X-Frame-Options %q, want %q", c.name, got, frame)
 		}
 		gotAsked, gotReached := asked.Load(), reached.Load()
 		switch {
@@ -218,7 +221,9 @@ func TestTheDraftRouteRefusesOtherOrigins(t *testing.T) {
 			t.Errorf("%s: %d, want %d", c.name, resp.StatusCode, c.want)
 		case c.want == 403 && (gotAsked != 0 || gotReached != 0):
 			t.Errorf("%s: refused, but Tinyauth was asked %d times and the app reached %d", c.name, gotAsked, gotReached)
-		case c.want != 403 && (gotAsked != 1 || gotReached != 1):
+		case c.want == 401 && (gotAsked != 1 || gotReached != 0):
+			t.Errorf("%s: Tinyauth was asked %d times and the app reached %d, want Tinyauth once and the app never", c.name, gotAsked, gotReached)
+		case c.want != 403 && c.want != 401 && (gotAsked != 1 || gotReached != 1):
 			t.Errorf("%s: Tinyauth was asked %d times and the app reached %d, want once each", c.name, gotAsked, gotReached)
 		}
 	}

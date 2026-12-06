@@ -294,7 +294,8 @@ func otherOrigin(w func(string, ...any), subdomain string) {
 }
 
 // ownFrames writes a draft's frame rule: X-Frame-Options SAMEORIGIN on
-// every answer that doesn't set its own ("?" leaves an app's own rule, and
+// every answer that doesn't set its own, Caddy's own error answers aside
+// (they have no body) ("?" leaves an app's own rule, and
 // a Content-Security-Policy frame-ancestors the app sends wins in browsers
 // that read both). Another page of the domain shows Tinyauth's cookie
 // through a frame, which the origin check can't see (no Origin), so without

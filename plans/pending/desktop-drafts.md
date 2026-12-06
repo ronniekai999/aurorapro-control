@@ -134,11 +134,13 @@ What it stops: a websocket from another page of the domain (the desktop hole), a
 from another real origin of any method, and a `null` form post another site's page makes.
 What it can't stop: a request that carries no `Origin` at all (a link, an image, a
 script, or another page of the domain framing the app: the frame's navigation carries no
-`Origin` and Tinyauth's cookie goes with it, which leaves clickjacking), and a `null` POST from a browser that sends no `Sec-Fetch-Site` (every current
+`Origin` and Tinyauth's cookie goes with it, which the frame rule below covers), and a `null` POST from a browser that sends no `Sec-Fetch-Site` (every current
 major browser sends it). For framing, every draft's route also sends
 `X-Frame-Options: SAMEORIGIN` on each answer that has no rule of its own (`header
-?X-Frame-Options SAMEORIGIN`, after the block; Ronnie, Dec 6, built in 3.1), so a browser
-shows the app in a frame only on its own pages. An app's own `X-Frame-Options`, or a
+?X-Frame-Options SAMEORIGIN`, after the block; Ronnie, Dec 6, built in 3.1): the
+block's 403, Tinyauth's answers and the app's, a websocket's 101 included, but not
+Caddy's own error answers (a 502 while the app starts), which have no body. So a
+browser shows the app in a frame only on its own pages. An app's own `X-Frame-Options`, or a
 `Content-Security-Policy` `frame-ancestors` (which browsers read first), wins. What it refuses besides attacks: an outside sign-in service
 posting back to a draft app, another site's cross-origin call, a browser extension's, and
 the calls of a page the app serves sandboxed (a CSP `sandbox`, or a sandboxed frame): such a
@@ -427,7 +429,8 @@ port 3000.
     SAMEORIGIN` unless the app sends its own rule (`header ?X-Frame-Options SAMEORIGIN`,
     after the origin check). Catalog apps' routes stay byte for byte. Pinned through
     the real Caddy in `TestTheDraftRouteRefusesOtherOrigins`: every answer, refused or
-    passed, carries it once, and an app's own `DENY` stays alone.
+    passed (Tinyauth's 401 and a websocket's 101 among them), carries it once, and an
+    app's own `DENY` stays alone.
   - **The runbook:** `docs/desktop-drafts-deploy.md` holds 3.2's steps, with a named
     command for every check, and its rollback.
     - The rollback puts Lumi back first, by its `deploy/install.sh` from
