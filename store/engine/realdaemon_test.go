@@ -55,12 +55,19 @@ func TestOldCandidatesGoOnARealDaemon(t *testing.T) {
 		}
 		return strings.TrimSpace(out)
 	}
+	pull := func(ref string) {
+		t.Helper()
+		if out, err := d.Run(ctx, "docker", "pull", "-q", ref); err != nil {
+			// Docker Hub's anonymous limit answers toomanyrequests: run it later.
+			t.Fatalf("docker pull %s: %v: %s", ref, err, strings.TrimSpace(out))
+		}
+	}
 	const entry = "zz-scratch-test"
-	sh("pull", "-q", "hello-world:latest")
+	pull("hello-world:latest")
 	rd := sh("image", "inspect", "--format", "{{index .RepoDigests 0}}", "hello-world:latest")
 	ref := "hello-world@" + rd[strings.LastIndex(rd, "@")+1:]
 	sh("image", "rm", "hello-world:latest")
-	sh("pull", "-q", ref)
+	pull(ref)
 	id := sh("image", "inspect", "--format", "{{.Id}}", ref)
 	sh("tag", id, candidateTag(entry))
 	t.Cleanup(func() { _, _ = d.Run(context.Background(), "docker", "image", "rm", candidateTag(entry), ref) })

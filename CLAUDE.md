@@ -275,10 +275,12 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   29's default for new installs) it also takes every tag of that same repository naming
   the image (moby's `getSameReferences`), so one added in the moment between that last
   read and the removal would go with it; another repository's (the Store's own candidate
-  tag among them) never. A pinned entry's candidate from before it was pinned goes the
-  same way (but for an image the pin names, which keeps all but its candidate tag and
-  stays recorded, so the check that replaces it removes it; its failed-last-time mark
-  stays, and still holds if that image comes back on the app's own tag), and a Check now that fails at its first
+  tag among them) never. The candidate tag is taken off by name before it names a new
+  candidate, so an image it alone named goes with it. A pinned entry's candidate from
+  before it was pinned goes the same way, but for an image read whole as having the
+  pin's digest, which keeps its candidate tag and record (one whose digests can't be read
+  stays as it was); its failed-last-time mark stays, and still holds if that image comes
+  back on the app's own tag. A Check now that fails at its first
   reads (`updates.json`, the list) spends no 15 minutes. An image a pull or build
   outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
   goes the same way once it's replaced or the entry is current and nothing else names

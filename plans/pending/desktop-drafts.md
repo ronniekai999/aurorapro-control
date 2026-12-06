@@ -135,9 +135,11 @@ What it can't stop: a request that carries no `Origin` at all (a link, an image,
 script), and a `null` POST from a browser that sends no `Sec-Fetch-Site` (every current
 major browser sends it). What it refuses besides attacks: an outside sign-in service
 posting back to a draft app, another site's cross-origin call, a browser extension's, and
-every call from a page the app serves sandboxed (a CSP `sandbox`, or a sandboxed frame):
-such a page has an opaque origin, so its requests, form posts and CORS preflights carry
-`Origin: null` marked `cross-site`. (In Chrome, measured Dec 6, a `no-referrer` page's own
+the calls of a page the app serves sandboxed (a CSP `sandbox`, or a sandboxed frame): such a
+page has an opaque origin, so its `fetch()` and XHR calls, form posts, CORS preflights and
+websocket handshakes carry `Origin: null` (marked `cross-site`, but for the websocket,
+which carries no `Sec-Fetch-Site`); its images and other plain GETs carry no `Origin` and
+pass. (In Chrome 153, measured Dec 5, a `no-referrer` page's own
 `fetch()` and XHR calls carry its real origin, and a GET none at all; only its form posts
 say `null`. The Fetch standard also blanks the origin of a non-GET, non-HEAD request in a
 mode other than `cors`, such as `fetch()` with `mode: 'same-origin'`, which a browser that
@@ -286,10 +288,10 @@ and real-Caddy tests named below and sees each one PASS.
     - Each passed to Tinyauth: no origin; the app's own origin; a `null` form POST.
     - The app's own origin's websocket upgrade comes back 101 through `forward_auth`.
     - Also each 403: `null` on a POST marked `Sec-Fetch-Site: same-site`, and on one
-      marked `cross-site`; a `CONNECT` (HTTP/1.1 form), a PUT and a DELETE with `null`,
-      which together pin that only POST is let through (a matcher that let every method
-      but GET and CONNECT through would pass the CONNECT case alone). Each passed: a
-      `null` POST marked `same-origin`, and one with no `Sec-Fetch-Site`.
+      marked `cross-site`; a `CONNECT` (HTTP/1.1 form), a PUT and a DELETE with `null`
+      (refused: a matcher that let every method but GET and CONNECT through would pass the
+      CONNECT case alone; the cases pin those three methods, not every other). Each
+      passed: a `null` POST marked `same-origin`, and one with no `Sec-Fetch-Site`.
     - CLAUDE.md's Store invariants say every draft's route, from this engine on, refuses
       another origin first, with the `null` POST exception and what the check can't stop
       (requests with no `Origin`).
@@ -462,9 +464,9 @@ port 3000.
     - the appdata and library disks' mount options (`findmnt -T <APPDATA>` and
       `findmnt -T <DATA_ROOT>`), and whether they hold `nosuid` and `nodev`, told to
       Ronnie (the desktops' server-disk risk);
-    - which image store Docker runs (`docker info`'s driver: `io.containerd.snapshotter.v1`
-      is the containerd store), told to Ronnie: the update check's removals differ there
-      (container updates' rule 1).
+    - which image store Docker runs (`docker info --format '{{json .DriverStatus}}'`: a
+      `driver-type` of `io.containerd.snapshotter.v1` is the containerd store), told to
+      Ronnie: the update check's removals differ there (container updates' rule 1).
 
     A failed rule-9 pre-check doesn't stop the deploy, because the check refuses that
     entry on its own. It goes into container updates 1.2's task. A failed `git log` or

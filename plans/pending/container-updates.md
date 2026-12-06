@@ -122,9 +122,15 @@ These rules hold in every step below.
      that repository added in the moment between that last read and the removal would go
      with it; another repository's never, and on the classic store no tag at all. A pinned
      entry's candidate from before it was pinned goes the same way, but for an image the
-     pin itself names (pinned to the candidate's digest: only its tag goes, and it stays
-     recorded, so the check that replaces it removes it); its failed-last-time mark stays,
-     and still holds if that image comes back on the app's own tag.
+     pin itself names, read whole as having the pin's digest (pinned to the candidate's
+     digest): it keeps its candidate tag and its record, so the check that replaces it, or
+     rule 7, removes it; a pin to a platform manifest's digest rather than the index
+     digest it was pulled by doesn't count, and that image goes. One whose digests can't
+     be read stays as it was; one that's gone leaves the record. Its failed-last-time mark
+     stays, and still holds if that image comes back on the app's own tag. The candidate
+     tag is taken off by name before it names a new candidate, so an image it alone named
+     (no digest reference: a pull by tag outside the Store, on the containerd store, or a
+     local build) goes with it when nothing uses it.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits), counted
@@ -155,10 +161,10 @@ These rules hold in every step below.
    again from the containers as they are), so the tab, the tile and Lumi never offer an
    update that's already applied. `failed last time` is a mark on the candidate's digest:
    every rewrite (a check's, a recover's, an abandon's) keeps it while that digest is still
-   the candidate and the entry doesn't run it, or while the entry is pinned (its candidate
-   gone, rule 1: so the same image is still marked if it's unpinned); a check that finds another digest drops it,
-   and so does an update of that digest that ends `done` (an entry running its candidate
-   reads `current`).
+   the candidate and the entry doesn't run it, and while the entry is pinned, whatever it
+   runs then (rule 1: so the same image is still marked if it's unpinned); a check of the
+   unpinned entry that finds another digest drops it, and so does an update of that digest
+   that ends `done` (an entry running its candidate reads `current`).
 3. **Settings changed**: the hash compose would give the service with its image set to the
    reference the running container was made from (`docker compose config --hash <service>`
    with a scratch override in the engine's own folder naming the container's own

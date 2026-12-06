@@ -699,6 +699,16 @@ func (e *Engine) candidateID(ctx context.Context, name string) string {
 // it (an image that was here already is someone else's to keep).
 func (e *Engine) tagCandidate(ctx context.Context, name, id string, pulled bool) error {
 	old := e.candidateID(ctx, name)
+	if old != "" && old != id {
+		// The old tag off by name first (never forced): an image it alone
+		// named, with no digest reference to remove it by (one a pull by
+		// tag outside the Store put on the app's tag, on the containerd
+		// store; or a local build), goes with it when nothing uses it.
+		// Moved by docker tag instead, it would be left with no name at all.
+		if _, err := e.Run.Run(ctx, "docker", "image", "rm", candidateTag(name)); err != nil {
+			e.checkLog("update check: %s's old candidate tag stays until it's moved (Docker refused to remove it)", name)
+		}
+	}
 	if _, err := e.Run.Run(ctx, "docker", "tag", id, candidateTag(name)); err != nil {
 		if pulled {
 			e.removeIfUnused(ctx, id)
@@ -742,19 +752,39 @@ func pinDigest(ref string) string {
 	return ""
 }
 
-// imageHasDigest says whether image id is known by digest dg (one of its
-// RepoDigests); when that can't be read it says yes, so the image stays.
-func (e *Engine) imageHasDigest(ctx context.Context, id, dg string) bool {
-	refs, err := e.repoDigests(ctx, id)
-	if err != nil {
-		return true
+// errImageGone is an image Docker doesn't have (or an id that isn't one).
+var errImageGone = fixedErr("its image isn't there")
+
+// hasDigest says whether image id is known by digest dg (one of its
+// RepoDigests): errImageGone when Docker has no such image, another error
+// when it can't be read. Only an answer read whole says yes.
+func (e *Engine) hasDigest(ctx context.Context, id, dg string) (bool, error) {
+	if !digestRE.MatchString(id) || !digestRE.MatchString(dg) {
+		return false, errImageGone // not an image id (updates.json is root's, but checked all the same)
 	}
-	for _, r := range refs {
-		if strings.HasSuffix(r, "@"+dg) {
-			return true
+	// Combined output: Docker says "No such image" on stderr.
+	out, err := e.Run.Run(ctx, "docker", "image", "inspect", "--format", "{{json .RepoDigests}}", id)
+	if err != nil {
+		if strings.Contains(out, "No such") {
+			return false, errImageGone
+		}
+		return false, fixedErr("its image couldn't be read")
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "[") || l == "null" {
+			var refs []string
+			if err := json.Unmarshal([]byte(l), &refs); err != nil {
+				break
+			}
+			for _, r := range refs {
+				if strings.HasSuffix(r, "@"+dg) {
+					return true, nil
+				}
+			}
+			return false, nil
 		}
 	}
-	return false
+	return false, fixedErr("its image couldn't be read")
 }
 
 // removeIfUnused removes an image only when no tag names it and no container
@@ -902,21 +932,38 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 		// Never asked about: a candidate from before it was pinned goes
 		// (rule 1, as for a current entry), its tag and then its image once
 		// nothing holds it, but for an image the pin names (pinned to the
-		// candidate's own digest, its containers not yet made again): its
-		// tag goes, and the image stays for them, still recorded. Its
-		// failed-last-time mark stays: the mark is the image's digest, so it
-		// still holds if the entry is unpinned and the same image comes back
-		// (as its candidate, or on its tag by a pull outside the Store).
-		id := e.dropCandidateTag(ctx, ent.Name)
+		// candidate's own digest, its containers not yet made again): that
+		// image keeps its candidate tag and stays recorded, so the check that
+		// replaces it, or rule 7's clean-up, removes it later. One that can't
+		// be read stays as it was, tag and record. Its failed-last-time mark
+		// stays: the mark is the image's digest, so it still holds if the
+		// entry is unpinned and the same image comes back (as its candidate,
+		// or on its tag by a pull outside the Store).
 		s.State, s.Candidate, s.Digest = StatePinned, "", ""
-		for _, old := range []string{id, prev.Candidate} {
+		tagged := e.candidateID(ctx, ent.Name)
+		for i, old := range []string{tagged, prev.Candidate} {
+			if old == "" || (i == 1 && old == tagged) {
+				continue
+			}
+			isTag := old == tagged
+			if old == cs[0].ID {
+				if isTag {
+					e.dropCandidateTag(ctx, ent.Name) // it runs: no candidate
+				}
+				continue
+			}
+			has, err := e.hasDigest(ctx, old, pinDigest(ref))
 			switch {
-			case old == "" || old == cs[0].ID:
-			case e.imageHasDigest(ctx, old, pinDigest(ref)):
-				// Kept, and still recorded: if the entry is unpinned
-				// before its containers run it, the check that replaces it
-				// removes it then.
+			case err == errImageGone:
+			case err != nil:
+				s.Candidate, s.Digest = old, ""
+				if old == prev.Candidate {
+					s.Digest = prev.Digest
+				}
+			case has:
 				s.Candidate, s.Digest = old, pinDigest(ref)
+			case isTag:
+				e.untagCandidate(ctx, ent.Name)
 			default:
 				e.removeIfUnused(ctx, old)
 			}
@@ -997,11 +1044,19 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 			switch {
 			case tagID == prev.Candidate:
 				digest = prev.Digest // the same candidate, pulled onto the tag: its mark holds
-			case strings.HasPrefix(prev.Failed, "sha256:") && e.imageHasDigest(ctx, tagID, prev.Failed):
+			case digestRE.MatchString(prev.Failed):
 				// The image that failed, put on the tag by a pull outside the
 				// Store after its candidate went (a pin in between): known by
-				// that digest, so its mark holds.
-				digest = prev.Failed
+				// that digest, read whole, so its mark holds. One whose
+				// digests can't be read leaves the entry unreadable this time,
+				// mark and all, rather than guess either way.
+				has, err := e.hasDigest(ctx, tagID, prev.Failed)
+				if err != nil && err != errImageGone {
+					return "", "", "", err
+				}
+				if has {
+					digest = prev.Failed
+				}
 			}
 			return tagID, digest, ReasonTagMoved, nil
 		}
