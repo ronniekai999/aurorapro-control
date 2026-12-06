@@ -361,6 +361,10 @@ type appView struct {
 	// DraftID is set for a draft (drafts.go): its draft id, which its forms
 	// name in place of its App ID.
 	DraftID string
+	// Desktop is set for a desktop draft (desktop drafts, step 1.2), from
+	// its draft as the engine lists it: its own login is then none, not
+	// unknown. An installed draft the engine no longer lists has it unset.
+	Desktop bool
 	// PageURL is its page: /apps/<id> for a catalog app or an installed
 	// draft, /drafts/<draft id> for a draft that isn't installed ("" for
 	// one the engine no longer lists).

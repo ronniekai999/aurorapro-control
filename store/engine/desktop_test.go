@@ -100,3 +100,39 @@ func TestComposeTakesADesktopDraftsSharedMemory(t *testing.T) {
 		t.Fatalf("shm_size %s, want 1073741824 (1 GiB):\n%s", got.Services["firefox"].ShmSize, out)
 	}
 }
+
+// A desktop draft's review says what it is (desktop drafts, step 1.2): the
+// five desktop risks in place of a draft's unknown login and, with the stack
+// network on, what the apps there get. A draft that isn't a desktop keeps
+// both of a draft's own lines.
+func TestADesktopDraftsReviewSaysWhatItIs(t *testing.T) {
+	w := newWorld(t)
+	sd, err := w.e.Propose(firefoxDraft(), ProposerLumi)
+	must(t, err)
+	stack := "It joins the stack's network (mediastack_default) as you chose in the review, to reach the stack's apps by name. " +
+		"Every app there (the arrs, Seerr, Lumi and its tools, other Store apps) can open its desktop directly, without Tinyauth: " +
+		"it has no login of its own, so they get a root terminal in it. As root there, with Docker's default network rights, it " +
+		"could also watch or imitate traffic between the stack's apps. It can reach their ports too, Homepage's (no login) among them."
+	for _, c := range []catalog.Choices{{}, {StackNetwork: true}} {
+		r, err := w.e.ReviewDraft(t.Context(), sd.ID, c, nil)
+		must(t, err)
+		want := append([]string(nil), catalog.DesktopRisks()...)
+		if c.StackNetwork {
+			want = append(want, stack)
+		}
+		if strings.Join(r.Risks, "\n") != strings.Join(want, "\n") {
+			t.Errorf("choices %+v: risks\n%q\nwant\n%q", c, r.Risks, want)
+		}
+		if got := strings.Join(r.Risks, " "); strings.Contains(got, "is unknown") || strings.Contains(got, "Every app there can reach firefox") {
+			t.Errorf("choices %+v: a draft's unknown login in a desktop's risks: %q", c, r.Risks)
+		}
+	}
+	plain, err := w.e.Propose(freshRSSDraft(), ProposerLumi)
+	must(t, err)
+	r, err := w.e.ReviewDraft(t.Context(), plain.ID, catalog.Choices{StackNetwork: true}, nil)
+	must(t, err)
+	if got := strings.Join(r.Risks, " "); !strings.Contains(got, "Whether it has a login of its own is unknown") ||
+		!strings.Contains(got, "whether freshrss has a login of its own is unknown") || strings.Contains(got, "root terminal") {
+		t.Errorf("a draft that isn't a desktop: %q", r.Risks)
+	}
+}

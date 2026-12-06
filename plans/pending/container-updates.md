@@ -131,7 +131,10 @@ These rules hold in every step below.
      another image there), nor on the classic store until that pin has been pulled; once
      it has, the image carries that digest too and is kept, under the digest it was
      recorded by. One whose digests can't
-     be read stays as it was; one that's gone leaves the record. Its failed-last-time mark
+     be read keeps its tag, and the record unless the tagged one keeps it (an older
+     recorded one that can't be read is then left in the image store, named by nothing of
+     the Store's: a known leak, as is a replaced candidate of an unpinned entry that can't
+     be read when the check moves its record on); one that's gone leaves the record. Its failed-last-time mark
      stays, and still holds if that image comes back on the app's own tag. The candidate
      tag is taken off by name before it names a new candidate, so an image it alone named
      (no digest reference: a pull by tag outside the Store, on the containerd store, or a
@@ -423,8 +426,9 @@ These rules hold in every step below.
    copies may be the only database from before the update), it untags the
    engine's own tags by name (never by id, never forced), removes the database copies in the
    journal, and removes each image a removed tag held (its digest references, by name; never
-   by its id), only when it has no tags left and no container uses it, with rule 1's caveat
-   for the containerd image store. Candidates of entries gone from the list (an app
+   by its id), only when it has no tags left, no container uses it and its digest
+   references are all in one repository (rule 1), with rule 1's caveat for the containerd
+   image store. Candidates of entries gone from the list (an app
    removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check, and, for one whose catalog has

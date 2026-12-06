@@ -75,11 +75,13 @@ func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 		e.mu.Unlock()
 		return nil, time.Time{}, &ErrCheckSoon{Wait: wait}
 	}
-	e.checks.started = now
+	n := e.startCheck(now)
 	e.checks.mu.Unlock()
 	return func(ctx context.Context) {
+		// The lock goes first: a Check now asked as it ends then gets the
+		// 15 minutes' answer (or starts the next check), not busy.
+		defer e.endCheck(n)
 		defer e.mu.Unlock()
-		defer e.endCheck()
 		read := func() {
 			e.checks.mu.Lock()
 			e.checks.asked = now
@@ -104,9 +106,9 @@ func (e *Engine) NightlyCheck(ctx context.Context) error {
 		return fmt.Errorf("skipped: %v", err)
 	}
 	e.checks.mu.Lock()
-	e.checks.started = e.Now()
+	n := e.startCheck(e.Now())
 	e.checks.mu.Unlock()
-	defer e.endCheck()
+	defer e.endCheck(n)
 	if err := e.check(ctx, "schedule", nil); err != nil {
 		return err // cut short or failed: no clean-up on a list that isn't whole
 	}
@@ -115,9 +117,21 @@ func (e *Engine) NightlyCheck(ctx context.Context) error {
 	return e.cleanUpdates(ctx)
 }
 
-func (e *Engine) endCheck() {
+// startCheck marks a check as running from now and gives its number, with
+// e.checks.mu held.
+func (e *Engine) startCheck(now time.Time) uint64 {
+	e.checks.n++
+	e.checks.started = now
+	return e.checks.n
+}
+
+// endCheck clears check n's mark, unless a later check has marked its own:
+// a check's lock goes before its mark, so the next can start in between.
+func (e *Engine) endCheck(n uint64) {
 	e.checks.mu.Lock()
-	e.checks.started = time.Time{}
+	if e.checks.n == n {
+		e.checks.started = time.Time{}
+	}
 	e.checks.mu.Unlock()
 }
 
@@ -950,7 +964,10 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 		// candidate's own digest, its containers not yet made again): that
 		// image keeps its candidate tag and stays recorded, so the check that
 		// replaces it, or rule 7's clean-up, removes it later. One that can't
-		// be read stays as it was, tag and record. Its failed-last-time mark
+		// be read keeps its tag, and the record when no other keeps it: the
+		// tagged one's record wins, so an older recorded one that can't be
+		// read is left in the image store, named by nothing of the Store's
+		// (a known leak, rare: a read that fails then). Its failed-last-time mark
 		// stays: the mark is the image's digest, so it still holds if the
 		// entry is unpinned and the same image comes back (as its candidate,
 		// or on its tag by a pull outside the Store).
@@ -1034,6 +1051,8 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	// The candidate recorded last time, if it's neither this one nor the
 	// running image, goes (rule 1, removeIfUnused) once nothing holds it:
 	// the tag may have moved on without its removal (a stop in between).
+	// One that can't be read then stays in the image store, and the record
+	// moves on without it (a known leak, rare: a read that fails then).
 	if prev.Candidate != "" && prev.Candidate != cand && prev.Candidate != cs[0].ID {
 		defer e.removeIfUnused(ctx, prev.Candidate)
 	}

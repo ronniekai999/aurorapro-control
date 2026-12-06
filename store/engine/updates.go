@@ -230,7 +230,8 @@ type EntryState struct {
 	// Failed marks the candidate that was tried and put back (step 1.2 sets
 	// it): kept while that candidate is still the one, and while the entry is
 	// pinned (whatever it runs then, rule 1); dropped once a check of the
-	// unpinned entry finds another candidate, or finds it running that one.
+	// unpinned entry finds another candidate, or none (it runs that one, or
+	// what the registry names).
 	Failed string `json:"failed,omitempty"`
 }
 
@@ -275,6 +276,7 @@ type checkState struct {
 	mu      sync.Mutex
 	started time.Time // zero: no check running
 	asked   time.Time // the last check a person asked for, for Check now's limit
+	n       uint64    // the number of the latest check started (endCheck's)
 }
 
 func (e *Engine) updatesPath() string { return filepath.Join(e.StateDir, updatesFile) }

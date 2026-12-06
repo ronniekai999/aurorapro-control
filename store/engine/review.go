@@ -888,11 +888,15 @@ func hasName(list []string, s string) bool {
 // stackNetworkRisk says what joining the stack's network gives: the apps
 // there reach this one directly, past Tinyauth, and it reaches them,
 // Homepage (which has no login) included. A draft's login isn't known (its
-// Login "none" is only that the Store makes none).
+// Login "none" is only that the Store makes none), but for a desktop's,
+// which has none: they get a root terminal in it.
 func stackNetworkRisk(a catalog.App) string {
 	why := "to reach the apps it works with"
 	if a.StackNetworkFor != "" {
 		why = a.StackNetworkFor
+	}
+	if a.Proposed != nil && a.Desktop {
+		return "It joins the stack's network (" + render.StackNetwork + ") " + why + ". " + catalog.DesktopStackNetwork
 	}
 	if a.Proposed != nil {
 		return "It joins the stack's network (" + render.StackNetwork + ") " + why + ". Every app there can reach " + a.Name + " directly, without Tinyauth, and whether " + a.Name + " has a login of its own is unknown: if it has none, they get all of it, the keys you give it included. It can reach their ports too, Homepage's (no login) among them."

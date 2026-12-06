@@ -268,21 +268,21 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   marks), and removes only its own candidates: their tag by name, never forced, then,
   when no tag names that image (its `RepoTags` but for the digest references the
   containerd store lists there too: counted whole, an image known only by its digest
-  would never read untagged there) and no container uses it, its digest references by name,
-  only while they're all in one repository (an image someone also pulled under another
-  name stays)
-  (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), each
-  right after reading its tags again, never the image by its id. On Docker's classic
+  would never read untagged there) and no container uses it, its digest references by name
+  (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), only while
+  they're all in one repository (an image someone also pulled under another name stays),
+  each right after reading its tags again, never the image by its id. On Docker's classic
   image store removing a reference never takes a tag; on the containerd store (Docker
   29's default for new installs) it also takes every tag of that same repository naming
   the image (moby's `getSameReferences`), so one added in the moment between that last
   read and the removal would go with it; another repository's (the Store's own candidate
   tag among them) never. The candidate tag is taken off by name before it names a new
-  candidate, so an image it alone named goes with it. A pinned entry's candidate from
-  before it was pinned goes the same way, but for an image read whole as having the
-  pin's digest, which keeps its candidate tag and record (one whose digests can't be read
-  stays as it was); its failed-last-time mark stays, and still holds if that image comes
-  back on the app's own tag. A Check now that fails at its first
+  candidate, so an image it alone named goes with it when nothing uses it. A pinned
+  entry's candidate from before it was pinned goes the same way, but for an image read
+  whole as having the pin's digest, which keeps its candidate tag and record (one whose
+  digests can't be read keeps its tag, and the record unless the tagged one keeps it);
+  its failed-last-time mark stays, and still holds if that image comes back on the app's
+  own tag. A Check now that fails at its first
   reads (`updates.json`, the list) spends no 15 minutes. An image a pull or build
   outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
   goes the same way once it's replaced or the entry is current and nothing else names
@@ -302,28 +302,43 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   segments and a query, and sends them on as they came, which an app like Dozzle
   answers with its page, its settings in it (pinned by
   `TestEveryPublicHealthPathIsExactThroughARealCaddy`, which runs when `STORE_CADDY`
-  names a binary). Bazarr's route as installed before 3.2 had `path` alone: other cases
-  (`/API/SYSTEM/PING`) got past Tinyauth to Bazarr's catch-all, whose page holds its API
-  key (Nov 28 to 29). It was fixed by hand on the server until 3.2's deploy (Nov 29),
-  which undid and reinstalled Bazarr and Speedtest Tracker (also installed before 3.2)
-  from the page, so every live Store route now has the exact matcher (all three route
-  fingerprints checked; capitals and a query got 401 and `//` a 400, before the app;
-  escapes and dot segments rest on the CI test). Ronnie then changed Bazarr's API key
-  (Nov 29, between the installs at 17:50 and 17:58 UTC), so the key the catch-all
-  exposed is no longer live, and the new one was never behind it; the 17:58 install and
-  the one at 22:22 Nov 29 (the live container) read the new key. Checked Dec 5 on the
-  server, comparing and counting without printing. The journal keeps the
-  `apps/bazarr/.env` each install replaced, so an install's key is in the copy the next
-  install kept (the live one's in `apps/bazarr/.env`): the key of every install through
-  17:50 differs from the key in Bazarr's settings on Dec 5, the 17:58 install's is that
-  key, and so are `STORE_TILE_KEY` and the container's `homepage.widget.key` label, so
-  its tile is current. It also keeps the route each undo removed: from the 17:49 undo on
-  (the hand fix, then the 17:50 and 17:58 installs' routes) each has the exact matcher
-  (`orig_uri`), as does the live route. An install reads the key from
-  Bazarr's settings: after another key change, undo Bazarr and install it again from
-  the page. An older engine (2.3's, 3.1's) still writes `path` alone: after rolling the
-  programs back to one, don't undo or reinstall an app with a public health path until
-  3.2's engine is back.
+  names a binary, as CI's real-Caddy step does from desktop drafts 1.2). Bazarr's route
+  as installed before 3.2 had `path` alone: other cases (`/API/SYSTEM/PING`) got past
+  Tinyauth to Bazarr's catch-all, whose page holds its API key (Nov 28 to 29). It was
+  fixed by hand on the server until 3.2's deploy (Nov 29), which undid and reinstalled
+  Bazarr and Speedtest Tracker (also installed before 3.2) from the page, so every live
+  Store route now has the exact matcher (all three route fingerprints checked; capitals
+  and a query got 401 and `//` a 400, before the app; escapes and dot segments rest on
+  the CI test). Ronnie then changed Bazarr's API key (Nov 29, between the installs at
+  17:50 and 17:58 UTC), so the key the catch-all exposed is no longer live, and the new
+  one was never behind it; the 17:58 install and the one at 22:22 Nov 29 (the live
+  container) read the new key. Checked Dec 5 on the server, comparing and counting
+  without printing. The journal keeps the `apps/bazarr/.env` each install replaced, so
+  an install's key is in the copy the next install kept (the live one's in
+  `apps/bazarr/.env`): the key of every install through 17:50 differs from the key in
+  Bazarr's settings on Dec 5, the 17:58 install's is that key, and so are
+  `STORE_TILE_KEY` and the container's `homepage.widget.key` label, so its tile is
+  current. It also keeps the route each undo removed: from the 17:49 undo on (the hand
+  fix, then the 17:50 and 17:58 installs' routes) each has the exact matcher
+  (`orig_uri`), as does the live route. An install reads the key from Bazarr's settings:
+  after another key change, undo Bazarr and install it again from the page. An older
+  engine (2.3's, 3.1's) still writes `path` alone: after rolling the programs back to
+  one, don't undo or reinstall an app with a public health path until 3.2's engine is
+  back.
+- Every draft's route, from desktop drafts' step 1.2's engine on, refuses (403) a
+  request from another origin before Tinyauth (`render.Caddy`'s `@other_origin`, first
+  in its site): every page of the domain carries Tinyauth's cookie, so without it
+  another app's page could open a draft's websocket (a desktop's: a root terminal) or
+  post to it as Ronnie. An `Origin` that isn't exactly `https://<its subdomain>.{$DOMAIN}`
+  is refused whatever the method, and so is `null`, except on a POST the browser doesn't
+  mark `Sec-Fetch-Site` `same-site` or `cross-site` (a `no-referrer` page's own form
+  posts say `null`, marked `same-origin`; ZNC logs in so). It can't stop a request with
+  no `Origin` (a link, an image, a script), nor a `null` POST from a browser that sends
+  no `Sec-Fetch-Site`; it refuses an outside sign-in service posting back, other sites'
+  and extensions' calls, and those of a page the app serves sandboxed. A catalog app's
+  route has none. A draft installed before keeps its route until it's reinstalled.
+  Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
+  step).
 - Every file is backed up before it is changed. A step that fails puts everything back.
   The Store never deletes app data. One operation at a time.
 - A started app gets up to 10 minutes to answer its health check (Store drafts, step 1.8a;
@@ -391,13 +406,14 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   installer). Both strip Tinyauth's cookies; re-running Lumi's installer would write
   `seerr.caddy` without that, so bring it back from here. `tinyauth.caddy`
   (install-phase1.sh) stays server-only: Tinyauth's own site keeps its cookies.
-  `store.caddy` is the Store page's route: its source is `deploy/store.caddy` (pinned
-  by `store/page/route_test.go`; `TestTheRouteThroughARealCaddy` runs it in Caddy when
-  `STORE_CADDY` names a binary), and `deploy/install.sh` validates a scratch copy, then
-  writes it and reloads, putting the old one back if Caddy refuses. Neither the engine
-  nor `stack` writes it. Keep its steps in order: drop the browser's `Remote-*` and
-  `Connection`, (the tile's exact `GET /api/summary`, with no cookie, to the page),
-  Tinyauth, refuse `Remote-Sub`/`Remote-Groups`, drop Tinyauth's cookies, then the page.
+  `store.caddy` is the Store page's route: its source is `deploy/store.caddy` (pinned by
+  `store/page/route_test.go`; `TestTheRouteThroughARealCaddy` runs it in Caddy when
+  `STORE_CADDY` names a binary, as CI does), and `deploy/install.sh` validates a scratch
+  copy, then writes it and reloads, putting the old one back if Caddy refuses. Neither
+  the engine nor `stack` writes it. Keep its steps in order: drop the browser's
+  `Remote-*` and `Connection`, (the tile's exact `GET /api/summary`, with no cookie, to
+  the page), Tinyauth, refuse `Remote-Sub`/`Remote-Groups`, drop Tinyauth's cookies,
+  then the page.
 - `deploy/install.sh` also puts the Store's card in Homepage's `services.yaml` (as
   `stack` finds it: `APPDATA/homepage/services.yaml`), first in the "Run the server"
   group, between `# aurora-store:tile begin`/`end` lines, backed up first to

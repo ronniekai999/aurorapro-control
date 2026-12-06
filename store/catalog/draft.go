@@ -230,6 +230,10 @@ func (d Draft) App(hostPort int, c Choices, by string) App {
 			"Whether it has a login of its own is unknown: from outside the server, Tinyauth may be the only thing in front of it.",
 		},
 	}
+	if d.Desktop {
+		// What a LinuxServer desktop app is, in place of the unknown login.
+		a.Risks = DesktopRisks()
+	}
 	for _, cat := range categories(d.Category) {
 		if g, ok := draftGroups[cat]; ok {
 			a.Group = g
@@ -255,6 +259,27 @@ func (d Draft) App(hostPort int, c Choices, by string) App {
 	}
 	return a
 }
+
+// DesktopRisks are a desktop draft's risks, in place of a draft's unknown
+// login (desktop drafts, step 1.2). LinuxServer's desktop apps (Selkies) have
+// no login of their own, and keep its defaults (Ronnie, Dec 5): a terminal
+// with passwordless sudo, file transfers, the clipboard and sharing links,
+// and a home folder (/config) where a browser keeps its logins. Each call
+// gives a list of its own.
+func DesktopRisks() []string {
+	return []string{
+		"It runs a whole desktop on the server with no login of its own. Whoever gets past Tinyauth gets a root terminal in its container (passwordless sudo), file upload and download, the clipboard and sharing links. So does anything on the server itself, at 127.0.0.1 on its port, with no login at all.",
+		"A page or file opened in it is one passwordless sudo away from root in its container.",
+		"Its /config is the desktop's home: a browser keeps its saved logins and cookies there, and whoever gets past Tinyauth uses them.",
+		"From it, the server's home network is reachable: other devices, the router's page, and the stack's ports on the server's own address.",
+		"As root in it, whatever runs there can leave files owned by root in its settings folder on the server's own disk, and in any library folder it may write (writes turned on), programs that run as root among them. Anyone with a login on the server who can reach that folder could use them to become root on the server, and they stay after an undo (the Store never deletes app data).",
+	}
+}
+
+// DesktopStackNetwork is what the stack's network means for a desktop draft,
+// after the sentence that says it joins it: the engine's review and an
+// installed draft's panel both say it.
+const DesktopStackNetwork = "Every app there (the arrs, Seerr, Lumi and its tools, other Store apps) can open its desktop directly, without Tinyauth: it has no login of its own, so they get a root terminal in it. As root there, with Docker's default network rights, it could also watch or imitate traffic between the stack's apps. It can reach their ports too, Homepage's (no login) among them."
 
 // categories splits LinuxServer's comma-separated categories.
 func categories(s string) []string {

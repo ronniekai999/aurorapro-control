@@ -95,8 +95,9 @@ choices (Dec 5):
   referrer policy is `no-referrer`, and ZNC (one of today's drafts) logs in that way; its
   `Sec-Fetch-Site` then says `same-origin`. A page on another subdomain can make its own
   form posts say `null` too, but the browser marks them `same-site` or `cross-site`, and
-  those are refused. A websocket handshake is a GET (HTTP/1.1), or a CONNECT (HTTP/2 or
-  HTTP/3), so `null` is always refused there.
+  those are refused. A websocket handshake is a GET over HTTP/1.1, or a CONNECT over
+  HTTP/2 or HTTP/3 where a server offers websockets there, so `null` is always refused
+  there.
 
 `render.Caddy` writes this first in the site block, before the catch-all `handle`:
 
@@ -178,9 +179,9 @@ it's reinstalled (3.2 lists them).
     folder on the server's own disk, and in any library folder it may write (writes
     turned on), programs that run as root among them. Anyone with a
     login on the server who can reach that folder could use them to become root on the
-    server, and they stay after an undo (the Store never deletes app data). 3.2's
-    pre-checks say whether the appdata disk is mounted `nosuid,nodev`, which stops them
-    working (Ronnie, Dec 5).
+    server, and they stay after an undo (the Store never deletes app data). (The line
+    ends there. 3.2's pre-checks say whether the appdata disk is mounted
+    `nosuid,nodev`, which stops them working: Ronnie, Dec 5.)
 - **Stack network**, when that choice is on: the engine's review (`store/engine/review.go`'s
   `stackNetworkRisk`) gets a desktop branch, and the installed draft's panel, whose own
   stack-network sentence is in `store/page/drafts.go`, says the same: "It joins the stack's network (mediastack_default). Every app
@@ -296,10 +297,13 @@ and real-Caddy tests named below and sees each one PASS.
     - CLAUDE.md's Store invariants say every draft's route, from this engine on, refuses
       another origin first, with the `null` POST exception and what the check can't stop
       (requests with no `Origin`).
-  - **CI:** a CI step fetches the Caddy release the server runs (`docker exec caddy caddy
-    version` at pickup; the stack's image is the floating `caddy:2`), pinned by version
-    and sha256 and noted in the PR. It runs the real-Caddy tests with `STORE_CADDY` set
-    and `-v`, and checks each one's `--- PASS:` line:
+  - **CI:** a CI step gets the Caddy the server runs (`docker exec caddy caddy version`
+    at pickup; the stack's image is the floating `caddy:2`), pinned by version and hash
+    and noted in the PR. As built (pending Ronnie's choice, see the decision log): `go
+    install` of Caddy's module at that version, every module checked against the Go
+    checksum database, and Caddy's own module hash checked by the step. It runs the
+    real-Caddy tests with `STORE_CADDY` set and `-v`, and checks each one's `--- PASS:`
+    line:
     - `TestTheRouteThroughARealCaddy`;
     - `TestEveryPublicHealthPathIsExactThroughARealCaddy`;
     - `TestTheDraftRouteRefusesOtherOrigins`.
@@ -546,6 +550,7 @@ port 3000.
 | Container updates 1.1 on the server early | Ships with 3.2's deploy, after its pre-checks (Ronnie, Dec 5) | It changes no container, and its first live run answers 1.2's real-Docker questions; its cost is disk for candidate images until container updates' deploy (3.2 says so) |
 | Origin check strictness | Refuse another real origin always, and `null` except on a POST the browser doesn't mark `same-site` or `cross-site` (Ronnie, Dec 5, twice) | Closes the websocket hole (`null` included), refuses forged form posts from other pages of the domain, and keeps the form logins of `no-referrer` pages, ZNC's among them, working |
 | Root's files on the server's disk | A risk line, and 3.2 reports the appdata disk's `nosuid,nodev` (Ronnie, Dec 5) | No container option is added; he sees whether the disk already blocks them |
+| How CI gets Caddy (1.2) | Built from its module at the server's version (`go install …@v2.11.9`), every module checked against the Go checksum database and Caddy's module hash pinned in the step (implementer's choice, Dec 6, for Ronnie to confirm) | The release tarball pinned by sha256 couldn't be fetched to hash in the implementer's workspace; the module route needs no download there and its hash is checked by Go's own database |
 
 ## Not yet specified
 
@@ -557,8 +562,10 @@ port 3000.
     connects. The app is then undone, and the fix is a plan change.
   - 1.2's real-Caddy test shows an HTTP/1.1 websocket upgrade passing `forward_auth` to
     a fake app. What only the acceptance shows is the real Tinyauth, Selkies itself, and
-    a browser that opens websockets over HTTP/3 (Caddy offers them there; over HTTP/2,
-    Go's server doesn't by default).
+    whether a browser opens the websocket over HTTP/2 or HTTP/3 instead. Whether the
+    server's Caddy offers websockets over either wasn't checked (its `caddy:2` image
+    floats; Go's HTTP/2 server doesn't by default). Either way the handshake is a GET or
+    a CONNECT, which the check refuses with another origin or `null`.
 - Whether Selkies' download path serves a saved HTML file inline (a link to it would run
   script as the desktop's own origin), and whether its page checks where a `postMessage`
   comes from, are unknown. Both need Ronnie's Tinyauth session and are left as known
@@ -602,8 +609,8 @@ port 3000.
 
 | Step | Status |
 | --- | --- |
-| 1.1 desktop and shared-memory fields | in review |
-| 1.2 the origin check and a desktop's review | planned |
+| 1.1 desktop and shared-memory fields | merged (#44) |
+| 1.2 the origin check and a desktop's review | in review |
 | 2.1 Lumi's fit | planned |
 | 3.1 the fixture and the runbook | planned |
 | 3.2 deploy, Firefox and Chrome | planned |

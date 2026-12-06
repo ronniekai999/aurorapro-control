@@ -2670,3 +2670,23 @@ func TestAPinnedEntrysTaggedCandidateKeepsTheRecord(t *testing.T) {
 	}
 	neverChanged(t, d)
 }
+
+// A check's mark is its own: a check releases the engine's lock before its
+// mark, so the next can start in between, and the first one's end then
+// leaves the next one's mark.
+func TestACheckClearsOnlyItsOwnMark(t *testing.T) {
+	var e Engine
+	t1, t2 := time.Date(2026, 12, 6, 3, 17, 0, 0, time.UTC), time.Date(2026, 12, 6, 3, 18, 0, 0, time.UTC)
+	e.checks.mu.Lock()
+	a := e.startCheck(t1)
+	b := e.startCheck(t2)
+	e.checks.mu.Unlock()
+	e.endCheck(a)
+	if e.checks.started != t2 {
+		t.Fatalf("the first check's end cleared the next one's mark: %v", e.checks.started)
+	}
+	e.endCheck(b)
+	if !e.checks.started.IsZero() {
+		t.Fatalf("the next check's end left its mark: %v", e.checks.started)
+	}
+}
