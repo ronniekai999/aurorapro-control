@@ -1,0 +1,76 @@
+package api
+
+// Container updates (plans/pending/container-updates.md), step 1.1: the
+// list and Check now, root's routes for now (the page's come with step 2.1,
+// Lumi's with step 3.1).
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/engine"
+)
+
+// CheckStarted answers Check now: the check runs on in the background.
+type CheckStarted struct {
+	Checking bool      `json:"checking"`
+	Started  time.Time `json:"started"`
+}
+
+// updates is GET /v1/updates: the last check's outcome, with a check under
+// way marked. It takes no lock, so it answers while an op or a check runs.
+func (s *Server) updates(w http.ResponseWriter, _ *http.Request) {
+	u, err := s.Engine.UpdateList()
+	if err != nil {
+		fail(w, 500, errors.New("the update list couldn't be read"))
+		return
+	}
+	reply(w, 200, u)
+}
+
+// checkUpdates is Check now: 202 at once, the check running in the
+// background on the engine's lifetime (tracked, so a stop waits for it as
+// for an op); 409 while an op or another check holds the engine's lock; 429
+// within 15 minutes of the last one asked for.
+func (s *Server) checkUpdates(w http.ResponseWriter, _ *http.Request) {
+	run, started, err := s.Engine.CheckNow()
+	var soon *engine.ErrCheckSoon
+	switch {
+	case errors.Is(err, engine.ErrBusy):
+		fail(w, 409, err)
+		return
+	case errors.As(err, &soon):
+		fail(w, 429, err)
+		return
+	case err != nil:
+		fail(w, 409, err) // the engine stopping, or an op not finished or put back (ready())
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		run(s.Ctx)
+	}()
+	reply(w, 202, CheckStarted{Checking: true, Started: started})
+}
+
+// Nightly runs the scheduled check at 03:17 in Indianapolis until stop is
+// done, each check on ops (the engine's lifetime). It returns once stop is
+// done and no check runs.
+func (s *Server) Nightly(stop, ops context.Context, now func() time.Time) {
+	for {
+		next := engine.NextNightly(now())
+		t := time.NewTimer(next.Sub(now()))
+		select {
+		case <-stop.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		if err := s.Engine.NightlyCheck(ops); err != nil && s.Engine.CheckLog != nil {
+			s.Engine.CheckLog("nightly update check: " + err.Error())
+		}
+	}
+}

@@ -160,6 +160,9 @@ func (s *Server) routes() []route {
 		{"POST /v1/propose", false, s.propose}, // root's; Lumi's comes over the proposer's socket (propose.go)
 		{"GET /v1/drafts", true, s.drafts},     // the page lists the waiting ones (Store drafts 1.6)
 		{"POST /v1/discard", true, s.discard},  // the page's Discard (Store drafts 1.7)
+		// Container updates: root's until the page's tab (step 2.1) marks them.
+		{"GET /v1/updates", false, s.updates},
+		{"POST /v1/updates/check", false, s.checkUpdates},
 	}
 }
 

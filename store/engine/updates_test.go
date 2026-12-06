@@ -1,0 +1,2039 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
+)
+
+// ---- a fake Docker for the check ----
+
+type updContainer struct {
+	image, id, hash string
+	running         bool
+}
+
+type updDocker struct {
+	mu          sync.Mutex
+	calls       []string
+	containers  map[string]updContainer // by name
+	images      map[string]string       // a reference or tag -> image id
+	digests     map[string][]string     // image id -> RepoDigests
+	tags        map[string]int          // image id -> how many tags
+	compose     map[string]string       // service -> the reference compose names
+	hashes      map[string]string       // service -> the hash compose gives with the scratch override
+	pulls       map[string]string       // repo@digest -> the id a pull brings
+	scratch     map[string]string       // service -> the image the scratch override named
+	deps        map[string][]string     // service -> the services it depends_on (their images print too)
+	removed     map[string]bool         // image ids removed
+	failPull    bool
+	failTag     bool
+	failInspect map[string]bool // containers whose inspect fails other than "No such"
+	hangPull    chan struct{}   // closed when a pull starts; the pull then waits for its ctx
+	onInspect   func(name string)
+	onTag       func()
+	onPull      func() // after a pull succeeds
+	onPs        func()
+	warn        bool // the CLI prints a warning on stderr before every answer
+	strict      bool // refuse a command whose context is done, as a cut-short exec would
+}
+
+// Output is stdout alone, as system.Exec's: a failed command prints nothing
+// there, and compose's warnings go to stderr.
+func (d *updDocker) Output(ctx context.Context, name string, args ...string) (string, error) {
+	out, err := d.Run(ctx, name, args...)
+	if err != nil {
+		return "", err
+	}
+	var keep []string
+	for _, l := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(l, "WARN") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "\n"), nil
+}
+
+func (d *updDocker) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if d.strict && ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if args[0] == "tag" && d.onTag != nil {
+		d.onTag()
+	}
+	if args[0] == "ps" && d.onPs != nil {
+		d.onPs()
+	}
+	out, err := d.run(ctx, name, args...)
+	if args[0] == "pull" && err == nil && d.onPull != nil {
+		d.onPull()
+	}
+	if d.warn {
+		return "WARNING: Error loading config file: /root/.docker/config.json\n" + out, err
+	}
+	return out, err
+}
+
+func (d *updDocker) run(ctx context.Context, name string, args ...string) (string, error) {
+	d.mu.Lock()
+	cmd := name + " " + strings.Join(args, " ")
+	d.calls = append(d.calls, cmd)
+	last := args[len(args)-1]
+	if args[0] == "pull" && d.hangPull != nil {
+		d.mu.Unlock()
+		close(d.hangPull)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	if len(args) > 2 && args[0] == "inspect" && d.onInspect != nil {
+		f := d.onInspect
+		d.mu.Unlock()
+		f(last)
+		d.mu.Lock()
+	}
+	defer d.mu.Unlock()
+	switch {
+	case len(args) > 2 && args[0] == "inspect" && args[1] == "--type":
+		if d.failInspect[last] {
+			return "permission denied while trying to connect to the Docker daemon", errors.New("exit 1")
+		}
+		c, ok := d.containers[last]
+		if !ok {
+			return "Error: No such container: " + last, errors.New("exit 1")
+		}
+		j := func(v any) string { b, _ := json.Marshal(v); return string(b) }
+		return fmt.Sprintf("%s %s %s %s %s\n", j("/"+last), j(c.image), j(c.id), j(c.running), j(c.hash)), nil
+	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{.Id}}":
+		id, ok := d.images[last]
+		if !ok {
+			return "Error: No such image: " + last, errors.New("exit 1")
+		}
+		return id + "\n", nil
+	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{json .RepoDigests}}":
+		ds := append([]string(nil), d.digests[last]...)
+		for ref, id := range d.images {
+			if id == last && strings.Contains(ref, "@") {
+				ds = append(ds, ref)
+			}
+		}
+		sort.Strings(ds)
+		b, _ := json.Marshal(ds)
+		return string(b) + "\n", nil
+	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{len .RepoTags}}":
+		n := d.tags[last]
+		for ref, id := range d.images {
+			if id == last && !strings.Contains(ref, "@") {
+				n++
+			}
+		}
+		return fmt.Sprintf("%d\n", n), nil
+	case args[0] == "image" && args[1] == "rm" && strings.HasPrefix(last, "sha256:"):
+		if d.removed == nil {
+			d.removed = map[string]bool{}
+		}
+		d.removed[last] = true
+		for ref, id := range d.images {
+			if id == last {
+				delete(d.images, ref) // its digest references go with it
+			}
+		}
+		return "", nil
+	case args[0] == "image" && args[1] == "rm":
+		// A tag or a digest reference: the image goes only with its last name.
+		id, ok := d.images[last]
+		delete(d.images, last)
+		if ok {
+			named := false
+			for _, other := range d.images {
+				named = named || other == id
+			}
+			if !named {
+				if d.removed == nil {
+					d.removed = map[string]bool{}
+				}
+				d.removed[id] = true
+			}
+		}
+		return "", nil
+	case args[0] == "tag":
+		if d.failTag {
+			return "Error response from daemon: no", errors.New("exit 1")
+		}
+		d.images[args[2]] = args[1]
+		return "", nil
+	case args[0] == "pull":
+		id, ok := d.pulls[last]
+		if d.failPull || !ok {
+			return "error pulling", errors.New("exit 1")
+		}
+		d.images[last] = id
+		return id, nil
+	case args[0] == "ps":
+		id := strings.TrimPrefix(last, "ancestor=")
+		var users []string
+		for n, c := range d.containers {
+			if c.id == id {
+				users = append(users, n)
+			}
+		}
+		return strings.Join(users, "\n"), nil
+	case args[0] == "info":
+		return "/var/lib/docker\n", nil
+	case args[0] == "images":
+		var tags []string
+		for ref := range d.images {
+			if t, ok := strings.CutPrefix(ref, candidateRepo+":"); ok {
+				tags = append(tags, t)
+			}
+		}
+		sort.Strings(tags)
+		return strings.Join(tags, "\n"), nil
+	case args[0] == "compose" && hasArg(args, "--format"):
+		ref, ok := d.compose[last]
+		if !ok {
+			return "no such service", errors.New("exit 1")
+		}
+		svcs := map[string]any{last: map[string]any{"image": ref, "environment": map[string]string{"SECRET": "hunter2"}}}
+		for _, dep := range d.deps[last] {
+			svcs[dep] = map[string]any{"image": "example.com/socket-proxy:1@" + dg("5")}
+		}
+		b, _ := json.Marshal(map[string]any{"name": "project", "services": svcs})
+		return "WARN[0000] a warning compose prints on stderr {with braces}\n" + string(b) + "\n", nil
+	case args[0] == "compose" && hasArg(args, "--hash"):
+		for i, a := range args {
+			if a == "-f" && strings.Contains(args[i+1], "override-") {
+				b, err := os.ReadFile(args[i+1])
+				if err != nil {
+					return "", err
+				}
+				if d.scratch == nil {
+					d.scratch = map[string]string{}
+				}
+				d.scratch[last] = string(b)
+			}
+		}
+		return last + " " + d.hashes[last] + "\n", nil
+	}
+	return "", fmt.Errorf("the fake doesn't know %q", cmd)
+}
+
+func hasArg(ss []string, s string) bool {
+	for _, x := range ss {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *updDocker) saw(sub string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range d.calls {
+		if strings.Contains(c, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+type updRegistry struct {
+	mu      sync.Mutex
+	digests map[string]string
+	asked   []string
+}
+
+func (r *updRegistry) Digest(_ context.Context, ref string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.asked = append(r.asked, ref)
+	d, ok := r.digests[ref]
+	if !ok {
+		return "", errors.New("no answer")
+	}
+	return d, nil
+}
+
+func dg(s string) string  { return "sha256:" + strings.Repeat(s, 64)[:64] }
+func iid(s string) string { return "sha256:" + strings.Repeat(s, 64)[:64] }
+func hh(s string) string  { return strings.Repeat(s, 64)[:64] }
+
+// updFixture is a stack folder (root's alone, as the test's own uid) and a
+// Docker where every entry is current.
+func updFixture(t *testing.T) (*Engine, *updDocker, *updRegistry) {
+	t.Helper()
+	stackDir, stateDir := t.TempDir(), t.TempDir()
+	for _, f := range []string{"docker-compose.yml", "docker-compose.override.yml", ".env",
+		"seerr/compose.yaml", "monitoring/compose.yaml", "tinyauth/compose.yaml"} {
+		p := filepath.Join(stackDir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("services: {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(stackDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := &updDocker{containers: map[string]updContainer{}, images: map[string]string{}, digests: map[string][]string{},
+		tags: map[string]int{}, compose: map[string]string{}, hashes: map[string]string{}, pulls: map[string]string{}}
+	reg := &updRegistry{digests: map[string]string{}}
+	e := New(stackDir, stateDir, d, nil)
+	e.Reg, e.ownerUID = reg, os.Getuid()
+	e.freeSpace = func(string) (uint64, error) { return 100 << 30, nil }
+	var logMu sync.Mutex
+	e.CheckLog = func(l string) { logMu.Lock(); checkLines = append(checkLines, l); logMu.Unlock() }
+	checkLines = nil
+	ents, err := e.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, ent := range ents {
+		ref := "example.com/" + ent.Name + ":latest"
+		id := fmt.Sprintf("sha256:%064x", 0x1000+i) // never a test's one-letter candidate id
+		d.images[ref] = id
+		d.digests[id] = []string{"example.com/" + ent.Name + "@" + dg("a")}
+		reg.digests[ref] = dg("a")
+		for _, svc := range ent.Services {
+			d.containers[svc] = updContainer{image: ref, id: id, hash: hh("c"), running: true}
+			d.compose[svc] = ref
+			d.hashes[svc] = hh("c")
+		}
+	}
+	d.deps = map[string][]string{"homepage": {"socket-proxy"}, "autokuma": {"mon-socket-proxy"},
+		"beszel-agent": {"mon-socket-proxy"}, "diun": {"mon-socket-proxy"}}
+	return e, d, reg
+}
+
+// checkLines are the check's log lines in the running test.
+var checkLines []string
+
+func stateOf(t *testing.T, e *Engine, name string) EntryState {
+	t.Helper()
+	u, err := e.UpdateList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range u.Entries {
+		if s.Name == name {
+			return s
+		}
+	}
+	t.Fatalf("%s isn't in the list", name)
+	return EntryState{}
+}
+
+// neverChanged fails when the check moved an app's tag or touched a
+// container: the only tag it writes is its own candidate's.
+func neverChanged(t *testing.T, d *updDocker) {
+	t.Helper()
+	for _, c := range d.calls {
+		f := strings.Fields(c)
+		switch {
+		case f[1] == "tag" && !strings.HasPrefix(f[3], candidateRepo+":"):
+			t.Errorf("the check moved a tag: %s", c)
+		case f[1] == "compose" && (hasArg(f, "up") || hasArg(f, "stop") || hasArg(f, "rm") || hasArg(f, "restart") || hasArg(f, "down")):
+			t.Errorf("the check ran compose on a container: %s", c)
+		case f[1] == "stop" || f[1] == "start" || f[1] == "restart" || f[1] == "rm" || f[1] == "kill":
+			t.Errorf("the check touched a container: %s", c)
+		case f[1] == "image" && f[2] == "rm" && !strings.HasPrefix(f[3], candidateRepo+":") && !strings.Contains(f[3], "@sha256:"):
+			t.Errorf("the check removed an image by a name not its own: %s", c)
+		case f[1] == "image" && f[2] == "rm" && hasArg(f, "-f"), f[1] == "rmi":
+			t.Errorf("the check forced a removal: %s", c)
+		case f[1] == "image" && f[2] == "rm" && strings.HasPrefix(f[3], "sha256:"):
+			t.Errorf("the check removed an image by its id, which takes a tag added since: %s", c)
+		case f[1] == "pull" && !strings.Contains(f[len(f)-1], "@sha256:"):
+			t.Errorf("the check pulled by a tag, not a digest: %s", c)
+		}
+	}
+}
+
+// ---- the list ----
+
+func TestTheUpdateListIsStoreAppsThenTheStacksInUpdateAllsOrder(t *testing.T) {
+	e, _, _ := updFixture(t)
+	if err := os.MkdirAll(e.appDir("bazarr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.recordPath("bazarr"), []byte(`{"app":"bazarr"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ents, err := e.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, ent := range ents {
+		names = append(names, ent.Name)
+		for _, svc := range ent.Services {
+			if _, ok := ent.Probes[svc]; !ok {
+				t.Errorf("%s has no probe for %s", ent.Name, svc)
+			}
+		}
+	}
+	want := "bazarr sabnzbd prowlarr sonarr radarr emby plex homepage seerr autokuma beszel-agent diun caddy tinyauth wg-easy"
+	if got := strings.Join(names, " "); got != want {
+		t.Fatalf("the list is\n  %s\nwant\n  %s", got, want)
+	}
+	if !ents[0].Own || ents[0].Settings != "/config" || ents[0].Group != GroupStore {
+		t.Errorf("a Store app is its own project, with its catalog's settings path: %+v", ents[0])
+	}
+	for _, ent := range ents {
+		switch ent.Name {
+		case "sonarr":
+			if strings.Join(ent.Services, ",") != "sonarr,sonarr4k" {
+				t.Errorf("sonarr is a pair with sonarr4k: %v", ent.Services)
+			}
+		case "plex":
+			if !ent.SelfUpdating {
+				t.Error("plex updates itself inside its container")
+			}
+		case "sabnzbd":
+			if p := ent.Probes["sabnzbd"]; p.Path != "/sabnzbd/api?mode=version" {
+				t.Errorf("SABnzbd answers under the url_base setup.sh gives it (/sabnzbd): %+v", p)
+			}
+		case "socket-proxy", "dozzle-socket-proxy", "mon-socket-proxy", "lumi", "ollama-lumi":
+			t.Errorf("%s is never on the list", ent.Name)
+		}
+	}
+}
+
+func TestReferencesAreNormalisedAsDockerDoes(t *testing.T) {
+	for in, want := range map[string]string{
+		"caddy":                              "docker.io/library/caddy",
+		"henrygd/beszel-agent":               "docker.io/henrygd/beszel-agent",
+		"docker.io/library/caddy":            "docker.io/library/caddy",
+		"index.docker.io/library/caddy":      "docker.io/library/caddy",
+		"lscr.io/linuxserver/sonarr":         "lscr.io/linuxserver/sonarr",
+		"localhost:5000/app":                 "localhost:5000/app",
+		"ghcr.io/wg-easy/wg-easy":            "ghcr.io/wg-easy/wg-easy",
+		"registry.example.com:5000/x/y":      "registry.example.com:5000/x/y",
+		"registry-1.docker.io/library/caddy": "docker.io/library/caddy",
+	} {
+		if got := normRepo(in); got != want {
+			t.Errorf("normRepo(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{
+		"caddy:2": "caddy", "lscr.io/linuxserver/emby:beta": "lscr.io/linuxserver/emby",
+		"localhost:5000/app:1": "localhost:5000/app", "x/y@" + dg("a"): "x/y", "x/y:1@" + dg("a"): "x/y",
+	} {
+		if got := repoOf(in); got != want {
+			t.Errorf("repoOf(%q) = %q, want %q", in, got, want)
+		}
+	}
+	found, match := digestMatch([]string{"caddy@" + dg("a")}, "docker.io/library/caddy:2", dg("a"))
+	if !found || !match {
+		t.Error("Docker Hub's short caddy@sha256 matches docker.io/library/caddy")
+	}
+	for _, c := range []struct{ digests, ref string }{
+		{"caddy@" + dg("a"), "caddy:2"},
+		{"docker.io/library/caddy@" + dg("a"), "caddy:2"},
+		{"henrygd/beszel-agent@" + dg("a"), "henrygd/beszel-agent:latest"},
+		{"docker.io/henrygd/beszel-agent@" + dg("a"), "henrygd/beszel-agent:latest"},
+	} {
+		if found, match := digestMatch([]string{c.digests}, c.ref, dg("a")); !found || !match {
+			t.Errorf("%s and %s are one repository", c.digests, c.ref)
+		}
+	}
+	if found, _ := digestMatch([]string{"other/caddy@" + dg("a")}, "caddy:2", dg("a")); found {
+		t.Error("another repository's digest isn't this one's")
+	}
+}
+
+// ---- the check ----
+
+func TestACheckWithNothingNewReadsEveryEntryCurrentAndChangesNothing(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	u, _ := e.UpdateList()
+	if u.Asked != "schedule" || u.Checked.IsZero() || len(u.Entries) != 14 {
+		t.Fatalf("the list: %+v", u)
+	}
+	for _, s := range u.Entries {
+		if s.State != StateCurrent {
+			t.Errorf("%s reads %s (%s)", s.Name, s.State, s.Reason)
+		}
+	}
+	if d.saw(" pull ") || d.saw(" tag ") {
+		t.Error("a check with nothing new pulled or tagged")
+	}
+	neverChanged(t, d)
+	fi, err := os.Stat(e.updatesPath())
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("updates.json is root's 0600: %v %v", fi.Mode(), err)
+	}
+	if u.UpdateCount() != 0 {
+		t.Error("nothing to update")
+	}
+}
+
+func TestANewerImageIsDownloadedUnderTheStoresOwnNameAndTheAppsTagStays(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	oldID := d.images[ref]
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := stateOf(t, e, "sonarr")
+	if s.State != StateUpdate || s.Reason != ReasonNewImage || s.Candidate != iid("e") || s.Digest != dg("b") {
+		t.Fatalf("sonarr: %+v", s)
+	}
+	if d.images[candidateTag("sonarr")] != iid("e") {
+		t.Error("the new image is tagged aurora-store/candidate:sonarr")
+	}
+	if d.images[ref] != oldID {
+		t.Error("the app's own tag moved")
+	}
+	if !d.saw("pull --quiet example.com/sonarr@" + dg("b")) {
+		t.Error("the new image is pulled by its digest")
+	}
+	neverChanged(t, d)
+	u, _ := e.UpdateList()
+	if u.UpdateCount() != 1 {
+		t.Errorf("one to update, got %d", u.UpdateCount())
+	}
+}
+
+func TestATagMovedByAPullOutsideTheStoreMakesThatImageTheCandidate(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/emby:latest"
+	d.images[ref] = iid("f") // a stack update pulled it; the container still runs the old one
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := stateOf(t, e, "emby")
+	if s.State != StateUpdate || s.Reason != ReasonTagMoved || s.Candidate != iid("f") || s.Digest != "" {
+		t.Fatalf("emby: %+v", s)
+	}
+	for _, r := range reg.asked {
+		if r == ref {
+			t.Error("a moved tag needs no registry question")
+		}
+	}
+	neverChanged(t, d)
+}
+
+func TestACompositionNamingAnotherReferenceIsJudgedByThatReferenceAlone(t *testing.T) {
+	e, d, reg := updFixture(t)
+	beta := "example.com/emby:beta"
+	d.compose["emby"] = beta // Emby's override moved it to :beta before its container was made again
+	reg.digests[beta] = dg("d")
+	d.pulls["example.com/emby@"+dg("d")] = iid("d")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := stateOf(t, e, "emby")
+	if s.State != StateUpdate || s.Reason != ReasonRefMoved || s.Ref != beta || s.Candidate != iid("d") {
+		t.Fatalf("emby: %+v", s)
+	}
+	if !strings.Contains(d.scratch["emby"], `image: "example.com/emby:latest"`) {
+		t.Errorf("the settings hash names the reference its container was made from: %q", d.scratch["emby"])
+	}
+}
+
+func TestEachStateIsTheFirstThatApplies(t *testing.T) {
+	e, d, reg := updFixture(t)
+	delete(d.containers, "prowlarr") // missing
+	c := d.containers["homepage"]
+	c.running = false
+	d.containers["homepage"] = c                                     // stopped
+	d.compose["autokuma"] = "example.com/autokuma:latest@" + dg("9") // pinned
+	delete(reg.digests, "example.com/diun:latest")                   // unreadable
+	r4k := d.containers["radarr4k"]
+	r4k.id = iid("9")
+	d.containers["radarr4k"] = r4k                                                                 // split
+	d.hashes["seerr"] = hh("d")                                                                    // settings changed
+	if err := os.Chmod(filepath.Join(e.StackDir, "tinyauth", "compose.yaml"), 0o666); err != nil { // not root's
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"prowlarr": StateMissing, "homepage": StateStopped, "autokuma": StatePinned, "diun": StateUnreadable,
+		"radarr": StateSplit, "seerr": StateSettings, "tinyauth": StateNotRoots, "sonarr": StateCurrent,
+	} {
+		if s := stateOf(t, e, name); s.State != want {
+			t.Errorf("%s reads %q (%s), want %q", name, s.State, s.Reason, want)
+		}
+	}
+	neverChanged(t, d)
+}
+
+func TestNotRootsIsJudgedBeforeCompose(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := os.Chmod(filepath.Join(e.StackDir, ".env"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateNotRoots {
+		t.Fatalf("a group-writable .env: %+v", s)
+	}
+	for _, c := range d.calls {
+		if strings.Contains(c, "compose --project-directory "+e.StackDir+" ") {
+			t.Fatalf("compose ran in a project that isn't root's alone: %s", c)
+		}
+	}
+	link := filepath.Join(e.StackDir, "monitoring", "compose.yaml")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(e.StackDir, "docker-compose.yml"), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.rootOnly(UpdateEntry{Dir: filepath.Join(e.StackDir, "monitoring"), Files: []string{"compose.yaml"}}); err == nil || !strings.Contains(err.Error(), "is a link") {
+		t.Errorf("a linked compose file: %v", err)
+	}
+}
+
+func TestTheFailedLastTimeMarkLastsWhileItsCandidateDoes(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Failed != dg("b") {
+		t.Fatalf("the candidate that failed is still the one: %+v", s)
+	}
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Failed != "" {
+		t.Fatalf("another candidate drops the mark: %+v", s)
+	}
+}
+
+func TestAReplacedCandidateIsRemovedOnlyWhenNothingHoldsIt(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.removed[iid("e")] {
+		t.Error("the replaced candidate, untagged and unused, is removed")
+	}
+	d.tags[iid("7")] = 1 // another tag names it too
+	reg.digests[ref] = dg("8")
+	d.pulls["example.com/sonarr@"+dg("8")] = iid("8")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.removed[iid("7")] {
+		t.Error("a replaced candidate another tag still names stays")
+	}
+}
+
+func TestShortOfSpaceTheCheckDownloadsNothingAndSaysSo(t *testing.T) {
+	e, d, reg := updFixture(t)
+	e.freeSpace = func(string) (uint64, error) { return 9 << 30, nil }
+	reg.digests["example.com/sonarr:latest"] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.saw(" pull ") {
+		t.Error("it pulled with under 10 GiB free")
+	}
+	u, _ := e.UpdateList()
+	if !strings.Contains(u.Note, "10 GiB") {
+		t.Errorf("the list says so: %q", u.Note)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable || !strings.Contains(s.Reason, "10 GiB") {
+		t.Errorf("sonarr: %+v", s)
+	}
+}
+
+func TestComposeOutputNeverReachesTheList(t *testing.T) {
+	e, d, _ := updFixture(t)
+	d.compose["emby"] = "SECRET=hunter2 not a reference" // and the JSON's environment holds SECRET=hunter2 for every service
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(e.updatesPath())
+	if strings.Contains(string(b), "hunter2") || strings.Contains(string(b), "WARN") {
+		t.Fatalf("compose's output reached updates.json: %s", b)
+	}
+	if len(checkLines) == 0 {
+		t.Fatal("the check logs its lines")
+	}
+	for _, l := range checkLines {
+		if strings.Contains(l, "hunter2") || strings.Contains(l, "WARN") || strings.Contains(l, "SECRET") {
+			t.Errorf("compose's output reached the log: %q", l)
+		}
+	}
+	if s := stateOf(t, e, "emby"); s.State != StateUnreadable || s.Ref != "" {
+		t.Errorf("emby: %+v", s)
+	}
+}
+
+// ---- Check now and the schedule ----
+
+func TestCheckNowIsBusyWhileTheLockIsHeldAndWaitsFifteenMinutes(t *testing.T) {
+	e, _, _ := updFixture(t)
+	now := time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC)
+	e.Now = func() time.Time { return now }
+	e.mu.Lock()
+	if _, _, err := e.CheckNow(); !errors.Is(err, ErrBusy) {
+		t.Fatalf("an op holds the lock: %v", err)
+	}
+	e.mu.Unlock()
+	run, started, err := e.CheckNow()
+	if err != nil || !started.Equal(now) {
+		t.Fatal(err, started)
+	}
+	u, _ := e.UpdateList()
+	if !u.Checking || !u.Started.Equal(now) {
+		t.Errorf("a check under way shows: %+v", u)
+	}
+	run(context.Background())
+	if u, _ := e.UpdateList(); u.Checking || u.Asked != "person" {
+		t.Errorf("after it: %+v", u)
+	}
+	now = now.Add(14 * time.Minute)
+	var soon *ErrCheckSoon
+	if _, _, err := e.CheckNow(); !errors.As(err, &soon) {
+		t.Fatalf("within 15 minutes: %v", err)
+	}
+	now = now.Add(2 * time.Minute)
+	run, _, err = e.CheckNow()
+	if err != nil {
+		t.Fatalf("after 15 minutes: %v", err)
+	}
+	run(context.Background())
+	if !e.mu.TryLock() {
+		t.Fatal("a check lets go of the lock when it ends")
+	}
+	e.mu.Unlock()
+}
+
+func TestAStopCutsTheCheckShortAndKeepsTheLastList(t *testing.T) {
+	e, _, _ := updFixture(t)
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := e.UpdateList()
+	stop := make(chan struct{})
+	close(stop)
+	e.Stopping = stop
+	if err := e.NightlyCheck(context.Background()); err == nil {
+		t.Fatal("a stopping engine checks nothing")
+	}
+	after, _ := e.UpdateList()
+	if !after.Checked.Equal(before.Checked) {
+		t.Error("the last list stays")
+	}
+}
+
+func TestTheNightlyCheckIsAt0317InIndianapolis(t *testing.T) {
+	// Fixed instants, not the zone the code names: 03:17 Eastern is 08:17
+	// UTC in standard time and 07:17 UTC in daylight time.
+	utc := func(mo time.Month, d, h, mi int) time.Time { return time.Date(2026, mo, d, h, mi, 0, 0, time.UTC) }
+	for _, c := range []struct{ now, want time.Time }{
+		{utc(12, 5, 20, 0), utc(12, 6, 8, 17)},
+		{utc(12, 6, 8, 16), utc(12, 6, 8, 17)},
+		{utc(12, 6, 8, 17), utc(12, 7, 8, 17)},
+		{utc(7, 1, 12, 0), utc(7, 2, 7, 17)},
+		{utc(3, 8, 6, 0), utc(3, 8, 7, 17)},   // 01:00 EST: clocks go forward at 2:00
+		{utc(11, 1, 3, 0), utc(11, 1, 8, 17)}, // 23:00 EDT the night before: and back at 2:00
+	} {
+		if got := NextNightly(c.now); !got.Equal(c.want) {
+			t.Errorf("after %v: %v, want %v", c.now, got.UTC(), c.want)
+		}
+	}
+	// The zone is embedded, so a server without zoneinfo keeps the time.
+	f, err := parser.ParseFile(token.NewFileSet(), "updatecheck.go", nil, parser.ImportsOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded := false
+	for _, im := range f.Imports {
+		embedded = embedded || (im.Path.Value == `"time/tzdata"` && im.Name != nil && im.Name.Name == "_")
+	}
+	if !embedded {
+		t.Error(`updatecheck.go imports _ "time/tzdata"`)
+	}
+}
+
+func TestTheNightlyCleanUpTakesOnlyTheCandidatesOfEntriesGoneFromTheList(t *testing.T) {
+	e, d, reg := updFixture(t)
+	d.images[candidateTag("gone-app")] = iid("9")
+	reg.digests["example.com/sonarr:latest"] = dg("b") // sonarr has a candidate of its own, which stays
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.saw("image rm " + candidateTag("gone-app")) {
+		t.Error("a removed app's candidate goes")
+	}
+	for _, c := range d.calls {
+		if c == "docker image rm "+candidateTag("sonarr") {
+			t.Error("a listed entry's candidate stays")
+		}
+	}
+	if d.images[candidateTag("sonarr")] != iid("e") {
+		t.Error("sonarr's candidate is still tagged")
+	}
+	neverChanged(t, d)
+}
+
+// ---- the review's cases (PR #42) ----
+
+func TestEntriesWithDependenciesAreReadByTheirOwnImage(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"homepage", "autokuma", "beszel-agent", "diun"} {
+		if s := stateOf(t, e, name); s.State != StateCurrent || s.Ref != "example.com/"+name+":latest" {
+			t.Errorf("%s, which depends on a socket proxy: %+v", name, s)
+		}
+	}
+	b, _ := os.ReadFile(e.updatesPath())
+	if strings.Contains(string(b), "hunter2") || strings.Contains(string(b), "socket-proxy") {
+		t.Fatalf("compose's JSON reached updates.json: %s", b)
+	}
+	_ = d
+}
+
+func TestAnUntaggedCandidateIsRemovedNotLeftUnderItsDigest(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reg.digests[ref] = dg("a") // the registry is back on the running image's digest
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent {
+		t.Fatalf("sonarr: %+v", s)
+	}
+	if !d.removed[iid("e")] {
+		t.Error("untagging alone leaves a pulled-by-digest image on disk: its digest references are removed too")
+	}
+	neverChanged(t, d)
+}
+
+func TestACandidateReplacedAfterAnEarlyStateIsStillRemoved(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c := d.containers["sonarr"]
+	c.running = false
+	d.containers["sonarr"] = c
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateStopped || s.Candidate != iid("e") {
+		t.Fatalf("stopped, keeping its last candidate: %+v", s)
+	}
+	c.running = true
+	d.containers["sonarr"] = c
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.removed[iid("e")] {
+		t.Error("the candidate the tag named, replaced after a stopped check, is removed")
+	}
+}
+
+func TestAnImageAContainerUsesIsNeverRemoved(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d.containers["someone-else"] = updContainer{image: "x", id: iid("e"), running: false}
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.removed[iid("e")] {
+		t.Error("a container still uses the old candidate: it stays")
+	}
+}
+
+func TestACandidateStillUnderItsTagIsntDownloadedAgain(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	for i := 0; i < 2; i++ {
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n := 0
+	for _, c := range d.calls {
+		if strings.Contains(c, " pull ") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("pulled %d times, want once", n)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("e") {
+		t.Errorf("sonarr: %+v", s)
+	}
+}
+
+func TestNoCheckRunsWhileAnOpWasntPutBack(t *testing.T) {
+	e, d, _ := updFixture(t)
+	dir := filepath.Join(e.journalDir(), "20261205-000000-abcd")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(`{"id":"20261205-000000-abcd","kind":"install","app":"bazarr","state":"rollback_failed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.CheckNow(); err == nil || !strings.Contains(err.Error(), "wasn't finished or put back") {
+		t.Fatalf("Check now: %v", err)
+	}
+	if err := e.NightlyCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "skipped") {
+		t.Fatalf("the nightly: %v", err)
+	}
+	if len(d.calls) != 0 {
+		t.Errorf("a refused check ran %v", d.calls)
+	}
+	if !e.mu.TryLock() {
+		t.Fatal("a refused check lets go of the lock")
+	}
+	e.mu.Unlock()
+}
+
+func TestAStopBetweenEntriesOrDuringAPullKeepsTheLastList(t *testing.T) {
+	for _, at := range []string{"emby", "wg-easy", "pull"} {
+		t.Run(at, func(t *testing.T) {
+			e, d, reg := updFixture(t)
+			if err := e.NightlyCheck(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			before, _ := e.UpdateList()
+			d.mu.Lock()
+			d.calls = nil
+			d.mu.Unlock()
+			stop := make(chan struct{})
+			e.Stopping = stop
+			var once sync.Once
+			switch at {
+			case "pull":
+				reg.digests["example.com/sonarr:latest"] = dg("b")
+				d.hangPull = make(chan struct{})
+				go func() { <-d.hangPull; once.Do(func() { close(stop) }) }()
+			default:
+				d.onInspect = func(name string) {
+					if name == at {
+						once.Do(func() { close(stop) })
+					}
+				}
+			}
+			done := make(chan error, 1)
+			go func() { done <- e.NightlyCheck(context.Background()) }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("a stopped check says so")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("a stop didn't cut the check short")
+			}
+			after, _ := e.UpdateList()
+			if !after.Checked.Equal(before.Checked) || !strings.Contains(after.Note, "cut short") {
+				t.Errorf("the last list stays, marked: %+v", after)
+			}
+			if d.saw("images --format") {
+				t.Error("no clean-up after a check cut short")
+			}
+		})
+	}
+}
+
+func TestAProjectNamingAnEnvFileTheListDoesntKnowIsntRoots(t *testing.T) {
+	e, _, _ := updFixture(t)
+	p := filepath.Join(e.StackDir, "seerr", "compose.yaml")
+	if err := os.WriteFile(p, []byte("services:\n  seerr:\n    env_file: ./seerr.env\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "seerr"); s.State != StateNotRoots || s.Reason != ReasonUncheckedFiles {
+		t.Fatalf("seerr: %+v", s)
+	}
+	envFile := filepath.Join(e.StackDir, "wg-easy-init.env")
+	if err := os.WriteFile(envFile, []byte("X=1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(envFile, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+		t.Fatalf("wg-easy's env file, writable by others, is read for every service of the stack: %+v", s)
+	}
+}
+
+func TestDozzleCopiesNothingAndReferencesHaveNoDotParts(t *testing.T) {
+	e, _, _ := updFixture(t)
+	for _, id := range []string{"dozzle", "bazarr"} {
+		if err := os.MkdirAll(e.appDir(id), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(e.recordPath(id), []byte(`{"app":"`+id+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"dozzle", "bazarr"} {
+		ent, ok, err := e.Entry(name)
+		if err != nil || !ok {
+			t.Fatal(name, err)
+		}
+		want := map[string]string{"dozzle": "", "bazarr": "/config"}[name]
+		if ent.Settings != want {
+			t.Errorf("%s's settings path is %q, want %q", name, ent.Settings, want)
+		}
+	}
+	for ref, want := range map[string]bool{
+		"lscr.io/linuxserver/sonarr:latest": true, "caddy:2": true, "localhost:5000/a/b:1": true,
+		"example.com/../etc:1": false, "example.com//x:1": false, "a/./b": false, "-x": false, "x y": false,
+	} {
+		if got := validRef(ref); got != want {
+			t.Errorf("validRef(%q) = %v", ref, got)
+		}
+	}
+}
+
+// ---- the second review's cases ----
+
+func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
+	for text, want := range map[string]string{
+		"services:\n  a:\n    env_file: ./a.env\n":                                                                "a.env",
+		"services:\n  a:\n    env_file: [\"x.env\", 'y.env']\n":                                                   "x.env y.env",
+		"services:\n  a:\n    env_file:\n      - x.env\n      - ./y.env\n    image: z\n":                          "x.env y.env",
+		"services:\n  a:\n    env_file:\n      # note\n      - path: ./w.env\n        required: false\n":          "w.env",
+		"services:\n  a:\n    image: z # env_file in a comment\n":                                                 "",
+		"services:\n  a:\n    env_file: .env\n":                                                                   ".env",
+		"services:\n  a:\n    env_file:\n    - ./i.env\n    - path: j.env\n      required: false\n    image: z\n": "i.env j.env",
+		"services:\r\n  a:\r\n    env_file: ./c.env\r\n":                                                          "c.env",
+		"x-app: &app\n  restart: always\nservices:\n  a:\n    <<: *app\n    command: [\"a\\\\.b\", \"it's\"]\n":   "",
+		"services:\n  a:\n    command: \"over\n      two lines\"\n":                                               "",
+	} {
+		got, err := composeEnvFiles(text)
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("%q: %v %v, want %q", text, got, err, want)
+		}
+	}
+	// Every other form compose takes is either refused, or read as the env
+	// file it names, which the list then doesn't know: caught either way.
+	known := map[string]bool{".env": true, "wg-easy-init.env": true}
+	caught := func(text string) bool {
+		got, err := composeEnvFiles(text)
+		if err != nil {
+			return true
+		}
+		for _, n := range got {
+			if !known[n] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, text := range []string{
+		"include:\n  - other.yaml\n",
+		"services:\n  a:\n    extends:\n      file: base.yaml\n      service: b\n",
+		"services:\n  a:\n    env_file: ${HOME}/x.env\n",
+		"services:\n  a:\n    env_file: /etc/x.env\n",
+		"services:\n  a:\n    env_file: {path: x.env}\n",
+		"services:\n  a:\n    env_file:\n      - path: x.env\n        other: y\n",
+		"services:\n  a:\n    \"env_file\": ./s.env\n",
+		"services:\n  a:\n    'env_file': ./s.env\n",
+		"services:\n  a: {image: x, env_file: ./s.env}\n",
+		"x-e: &e {env_file: ./s.env}\nservices:\n  a:\n    <<: *e\n",
+		"{\"services\": {\"a\": {\"env_file\": \"./s.env\"}}}\n",
+		"{include: [other.yaml]}\n",
+		"\"include\":\n  - other.yaml\n",
+		"services:\n  a:\n    env_file:\n    - ./i.env\n    - {path: k.env}\n",
+		"services:\n  a:\n    \"env\\x5ffile\": ./evil.env\n",
+		"\"incl\\x75de\": [./o.yml]\n",
+		"services:\n  a:\n    \"ext\\x65nds\": {file: ./o.yml, service: o}\n",
+		"services:\n  a:\n    ? env_file\n    : ./evil.env\n",
+		"services:\n  a:\n    ? |-\n      env_file\n    : ./evil.env\n",
+		"x-k: &k env_file\nservices:\n  a:\n    *k : ./evil.env\n",
+		"services:\n  a:\n    <<: [env_file: ./evil.env]\n",
+		"x-l: &l [env_file: ./e.env]\nservices:\n  a:\n    <<: *l\n",
+		"services:\n  svc: {labels: {a: \"b #\"}, image: x, env_file: ./evil.env}\n",
+		"services:\n  a:\n    label_file: ./labels\n",
+		"services:\n  a:\n    image: x\n---\nservices:\n  b:\n    env_file: ./evil.env\n",
+		"services:\n  a:\n    env_file: \".env #x\"\n",
+		// From the fifth review: tags, anchors before quoted keys, aliases in
+		// flow mappings, false comments, lone line breaks, a quoted comma.
+		"services:\n  a:\n    !!binary ZW52X2ZpbGU=: x.env\n",
+		"services:\n  a:\n    !!str \"env\\x5ffile\": evil.env\n",
+		"services:\n  a:\n    &k \"env_file\": evil.env\n",
+		"!!str \"incl\\x75de\": [o.yaml]\n",
+		"services:\n  app: {image: alpine, x-n: &n \" # \", env_file: evil.env}\n",
+		"x-k: &a env_file\nservices:\n  app: {image: alpine, *a : evil.env}\n",
+		"services:\n  a:\n    image: alpine #\r    env_file: evil.env\n",
+		"services:\n  a:\n    image: alpine #\u0085    env_file: evil.env\n",
+		"services:\n  a:\n    env_file: [\"wg-easy-init.env,.env\"]\n",
+	} {
+		if !caught(text) {
+			got, err := composeEnvFiles(text)
+			t.Errorf("%q slipped past: %v %v", text, got, err)
+		}
+	}
+	// Several documents are refused whatever they name.
+	if _, err := composeEnvFiles("services: {}\n---\nservices: {}\n"); err == nil {
+		t.Error("a file of several documents is refused")
+	}
+	// The repo's own copies of the server's files name wg-easy's alone.
+	for f, want := range map[string]string{"../../server/docker-compose.yml": "wg-easy-init.env", "../../server/monitoring/compose.yaml": ""} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := composeEnvFiles(string(b))
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("%s: %v %v, want %q", f, got, err, want)
+		}
+	}
+}
+
+func TestAnEnvFileTheStackDoesntKnowIsCaughtThoughItKnowsAnother(t *testing.T) {
+	e, _, _ := updFixture(t)
+	override := filepath.Join(e.StackDir, "docker-compose.override.yml")
+	// An indentless list, as a hand-written override may have it.
+	if err := os.WriteFile(override, []byte("services:\n  sonarr:\n    env_file:\n    - ./sonarr-extra.env\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tiny := filepath.Join(e.StackDir, "tinyauth", "compose.yaml")
+	if err := os.WriteFile(tiny, []byte("services:\n  tinyauth:\n    env_file: .env\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateNotRoots {
+		t.Errorf("an env file the list doesn't know, in the stack's override: %+v", s)
+	}
+	if s := stateOf(t, e, "tinyauth"); s.State != StateCurrent {
+		t.Errorf("env_file: .env is the .env already checked: %+v", s)
+	}
+}
+
+func TestTheFirstStateThatAppliesWinsWhenTwoDo(t *testing.T) {
+	e, d, reg := updFixture(t)
+	// stopped and not root's (the stack's .env writable by others): stopped.
+	c := d.containers["homepage"]
+	c.running = false
+	d.containers["homepage"] = c
+	if err := os.Chmod(filepath.Join(e.StackDir, ".env"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// missing and stopped: missing.
+	delete(d.containers, "radarr4k")
+	r := d.containers["radarr"]
+	r.running = false
+	d.containers["radarr"] = r
+	// not root's and pinned (seerr): not root's, and compose never runs there.
+	d.compose["seerr"] = "example.com/seerr:latest@" + dg("9")
+	if err := os.Chmod(filepath.Join(e.StackDir, "seerr", "compose.yaml"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// pinned and no registry answer (autokuma): pinned, never asked.
+	d.compose["autokuma"] = "example.com/autokuma:latest@" + dg("9")
+	delete(reg.digests, "example.com/autokuma:latest@"+dg("9"))
+	// settings changed and no registry answer (diun): settings changed, never asked.
+	d.hashes["diun"] = hh("d")
+	delete(reg.digests, "example.com/diun:latest")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"homepage": StateStopped, "radarr": StateMissing, "seerr": StateNotRoots,
+		"autokuma": StatePinned, "diun": StateSettings, "sonarr": StateNotRoots,
+	} {
+		if s := stateOf(t, e, name); s.State != want {
+			t.Errorf("%s reads %q (%s), want %q", name, s.State, s.Reason, want)
+		}
+	}
+	for _, c := range d.calls {
+		if strings.Contains(c, filepath.Join(e.StackDir, "seerr")) {
+			t.Errorf("compose ran in a project that isn't root's alone: %s", c)
+		}
+	}
+	for _, ref := range reg.asked {
+		if strings.Contains(ref, "autokuma") || strings.Contains(ref, "diun") {
+			t.Errorf("the registry was asked for %s, already pinned or settings changed", ref)
+		}
+	}
+	// split and settings changed on one entry: split.
+	if err := os.Chmod(filepath.Join(e.StackDir, ".env"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s4k := d.containers["sonarr4k"]
+	s4k.id = iid("9")
+	d.containers["sonarr4k"] = s4k
+	d.hashes["sonarr"] = hh("d")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateSplit {
+		t.Errorf("split and settings changed: %+v", s)
+	}
+}
+
+func TestAContainerIsReadOnlyByItsOwnName(t *testing.T) {
+	e, d, _ := updFixture(t)
+	d.mu.Lock()
+	inner := d.containers["emby"]
+	d.mu.Unlock()
+	e.Run = nameSwap{d, "emby", inner}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "emby"); s.State != StateMissing {
+		t.Errorf("docker inspect answered for another container's id: %+v", s)
+	}
+}
+
+// nameSwap answers an inspect of name with another container's name, as
+// docker inspect does when it falls back to an id's start.
+type nameSwap struct {
+	d    *updDocker
+	name string
+	c    updContainer
+}
+
+func (n nameSwap) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if len(args) > 2 && args[0] == "inspect" && args[len(args)-1] == n.name {
+		return `"/someone-else" "x" "` + n.c.id + `" true ""` + "\n", nil
+	}
+	return n.d.Run(ctx, name, args...)
+}
+
+func TestTheFailedMarkHoldsWhenThatImageIsPulledOntoTheTag(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+		t.Fatal(err)
+	}
+	d.images[ref] = iid("e") // a pull outside the Store put the failed image on the tag
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed {
+		t.Errorf("the image that failed, now under the tag, still reads failed last time: %+v", s)
+	}
+}
+
+func TestContainerdsOwnStoreCountsForTheTenGiB(t *testing.T) {
+	e, d, reg := updFixture(t)
+	old := containerdRoot
+	containerdRoot = t.TempDir()
+	defer func() { containerdRoot = old }()
+	e.freeSpace = func(p string) (uint64, error) {
+		if p == containerdRoot {
+			return 1 << 30, nil
+		}
+		return 100 << 30, nil
+	}
+	reg.digests["example.com/sonarr:latest"] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.saw(" pull ") {
+		t.Error("it pulled with containerd's disk short")
+	}
+}
+
+func TestTheNightlyCheckWaitsForAnOp(t *testing.T) {
+	e, _, _ := updFixture(t)
+	e.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- e.NightlyCheck(context.Background()) }()
+	select {
+	case <-done:
+		t.Fatal("the nightly ran while an op held the lock")
+	case <-time.After(100 * time.Millisecond):
+	}
+	e.mu.Unlock()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the nightly never ran once the op ended")
+	}
+	if u, _ := e.UpdateList(); u.Asked != "schedule" {
+		t.Errorf("after it: %+v", u)
+	}
+}
+
+func TestTheSoonAnswerSaysUnderAMinute(t *testing.T) {
+	if got := (&ErrCheckSoon{Wait: 20 * time.Second}).Error(); !strings.HasSuffix(got, "under a minute") {
+		t.Error(got)
+	}
+	if got := (&ErrCheckSoon{Wait: 61 * time.Second}).Error(); !strings.HasSuffix(got, "1 minute") {
+		t.Error(got)
+	}
+}
+
+func TestTheFailedMarkSurvivesAnEarlyStateInBetween(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+		t.Fatal(err)
+	}
+	c := d.containers["sonarr"]
+	c.running = false
+	d.containers["sonarr"] = c
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	c.running = true
+	d.containers["sonarr"] = c
+	d.images[ref] = iid("e") // then the failed image is pulled onto the tag
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed {
+		t.Errorf("a stopped check in between forgot which image failed: %+v", s)
+	}
+}
+
+func TestADraftWhoseFileIsGoneHasUnknownCopies(t *testing.T) {
+	e, _, _ := updFixture(t)
+	if err := os.MkdirAll(e.appDir("someapp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.recordPath("someapp"), []byte(`{"app":"someapp","draft":"20261201T120000000000000-someapp"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok, err := e.Lookup("someapp"); err != nil || !ok || f.App.ID != "" {
+		t.Fatalf("the draft's record alone, its file gone: %+v %v %v", f, ok, err)
+	}
+	ent, ok, err := e.Entry("someapp")
+	if err != nil || !ok || ent.Settings != SettingsUnknown {
+		t.Fatalf("%+v %v %v", ent, ok, err)
+	}
+}
+
+func TestARecordedCandidateTheTagLeftIsStillRemoved(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	// The last check recorded candidate e, but a stop cut its removal short
+	// after the tag had moved on to 8.
+	d.images[candidateTag("sonarr")] = iid("8")
+	d.images["example.com/sonarr@"+dg("8")] = iid("8") // both pulled by digest, so held by it
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.removed[iid("e")] || !d.removed[iid("8")] {
+		t.Errorf("both the recorded and the tagged old candidates go: %v", d.removed)
+	}
+}
+
+func TestAComposeFileOverOneMiBIsntRoots(t *testing.T) {
+	e, _, _ := updFixture(t)
+	big := "services: {}\n" + strings.Repeat("# padding\n", 120000)
+	if err := os.WriteFile(filepath.Join(e.StackDir, "seerr", "compose.yaml"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "seerr"); s.State != StateNotRoots {
+		t.Errorf("a compose file over 1 MiB, which the check would read only in part: %+v", s)
+	}
+}
+
+func TestARemovalRunsOnPastAStop(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	d.images[candidateTag("sonarr")] = iid("8")
+	d.images["example.com/sonarr@"+dg("8")] = iid("8") // both pulled by digest, so held by it
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	e.Stopping = stop
+	d.strict = true
+	var once sync.Once
+	d.onTag = func() {
+		once.Do(func() {
+			close(stop)
+			time.Sleep(50 * time.Millisecond) // the check's context is cancelled by now
+		})
+	}
+	_ = e.NightlyCheck(context.Background())
+	if !d.removed[iid("e")] {
+		t.Error("the recorded old candidate is removed though a stop came while it was being replaced")
+	}
+	if d.images[candidateTag("sonarr")] != iid("7") {
+		t.Error("a pulled image is tagged though a stop came after its download")
+	}
+}
+
+func TestATagAddedSinceTheReadIsNeverTakenWithTheImage(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	d.onPs = func() { once.Do(func() { d.mu.Lock(); d.images["someone/else:1"] = iid("e"); d.mu.Unlock() }) }
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d.images["someone/else:1"] != iid("e") || d.removed[iid("e")] {
+		t.Error("a tag added after the check read none is kept, with its image")
+	}
+	neverChanged(t, d)
+}
+
+func TestAWarningOnStderrDoesntSpoilTheReads(t *testing.T) {
+	e, d, _ := updFixture(t)
+	d.warn = true
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sonarr", "emby", "homepage"} {
+		if s := stateOf(t, e, name); s.State != StateCurrent {
+			t.Errorf("%s with a warning before every answer: %+v", name, s)
+		}
+	}
+}
+
+func TestAnUnreadableListIsntOverwritten(t *testing.T) {
+	e, _, _ := updFixture(t)
+	if err := os.WriteFile(e.updatesPath(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "failed-last-time") {
+		t.Fatalf("a check on an unreadable list: %v", err)
+	}
+	if b, _ := os.ReadFile(e.updatesPath()); string(b) != "{not json" {
+		t.Error("the unreadable list, which holds the failed marks, was overwritten")
+	}
+}
+
+func TestAProjectAnotherUserOwnsIsntRoots(t *testing.T) {
+	e, d, _ := updFixture(t)
+	e.ownerUID = os.Getuid() + 1 // the fixture's files are the test's own; root here is someone else
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"sonarr", "seerr", "autokuma", "tinyauth"} {
+		if s := stateOf(t, e, name); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+			t.Errorf("%s in a project another user owns: %+v", name, s)
+		}
+	}
+	for _, c := range d.calls {
+		if strings.Contains(c, " compose ") {
+			t.Fatalf("compose ran in a project another user owns: %s", c)
+		}
+	}
+}
+
+func TestAWarningOnStderrDoesntKeepAReplacedCandidate(t *testing.T) {
+	e, d, reg := updFixture(t)
+	d.warn = true
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !d.removed[iid("e")] {
+		t.Error("a warning on stderr read as a container using the replaced candidate, which stays on disk for good")
+	}
+	neverChanged(t, d)
+}
+
+func TestARunningImageWithNoDigestForItsRepositoryIsUnreadable(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	d.digests[d.containers["sonarr"].id] = []string{"other.example/sonarr@" + dg("a")}
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable {
+		t.Fatalf("a running image with no digest for its repository can't be compared: %+v", s)
+	}
+	if d.saw("pull") {
+		t.Error("nothing is downloaded for an entry that can't be compared")
+	}
+}
+
+func TestACandidateNoLongerUnderItsTagIsDownloadedAgain(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	delete(d.images, candidateTag("sonarr")) // someone removed the Store's tag
+	delete(d.images, "example.com/sonarr@"+dg("b"))
+	d.mu.Unlock()
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, c := range d.calls {
+		if strings.Contains(c, " pull ") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("pulled %d times, want twice: a candidate its tag no longer names isn't the candidate", n)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("e") || d.images[candidateTag("sonarr")] != iid("e") {
+		t.Errorf("sonarr: %+v", s)
+	}
+}
+
+func TestAPairsSecondContainerFromAnotherReferenceIsAReferenceChange(t *testing.T) {
+	e, d, reg := updFixture(t)
+	c := d.containers["sonarr4k"]
+	c.image = "example.com/sonarr:beta" // the same image, made from another reference
+	d.containers["sonarr4k"] = c
+	reg.digests["example.com/sonarr:latest"] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Reason != ReasonRefMoved || s.Candidate != iid("e") {
+		t.Fatalf("sonarr: %+v", s)
+	}
+}
+
+func TestEntryNamesAreUniqueAndNoStoreAppCanTakeOne(t *testing.T) {
+	e, _, _ := updFixture(t)
+	ents, err := e.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, ent := range ents {
+		if seen[ent.Name] {
+			t.Errorf("%s is on the list twice: its candidate tag and its mark would be shared", ent.Name)
+		}
+		seen[ent.Name] = true
+	}
+	taken := map[string]bool{}
+	for _, n := range catalog.Taken {
+		taken[n] = true
+	}
+	for _, ent := range e.stackEntries() {
+		if !taken[ent.Name] {
+			t.Errorf("%s isn't in catalog.Taken: a catalog app or a draft could take its name", ent.Name)
+		}
+	}
+	for _, id := range catalog.IDs() {
+		if seen[id] {
+			t.Errorf("the catalog app %s has a stack entry's name", id)
+		}
+	}
+}
+
+func TestTheProjectFolderItselfMustBeRoots(t *testing.T) {
+	noCompose := func(t *testing.T, d *updDocker, dir string) {
+		t.Helper()
+		for _, c := range d.calls {
+			if strings.Contains(c, "compose --project-directory "+dir+" ") {
+				t.Fatalf("compose ran in a project that isn't root's alone: %s", c)
+			}
+		}
+	}
+	for name, change := range map[string]func(t *testing.T, dir string){
+		"writable by its group": func(t *testing.T, dir string) {
+			if err := os.Chmod(dir, 0o775); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a link to a folder": func(t *testing.T, dir string) {
+			real := dir + ".real"
+			if err := os.Rename(dir, real); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(real, dir); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"another user's": func(t *testing.T, dir string) {
+			if os.Getuid() != 0 {
+				t.Skip("only root can give a folder away")
+			}
+			if err := os.Chown(dir, 65534, 65534); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, d, _ := updFixture(t)
+			dir := filepath.Join(e.StackDir, "seerr")
+			change(t, dir)
+			if err := e.NightlyCheck(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if s := stateOf(t, e, "seerr"); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+				t.Fatalf("seerr's folder %s: %+v", name, s)
+			}
+			noCompose(t, d, dir)
+		})
+	}
+	t.Run("a .env that isn't a regular file", func(t *testing.T) {
+		e, d, _ := updFixture(t)
+		env := filepath.Join(e.StackDir, ".env")
+		if err := os.Remove(env); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(env, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+			t.Fatalf("a FIFO .env: %+v", s)
+		}
+		noCompose(t, d, e.StackDir)
+	})
+}
+
+func TestAProjectThatIsntThereIsUnreadable(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := os.Remove(filepath.Join(e.StackDir, "seerr", "compose.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(e.StackDir, "monitoring")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"seerr", "autokuma"} {
+		if s := stateOf(t, e, name); s.State != StateUnreadable || s.Reason != "its project folder or a compose file isn't there" {
+			t.Errorf("%s with no project: %+v", name, s)
+		}
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent {
+		t.Errorf("another project is read as before: %+v", s)
+	}
+	if d.saw("compose --project-directory " + filepath.Join(e.StackDir, "seerr")) {
+		t.Error("compose ran in a project with no compose file")
+	}
+}
+
+func TestAnImageAlreadyHereUnderTheDigestIsntDownloaded(t *testing.T) {
+	e, d, reg := updFixture(t)
+	e.freeSpace = func(string) (uint64, error) { return 1 << 30, nil } // short of the 10 GiB
+	beta := "example.com/emby:beta"
+	d.compose["emby"] = beta
+	reg.digests[beta] = dg("b")
+	d.images["example.com/emby@"+dg("b")] = d.containers["emby"].id // :beta is the image Emby runs
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "emby"); s.State != StateCurrent {
+		t.Fatalf("emby: %+v", s)
+	}
+	if d.saw("pull") {
+		t.Error("an image already here under its digest is downloaded again")
+	}
+}
+
+func TestTheFoldersAboveAProjectMustBeRoots(t *testing.T) {
+	seerrRefused := func(t *testing.T, e *Engine, d *updDocker) {
+		t.Helper()
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "seerr"); s.State != StateNotRoots || s.Reason != ReasonNotRoots {
+			t.Fatalf("seerr under a folder that isn't root's alone: %+v", s)
+		}
+		if d.saw("compose --project-directory " + filepath.Join(e.StackDir, "seerr")) {
+			t.Fatal("compose ran in a project whose folder could be swapped")
+		}
+	}
+	t.Run("writable by its group", func(t *testing.T) {
+		e, d, _ := updFixture(t)
+		if err := os.Chmod(e.StackDir, 0o775); err != nil {
+			t.Fatal(err)
+		}
+		seerrRefused(t, e, d)
+	})
+	t.Run("a link", func(t *testing.T) {
+		e, d, _ := updFixture(t)
+		real := e.StackDir + ".real"
+		if err := os.Rename(e.StackDir, real); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(real, e.StackDir); err != nil {
+			t.Fatal(err)
+		}
+		seerrRefused(t, e, d)
+	})
+	t.Run("another user's", func(t *testing.T) {
+		if os.Getuid() != 0 {
+			t.Skip("only root can give a folder away")
+		}
+		e, d, _ := updFixture(t)
+		if err := os.Chown(e.StackDir, 65534, 65534); err != nil {
+			t.Fatal(err)
+		}
+		seerrRefused(t, e, d)
+	})
+	t.Run("writable by others with its sticky bit", func(t *testing.T) {
+		e, _, _ := updFixture(t)
+		if err := os.Chmod(e.StackDir, os.ModeSticky|0o777); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "seerr"); s.State != StateCurrent {
+			t.Errorf("nobody can rename root's folder out of a sticky one: %+v", s)
+		}
+	})
+}
+
+func TestAStoreAppIsCheckedInItsOwnProject(t *testing.T) {
+	e, d, reg := updFixture(t)
+	if err := os.MkdirAll(e.appDir("bazarr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(e.recordPath("bazarr"), []byte(`{"app":"bazarr"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// No compose.yaml on disk: the engine's own project isn't judged by rule
+	// 9 (which would read it unreadable); compose is only asked about it.
+	ref := "example.com/bazarr:latest"
+	id := fmt.Sprintf("sha256:%064x", 0x2000)
+	d.images[ref] = id
+	d.digests[id] = []string{"example.com/bazarr@" + dg("a")}
+	reg.digests[ref] = dg("a")
+	d.containers["bazarr"] = updContainer{image: ref, id: id, hash: hh("c"), running: true}
+	d.compose["bazarr"], d.hashes["bazarr"] = ref, hh("c")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "bazarr"); s.State != StateCurrent || s.Ref != ref {
+		t.Fatalf("bazarr: %+v", s)
+	}
+	dir := e.appDir("bazarr")
+	if !d.saw("compose --project-directory " + dir + " -f " + filepath.Join(dir, "compose.yaml") + " config --format json bazarr") {
+		t.Errorf("compose ran in bazarr's own project: %v", d.calls)
+	}
+}
+
+func TestAFailedTagRemovesOnlyAnImageTheCheckDownloaded(t *testing.T) {
+	t.Run("already here", func(t *testing.T) {
+		e, d, reg := updFixture(t)
+		beta := "example.com/emby:beta"
+		d.compose["emby"] = beta
+		reg.digests[beta] = dg("b")
+		d.images["example.com/emby@"+dg("b")] = iid("d") // someone else's pull by digest
+		d.failTag = true
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "emby"); s.State != StateUnreadable {
+			t.Fatalf("emby: %+v", s)
+		}
+		if d.removed[iid("d")] || d.images["example.com/emby@"+dg("b")] != iid("d") {
+			t.Error("an image the check didn't download was removed")
+		}
+	})
+	t.Run("downloaded", func(t *testing.T) {
+		e, d, reg := updFixture(t)
+		ref := "example.com/sonarr:latest"
+		reg.digests[ref] = dg("b")
+		d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+		d.failTag = true
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable {
+			t.Fatalf("sonarr: %+v", s)
+		}
+		if !d.removed[iid("e")] {
+			t.Error("a download the check couldn't tag stays on disk with nothing recording it")
+		}
+	})
+}
+
+func TestAPairsSecondServiceIsJudgedToo(t *testing.T) {
+	e, d, _ := updFixture(t)
+	d.hashes["sonarr4k"] = hh("d")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateSettings {
+		t.Errorf("sonarr4k's settings changed: %+v", s)
+	}
+	d.hashes["sonarr4k"] = hh("c")
+	d.compose["sonarr4k"] = "example.com/sonarr:beta"
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable || s.Reason != "its services name different images" {
+		t.Errorf("a pair whose services name different images: %+v", s)
+	}
+}
+
+func TestADownloadIsTaggedThoughAStopComesRightAfterIt(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	stop := make(chan struct{})
+	e.Stopping = stop
+	d.strict = true
+	d.onPull = func() {
+		close(stop)
+		time.Sleep(50 * time.Millisecond) // the check's context is cancelled by now
+	}
+	_ = e.NightlyCheck(context.Background())
+	if d.images[candidateTag("sonarr")] != iid("7") {
+		t.Error("a download a stop came right after is left untagged, recorded nowhere")
+	}
+}
+
+func TestACandidateUnderItsTagIsReusedThoughItsDigestReferenceWent(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	delete(d.images, "example.com/sonarr@"+dg("b")) // the Store's tag still names it
+	d.mu.Unlock()
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, c := range d.calls {
+		if strings.Contains(c, " pull ") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("pulled %d times, want once: the recorded candidate is still under its tag", n)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("e") {
+		t.Errorf("sonarr: %+v", s)
+	}
+}
+
+func TestAMissingOptionalFileIsLeftOutAndTheScratchGoes(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := os.Remove(filepath.Join(e.StackDir, "docker-compose.override.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent {
+		t.Fatalf("sonarr without the stack's override: %+v", s)
+	}
+	for _, c := range d.calls {
+		if strings.Contains(c, "docker-compose.override.yml") {
+			t.Fatalf("compose was handed an override that isn't there: %s", c)
+		}
+	}
+	left, err := os.ReadDir(filepath.Join(e.StateDir, updateScratchDirN))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, f := range left {
+		t.Errorf("a scratch override stayed: %s", f.Name())
+	}
+}
+
+func TestAProjectWhoseParentIsntThereIsUnreadable(t *testing.T) {
+	e, _, _ := updFixture(t)
+	ent := UpdateEntry{Dir: filepath.Join(e.StackDir, "gone", "project"), Files: []string{"compose.yaml"}}
+	if err := e.rootOnly(ent); !errors.As(err, new(projectGone)) {
+		t.Errorf("a project under a folder that isn't there: %v", err)
+	}
+}
+
+func TestAFailedCandidateFoundByItsTagKeepsItsMarkOnceItsDigestIsKnown(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	running := d.images[ref]
+	d.images[ref] = iid("f") // a stack update pulled it onto the tag
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("f") || s.Digest != "" {
+		t.Fatalf("sonarr: %+v", s)
+	}
+	// It was tried and failed: the put-back puts the old image on the tag,
+	// and the mark names the candidate by its id (it had no digest).
+	d.images[ref] = running
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("f"), Failed: "id:" + iid("f")}}}); err != nil {
+		t.Fatal(err)
+	}
+	reg.digests[ref] = dg("d")
+	d.images["example.com/sonarr@"+dg("d")] = iid("f") // the registry's digest is that same image
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := stateOf(t, e, "sonarr")
+	if s.State != StateFailed || s.Candidate != iid("f") || s.Failed != dg("d") {
+		t.Fatalf("the image that failed, now known by its digest, keeps its mark: %+v", s)
+	}
+	if u, _ := e.UpdateList(); u.UpdateCount() != 0 {
+		t.Errorf("a failed candidate isn't counted as an update: %d", u.UpdateCount())
+	}
+}
+
+func TestACurrentEntryDropsItsFailedMark(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e")}}}); err != nil {
+		t.Fatal(err)
+	}
+	reg.digests[ref] = dg("a") // the registry is back to what runs
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent || s.Failed != "" || s.Candidate != "" {
+		t.Errorf("sonarr: %+v", s)
+	}
+}
+
+func TestAContainerThatCantBeReadIsUnreadableNotMissing(t *testing.T) {
+	e, d, _ := updFixture(t)
+	d.failInspect = map[string]bool{"emby": true}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "emby"); s.State != StateUnreadable {
+		t.Errorf("emby: %+v", s)
+	}
+}
+
+func TestADiskThatCantBeReadDownloadsNothing(t *testing.T) {
+	e, d, reg := updFixture(t)
+	e.freeSpace = func(string) (uint64, error) { return 0, errors.New("statfs failed") }
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable || s.Reason != "not downloaded: "+roomUnknown {
+		t.Errorf("sonarr: %+v", s)
+	}
+	if d.saw("pull") {
+		t.Error("a download with the free space unknown")
+	}
+}
+
+func TestAFolderTwoAboveAProjectMustBeRootsToo(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := os.Chmod(filepath.Dir(e.StackDir), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "seerr"); s.State != StateNotRoots {
+		t.Fatalf("seerr under a grandparent writable by its group: %+v", s)
+	}
+	if d.saw("compose --project-directory " + filepath.Join(e.StackDir, "seerr")) {
+		t.Fatal("compose ran under a grandparent that isn't root's alone")
+	}
+}
+
+func TestUpdateCountCountsUpdatesAlone(t *testing.T) {
+	u := Updates{Entries: []EntryState{{State: StateUpdate}, {State: StateFailed}, {State: StateCurrent}, {State: StateSettings}, {State: StateUpdate}}}
+	if n := u.UpdateCount(); n != 2 {
+		t.Errorf("UpdateCount = %d, want 2", n)
+	}
+}

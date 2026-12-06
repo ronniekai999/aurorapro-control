@@ -130,13 +130,14 @@ var libraryCategories = map[string]bool{
 	"Media Requesters": true,
 }
 
-// Taken are names a draft's ID may not have: the stack's, the monitoring
-// project's and Lumi's containers, the apps the stack command installs
-// itself, and the server's other services. Each has its container, its
-// settings folder (APPDATA/<name>) or its stack command already; a draft
-// with the name would collide with them. The engine's review (step 1.3)
-// also refuses a draft whose settings folder it didn't make, which covers
-// the server's services no list here knows.
+// Taken are names a draft's ID, or a catalog app's, may not have (a catalog
+// app's would also share a stack entry's place on the update list): the
+// stack's, the monitoring project's and Lumi's containers, the apps the
+// stack command installs itself, and the server's other services. Each has
+// its container, its settings folder (APPDATA/<name>) or its stack command
+// already; a draft or an app with the name would collide with them. The
+// engine's review (step 1.3) also refuses a draft whose settings folder it
+// didn't make, which covers the server's services no list here knows.
 var Taken = []string{
 	// server/docker-compose.yml (a test holds this to it)
 	"sabnzbd", "prowlarr", "sonarr", "sonarr4k", "radarr", "radarr4k", "emby", "plex",

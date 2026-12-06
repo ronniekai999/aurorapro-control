@@ -74,6 +74,8 @@ func main() {
 		err = draftsCmd(args)
 	case "discard":
 		err = discardCmd(args)
+	case "updates":
+		err = updatesCmd(args)
 	case "-h", "--help", "help":
 		usage(0)
 	default:
@@ -101,6 +103,8 @@ func usage(code int) {
   aurora-store drafts                   the drafts, and their states
   aurora-store discard <draft id> [-y]  set a waiting draft aside
                                         (drafts are reviewed and installed on the Store page)
+  aurora-store updates [list]           what can be updated, as the last check found it
+  aurora-store updates check            check now (downloads new images; changes no container)
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
@@ -152,6 +156,10 @@ func serve(args []string) error {
 		logs.Append(op, line)
 		fmt.Printf("%s %s\n", op, line)
 	}
+	// Container updates: the registry through the daemon's own socket, and
+	// the check's lines (fixed words) in the engine's log.
+	eng.Reg = system.Registry{}
+	eng.CheckLog = func(line string) { fmt.Println(line) }
 	for _, a := range catalog.Apps {
 		if err := a.Check(); err != nil {
 			return err
@@ -203,6 +211,13 @@ func serve(args []string) error {
 	} else {
 		fmt.Println(note)
 	}
+	// The nightly update check (03:17 in Indianapolis); a stop waits for a
+	// check under way, which a stop cuts short between entries.
+	nightlyDone := make(chan struct{})
+	go func() {
+		defer close(nightlyDone)
+		srv.Nightly(ctx, opCtx, time.Now)
+	}()
 	shutDone := make(chan struct{})
 	go func() {
 		defer close(shutDone)
@@ -219,6 +234,7 @@ func serve(args []string) error {
 	// Serve returns as soon as Shutdown starts; the handlers (which start
 	// ops) are done only once Shutdown returns. Then wait for the ops.
 	<-shutDone
+	<-nightlyDone
 	srv.Wait()
 	return nil
 }
@@ -833,5 +849,72 @@ func status(args []string) error {
 	for _, l := range s.Left {
 		fmt.Println("not put back yet:", l)
 	}
+	return nil
+}
+
+// ---- updates -----------------------------------------------------------------
+
+func updatesCmd(args []string) error {
+	switch {
+	case len(args) == 0 || (len(args) == 1 && args[0] == "list"):
+		return printUpdates(context.Background())
+	case len(args) == 1 && args[0] == "check":
+		return checkUpdatesCmd()
+	}
+	usage(2)
+	return nil
+}
+
+func checkUpdatesCmd() error {
+	ctx := context.Background()
+	var started api.CheckStarted
+	if err := client().Do(ctx, "POST", "/v1/updates/check", struct{}{}, &started); err != nil {
+		return err
+	}
+	fmt.Println("checking (new images are downloaded under the Store's own name; no container changes)...")
+	for {
+		time.Sleep(2 * time.Second)
+		var u engine.Updates
+		if err := client().Do(ctx, "GET", "/v1/updates", nil, &u); err != nil {
+			return err
+		}
+		if u.Checking {
+			continue
+		}
+		if u.Checked.Before(started.Started.Truncate(time.Second)) {
+			return errors.New("the check ended without a new list (journalctl -u aurora-store says why)")
+		}
+		break
+	}
+	return printUpdates(ctx)
+}
+
+func printUpdates(ctx context.Context) error {
+	var u engine.Updates
+	if err := client().Do(ctx, "GET", "/v1/updates", nil, &u); err != nil {
+		return err
+	}
+	if u.Checking {
+		fmt.Printf("a check is running (since %s)\n", u.Started.Local().Format("15:04"))
+	}
+	if u.Checked.IsZero() {
+		fmt.Println("no check has run yet: aurora-store updates check")
+		return nil
+	}
+	fmt.Printf("checked %s (asked by %s)\n", u.Checked.Local().Format("Jan 2 15:04"), map[string]string{"person": "a person", "schedule": "the schedule"}[u.Asked])
+	if u.Note != "" {
+		fmt.Println("note:", u.Note)
+	}
+	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "ENTRY\tGROUP\tSTATE\tWHY")
+	for _, s := range u.Entries {
+		name := s.Name
+		if len(s.Services) > 1 {
+			name += " (" + strings.Join(s.Services, " + ") + ")"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, s.Group, s.State, s.Reason)
+	}
+	tw.Flush()
+	fmt.Printf("%d to update\n", u.UpdateCount())
 	return nil
 }
