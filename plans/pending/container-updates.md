@@ -858,9 +858,9 @@ of this plan deploys as one (the decision log's row).
 - Step 1.2: desktop drafts (`plans/pending/desktop-drafts.md`). A desktop app's `/config`
   is its home folder (a browser's cache, Steam's games). The "any other Store app or
   draft" row copies all of it and refuses above 2 GiB, so many desktops will read as not
-  updatable, and their images are large for the nightly check to download. 1.2 decides
-  whether a desktop's copy leaves out caches or the update says so up front; it's Ronnie's
-  call at pickup.
+  updatable. 1.2 decides whether a desktop's copy leaves out caches or the update says so
+  up front; it's Ronnie's call at pickup. (The check's downloads of large desktop images
+  start earlier, with desktop drafts' 3.2 deploy, which says so.)
 
 ## Always / Never
 

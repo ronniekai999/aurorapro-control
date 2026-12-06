@@ -39,7 +39,7 @@ and `App.Check` (two independent runs in the plan's reviews):
   and BOINC.
 - **Still refused, by the Store's other rules:**
   - VS Code, VSCodium, GitHub Desktop and MySQL Workbench (the `IPC_LOCK` capability);
-  - Mullvad Browser and Wireshark (`NET_ADMIN`);
+  - Mullvad Browser (`NET_ADMIN`) and Wireshark (host networking);
   - MAME (a `/mame` folder);
   - Double Commander and QDirStat (`/data` as their own storage);
   - shadps4 (its version isn't plain);
@@ -63,8 +63,8 @@ and `App.Check` (two independent runs in the plan's reviews):
 
 Ronnie chose (Dec 5) to keep LinuxServer's defaults (no `HARDEN_DESKTOP`) and to allow the
 stack-network choice with a warning. So the Store's job is to say all this plainly in the
-review, and to close the websocket hole itself, which costs nothing in use: Caddy refuses
-another origin on every draft's route (below).
+review, and to close the websocket hole itself: Caddy refuses another origin on every
+draft's route (below).
 
 ## What changes
 
@@ -85,30 +85,46 @@ the engine builds).
 compose file. A compose file for anything else is byte for byte as today.
 
 **The engine, for every draft's Caddy route** (an app with `Proposed` set, so never a
-catalog app), refuses any request whose `Origin` header is present and isn't exactly the
-app's own origin, before anything else in the site block, Tinyauth included.
-`render.Caddy` writes this first in the site block:
+catalog app), refuses a request that carries another origin, before Tinyauth. Two cases,
+by Ronnie's choice (Dec 5):
+- An `Origin` that isn't exactly the app's own is refused, whatever the method.
+- `Origin: null` is refused too, except on a POST. A browser sends `null` with a page's
+  own form posts when that page's referrer policy is `no-referrer`, and ZNC (one of
+  today's drafts) logs in that way. A websocket handshake is a GET (HTTP/1.1) or a CONNECT
+  (HTTP/2), so `null` is refused there.
+
+`render.Caddy` writes this first in the site block, before the catch-all `handle`:
 
 ```
 	# Only this app's own pages may call it: another page of the domain
-	# carries Tinyauth's cookie too (a desktop's websocket, say).
+	# carries Tinyauth's cookie too (a desktop's websocket, say). A page's
+	# own form posts may say "null" (a no-referrer page's), so a null POST
+	# passes; a null websocket handshake doesn't.
 	@other_origin {
 		header Origin *
 		not header Origin https://<subdomain>.{$DOMAIN}
+		not {
+			header Origin null
+			method POST
+		}
 	}
 	handle @other_origin {
 		respond 403
 	}
 ```
 
-Caddy keeps named-matcher `handle` blocks in file order, so this one runs first. A request
-with no `Origin`, or its own, falls through to the health and Tinyauth blocks as today.
-`{$DOMAIN}` is the stack's `.env` value and must be lower case, as browsers send `Origin`
-(3.2's pre-checks say so).
+Caddy puts `handle` blocks with a single path matcher first, longest path first, then the
+others in file order. A draft's route has no other matcher of its own (a draft's health
+check is never public, so it has no `@health` block), so this block runs before the
+catch-all `handle` with `forward_auth`. A request with no `Origin`, or its own, or a
+`null` POST, goes on to Tinyauth as today. `{$DOMAIN}` is the stack's `.env` value, which
+the engine's stack check already holds to lower case, as browsers send `Origin`.
 
-The one use this refuses: a cross-origin POST to a draft app, such as an outside sign-in
-service posting back to it. No Store app does that today, and a draft that needs it shows
-it at its install's acceptance.
+What it refuses besides the attack: any call from another real origin, of any method,
+such as an outside sign-in service posting back to a draft app, another site's
+cross-origin call, or a browser extension's. No Store app does that today, and a draft
+that needs it shows it at its install's acceptance. Installed drafts keep the route they
+were installed with: an existing draft gets this block only when it's reinstalled.
 
 **The page and the engine's review, for a desktop draft:**
 - **Rows** (`store/page/drafts.go`'s `draftRows`, after the image row):
@@ -120,6 +136,9 @@ it at its install's acceptance.
   install") or in "What it left out" (which lists optional items).
 - **Login chip** (`templates/draft.html` and `templates/icons.html`'s `login-chips`, which
   installed drafts use too): "Its own login: none" instead of "Its own login: not known".
+  An installed draft's panel (`store/page/drafts.go`'s `appView`) gains a desktop flag for
+  it, read from the engine's draft list; when the engine doesn't list that draft any more,
+  the chip stays "not known".
 - **Risks** (`catalog.Draft.App`'s `Risks`), instead of the draft's generic login risk:
   - It runs a whole desktop on the server with no login of its own. Whoever gets past
     Tinyauth gets a root terminal in its container (passwordless sudo), file upload and
@@ -131,8 +150,15 @@ it at its install's acceptance.
     there, and whoever gets past Tinyauth uses them.
   - From it, the server's home network is reachable: other devices, the router's page,
     and the stack's ports on the server's own address.
-- **Stack network** (`store/engine/review.go`'s `stackNetworkRisk`, a desktop branch),
-  when that choice is on: "It joins the stack's network (mediastack_default). Every app
+  - As root in it, whatever runs there can leave files owned by root in its settings
+    folder on the server's own disk, programs that run as root among them. Anyone with a
+    login on the server who can reach that folder could use them to become root on the
+    server, and they stay after an undo (the Store never deletes app data). 3.2's
+    pre-checks say whether the appdata disk is mounted `nosuid,nodev`, which stops them
+    working (Ronnie, Dec 5).
+- **Stack network**, when that choice is on: the engine's review (`store/engine/review.go`'s
+  `stackNetworkRisk`) gets a desktop branch, and the installed draft's panel, whose own
+  stack-network sentence is in `store/page/drafts.go`, says the same: "It joins the stack's network (mediastack_default). Every app
   there (the arrs, Seerr, Lumi and its tools, other Store apps) can open its desktop
   directly, without Tinyauth: it has no login of its own, so they get a root terminal in
   it. As root there, with Docker's default network rights, it could also watch or
@@ -194,10 +220,9 @@ and real-Caddy tests named below and sees each one PASS.
 - Verification command:
   - `go vet ./... && go test -count=1 ./...`.
   - CI's real-compose job runs a new test, `TestComposeTakesADesktopDraftsSharedMemory`,
-    added to the job's `-run` pattern, its package list (the test lives in the package
-    that holds `render.Compose`'s compose test) and its PASS-line check. `docker compose
-    config` takes a rendered desktop draft with `shm_mib: 1024` and normalises
-    `shm_size` to `1073741824`.
+    in `store/engine` beside today's real-compose test, added to the job's `-run` pattern
+    and its PASS-line check. `docker compose config` takes a rendered desktop draft with
+    `shm_mib: 1024` and normalises `shm_size` to `1073741824`.
 - Files likely touched: `store/catalog/draft.go`, `store/catalog/catalog.go`,
   `store/render/render.go`, `store/page/drafts.go`, their tests,
   `.github/workflows/ci.yml`, `CLAUDE.md`.
@@ -209,14 +234,21 @@ and real-Caddy tests named below and sees each one PASS.
 - Acceptance criteria:
   - **Route:** every draft's Caddy route starts with the `@other_origin` block in "What
     changes". A catalog app's route is byte for byte as today.
-    - `TestTheDraftRouteRefusesOtherOrigins` runs it through a real Caddy and a fake
-      Tinyauth that counts what it's asked, as `TestTheRouteThroughARealCaddy` does. It
-      swaps the site address only, so the `@other_origin` block is tested as written.
-    - It covers: another subdomain's origin, `null`, `http://` of the app's own host,
-      and a websocket upgrade from another origin (each 403, Tinyauth never asked); and
-      the app's own origin, and no origin (each passed to Tinyauth).
+    - `TestTheDraftRouteRefusesOtherOrigins`, in `store/render` beside
+      `TestEveryPublicHealthPathIsExactThroughARealCaddy`, runs the rendered route
+      through a real Caddy. Like that test, it swaps the site address, Tinyauth's address
+      and the upstream for local ones, leaving the `@other_origin` block as written, and
+      sets `DOMAIN=example.org` in Caddy's environment (unset, `{$DOMAIN}` is empty and the
+      app's own origin would be refused). Its fake Tinyauth counts what it's asked and
+      answers 200; its fake app answers 101 to a websocket upgrade.
+    - Each 403 with Tinyauth never asked: another subdomain's origin (a GET, a POST, a
+      websocket upgrade); `http://` of the app's own host; an upper-case copy of its
+      host; `null` on a GET and on a websocket upgrade.
+    - Each passed to Tinyauth: no origin; the app's own origin; a `null` form POST.
+    - The app's own origin's websocket upgrade comes back 101 through `forward_auth`.
     - CLAUDE.md's Store invariants say every draft's route refuses another origin first.
-  - **CI:** a CI step fetches the Caddy 2 release current at pickup, pinned by version
+  - **CI:** a CI step fetches the Caddy release the server runs (`docker exec caddy caddy
+    version` at pickup; the stack's image is the floating `caddy:2`), pinned by version
     and sha256 and noted in the PR. It runs the real-Caddy tests with `STORE_CADDY` set
     and `-v`, and checks each one's `--- PASS:` line:
     - `TestTheRouteThroughARealCaddy`;
@@ -224,9 +256,9 @@ and real-Caddy tests named below and sees each one PASS.
     - `TestTheDraftRouteRefusesOtherOrigins`.
 
     Until now nothing in CI set `STORE_CADDY`, so the first two always skipped.
-  - **Review:** a desktop draft gets the login chip, the four risk lines, and
-    `stackNetworkRisk`'s desktop branch, as "What changes" says, in both the draft's
-    review and an installed draft's panel.
+  - **Review:** a desktop draft gets the login chip, the five risk lines, and the
+    stack-network wording, as "What changes" says, in both the draft's review and an
+    installed draft's panel.
 - Verification command: `go vet ./... && go test -count=1 ./...`, and CI's real-Caddy step
   with its PASS lines.
 - Files likely touched: `store/render/render.go`, `store/catalog/draft.go` (the risks),
@@ -262,12 +294,19 @@ port 3000.
       `linuxserver.json`: binary units, a decimal, a value that isn't whole MiB, under
       64 MiB, over 2 GB, two entries, an optional entry, required shared memory without
       a pair (Pelorus), the 8080/8181 pair, and a pair plus a third port.
+    - The fit judges ports before shared memory, so a pair plus a third port (Calibre) is
+      refused as "it needs 3 ports, and the Store gives an app one", as today, not by a
+      shared-memory reason.
     - Its existing cases change where they named `WhyCustom` for desktops (`firefox`,
       `webtop`, the `shm_size` case).
   - **The card, the model view and the snapshot:**
     - The Store card (`internal/bot/storedraft.go`) shows the "Shared memory" and "Its
       port" lines.
     - `internal/store/view.go` says an image is a desktop app.
+    - `Search` ranks a desktop after a single-purpose app that matches as well, so a
+      person asking for an RSS reader is offered FreshRSS before Thunderbird.
+      `TestViewsAndSearch`'s RSS cases (`linuxserver_test.go`) hold unchanged, and its
+      comment says why.
     - The snapshot tests' count goes from 36 to 119: `TestTheSnapshotGivesTheSharedDrafts`
       and `internal/bot/storedraft_test.go`'s `TestEverySnapshotDraftsCardFits`, whose
       every card must still fit its 1900 units with the new lines.
@@ -275,7 +314,7 @@ port 3000.
     - Lumi's README and `fit.go`'s "What mcp-store enforces" comments say the new rules.
 - Verification command: Lumi's `go vet ./... && go test -count=1 ./...`.
 - Files likely touched: `internal/store/fit.go`, `internal/store/draft.go`,
-  `internal/store/view.go`, `internal/bot/storedraft.go`, `internal/bot/storedraft_test.go`,
+  `internal/store/view.go`, `internal/store/linuxserver_test.go`, `internal/bot/storedraft.go`, `internal/bot/storedraft_test.go`,
   `internal/store/testdata/linuxserver-drafts.json`, `snapshot_test.go`, `fit_test.go`,
   `README.md`.
 - Test seams: `Judge` on the snapshot, `TestTheSnapshotGivesTheSharedDrafts`, and the
@@ -322,11 +361,15 @@ port 3000.
     - those compose files name no env file but `.env` and `wg-easy-init.env`, and use
       no `include`, `extends` or `label_file`;
     - Docker's disk has 10 GiB free;
-    - the stack's `DOMAIN` is all lower case (the origin check compares it as written).
+    - Caddy's container has the same `DOMAIN` as the stack's `.env` (`docker exec caddy
+      printenv DOMAIN` compared, printing only "same" or "differs"), since routes read
+      it from Caddy's environment;
+    - the appdata disk's mount options (`findmnt -T <APPDATA>`), and whether they hold
+      `nosuid` and `nodev`, told to Ronnie (the desktops' server-disk risk).
 
     A failed rule-9 pre-check doesn't stop the deploy, because the check refuses that
     entry on its own. It goes into container updates 1.2's task. A failed `git log` or
-    `DOMAIN` check stops it.
+    `DOMAIN` check stops it. The mount options are for Ronnie to know, not a gate.
   - **The deploy, by the runbook:**
     - Back up first: the programs to `.bak-dd32`, and their sha256s, the source and
       `install.sh` to `/root/dd32-backup`.
@@ -334,6 +377,12 @@ port 3000.
     - Then `aurora-store updates check` once by hand. Its list goes into container
       updates 1.2's task: the first real-Docker answers (the settings hash against the
       containers' labels, profiles, the registry).
+    - From now on the nightly check downloads each newer image under the Store's own tag,
+      and with no update step until container updates' own deploy, each outdated entry
+      keeps one candidate image on Docker's disk, a desktop's 1 to 5 GB, refreshed as
+      LinuxServer rebuilds it. The runbook checks Docker's free space the morning after
+      the first nightly check with Firefox and Chrome kept, and names how to remove a
+      candidate by name if space runs short.
   - **Acceptance, for Firefox and then Chrome** (Chromium's sandbox behaves differently),
     each installed from a Lumi draft on the Store page:
     - `docker inspect <app>` shows a 1073741824-byte `ShmSize`.
@@ -368,7 +417,9 @@ port 3000.
 | When | Right after #42 merges, before container updates 1.2 (Ronnie, Dec 5) | — |
 | Which port | The HTTP one (3000 or 8080) behind Caddy's HTTPS (implementer's choice) | LinuxServer says it's for a TLS-terminating proxy; the HTTPS one's self-signed certificate would need Caddy to skip verification |
 | Lower bound | 64 MiB (implementer's choice) | Docker's default; less would shrink it |
-| Container updates 1.1 on the server early | Ships with 3.2's deploy, after its pre-checks (Ronnie, Dec 5) | It changes no container, and its first live run answers 1.2's real-Docker questions |
+| Container updates 1.1 on the server early | Ships with 3.2's deploy, after its pre-checks (Ronnie, Dec 5) | It changes no container, and its first live run answers 1.2's real-Docker questions; its cost is disk for candidate images until container updates' deploy (3.2 says so) |
+| Origin check strictness | Refuse another real origin always, and `null` except on a POST (Ronnie, Dec 5) | Closes the websocket hole (`null` included) and keeps the form logins of `no-referrer` pages, ZNC's among them, working |
+| Root's files on the server's disk | A risk line, and 3.2 reports the appdata disk's `nosuid,nodev` (Ronnie, Dec 5) | No container option is added; he sees whether the disk already blocks them |
 
 ## Not yet specified
 
@@ -385,8 +436,9 @@ port 3000.
   it still needs Ronnie's Tinyauth session.
 - A desktop's `/config` grows without bound on APPDATA's disk, images are 1 to 5 GB, an
   install checks no free space, and with no GPU Selkies encodes its video on the CPU. All
-  are left to Ronnie's eye on the dashboard. The effect on container updates (copies over
-  2 GiB are refused, and desktop images are large) is recorded in that plan.
+  are left to Ronnie's eye on the dashboard. The effect on container updates' own update
+  step (copies over 2 GiB are refused) is recorded in that plan; the check's download cost
+  starts with 3.2's deploy (above).
 
 ## Always / Never
 
@@ -394,9 +446,12 @@ port 3000.
   - a draft carries only its fields, and the engine checks every value;
   - Lumi's builder keeps to the engine's rules, so a draft it builds is one the engine
     takes;
-  - every draft's route refuses a request that carries another origin, before Tinyauth;
+  - every draft's route refuses a request that carries another origin (a `null` POST
+    aside), before Tinyauth;
   - a desktop's review says it has no login of its own, gives a root terminal, keeps a
-    profile, and reaches the home network.
+    profile, reaches the home network, and can leave root's files on the server's disk;
+  - no deploy of the Store's programs between this plan's 1.1 merge and 3.2: a deploy in
+    that window would take desktop drafts without their route's origin check.
 - **Never:**
   - a draft that carries another container option (devices, capabilities, security
     options, sysctls, privileged mode, host networking);
