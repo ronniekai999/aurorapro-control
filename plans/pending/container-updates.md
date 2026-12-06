@@ -432,8 +432,8 @@ These rules hold in every step below.
    it's there) are root's alone (not links, nobody else may write); every folder above the
    project folder is root's and not a link (one others may write in only with its sticky
    bit, so nobody can swap the project folder between the check and compose); and the
-   compose files, read by the engine itself as YAML (`go.yaml.in/yaml/v3`, every key
-   looked at), name no env file but `.env` and the list's, use no `include`, `extends` or
+   compose files, read by the engine itself as YAML (`go.yaml.in/yaml/v3`, every key of
+   the result looked at, after merges, as compose resolves them), name no env file but `.env` and the list's, use no `include`, `extends` or
    `label_file`, hold one document and are at most 1 MiB. Anything else reads `not root's`,
    with a reason that says whether the files or what the compose files name failed; it
    fails closed (a harmless form, `develop.watch`'s `include`, needs the list or the file

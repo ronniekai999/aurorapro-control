@@ -863,7 +863,15 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	}
 	s.Candidate, s.Digest = cand, digest
 	s.State, s.Reason = StateUpdate, reason
-	if s.Failed != "" && s.Failed != s.candidateKey() {
+	// The mark holds while the candidate is the image that failed, however
+	// it was named: by its digest, or by its id when it had none (a tag a
+	// pull outside the Store moved, then put back). Named by its id, it's
+	// renamed by its digest once one is known.
+	switch {
+	case s.Failed == "" || s.Failed == s.candidateKey():
+	case s.Failed == "id:"+s.Candidate:
+		s.Failed = s.candidateKey()
+	default:
 		s.Failed = "" // another candidate since the one that failed
 	}
 	if s.Failed != "" {

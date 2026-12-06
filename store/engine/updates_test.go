@@ -28,27 +28,28 @@ type updContainer struct {
 }
 
 type updDocker struct {
-	mu         sync.Mutex
-	calls      []string
-	containers map[string]updContainer // by name
-	images     map[string]string       // a reference or tag -> image id
-	digests    map[string][]string     // image id -> RepoDigests
-	tags       map[string]int          // image id -> how many tags
-	compose    map[string]string       // service -> the reference compose names
-	hashes     map[string]string       // service -> the hash compose gives with the scratch override
-	pulls      map[string]string       // repo@digest -> the id a pull brings
-	scratch    map[string]string       // service -> the image the scratch override named
-	deps       map[string][]string     // service -> the services it depends_on (their images print too)
-	removed    map[string]bool         // image ids removed
-	failPull   bool
-	failTag    bool
-	hangPull   chan struct{} // closed when a pull starts; the pull then waits for its ctx
-	onInspect  func(name string)
-	onTag      func()
-	onPull     func() // after a pull succeeds
-	onPs       func()
-	warn       bool // the CLI prints a warning on stderr before every answer
-	strict     bool // refuse a command whose context is done, as a cut-short exec would
+	mu          sync.Mutex
+	calls       []string
+	containers  map[string]updContainer // by name
+	images      map[string]string       // a reference or tag -> image id
+	digests     map[string][]string     // image id -> RepoDigests
+	tags        map[string]int          // image id -> how many tags
+	compose     map[string]string       // service -> the reference compose names
+	hashes      map[string]string       // service -> the hash compose gives with the scratch override
+	pulls       map[string]string       // repo@digest -> the id a pull brings
+	scratch     map[string]string       // service -> the image the scratch override named
+	deps        map[string][]string     // service -> the services it depends_on (their images print too)
+	removed     map[string]bool         // image ids removed
+	failPull    bool
+	failTag     bool
+	failInspect map[string]bool // containers whose inspect fails other than "No such"
+	hangPull    chan struct{}   // closed when a pull starts; the pull then waits for its ctx
+	onInspect   func(name string)
+	onTag       func()
+	onPull      func() // after a pull succeeds
+	onPs        func()
+	warn        bool // the CLI prints a warning on stderr before every answer
+	strict      bool // refuse a command whose context is done, as a cut-short exec would
 }
 
 // Output is stdout alone, as system.Exec's: a failed command prints nothing
@@ -107,6 +108,9 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 	defer d.mu.Unlock()
 	switch {
 	case len(args) > 2 && args[0] == "inspect" && args[1] == "--type":
+		if d.failInspect[last] {
+			return "permission denied while trying to connect to the Docker daemon", errors.New("exit 1")
+		}
 		c, ok := d.containers[last]
 		if !ok {
 			return "Error: No such container: " + last, errors.New("exit 1")
@@ -353,6 +357,8 @@ func neverChanged(t *testing.T, d *updDocker) {
 			t.Errorf("the check forced a removal: %s", c)
 		case f[1] == "image" && f[2] == "rm" && strings.HasPrefix(f[3], "sha256:"):
 			t.Errorf("the check removed an image by its id, which takes a tag added since: %s", c)
+		case f[1] == "pull" && !strings.Contains(f[len(f)-1], "@sha256:"):
+			t.Errorf("the check pulled by a tag, not a digest: %s", c)
 		}
 	}
 }
@@ -409,14 +415,15 @@ func TestTheUpdateListIsStoreAppsThenTheStacksInUpdateAllsOrder(t *testing.T) {
 
 func TestReferencesAreNormalisedAsDockerDoes(t *testing.T) {
 	for in, want := range map[string]string{
-		"caddy":                         "docker.io/library/caddy",
-		"henrygd/beszel-agent":          "docker.io/henrygd/beszel-agent",
-		"docker.io/library/caddy":       "docker.io/library/caddy",
-		"index.docker.io/library/caddy": "docker.io/library/caddy",
-		"lscr.io/linuxserver/sonarr":    "lscr.io/linuxserver/sonarr",
-		"localhost:5000/app":            "localhost:5000/app",
-		"ghcr.io/wg-easy/wg-easy":       "ghcr.io/wg-easy/wg-easy",
-		"registry.example.com:5000/x/y": "registry.example.com:5000/x/y",
+		"caddy":                              "docker.io/library/caddy",
+		"henrygd/beszel-agent":               "docker.io/henrygd/beszel-agent",
+		"docker.io/library/caddy":            "docker.io/library/caddy",
+		"index.docker.io/library/caddy":      "docker.io/library/caddy",
+		"lscr.io/linuxserver/sonarr":         "lscr.io/linuxserver/sonarr",
+		"localhost:5000/app":                 "localhost:5000/app",
+		"ghcr.io/wg-easy/wg-easy":            "ghcr.io/wg-easy/wg-easy",
+		"registry.example.com:5000/x/y":      "registry.example.com:5000/x/y",
+		"registry-1.docker.io/library/caddy": "docker.io/library/caddy",
 	} {
 		if got := normRepo(in); got != want {
 			t.Errorf("normRepo(%q) = %q, want %q", in, got, want)
@@ -1929,5 +1936,104 @@ func TestAProjectWhoseParentIsntThereIsUnreadable(t *testing.T) {
 	ent := UpdateEntry{Dir: filepath.Join(e.StackDir, "gone", "project"), Files: []string{"compose.yaml"}}
 	if err := e.rootOnly(ent); !errors.As(err, new(projectGone)) {
 		t.Errorf("a project under a folder that isn't there: %v", err)
+	}
+}
+
+func TestAFailedCandidateFoundByItsTagKeepsItsMarkOnceItsDigestIsKnown(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	running := d.images[ref]
+	d.images[ref] = iid("f") // a stack update pulled it onto the tag
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.Candidate != iid("f") || s.Digest != "" {
+		t.Fatalf("sonarr: %+v", s)
+	}
+	// It was tried and failed: the put-back puts the old image on the tag,
+	// and the mark names the candidate by its id (it had no digest).
+	d.images[ref] = running
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("f"), Failed: "id:" + iid("f")}}}); err != nil {
+		t.Fatal(err)
+	}
+	reg.digests[ref] = dg("d")
+	d.images["example.com/sonarr@"+dg("d")] = iid("f") // the registry's digest is that same image
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s := stateOf(t, e, "sonarr")
+	if s.State != StateFailed || s.Candidate != iid("f") || s.Failed != dg("d") {
+		t.Fatalf("the image that failed, now known by its digest, keeps its mark: %+v", s)
+	}
+	if u, _ := e.UpdateList(); u.UpdateCount() != 0 {
+		t.Errorf("a failed candidate isn't counted as an update: %d", u.UpdateCount())
+	}
+}
+
+func TestACurrentEntryDropsItsFailedMark(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e")}}}); err != nil {
+		t.Fatal(err)
+	}
+	reg.digests[ref] = dg("a") // the registry is back to what runs
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent || s.Failed != "" || s.Candidate != "" {
+		t.Errorf("sonarr: %+v", s)
+	}
+}
+
+func TestAContainerThatCantBeReadIsUnreadableNotMissing(t *testing.T) {
+	e, d, _ := updFixture(t)
+	d.failInspect = map[string]bool{"emby": true}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "emby"); s.State != StateUnreadable {
+		t.Errorf("emby: %+v", s)
+	}
+}
+
+func TestADiskThatCantBeReadDownloadsNothing(t *testing.T) {
+	e, d, reg := updFixture(t)
+	e.freeSpace = func(string) (uint64, error) { return 0, errors.New("statfs failed") }
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable || s.Reason != "not downloaded: "+roomUnknown {
+		t.Errorf("sonarr: %+v", s)
+	}
+	if d.saw("pull") {
+		t.Error("a download with the free space unknown")
+	}
+}
+
+func TestAFolderTwoAboveAProjectMustBeRootsToo(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := os.Chmod(filepath.Dir(e.StackDir), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "seerr"); s.State != StateNotRoots {
+		t.Fatalf("seerr under a grandparent writable by its group: %+v", s)
+	}
+	if d.saw("compose --project-directory " + filepath.Join(e.StackDir, "seerr")) {
+		t.Fatal("compose ran under a grandparent that isn't root's alone")
+	}
+}
+
+func TestUpdateCountCountsUpdatesAlone(t *testing.T) {
+	u := Updates{Entries: []EntryState{{State: StateUpdate}, {State: StateFailed}, {State: StateCurrent}, {State: StateSettings}, {State: StateUpdate}}}
+	if n := u.UpdateCount(); n != 2 {
+		t.Errorf("UpdateCount = %d, want 2", n)
 	}
 }

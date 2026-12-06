@@ -225,8 +225,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   recover or abandon asked meanwhile answers busy (with nothing in Activity: a check isn't
   an op), and it doesn't
   run while an op wasn't finished or put back (`ready()`). It reads each listed container
-  (`docker inspect` of its image reference, its image id, whether it runs, and compose's
-  config-hash label alone, never its environment or other labels), and runs compose's
+  (`docker inspect` of its name, its image reference, its image id, whether it runs, and
+  compose's config-hash label alone, never its environment or other labels), and runs compose's
   `config --format json <service>` (read in memory for that service's image only: the
   JSON holds `.env` values, never logged, kept or shown) and `config --hash` (with a
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
@@ -236,7 +236,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   only with its sticky bit, so nobody can swap the project folder in between), and every
   env file its compose files name is `.env` or one the list knows. The engine reads that from the compose files itself, decoding them as compose
   does (`go.yaml.in/yaml/v3`: tags, anchors, aliases, merges and escapes resolved) and
-  looking at every key: a project whose compose files name another env file, use
+  looking at every key of the result (a key a merge overrides is dropped first, as
+  compose drops it, so this rests on the two agreeing; compose v5.7.0 did): a project whose compose files name another env file, use
   `include`, `extends` or `label_file` anywhere, hold several documents, or are over
   1 MiB gets no compose run at all: the entry reads `not root's`. It fails closed, so a
   harmless form there (`develop.watch`'s `include`, say) needs the list or the file
