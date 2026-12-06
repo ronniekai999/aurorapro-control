@@ -61,7 +61,7 @@ aurora-store list | awk '$2 == "on" && /Installed from a draft/ {print $1}'
 It prints:
 - `0`: no op is running or waiting to be put back.
 - `0d240f3177d3b8ca`: 1.8's `stack`, which this deploy keeps.
-- `1` or more, then `0`: the live engine is #38's. On a second try after step 4, the second count is `1` or more.
+- `1` or more, then `0`: the live engine is #38's. On a second try whose step 4 got past `== the engine`, the second count is `1` or more.
 - `2`: the record of the live programs, written once, and only while #38's engine is live. Step 2 and the rollback check against it.
 - `1` or more: Lumi #76 is live, so its Dec 5 deploy is.
 - `0`: Lumi #78 isn't live. On a second try after step 5, it's `1` or more.
@@ -211,12 +211,16 @@ docker run --rm --cpus 8 -v lumi-gomod:/go/pkg/mod -v lumi-gocache:/root/.cache/
 
 It prints only `exit 0`.
 
-If it prints anything else, stop and send it to me. On a first try, nothing live has changed yet. If you stop the deploy here, put both sources back, so that a later run of either install.sh can't deploy this release without these checks. To go on later, start again at step 1.
+If it prints anything else, stop and send it to me. If you stop the deploy here, put the sources back, so that a later run of either install.sh can't deploy this release without these checks. To go on later, start again at step 0.
+
+Lumi's source, always:
 ```
 cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src && echo "Lumi's source put back"
+```
+The Store's source and `install.sh`, only when this try's step 0.1 printed `0` for the engine's `X-Frame-Options` count, the second of its two (#38's engine is live). With `1` or more there, this deploy's engine is live: don't run it, and send me the output.
+```
 cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back"
 ```
-On a second try after step 4, this deploy's engine and page are already live: send me the output instead of putting the Store's source back.
 
 ## 4. Install the Store
 
@@ -244,8 +248,8 @@ Then:
 - `no check has run yet: aurora-store updates check`, unless 03:17 has passed since.
 
 If it stops with a `FAIL` line, don't go on, and send it to me:
-- **before `== the engine`:** nothing is replaced but the Store's source (step 2.1), its `install.sh` (step 4's copy) and Lumi's source (step 2.2), and Lumi runs on, so don't roll back yet. If you stop the deploy there on a first try, put both sources back with step 3's two lines; on a second try, send it to me first;
-- **under `== the engine` or later:** roll back the programs (the rollback's steps R2 and R3: R2's op check first, and its list prints nothing yet; R3 puts the Store's source back too), then put Lumi's source back with step 3's first line. Lumi still runs its old release, so the rollback's step R1 isn't needed;
+- **before `== the engine`:** nothing is replaced but the Store's source (step 2.1), its `install.sh` (step 4's copy) and Lumi's source (step 2.2), and Lumi runs on, so don't roll back yet. If you stop the deploy there, put the sources back as step 3 says;
+- **under `== the engine` or later:** roll back the programs (the rollback's steps R2 and R3: R2's op check first, and its list prints nothing yet; R3 puts the Store's source back too), then put Lumi's source back with step 3's first block. Lumi still runs its old release, so the rollback's step R1 isn't needed;
 - **under `== the proposer's socket`, at the very end:** everything else is installed and working, so send it to me before rolling back.
 
 ## 5. Install Lumi
@@ -349,7 +353,7 @@ Chromium's sandbox behaves differently, so Chrome gets its own run of step 7:
 - ask Lumi for Chrome;
 - read `firefox` as `chrome` in every command, step 7.5's two profile lines included;
 - in both of those lines, read `.config/google-chrome` in place of `.mozilla`;
-- if the second prints `0`, send me `ls -A "$A/chrome" "$A/chrome/.config"` in place of step 7.5's, which prints the names in the app's folder and its `.config` (no contents).
+- if the second prints `0`, send me `ls -A "$A/chrome" "$A/chrome/.config"` (in the same shell, after those lines) in place of step 7.5's, which prints the names in the app's folder and its `.config` (no contents).
 
 ## 9. The morning after
 
@@ -451,7 +455,7 @@ for f in aurora-store aurora-store-page; do
   cp -p /usr/local/sbin/$f.bak-dd32 /usr/local/sbin/$f.new && mv -f /usr/local/sbin/$f.new /usr/local/sbin/$f
   cmp -s /usr/local/sbin/$f /usr/local/sbin/$f.bak-dd32 && echo "$f put back" || echo "$f NOT put back"
 done
-cd /opt/mediastack/store && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh
+cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back"
 systemctl reset-failed aurora-store aurora-store-page.service aurora-store-page.socket 2>/dev/null
 systemctl start aurora-store
 SECONDS=0; while [ "$SECONDS" -lt 60 ] && ! aurora-store list >/dev/null 2>&1; do sleep 1; done
@@ -464,6 +468,7 @@ curl -q -s -o /dev/null -m 10 -w '%{http_code}\n' --unix-socket /var/lib/aurora-
 
 It prints:
 - `aurora-store put back` and `aurora-store-page put back`;
+- `the Store's source put back`;
 - `active` three times;
 - `OK` for both programs;
 - `0`;
