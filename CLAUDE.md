@@ -111,8 +111,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     says it has made its admin, the engine starts it again without them, so no running
     container has it. The file is kept, like the folder.
   - Dozzle's login (step 3.2; Ronnie, Nov 29): no copy of the password at all, only its
-    bcrypt hash (`golang.org/x/crypto/bcrypt`, cost 11; the module's one outside
-    dependency, pinned in `go.mod` and `go.sum`), in `APPDATA/dozzle/users.yml`, root's
+    bcrypt hash (`golang.org/x/crypto/bcrypt`, cost 11; pinned in `go.mod` and `go.sum`,
+    as the module's other outside dependency, `go.yaml.in/yaml/v3`, is: container updates
+    read compose files with it), in `APPDATA/dozzle/users.yml`, root's
     0600, in a settings folder the engine makes root's 0700 (Dozzle runs as root). The
     engine writes it through the folder opened without following a link, before
     Dozzle's first start, only when it isn't there; a kept one is used as it is, and the
@@ -208,12 +209,52 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),
-  `APPDATA/<app>` (created, never deleted), its own state in `/var/lib/aurora-store/`
+  `APPDATA/<app>` (created, never deleted), Docker's image store (from container updates
+  1.1: images it pulls, its own `aurora-store/candidate:<entry>` tags, and the images
+  those tags named, removed only as the next paragraph says), its own state in
+  `/var/lib/aurora-store/`
   (journal, backups, review scratch, and `drafts/`: each a proposed draft, root's 0600,
   never changed once kept but for a discard mark), its socket in `/run/aurora-store/`, and
   the proposer's socket in `/run/aurora-store-propose/` (the socket only: tmpfiles makes
   the folder).
   Never the main Caddyfile, `docker-compose.yml` or `.env`.
+- Container updates (`plans/pending/container-updates.md`), from step 1.1: the update
+  check (nightly at 03:17 in Indianapolis, or `aurora-store updates check`, root's
+  `POST /v1/updates/check`, at most every 15 minutes) changes no container. It holds the
+  engine's one-op lock while it runs, so an install, review, remove, discard, tile key,
+  recover or abandon asked meanwhile answers busy (with nothing in Activity: a check isn't
+  an op), and it doesn't
+  run while an op wasn't finished or put back (`ready()`). It reads each listed container
+  (`docker inspect` of its name, its image reference, its image id, whether it runs, and
+  compose's config-hash label alone, never its environment or other labels), and runs compose's
+  `config --format json <service>` (read in memory for that service's image only: the
+  JSON holds `.env` values, never logged, kept or shown) and `config --hash` (with a
+  scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
+  In a project the engine didn't write, compose runs only when its folder, compose
+  files, `.env` and the env files the list knows (the stack's `wg-easy-init.env`) are
+  root's alone, every folder above it is root's and not a link (one others may write in
+  only with its sticky bit, so nobody can swap the project folder in between), and every
+  env file its compose files name is `.env` or one the list knows. The engine reads that from the compose files itself, decoding them as compose
+  does (`go.yaml.in/yaml/v3`: tags, anchors, aliases, merges and escapes resolved) and
+  looking at every key of the result (a key a merge overrides is dropped first, as
+  compose drops it, so this rests on the two agreeing; compose v5.7.0 did): a project whose compose files name another env file, use
+  `include`, `extends` or `label_file` anywhere, hold several documents, or are over
+  1 MiB gets no compose run at all: the entry reads `not root's`. It fails closed, so a
+  harmless form there (`develop.watch`'s `include`, say) needs the list or the file
+  changed. A project folder, a folder above it or a required compose file that
+  isn't there reads `unreadable`. The Store's own projects
+  (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
+  socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
+  the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.
+  It writes `/var/lib/aurora-store/updates.json` (root's 0600; one it can't read stops
+  every check until a person fixes or removes it, since it holds the failed-last-time
+  marks), and removes only its own candidates: their tag by name, never forced, then,
+  when no tag names that image and no container uses it, its digest references by name
+  (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), never the
+  image by its id, so a tag added in between is never taken. An image a pull or build
+  outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
+  goes the same way once it's replaced or the entry is current and nothing else names
+  or uses it: removing the Store's tag deletes an image that tag alone named. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

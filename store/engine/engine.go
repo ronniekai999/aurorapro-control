@@ -2,7 +2,9 @@
 // and keeps the drafts a proposer suggests (drafts.go). It runs as root
 // (aurora-store.service) and is the only part of the Store that changes
 // anything. On the server it writes only apps/<id>/, caddy-apps/<id>.caddy
-// and APPDATA/<id>, and its own state (the journal, and drafts/); every
+// and APPDATA/<id>, its own state (the journal, drafts/, updates.json), and,
+// for the update check, Docker's image store (images it pulls by digest and
+// its own aurora-store/candidate tags); every
 // change to an app is journaled first, so a failure, or a crash, puts
 // things back as they were. It never deletes app data, and it runs one
 // operation at a time.
@@ -44,6 +46,14 @@ type Prober interface {
 	// answered by Tinyauth (a redirect to its login or a 401, never the app),
 	// and, when public, https://<host><healthPath> by the app with a 200.
 	Address(ctx context.Context, host, healthPath string, public bool) error
+}
+
+// Registry asks the registry, through the Docker daemon (GET
+// /distribution/{ref}/json over its own socket), for the digest a reference
+// names now, without pulling: a manifest list's index digest for a
+// multi-platform image.
+type Registry interface {
+	Digest(ctx context.Context, ref string) (string, error)
 }
 
 // Engine does the Store's work.
@@ -92,6 +102,20 @@ type Engine struct {
 	broken  error
 	unsaved *Op        // the op whose ending couldn't be saved, tried again by Recover
 	umu     sync.Mutex // guards unsaved for OpByID, which runs without mu
+
+	// Reg asks the registry, through the Docker daemon, for a reference's
+	// current digest (container updates, rule 1); nil: every entry reads
+	// unreadable.
+	Reg Registry
+	// CheckLog receives an update check's lines (fixed words only, rule 9):
+	// a check isn't an op, so it has no op log.
+	CheckLog func(line string)
+	checks   checkState
+	// freeSpace is the bytes free on the filesystem holding path (nil:
+	// statfs); ownerUID is whom rule 9 wants a project to belong to (0, root;
+	// tests set their own uid).
+	freeSpace func(path string) (uint64, error)
+	ownerUID  int
 
 	// Test seams: crash makes a step return as if the process died there
 	// (no rollback); failSave fails a journal save.

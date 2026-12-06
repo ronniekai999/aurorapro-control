@@ -113,7 +113,8 @@ These rules hold in every step below.
      image's repository, and compared with the running image by id;
    - when none matches, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
      a candidate whose image id equals the running one's reads `current`. A candidate it
-     replaces is removed by its recorded id once no tag or container holds it.
+     replaces is removed once no tag or container holds it, by its digest references
+     (`repo@sha256:…`, by name), never by its id, which would also take a tag added in between.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits).
@@ -125,7 +126,13 @@ These rules hold in every step below.
    read failed, in fixed words); `split` (a pair's two containers run different images: refused,
    and brought level on the server as its runbook says); `settings changed` (rule 3);
    `failed last time` (this candidate
-   was tried and put back); `update`; `current`. An `update` says why: a newer image for its
+   was tried and put back); `update`; `current`. The registry is asked only once `split`
+   and `settings changed` are ruled out (neither pulls an image), so an entry that is
+   either reads that state even when its registry wouldn't have answered; `unreadable`
+   before them covers the reads that come first (a container that can't be read reads
+   `unreadable` before `missing` could be known, compose files that can't before
+   `pinned`). An
+   `update` says why: a newer image for its
    tag; its tag already moved to another image through a pull outside the Store (that image
    becomes the candidate); or its compose files now name another image reference (Emby's
    `:beta` before its container was recreated; that reference's image becomes the
@@ -392,8 +399,8 @@ These rules hold in every step below.
    time, never the image's), and never one `running`, `rollback_failed` or abandoned (its
    copies may be the only database from before the update), it untags the
    engine's own tags by name (never by id, never forced), removes the database copies in the
-   journal, and removes each image a removed tag held, by its recorded id, only when it has
-   no tags left and no container uses it. Candidates of entries gone from the list (an app
+   journal, and removes each image a removed tag held (its digest references, by name; never
+   by its id), only when it has no tags left and no container uses it. Candidates of entries gone from the list (an app
    removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check, and, for one whose catalog has
@@ -407,7 +414,8 @@ These rules hold in every step below.
    the prober, `store/system/system.go`'s HTTP `Health`, dials the published address, not
    only 127.0.0.1), with each app's URL base from the stack's compose header: Prowlarr
    `/prowlarr`, Sonarr `/sonarr`, Sonarr 4K `/sonarr4k`, Radarr `/radarr`, Radarr 4K
-   `/radarr4k` (each `/ping`); SABnzbd at its root (its version API); Emby's
+   `/radarr4k` (each `/ping`); SABnzbd `/sabnzbd` (its version API: setup.sh sets its
+   `url_base`, as Caddy and Homepage use it); Emby's
    `/System/Info/Public`; Plex's `/identity`; Homepage's `/api/healthcheck`; Seerr's `/api/v1/status`; with no
    published port, running and not restarted for 60 s. Tinyauth runs on the host network and
    publishes none: its probe dials 127.0.0.1:3010 (the Caddyfile's `forward_auth`) and its
@@ -415,10 +423,21 @@ These rules hold in every step below.
    its Uptime Kuma monitors (`ON_DELETE: delete`); a put-back's old AutoKuma makes them again
    from its monitor files, with their history lost, and the op says so.
 9. **Projects the engine didn't write**: an entry whose project fails this reads `not root's`
-   (judged before any state but `missing` and `stopped`, as rule 2 says), and the runbook checks Seerr's and Tinyauth's folders before the
-   first check. It runs compose there only when the project folder, its compose files, its
-   `.env` and every `env_file` they name (wg-easy's `./wg-easy-init.env`, when it's there)
-   are root's alone (not links, nobody else may write); the apps' own settings
+   (judged before any state but `missing` and `stopped`, as rule 2 says; a project folder,
+   a folder above it or a required compose file that isn't there reads `unreadable`), and
+   the runbook checks, before the first check, `/`, `/opt`, `/opt/mediastack`, and Seerr's,
+   Tinyauth's and the monitoring project's folders (`monitoring/` is `install-phase3b.sh`'s,
+   not `setup.sh`'s). It runs compose there only when the project folder, its compose
+   files, its `.env` and the env files the list knows (wg-easy's `./wg-easy-init.env`, when
+   it's there) are root's alone (not links, nobody else may write); every folder above the
+   project folder is root's and not a link (one others may write in only with its sticky
+   bit, so nobody can swap the project folder between the check and compose); and the
+   compose files, read by the engine itself as YAML (`go.yaml.in/yaml/v3`, every key of
+   the result looked at, after merges, as compose resolves them), name no env file but `.env` and the list's, use no `include`, `extends` or
+   `label_file`, hold one document and are at most 1 MiB. Anything else reads `not root's`,
+   with a reason that says whether the files or what the compose files name failed; it
+   fails closed (a harmless form, `develop.watch`'s `include`, needs the list or the file
+   changed). The apps' own settings
    folders, which their own users own (Seerr's is 1000's, the arrs' `media`'s), aren't part
    of this rule. It never logs compose's output for them (it can quote `.env` values): every
    reason it gives, the dry-run guard's and the update list's included, on either socket, is
@@ -866,7 +885,7 @@ of this plan deploys as one (the decision log's row).
 
 | Step | Status |
 | --- | --- |
-| 1.1 the list and the check | planned |
+| 1.1 the list and the check | in review (#42) |
 | 1.2 update one | planned |
 | 1.2b apply-settings | planned |
 | 1.2c the deployed page names the new ops | planned |
