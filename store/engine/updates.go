@@ -228,8 +228,9 @@ type EntryState struct {
 	Candidate string `json:"candidate,omitempty"`
 	Digest    string `json:"digest,omitempty"`
 	// Failed marks the candidate that was tried and put back (step 1.2 sets
-	// it): kept while that candidate is still the one, dropped once a check
-	// finds another, or once the entry runs it.
+	// it): kept while that candidate is still the one, or while the entry is
+	// pinned (its candidate gone, rule 1), dropped once a check finds
+	// another, or once the entry runs it.
 	Failed string `json:"failed,omitempty"`
 }
 

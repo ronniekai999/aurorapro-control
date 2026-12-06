@@ -777,12 +777,11 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 	// runs on, briefly, past the check's cancelled context.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	out, err := e.stdout(ctx, "docker", "image", "inspect", "--format", "{{len .RepoTags}}", id)
-	if err != nil || strings.TrimSpace(finalLine(out)) != "0" {
+	if n, err := e.tagCount(ctx, id); err != nil || n != 0 {
 		return
 	}
 	// stdout alone: a CLI warning on stderr would read as a container.
-	out, err = e.stdout(ctx, "docker", "ps", "-a", "-q", "--filter", "ancestor="+id)
+	out, err := e.stdout(ctx, "docker", "ps", "-a", "-q", "--filter", "ancestor="+id)
 	if err != nil || strings.TrimSpace(out) != "" {
 		return
 	}
@@ -794,7 +793,7 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 		if !strings.Contains(ref, "@sha256:") {
 			continue
 		}
-		if out, err := e.stdout(ctx, "docker", "image", "inspect", "--format", "{{len .RepoTags}}", id); err != nil || strings.TrimSpace(finalLine(out)) != "0" {
+		if n, err := e.tagCount(ctx, id); err != nil || n != 0 {
 			return // tagged since, or unreadable: it stays
 		}
 		if _, err := e.Run.Run(ctx, "docker", "image", "rm", ref); err != nil {
@@ -802,6 +801,34 @@ func (e *Engine) removeIfUnused(ctx context.Context, id string) {
 			return
 		}
 	}
+}
+
+// tagCount is how many tags name an image: its RepoTags but for digest
+// references (repo@sha256:...), which the containerd image store lists
+// there too (the classic store doesn't). Counted as RepoTags' length, an
+// image the containerd store knows only by its digest would never read 0,
+// and no old candidate would ever be removed there.
+func (e *Engine) tagCount(ctx context.Context, id string) (int, error) {
+	out, err := e.stdout(ctx, "docker", "image", "inspect", "--format", "{{json .RepoTags}}", id)
+	if err != nil {
+		return 0, err
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if l = strings.TrimSpace(l); strings.HasPrefix(l, "[") || l == "null" {
+			var names []string
+			if err := json.Unmarshal([]byte(l), &names); err != nil {
+				break
+			}
+			n := 0
+			for _, name := range names {
+				if !strings.Contains(name, "@") {
+					n++
+				}
+			}
+			return n, nil
+		}
+	}
+	return 0, fixedErr("its image couldn't be read")
 }
 
 func finalLine(s string) string {
@@ -876,16 +903,24 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 		// (rule 1, as for a current entry), its tag and then its image once
 		// nothing holds it, but for an image the pin names (pinned to the
 		// candidate's own digest, its containers not yet made again): its
-		// tag goes, and the image stays for them. Its failed-last-time mark
-		// stays: the mark is the image's digest, so it still holds if the
-		// entry is unpinned and the same image comes back.
+		// tag goes, and the image stays for them, still recorded. Its
+		// failed-last-time mark stays: the mark is the image's digest, so it
+		// still holds if the entry is unpinned and the same image comes back
+		// (as its candidate, or on its tag by a pull outside the Store).
 		id := e.dropCandidateTag(ctx, ent.Name)
+		s.State, s.Candidate, s.Digest = StatePinned, "", ""
 		for _, old := range []string{id, prev.Candidate} {
-			if old != "" && old != cs[0].ID && !e.imageHasDigest(ctx, old, pinDigest(ref)) {
+			switch {
+			case old == "" || old == cs[0].ID:
+			case e.imageHasDigest(ctx, old, pinDigest(ref)):
+				// Kept, and still recorded: if the entry is unpinned
+				// before its containers run it, the check that replaces it
+				// removes it then.
+				s.Candidate, s.Digest = old, pinDigest(ref)
+			default:
 				e.removeIfUnused(ctx, old)
 			}
 		}
-		s.State, s.Candidate, s.Digest = StatePinned, "", ""
 		return s
 	}
 	s.Running = cs[0].ID
@@ -959,8 +994,14 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 				return "", "", "", err
 			}
 			digest := ""
-			if tagID == prev.Candidate {
+			switch {
+			case tagID == prev.Candidate:
 				digest = prev.Digest // the same candidate, pulled onto the tag: its mark holds
+			case strings.HasPrefix(prev.Failed, "sha256:") && e.imageHasDigest(ctx, tagID, prev.Failed):
+				// The image that failed, put on the tag by a pull outside the
+				// Store after its candidate went (a pin in between): known by
+				// that digest, so its mark holds.
+				digest = prev.Failed
 			}
 			return tagID, digest, ReasonTagMoved, nil
 		}

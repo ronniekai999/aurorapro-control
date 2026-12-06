@@ -78,8 +78,8 @@ draft's route (below).
   `shm_mib`.
 - A catalog app may carry `ShmMiB` under the same 64–2048 rule (none does today).
 
-`desktop` is the proposer's word, as every draft field is. It decides the port rule and the
-review's desktop wording. The safety control below doesn't rest on it: it's on every
+`desktop` is the proposer's word, as every draft field is. It decides the port rule, whether
+`shm_mib` may be set (2 GB at most either way) and the review's desktop wording. The safety control below doesn't rest on it: it's on every
 draft's route, whatever the proposer says (the drafts plan's rule that safety rests on what
 the engine builds).
 
@@ -137,9 +137,12 @@ major browser sends it). What it refuses besides attacks: an outside sign-in ser
 posting back to a draft app, another site's cross-origin call, a browser extension's, and
 every call from a page the app serves sandboxed (a CSP `sandbox`, or a sandboxed frame):
 such a page has an opaque origin, so its requests, form posts and CORS preflights carry
-`Origin: null` marked `cross-site`. (A `no-referrer` page's own `fetch()` and XHR calls,
-of any method, still carry its real origin: the browser blanks it only for its form
-posts.) No Store app does that today, and a draft that needs it shows it at its
+`Origin: null` marked `cross-site`. (In Chrome, measured Dec 6, a `no-referrer` page's own
+`fetch()` and XHR calls carry its real origin, and a GET none at all; only its form posts
+say `null`. The Fetch standard also blanks the origin of a non-GET, non-HEAD request in a
+mode other than `cors`, such as `fetch()` with `mode: 'same-origin'`, which a browser that
+follows it would send as `null`, and the check would refuse. Firefox and Safari weren't
+tried.) No Store app does that today, and a draft that needs it shows it at its
 install's acceptance (3.2's upload and download check, for a desktop). Installed drafts
 keep the route they were installed with: an existing draft gets this block only when
 it's reinstalled (3.2 lists them).
@@ -458,7 +461,10 @@ port 3000.
       it from Caddy's environment;
     - the appdata and library disks' mount options (`findmnt -T <APPDATA>` and
       `findmnt -T <DATA_ROOT>`), and whether they hold `nosuid` and `nodev`, told to
-      Ronnie (the desktops' server-disk risk).
+      Ronnie (the desktops' server-disk risk);
+    - which image store Docker runs (`docker info`'s driver: `io.containerd.snapshotter.v1`
+      is the containerd store), told to Ronnie: the update check's removals differ there
+      (container updates' rule 1).
 
     A failed rule-9 pre-check doesn't stop the deploy, because the check refuses that
     entry on its own. It goes into container updates 1.2's task. A failed `git log` or

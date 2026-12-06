@@ -188,7 +188,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   value is checked (`CheckDraft`), and the rest is the engine's (`Draft.App`): no
   setting, secret, device, capability, security option, sysctl, network, second port, or
   choice beyond the review's two. `desktop` is the proposer's word: it decides the
-  port rule and the review's wording, never a safety control.
+  port rule, whether `shm_mib` may be set (2 GB at most either way) and the review's
+  wording, never a safety control.
 - The page (`aurora-store-page.service`) runs as its own system user, in its own group
   and aurora-store only, sandboxed (no network, no capabilities, writes nowhere). Its
   socket is systemd's (`aurora-store-page.socket`): `/var/lib/aurora-store-page/sock/
@@ -265,7 +266,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   It writes `/var/lib/aurora-store/updates.json` (root's 0600; one it can't read stops
   every check until a person fixes or removes it, since it holds the failed-last-time
   marks), and removes only its own candidates: their tag by name, never forced, then,
-  when no tag names that image and no container uses it, its digest references by name
+  when no tag names that image (its `RepoTags` but for the digest references the
+  containerd store lists there too: counted whole, an image known only by its digest
+  would never read untagged there) and no container uses it, its digest references by name
   (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), each
   right after reading its tags again, never the image by its id. On Docker's classic
   image store removing a reference never takes a tag; on the containerd store (Docker
@@ -273,8 +276,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   the image (moby's `getSameReferences`), so one added in the moment between that last
   read and the removal would go with it; another repository's (the Store's own candidate
   tag among them) never. A pinned entry's candidate from before it was pinned goes the
-  same way (but for an image the pin names, which keeps all but its candidate tag; its
-  failed-last-time mark stays), and a Check now that fails at its first
+  same way (but for an image the pin names, which keeps all but its candidate tag and
+  stays recorded, so the check that replaces it removes it; its failed-last-time mark
+  stays, and still holds if that image comes back on the app's own tag), and a Check now that fails at its first
   reads (`updates.json`, the list) spends no 15 minutes. An image a pull or build
   outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
   goes the same way once it's replaced or the entry is current and nothing else names

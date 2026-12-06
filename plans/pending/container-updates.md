@@ -113,7 +113,8 @@ These rules hold in every step below.
      image's repository, and compared with the running image by id;
    - when none matches, pulls `repo@<digest>` and tags it `aurora-store/candidate:<entry>`;
      a candidate whose image id equals the running one's reads `current`. A candidate it
-     replaces is removed once no tag or container holds it, by its digest references
+     replaces is removed once no tag (its `RepoTags` but for the digest references the
+     containerd store lists there too) or container holds it, by its digest references
      (`repo@sha256:…`, by name, each right after reading its tags again), never by its id,
      which would also take a tag added in between. On Docker's containerd image store
      (Docker 29's default for new installs), removing `repo@sha256:D` also takes every tag
@@ -121,8 +122,9 @@ These rules hold in every step below.
      that repository added in the moment between that last read and the removal would go
      with it; another repository's never, and on the classic store no tag at all. A pinned
      entry's candidate from before it was pinned goes the same way, but for an image the
-     pin itself names (pinned to the candidate's digest: only its tag goes); its
-     failed-last-time mark stays.
+     pin itself names (pinned to the candidate's digest: only its tag goes, and it stays
+     recorded, so the check that replaces it removes it); its failed-last-time mark stays,
+     and still holds if that image comes back on the app's own tag.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits), counted

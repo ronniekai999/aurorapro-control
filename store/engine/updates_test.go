@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -50,10 +51,12 @@ type updDocker struct {
 	onPs        func()
 	warn        bool // the CLI prints a warning on stderr before every answer
 	strict      bool // refuse a command whose context is done, as a cut-short exec would
-	// containerd models Docker's containerd image store: removing
-	// repo@sha256:D also removes every tag of that repository naming the
-	// same image (moby's getSameReferences). Off, the fake is the classic
-	// store, where removing a reference never takes a tag.
+	// containerd models Docker's containerd image store: RepoTags lists an
+	// image's digest references beside its tags, RepoDigests lists
+	// <repo>@<target> for each tag, and removing repo@sha256:D also removes
+	// every tag of that repository naming the same image (moby's
+	// getSameReferences). Off, the fake is the classic store, where
+	// RepoTags holds tags alone and removing a reference never takes a tag.
 	containerd bool
 	// afterTagsRead runs after each read of an image's tag count, with the
 	// fake's lock held (it may change the maps, not call the fake).
@@ -138,20 +141,45 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 				ds = append(ds, ref)
 			}
 		}
+		if d.containerd {
+			// The containerd store lists <repo>@<its target> for each tag
+			// too: the target is the digest the image is known by.
+			var targets []string
+			for _, r := range ds {
+				if i := strings.LastIndex(r, "@"); i >= 0 {
+					targets = append(targets, r[i+1:])
+				}
+			}
+			for ref, id := range d.images {
+				if id == last && !strings.Contains(ref, "@") {
+					for _, t := range targets {
+						ds = append(ds, repoOf(ref)+"@"+t)
+					}
+				}
+			}
+		}
 		sort.Strings(ds)
+		ds = slices.Compact(ds)
 		b, _ := json.Marshal(ds)
 		return string(b) + "\n", nil
-	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{len .RepoTags}}":
-		n := d.tags[last]
+	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{json .RepoTags}}":
+		// Tags, then (on the containerd store alone) the image's digest
+		// references, which that store lists here too.
+		names := []string{}
+		for i := 0; i < d.tags[last]; i++ {
+			names = append(names, fmt.Sprintf("other.example/tag:%d", i))
+		}
 		for ref, id := range d.images {
-			if id == last && !strings.Contains(ref, "@") {
-				n++
+			if id == last && (!strings.Contains(ref, "@") || d.containerd) {
+				names = append(names, ref)
 			}
 		}
 		if d.afterTagsRead != nil {
 			d.afterTagsRead(last)
 		}
-		return fmt.Sprintf("%d\n", n), nil
+		sort.Strings(names)
+		b, _ := json.Marshal(names)
+		return string(b) + "\n", nil
 	case args[0] == "image" && args[1] == "rm" && strings.HasPrefix(last, "sha256:"):
 		if d.removed == nil {
 			d.removed = map[string]bool{}
@@ -2081,6 +2109,21 @@ func TestCheckNowsWindowIsSpentOnlyPastTheFirstReads(t *testing.T) {
 		t.Fatal("the unreadable list was overwritten")
 	}
 	must(t, os.Remove(e.updatesPath())) // a person fixes it
+	// One that fails at the list (an installed app's record unreadable)
+	// spends none either.
+	bad := filepath.Join(e.StackDir, "apps", "broken", "store.json")
+	must(t, os.MkdirAll(filepath.Dir(bad), 0o755))
+	must(t, os.WriteFile(bad, []byte("{not json"), 0o600))
+	now = now.Add(time.Minute)
+	run, _, err = e.CheckNow()
+	if err != nil {
+		t.Fatalf("after a check that read nothing: %v", err)
+	}
+	run(context.Background())
+	if u, _ := e.UpdateList(); !u.Checked.IsZero() {
+		t.Fatalf("a check whose list is unreadable wrote one: %+v", u)
+	}
+	must(t, os.RemoveAll(filepath.Dir(bad)))
 	now = now.Add(time.Minute)
 	run, _, err = e.CheckNow()
 	if err != nil {
@@ -2143,8 +2186,9 @@ func TestAPinnedEntrysOldCandidateGoesAndItsMarkStays(t *testing.T) {
 }
 
 // pinnedFixture is sonarr with a candidate (iid e, digest b) downloaded by
-// a first check, then its pair pinned to ref.
-func pinnedFixture(t *testing.T, pin string, between func(d *updDocker)) (*Engine, *updDocker) {
+// a first check, then its pair pinned to ref; want is the candidate the
+// pinned entry still records ("" for none).
+func pinnedFixture(t *testing.T, pin, want string, between func(d *updDocker)) (*Engine, *updDocker, *updRegistry) {
 	t.Helper()
 	e, d, reg := updFixture(t)
 	reg.digests["example.com/sonarr:latest"] = dg("b")
@@ -2160,23 +2204,106 @@ func pinnedFixture(t *testing.T, pin string, between func(d *updDocker)) (*Engin
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != "" || s.Digest != "" {
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != want || (want == "") != (s.Digest == "") {
 		t.Errorf("pinned: %+v", s)
 	}
 	neverChanged(t, d)
-	return e, d
+	return e, d, reg
 }
 
 // Pinned to its candidate's own digest, before its containers are made
 // again: the candidate's tag goes, but the image the pin names stays for
-// them, not downloaded again.
+// them, not downloaded again, and stays recorded: unpinned before they run
+// it, the check that replaces it removes it.
 func TestAnEntryPinnedToItsCandidateKeepsThatImage(t *testing.T) {
-	_, d := pinnedFixture(t, "example.com/sonarr:latest@"+dg("b"), func(*updDocker) {})
+	e, d, reg := pinnedFixture(t, "example.com/sonarr:latest@"+dg("b"), iid("e"), func(*updDocker) {})
 	if _, ok := d.images[candidateTag("sonarr")]; ok {
 		t.Error("the candidate's tag stays")
 	}
 	if d.removed[iid("e")] || d.images["example.com/sonarr@"+dg("b")] != iid("e") {
 		t.Error("the image the pin names was removed")
+	}
+	// Checked again while pinned: still kept, still recorded.
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != iid("e") || d.removed[iid("e")] {
+		t.Errorf("pinned again: %+v", s)
+	}
+	// Unpinned after the registry moved on: the new candidate replaces it.
+	ref := "example.com/sonarr:latest"
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("7") || !d.removed[iid("e")] {
+		t.Errorf("unpinned: %+v, the kept image removed %v", s, d.removed[iid("e")])
+	}
+	neverChanged(t, d)
+}
+
+// A pinned entry's failed-last-time mark holds when, unpinned, the image
+// that failed comes back on the app's own tag by a pull outside the Store:
+// it's known by the marked digest.
+func TestAPinnedEntrysMarkHoldsWhenTheImageComesBackOnItsTag(t *testing.T) {
+	e, d, _ := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: dg("b"), Candidate: iid("e"), Digest: dg("b")}}}))
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref+"@"+dg("a"), ref+"@"+dg("a")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StatePinned || s.Candidate != "" || s.Failed != dg("b") {
+		t.Fatalf("pinned: %+v", s)
+	}
+	// A pull outside the Store puts the failed image on the tag; unpinned.
+	d.images[ref] = iid("e")
+	d.images["example.com/sonarr@"+dg("b")] = iid("e")
+	d.compose["sonarr"], d.compose["sonarr4k"] = ref, ref
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Candidate != iid("e") || s.Failed != dg("b") {
+		t.Errorf("unpinned, the image that failed on its tag: %+v", s)
+	}
+	neverChanged(t, d)
+}
+
+// On either image store, a replaced candidate goes, and an entry gone from
+// the list loses its candidate: on the containerd store RepoTags lists the
+// image's digest references too, which aren't tags.
+func TestOldCandidatesGoOnEitherImageStore(t *testing.T) {
+	for _, containerd := range []bool{false, true} {
+		e, d, reg := updFixture(t)
+		d.containerd = containerd
+		ref := "example.com/sonarr:latest"
+		reg.digests[ref] = dg("b")
+		d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+		d.images[candidateTag("gone-app")] = iid("9")
+		d.images["example.com/gone-app@"+dg("9")] = iid("9")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		reg.digests[ref] = dg("7")
+		d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !d.removed[iid("e")] || !d.removed[iid("9")] {
+			t.Errorf("containerd %v: replaced %v, gone entry's %v", containerd, d.removed[iid("e")], d.removed[iid("9")])
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("7") {
+			t.Errorf("containerd %v: %+v", containerd, s)
+		}
+		for _, name := range []string{"emby", "homepage"} {
+			if s := stateOf(t, e, name); s.State != StateCurrent {
+				t.Errorf("containerd %v: %s %+v", containerd, name, s)
+			}
+		}
+		neverChanged(t, d)
 	}
 }
 
@@ -2184,7 +2311,7 @@ func TestAnEntryPinnedToItsCandidateKeepsThatImage(t *testing.T) {
 // list being written) still goes once pinned: the recorded one, by its
 // digest reference.
 func TestAPinnedEntrysRecordedCandidateGoesWithoutItsTag(t *testing.T) {
-	_, d := pinnedFixture(t, "example.com/sonarr:latest@"+dg("a"), func(d *updDocker) {
+	_, d, _ := pinnedFixture(t, "example.com/sonarr:latest@"+dg("a"), "", func(d *updDocker) {
 		delete(d.images, candidateTag("sonarr"))
 	})
 	if _, ok := d.images["example.com/sonarr@"+dg("b")]; ok || !d.removed[iid("e")] {

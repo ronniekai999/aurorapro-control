@@ -33,8 +33,9 @@ type Draft struct {
 	// Desktop says it's one of LinuxServer's desktop apps (Selkies): a whole
 	// desktop shown in a web page, on the HTTP port of LinuxServer's pair
 	// (3000, or BOINC's 8080), which Caddy's HTTPS fronts. The proposer's
-	// word, as every field here is: it decides the port rule and the
-	// review's wording, and nothing the server's safety rests on.
+	// word, as every field here is: it decides the port rule, whether
+	// ShmMiB may be set (bounded at 2 GB either way) and the review's
+	// wording, and nothing the server's safety rests on.
 	Desktop bool `json:"desktop,omitempty"`
 	// ShmMiB is the container's shared memory in MiB (0: Docker's default),
 	// for a desktop only: a browser needs more than Docker's 64 MiB.
