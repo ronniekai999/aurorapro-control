@@ -140,7 +140,7 @@ func (e *Engine) stackEntries() []UpdateEntry {
 	wg := media("wg-easy", []string{"wg-easy"}, SettingsUnknown, one("wg-easy", probeLater))
 	wg.Group = GroupPlumbing
 	return []UpdateEntry{
-		media("sabnzbd", []string{"sabnzbd"}, "/config", one("sabnzbd", probeHTTP(8080, "/api?mode=version"))),
+		media("sabnzbd", []string{"sabnzbd"}, "/config", one("sabnzbd", probeHTTP(8080, "/sabnzbd/api?mode=version"))),
 		media("prowlarr", []string{"prowlarr"}, "/config", one("prowlarr", probeHTTP(9696, "/prowlarr/ping"))),
 		media("sonarr", []string{"sonarr", "sonarr4k"}, "/config", map[string]UpdateProbe{
 			"sonarr": probeHTTP(8989, "/sonarr/ping"), "sonarr4k": probeHTTP(8989, "/sonarr4k/ping")}),

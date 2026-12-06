@@ -414,7 +414,8 @@ These rules hold in every step below.
    the prober, `store/system/system.go`'s HTTP `Health`, dials the published address, not
    only 127.0.0.1), with each app's URL base from the stack's compose header: Prowlarr
    `/prowlarr`, Sonarr `/sonarr`, Sonarr 4K `/sonarr4k`, Radarr `/radarr`, Radarr 4K
-   `/radarr4k` (each `/ping`); SABnzbd at its root (its version API); Emby's
+   `/radarr4k` (each `/ping`); SABnzbd `/sabnzbd` (its version API: setup.sh sets its
+   `url_base`, as Caddy and Homepage use it); Emby's
    `/System/Info/Public`; Plex's `/identity`; Homepage's `/api/healthcheck`; Seerr's `/api/v1/status`; with no
    published port, running and not restarted for 60 s. Tinyauth runs on the host network and
    publishes none: its probe dials 127.0.0.1:3010 (the Caddyfile's `forward_auth`) and its
@@ -422,12 +423,21 @@ These rules hold in every step below.
    its Uptime Kuma monitors (`ON_DELETE: delete`); a put-back's old AutoKuma makes them again
    from its monitor files, with their history lost, and the op says so.
 9. **Projects the engine didn't write**: an entry whose project fails this reads `not root's`
-   (judged before any state but `missing` and `stopped`, as rule 2 says), and the runbook checks Seerr's and Tinyauth's folders before the
-   first check. It runs compose there only when the project folder, its compose files, its
-   `.env` and every `env_file` they name (wg-easy's `./wg-easy-init.env`, when it's there)
-   are root's alone (not links, nobody else may write), and every folder above the project
-   folder is root's and not a link (one others may write in only with its sticky bit, so
-   nobody can swap the project folder between the check and compose); the apps' own settings
+   (judged before any state but `missing` and `stopped`, as rule 2 says; a project folder,
+   a folder above it or a required compose file that isn't there reads `unreadable`), and
+   the runbook checks, before the first check, `/`, `/opt`, `/opt/mediastack`, and Seerr's,
+   Tinyauth's and the monitoring project's folders (`monitoring/` is `install-phase3b.sh`'s,
+   not `setup.sh`'s). It runs compose there only when the project folder, its compose
+   files, its `.env` and the env files the list knows (wg-easy's `./wg-easy-init.env`, when
+   it's there) are root's alone (not links, nobody else may write); every folder above the
+   project folder is root's and not a link (one others may write in only with its sticky
+   bit, so nobody can swap the project folder between the check and compose); and the
+   compose files, read by the engine itself as YAML (`go.yaml.in/yaml/v3`, every key
+   looked at), name no env file but `.env` and the list's, use no `include`, `extends` or
+   `label_file`, hold one document and are at most 1 MiB. Anything else reads `not root's`,
+   with a reason that says whether the files or what the compose files name failed; it
+   fails closed (a harmless form, `develop.watch`'s `include`, needs the list or the file
+   changed). The apps' own settings
    folders, which their own users own (Seerr's is 1000's, the arrs' `media`'s), aren't part
    of this rule. It never logs compose's output for them (it can quote `.env` values): every
    reason it gives, the dry-run guard's and the update list's included, on either socket, is

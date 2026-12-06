@@ -240,8 +240,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `include`, `extends` or `label_file` anywhere, hold several documents, or are over
   1 MiB gets no compose run at all: the entry reads `not root's`. It fails closed, so a
   harmless form there (`develop.watch`'s `include`, say) needs the list or the file
-  changed. A project folder or required compose file that isn't there reads
-  `unreadable`. The Store's own projects
+  changed. A project folder, a folder above it or a required compose file that
+  isn't there reads `unreadable`. The Store's own projects
   (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
   socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.
@@ -250,7 +250,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   marks), and removes only its own candidates: their tag by name, never forced, then,
   when no tag names that image and no container uses it, its digest references by name
   (`repo@sha256:...`; a pull by digest keeps an image after its last tag goes), never the
-  image by its id, so a tag added in between is never taken. `GET /v1/updates` is root's until the page's tab (step 2.1).
+  image by its id, so a tag added in between is never taken. An image a pull or build
+  outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
+  goes the same way once it's replaced or the entry is current and nothing else names
+  or uses it: removing the Store's tag deletes an image that tag alone named. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

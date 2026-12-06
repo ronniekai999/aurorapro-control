@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -42,6 +45,7 @@ type updDocker struct {
 	hangPull   chan struct{} // closed when a pull starts; the pull then waits for its ctx
 	onInspect  func(name string)
 	onTag      func()
+	onPull     func() // after a pull succeeds
 	onPs       func()
 	warn       bool // the CLI prints a warning on stderr before every answer
 	strict     bool // refuse a command whose context is done, as a cut-short exec would
@@ -73,11 +77,14 @@ func (d *updDocker) Run(ctx context.Context, name string, args ...string) (strin
 	if args[0] == "ps" && d.onPs != nil {
 		d.onPs()
 	}
+	out, err := d.run(ctx, name, args...)
+	if args[0] == "pull" && err == nil && d.onPull != nil {
+		d.onPull()
+	}
 	if d.warn {
-		out, err := d.run(ctx, name, args...)
 		return "WARNING: Error loading config file: /root/.docker/config.json\n" + out, err
 	}
-	return d.run(ctx, name, args...)
+	return out, err
 }
 
 func (d *updDocker) run(ctx context.Context, name string, args ...string) (string, error) {
@@ -390,6 +397,10 @@ func TestTheUpdateListIsStoreAppsThenTheStacksInUpdateAllsOrder(t *testing.T) {
 			if !ent.SelfUpdating {
 				t.Error("plex updates itself inside its container")
 			}
+		case "sabnzbd":
+			if p := ent.Probes["sabnzbd"]; p.Path != "/sabnzbd/api?mode=version" {
+				t.Errorf("SABnzbd answers under the url_base setup.sh gives it (/sabnzbd): %+v", p)
+			}
 		case "socket-proxy", "dozzle-socket-proxy", "mon-socket-proxy", "lumi", "ollama-lumi":
 			t.Errorf("%s is never on the list", ent.Name)
 		}
@@ -663,7 +674,7 @@ func TestShortOfSpaceTheCheckDownloadsNothingAndSaysSo(t *testing.T) {
 
 func TestComposeOutputNeverReachesTheList(t *testing.T) {
 	e, d, _ := updFixture(t)
-	d.compose["sonarr"] = "SECRET=hunter2 not a reference" // and the JSON's environment holds SECRET=hunter2 for every service
+	d.compose["emby"] = "SECRET=hunter2 not a reference" // and the JSON's environment holds SECRET=hunter2 for every service
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -679,8 +690,8 @@ func TestComposeOutputNeverReachesTheList(t *testing.T) {
 			t.Errorf("compose's output reached the log: %q", l)
 		}
 	}
-	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable {
-		t.Errorf("sonarr: %+v", s)
+	if s := stateOf(t, e, "emby"); s.State != StateUnreadable || s.Ref != "" {
+		t.Errorf("emby: %+v", s)
 	}
 }
 
@@ -743,21 +754,32 @@ func TestAStopCutsTheCheckShortAndKeepsTheLastList(t *testing.T) {
 }
 
 func TestTheNightlyCheckIsAt0317InIndianapolis(t *testing.T) {
-	loc, err := time.LoadLocation(nightlyZone)
+	// Fixed instants, not the zone the code names: 03:17 Eastern is 08:17
+	// UTC in standard time and 07:17 UTC in daylight time.
+	utc := func(mo time.Month, d, h, mi int) time.Time { return time.Date(2026, mo, d, h, mi, 0, 0, time.UTC) }
+	for _, c := range []struct{ now, want time.Time }{
+		{utc(12, 5, 20, 0), utc(12, 6, 8, 17)},
+		{utc(12, 6, 8, 16), utc(12, 6, 8, 17)},
+		{utc(12, 6, 8, 17), utc(12, 7, 8, 17)},
+		{utc(7, 1, 12, 0), utc(7, 2, 7, 17)},
+		{utc(3, 8, 6, 0), utc(3, 8, 7, 17)},   // 01:00 EST: clocks go forward at 2:00
+		{utc(11, 1, 3, 0), utc(11, 1, 8, 17)}, // 23:00 EDT the night before: and back at 2:00
+	} {
+		if got := NextNightly(c.now); !got.Equal(c.want) {
+			t.Errorf("after %v: %v, want %v", c.now, got.UTC(), c.want)
+		}
+	}
+	// The zone is embedded, so a server without zoneinfo keeps the time.
+	f, err := parser.ParseFile(token.NewFileSet(), "updatecheck.go", nil, parser.ImportsOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ now, want time.Time }{
-		{time.Date(2026, 12, 5, 20, 0, 0, 0, time.UTC), time.Date(2026, 12, 6, 3, 17, 0, 0, loc)},
-		{time.Date(2026, 12, 6, 3, 16, 0, 0, loc), time.Date(2026, 12, 6, 3, 17, 0, 0, loc)},
-		{time.Date(2026, 12, 6, 3, 17, 0, 0, loc), time.Date(2026, 12, 7, 3, 17, 0, 0, loc)},
-		{time.Date(2026, 3, 8, 1, 0, 0, 0, loc), time.Date(2026, 3, 8, 3, 17, 0, 0, loc)},     // clocks go forward at 2:00
-		{time.Date(2026, 10, 31, 23, 0, 0, 0, loc), time.Date(2026, 11, 1, 3, 17, 0, 0, loc)}, // and back at 2:00
-	} {
-		got := NextNightly(c.now)
-		if !got.Equal(c.want) || got.In(loc).Hour() != 3 || got.In(loc).Minute() != 17 {
-			t.Errorf("after %v: %v, want %v", c.now, got, c.want)
-		}
+	embedded := false
+	for _, im := range f.Imports {
+		embedded = embedded || (im.Path.Value == `"time/tzdata"` && im.Name != nil && im.Name.Name == "_")
+	}
+	if !embedded {
+		t.Error(`updatecheck.go imports _ "time/tzdata"`)
 	}
 }
 
@@ -1828,5 +1850,84 @@ func TestAPairsSecondServiceIsJudgedToo(t *testing.T) {
 	}
 	if s := stateOf(t, e, "sonarr"); s.State != StateUnreadable || s.Reason != "its services name different images" {
 		t.Errorf("a pair whose services name different images: %+v", s)
+	}
+}
+
+func TestADownloadIsTaggedThoughAStopComesRightAfterIt(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("7")
+	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+	stop := make(chan struct{})
+	e.Stopping = stop
+	d.strict = true
+	d.onPull = func() {
+		close(stop)
+		time.Sleep(50 * time.Millisecond) // the check's context is cancelled by now
+	}
+	_ = e.NightlyCheck(context.Background())
+	if d.images[candidateTag("sonarr")] != iid("7") {
+		t.Error("a download a stop came right after is left untagged, recorded nowhere")
+	}
+}
+
+func TestACandidateUnderItsTagIsReusedThoughItsDigestReferenceWent(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d.mu.Lock()
+	delete(d.images, "example.com/sonarr@"+dg("b")) // the Store's tag still names it
+	d.mu.Unlock()
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, c := range d.calls {
+		if strings.Contains(c, " pull ") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("pulled %d times, want once: the recorded candidate is still under its tag", n)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("e") {
+		t.Errorf("sonarr: %+v", s)
+	}
+}
+
+func TestAMissingOptionalFileIsLeftOutAndTheScratchGoes(t *testing.T) {
+	e, d, _ := updFixture(t)
+	if err := os.Remove(filepath.Join(e.StackDir, "docker-compose.override.yml")); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent {
+		t.Fatalf("sonarr without the stack's override: %+v", s)
+	}
+	for _, c := range d.calls {
+		if strings.Contains(c, "docker-compose.override.yml") {
+			t.Fatalf("compose was handed an override that isn't there: %s", c)
+		}
+	}
+	left, err := os.ReadDir(filepath.Join(e.StateDir, updateScratchDirN))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, f := range left {
+		t.Errorf("a scratch override stayed: %s", f.Name())
+	}
+}
+
+func TestAProjectWhoseParentIsntThereIsUnreadable(t *testing.T) {
+	e, _, _ := updFixture(t)
+	ent := UpdateEntry{Dir: filepath.Join(e.StackDir, "gone", "project"), Files: []string{"compose.yaml"}}
+	if err := e.rootOnly(ent); !errors.As(err, new(projectGone)) {
+		t.Errorf("a project under a folder that isn't there: %v", err)
 	}
 }

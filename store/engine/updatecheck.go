@@ -295,6 +295,9 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 	}
 	for p := filepath.Dir(abs); ; p = filepath.Dir(p) {
 		fi, err := os.Lstat(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return projectGone{fmt.Errorf("%s isn't there", p)}
+		}
 		if err != nil {
 			return fmt.Errorf("%s can't be read", p)
 		}
@@ -380,8 +383,9 @@ func (e *Engine) rootOnly(ent UpdateEntry) error {
 	return nil
 }
 
-// projectGone is a project folder or a required compose file that isn't
-// there: compose can't read it, so the entry reads unreadable (rule 2).
+// projectGone is a project folder, a folder above it or a required compose
+// file that isn't there: compose can't read it, so the entry reads
+// unreadable (rule 2).
 type projectGone struct{ error }
 
 // composeRefused is rule 9's second half failing: compose files the check
