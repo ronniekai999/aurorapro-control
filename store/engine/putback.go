@@ -396,6 +396,9 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 		}
 		e.logf(op.ID, "✓ removed %s's stopped container, so compose makes it afresh", svc)
 	}
+	if e.crash != nil && e.crash("put back: compose") {
+		return nil, errCrash // a test's crash between the removals and compose
+	}
 	if err := e.composeUp(ctx, ent, viaCompose, image); err != nil {
 		return nil, fixedErr("compose couldn't make its old containers")
 	}

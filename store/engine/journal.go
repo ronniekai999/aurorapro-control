@@ -338,6 +338,9 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		var uerr error
 		if u.Kind == "put_back" {
 			uerr = e.putBack(ctx, op)
+			if errors.Is(uerr, errCrash) {
+				return errCrash // a test's crash inside the put-back: left as saved
+			}
 			if errors.Is(uerr, errLeaveForRecover) {
 				// The engine is stopping during the put-back's probe wait:
 				// the op is left as it is, and the next start's recover runs

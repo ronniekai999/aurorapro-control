@@ -420,10 +420,13 @@ func totalOf(files []listed) int64 {
 
 // ---- rule 4.1's checks of a settings folder ----
 
-// renameCheck makes two empty scratch files in the folder and renames the
-// first onto the second with RENAME_NOREPLACE, which must fail with EEXIST;
-// both are removed. Empty scratch files an engine that died left are removed
-// first.
+// renameCheck makes an empty scratch file in the folder and renames it to a
+// name not there with RENAME_NOREPLACE, as a restore's set-asides do, which
+// must succeed; the file is removed. A rename onto a name that is there
+// can't tell: the kernel answers EEXIST for it before the filesystem is
+// asked, so a filesystem with no rename flags (a FUSE daemon on libfuse 2,
+// NFS) would pass and then refuse the restore's renames (EINVAL). Empty
+// scratch files an engine that died left are removed first.
 func renameCheck(dirfd int) error {
 	names, err := readNames(dirfd)
 	if err != nil {
@@ -442,18 +445,15 @@ func renameCheck(dirfd int) error {
 	}
 	base := checkPrefix + hex.EncodeToString(r[:])
 	a, b := base+"-a", base+"-b"
-	for _, n := range []string{a, b} {
-		fd, err := syscall.Openat(dirfd, n, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
-		if err != nil {
-			unlinkat(dirfd, a, 0)
-			return fmt.Errorf("a scratch file couldn't be made in its settings folder: %w", err)
-		}
-		syscall.Close(fd)
+	fd, err := syscall.Openat(dirfd, a, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("a scratch file couldn't be made in its settings folder: %w", err)
 	}
+	syscall.Close(fd)
 	err = renameNoReplace(dirfd, a, dirfd, b)
 	unlinkat(dirfd, a, 0)
 	unlinkat(dirfd, b, 0)
-	if !errors.Is(err, syscall.EEXIST) {
+	if err != nil {
 		return errRename
 	}
 	return nil
@@ -749,7 +749,7 @@ func listCopiesTo(dirfd int, row CopyRow, odd *[]string) ([]listed, []string, er
 }
 
 // sameAs says whether the file in place is the copy: a regular file of its
-// size whose streamed hash matches.
+// size, owner, group and mode whose streamed hash matches.
 func sameAs(dirfd int, c CopiedFile) (bool, error) {
 	dir, name := path.Split(c.Rel)
 	dfd, ok, err := openRelDir(dirfd, strings.TrimSuffix(dir, "/"))
@@ -773,6 +773,12 @@ func sameAs(dirfd int, c CopiedFile) (bool, error) {
 	var fst syscall.Stat_t
 	if err := syscall.Fstat(fd, &fst); err != nil || !isReg(fst) {
 		return false, err
+	}
+	// The same bytes with another owner, group or mode differ too: the old
+	// version may not be able to open a database the new one handed to
+	// another user, so it's written back with the recorded ones.
+	if int(fst.Uid) != c.UID || int(fst.Gid) != c.GID || uint32(fst.Mode)&0o7777 != c.Mode {
+		return false, nil
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {

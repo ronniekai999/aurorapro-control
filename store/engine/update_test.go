@@ -811,6 +811,48 @@ func hasLine(lines []string, sub string) bool {
 }
 
 // failNew makes every app on the new image fail its probe.
+// A file the new version left with the same bytes but another mode: a
+// restore writes it back with the recorded owner, group and mode.
+func TestAFileWithTheSameBytesButAnotherModeIsWrittenBack(t *testing.T) {
+	e, d, p, appdata, _ := copyFixture(t)
+	d.onUp = func(svcs []string) {
+		for _, svc := range svcs {
+			if d.containers[svc].id == iid("e") {
+				must(t, os.Chmod(filepath.Join(appdata, svc, "config.xml"), 0o600))
+			}
+		}
+	}
+	failNew(p, d, "sonarr")
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		f := filepath.Join(appdata, svc, "config.xml")
+		st, err := os.Stat(f)
+		must(t, err)
+		if st.Mode().Perm() != 0o640 || read(t, f) != "<Config/>" {
+			t.Errorf("%s's config.xml: %o %q", svc, st.Mode().Perm(), read(t, f))
+		}
+	}
+}
+
+// The rename check renames a scratch file to a name not there (a rename
+// onto one that is there can't tell a filesystem with no rename flags: the
+// kernel answers EEXIST first), and leaves none behind, stale ones included.
+func TestTheRenameCheckLeavesNoScratchFiles(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(dir, checkPrefix+"0123-a"), nil, 0o600)) // an engine that died left it
+	fd, err := openDirNoLinks(dir)
+	must(t, err)
+	defer syscall.Close(fd)
+	must(t, renameCheck(fd))
+	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+		t.Errorf("left %v", ents)
+	}
+}
+
 func failNew(p *updProbe, d *updDocker, svc string) {
 	p.answer = func(string, string) error {
 		if d.container(svc).id == iid("e") {
@@ -1001,6 +1043,44 @@ func TestComposeFailingAfterARemovalIsFinishedByRecoverWithoutRestoringAgain(t *
 	for _, svc := range []string{"sonarr", "sonarr4k"} {
 		if c := d.container(svc); c.id != oldID || !c.running {
 			t.Errorf("%s runs %s", svc, c.id)
+		}
+	}
+}
+
+// A crash between the put-back's removal of a stopped new container and
+// compose: recover makes it from the old image, restoring nothing again.
+func TestACrashBetweenARemovalAndComposeIsFinishedByRecover(t *testing.T) {
+	e, d, p, appdata, oldID := copyFixture(t)
+	migrate(t, appdata, d)
+	failNew(p, d, "sonarr")
+	e.crash = func(step string) bool { return step == "put back: compose" }
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if !errors.Is(err, errCrash) {
+		t.Fatalf("update: %v", err)
+	}
+	e.crash = nil
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "running" {
+		t.Fatalf("the crash leaves it %s", got.State)
+	}
+	if _, ok := d.containers["sonarr"]; ok {
+		t.Fatal("the stopped new container was removed before compose")
+	}
+	asideBefore := len(got.Update.SetAside)
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ = e.OpByID(op.ID)
+	if got.State != "rolled_back" || len(got.Update.SetAside) != asideBefore {
+		t.Errorf("%s; set aside %d then %d", got.State, asideBefore, len(got.Update.SetAside))
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
+		}
+		if got := read(t, filepath.Join(appdata, svc, "sonarr.db")); got != "v1 "+svc {
+			t.Errorf("%s holds %q", svc, got)
 		}
 	}
 }

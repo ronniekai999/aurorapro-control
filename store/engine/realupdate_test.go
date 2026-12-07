@@ -1,0 +1,1608 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Container updates 1.2 against a real Docker daemon and a real compose: the
+// plan's real-Docker scenarios (step 1.2's acceptance list; settings_up's
+// two are step 1.2b's, with apply-settings). They run with
+// STORE_SCRATCH_DOCKER naming a scratch daemon's socket (unix:///..., never
+// the server's), as root (rule 9 wants the stack's project root's), with the
+// docker CLI and its compose plugin on PATH (CI runs the server's compose
+// version). The fake app is built here: a static Go program in images FROM
+// scratch, so nothing is pulled but in the registry test, which also needs
+// STORE_SCRATCH_REGISTRY (a registry:2 the daemon reaches, host:port) and
+// buildx. A scenario that needs a mount (a FUSE filesystem through bindfs, a
+// sized tmpfs) skips when it can't make one, unless STORE_REAL_ALL is set, as
+// CI sets it: then it fails.
+
+// The fake app. Its version is the image's APPV, or, on VERSION latest, the
+// one /config/newest names (Plex downloads the newest version at start). At
+// start it migrates each file DBFILES lists ("|" between them) to its own
+// version, writing a new file (root's 0644, as a migration's rename leaves
+// it) with its -shm, and its -wal when the image sets WAL, and EXTRA when
+// the image names one; a file already at its version is left alone. It
+// answers 500 while /config/fail-<version> exists, waits /config/delay-<version>
+// (a duration) before it listens, and answers Plex's /identity.
+const fakeAppSource = `package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const cfg = "/config/"
+
+func read(name string) string {
+	f, err := os.Open(name)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, 256))
+	return strings.TrimSpace(string(b))
+}
+
+func replace(name, body string) {
+	os.MkdirAll(filepath.Dir(name), 0o755)
+	tmp := name + ".fakeapp-tmp"
+	if os.WriteFile(tmp, []byte(body), 0o644) == nil {
+		os.Rename(tmp, name)
+	}
+}
+
+func main() {
+	v := os.Getenv("APPV")
+	if os.Getenv("VERSION") == "latest" {
+		if n := read(cfg + "newest"); n != "" {
+			v = n
+		}
+	}
+	if d, err := time.ParseDuration(read(cfg + "delay-" + v)); err == nil {
+		time.Sleep(d)
+	}
+	for _, db := range strings.Split(os.Getenv("DBFILES"), "|") {
+		if db == "" {
+			continue
+		}
+		db = cfg + db
+		if read(db) != "migrated by "+v {
+			replace(db, "migrated by "+v)
+			replace(db+"-shm", "shm of "+v)
+			if os.Getenv("WAL") != "" {
+				replace(db+"-wal", "wal of "+v)
+			}
+		}
+	}
+	if x := os.Getenv("EXTRA"); x != "" {
+		replace(cfg+x, "made by "+v)
+	}
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if _, err := os.Stat(cfg + "fail-" + v); err == nil {
+			http.Error(w, "broken", 500)
+			return
+		}
+		if r.URL.Path == "/identity" {
+			fmt.Fprintf(w, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><MediaContainer size=\"0\" version=\"%s\"></MediaContainer>", v)
+			return
+		}
+		fmt.Fprint(w, v)
+	})
+	http.ListenAndServe(":"+os.Getenv("PORT"), nil)
+}
+`
+
+var fakeApp struct {
+	once sync.Once
+	dir  string
+	err  error
+}
+
+// fakeAppDir builds the fake app once, for amd64 and arm64 (buildx's index
+// needs both), into a build context of its own.
+func fakeAppDir(t *testing.T) string {
+	t.Helper()
+	fakeApp.once.Do(func() {
+		dir, err := os.MkdirTemp("", "fakeapp")
+		if err != nil {
+			fakeApp.err = err
+			return
+		}
+		src := filepath.Join(dir, "src")
+		if err := os.MkdirAll(src, 0o755); err != nil {
+			fakeApp.err = err
+			return
+		}
+		os.WriteFile(filepath.Join(src, "main.go"), []byte(fakeAppSource), 0o644)
+		os.WriteFile(filepath.Join(src, "go.mod"), []byte("module fakeapp\n\ngo 1.22\n"), 0o644)
+		ctx := filepath.Join(dir, "ctx")
+		os.MkdirAll(ctx, 0o755)
+		for _, arch := range []string{"amd64", "arm64"} {
+			b := exec.Command("go", "build", "-o", filepath.Join(ctx, "fakeapp-"+arch), ".")
+			b.Dir, b.Env = src, append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch)
+			if out, err := b.CombinedOutput(); err != nil {
+				fakeApp.err = fmt.Errorf("building the fake app for %s: %v\n%s", arch, err, out)
+				return
+			}
+		}
+		fakeApp.dir = ctx
+	})
+	if fakeApp.err != nil {
+		t.Fatal(fakeApp.err)
+	}
+	return fakeApp.dir
+}
+
+// dockerfile is the fake app's image with env (KEY=value pairs).
+func dockerfile(env ...string) string {
+	var b strings.Builder
+	b.WriteString("FROM scratch\nARG TARGETARCH\nCOPY fakeapp-${TARGETARCH} /fakeapp\n")
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		fmt.Fprintf(&b, "ENV %s=%q\n", k, v)
+	}
+	b.WriteString("ENTRYPOINT [\"/fakeapp\"]\n")
+	return b.String()
+}
+
+// realProbe asks over HTTP, as system.HTTP does (that package imports this
+// one, so it can't be used here).
+type realProbe struct{}
+
+func (realProbe) get(ctx context.Context, url string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("answered %d", resp.StatusCode)
+	}
+	return string(b), nil
+}
+func (p realProbe) Health(ctx context.Context, port int, path string) error {
+	_, err := p.get(ctx, fmt.Sprintf("http://127.0.0.1:%d%s", port, path))
+	return err
+}
+func (p realProbe) FrontPage(ctx context.Context, port int) error { return p.Health(ctx, port, "/") }
+func (realProbe) Key(context.Context, int, string, string) error  { return nil }
+func (realProbe) Address(context.Context, string, string, bool) error {
+	return nil
+}
+func (p realProbe) HealthAt(ctx context.Context, addr, path string) error {
+	_, err := p.get(ctx, "http://"+addr+path)
+	return err
+}
+func (p realProbe) PlexVersion(ctx context.Context, addr string) (string, error) {
+	body, err := p.get(ctx, "http://"+addr+"/identity")
+	if err != nil {
+		return "", err
+	}
+	var mc struct {
+		Version string `xml:"version,attr"`
+	}
+	if err := xml.Unmarshal([]byte(body), &mc); err != nil || mc.Version == "" {
+		return "", errors.New("no version")
+	}
+	return mc.Version, nil
+}
+
+// scratchRegistry asks the scratch daemon for a reference's digest, as
+// system.Registry asks the server's.
+type scratchRegistry struct{ sock string }
+
+func (r scratchRegistry) Digest(ctx context.Context, ref string) (string, error) {
+	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", r.sock)
+	}}
+	defer tr.CloseIdleConnections()
+	req, _ := http.NewRequestWithContext(ctx, "GET", "http://docker/distribution/"+ref+"/json", nil)
+	resp, err := (&http.Client{Transport: tr, Timeout: time.Minute}).Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "", fmt.Errorf("the Docker daemon answered %d", resp.StatusCode)
+	}
+	var body struct{ Descriptor struct{ Digest string } }
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return "", err
+	}
+	return body.Descriptor.Digest, nil
+}
+
+// hookRunner runs the engine's commands on the scratch daemon, records what
+// compose's dry runs print (the engine never logs it: rule 9) and how many
+// compose ups ran, and lets a test act just before a command (before
+// returning an error runs nothing and answers it).
+type hookRunner struct {
+	realDocker
+	mu     sync.Mutex
+	dry    []string
+	ups    int
+	before func(args []string) error
+}
+
+func isUp(args []string) bool {
+	return slices.Contains(args, "compose") && slices.Contains(args, "up") && !slices.Contains(args, "--dry-run")
+}
+
+func (h *hookRunner) hook(args []string) error {
+	h.mu.Lock()
+	f := h.before
+	h.mu.Unlock()
+	if f != nil {
+		return f(args)
+	}
+	return nil
+}
+
+func (h *hookRunner) note(args []string, out string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if slices.Contains(args, "--dry-run") {
+		h.dry = append(h.dry, out)
+	}
+	if isUp(args) {
+		h.ups++
+	}
+}
+
+func (h *hookRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if err := h.hook(args); err != nil {
+		return "", err
+	}
+	out, err := h.realDocker.Run(ctx, name, args...)
+	h.note(args, out)
+	return out, err
+}
+
+func (h *hookRunner) Output(ctx context.Context, name string, args ...string) (string, error) {
+	if err := h.hook(args); err != nil {
+		return "", err
+	}
+	out, err := h.realDocker.Output(ctx, name, args...)
+	h.note(args, out)
+	return out, err
+}
+
+func (h *hookRunner) setBefore(f func(args []string) error) {
+	h.mu.Lock()
+	h.before = f
+	h.mu.Unlock()
+}
+
+func (h *hookRunner) upCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ups
+}
+
+// verbs is each container's dry-run verbs, in order.
+func (h *hookRunner) verbs() map[string][]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v := map[string][]string{}
+	for _, out := range h.dry {
+		for _, l := range strings.Split(out, "\n") {
+			if m := dryLineRE.FindStringSubmatch(l); m != nil {
+				v[m[1]] = append(v[m[1]], m[2])
+			}
+		}
+	}
+	return v
+}
+
+// The stack's services the tests make, each as the stack names it, on the
+// container port its entry's probe asks.
+type realSvc struct {
+	port    int
+	dbfiles []string
+	env     map[string]string
+}
+
+var realSvcs = map[string]realSvc{
+	"sonarr":   {port: 8989, dbfiles: []string{"sonarr.db"}},
+	"sonarr4k": {port: 8989, dbfiles: []string{"sonarr.db"}},
+	"homepage": {port: 3000},
+	"plex":     {port: 32400, dbfiles: stackRows["plex"].Files, env: map[string]string{"VERSION": "latest"}},
+}
+
+// The owner, group and mode the apps' files have before an update (their
+// PUID's, as LinuxServer's init leaves them): a restore puts them back.
+const realUID, realGID, realMode = 1000, 1000, 0o640
+
+type realStack struct {
+	t        *testing.T
+	ctx      context.Context
+	d        realDocker
+	run      *hookRunner
+	e        *Engine
+	stackDir string
+	appdata  string
+	ref      string
+	services []string
+	ports    map[string]int
+	env      map[string]map[string]string // extra compose environment per service
+	top      string                       // extra top-level compose text
+	img      map[string]string            // "v1", "v2", ... → image id
+	mu       sync.Mutex
+	lines    []string
+}
+
+type realOpts struct {
+	services []string
+	images   map[string][]string // "v1", "v2", ... → their env
+	ref      string              // the reference compose names (default localhost/fakeapp:latest)
+	appdata  string              // where APPDATA is (default a temp dir)
+	state    string              // the engine's StateDir (default a temp dir)
+	fuse     string              // a service whose settings folder is a bindfs mount
+}
+
+func scratchHost(t *testing.T) string {
+	t.Helper()
+	host := os.Getenv("STORE_SCRATCH_DOCKER")
+	if host == "" {
+		t.Skip("set STORE_SCRATCH_DOCKER to a scratch Docker daemon's socket (unix:///...) to run this")
+	}
+	if !strings.HasPrefix(host, "unix:///") || host == "unix:///var/run/docker.sock" || host == "unix:///run/docker.sock" {
+		t.Fatalf("STORE_SCRATCH_DOCKER=%s: a scratch daemon's own socket, never the default one", host)
+	}
+	if os.Getuid() != 0 {
+		t.Skip("rule 9 wants the project root's: run as root")
+	}
+	return host
+}
+
+// needs skips a scenario its environment can't give (a mount), unless
+// STORE_REAL_ALL says every scenario must run.
+func needs(t *testing.T, format string, args ...any) {
+	t.Helper()
+	if os.Getenv("STORE_REAL_ALL") != "" {
+		t.Fatalf(format, args...)
+	}
+	t.Skipf(format, args...)
+}
+
+func newReal(t *testing.T, o realOpts) *realStack {
+	t.Helper()
+	host := scratchHost(t)
+	if o.ref == "" {
+		o.ref = "localhost/fakeapp:latest"
+	}
+	if o.appdata == "" {
+		o.appdata = filepath.Join(t.TempDir(), "appdata")
+	}
+	if o.state == "" {
+		o.state = t.TempDir()
+	}
+	r := &realStack{t: t, ctx: context.Background(), d: realDocker{host: host}, stackDir: t.TempDir(),
+		appdata: o.appdata, ref: o.ref, services: o.services, ports: map[string]int{},
+		env: map[string]map[string]string{}, img: map[string]string{}}
+	r.run = &hookRunner{realDocker: r.d}
+	t.Cleanup(r.cleanup)
+	ctxDir := fakeAppDir(t)
+	for name, env := range o.images {
+		df := filepath.Join(t.TempDir(), "Dockerfile")
+		must(t, os.WriteFile(df, []byte(dockerfile(env...)), 0o644))
+		tag := "localhost/fakeapp:" + name
+		r.sh("build", "-q", "-f", df, "-t", tag, ctxDir)
+		r.img[name] = r.sh("image", "inspect", "--format", "{{.Id}}", tag)
+	}
+	if id, ok := r.img["v1"]; ok {
+		r.sh("tag", id, r.ref)
+	}
+	env := "APPDATA=" + r.appdata + "\nDATA_ROOT=/data\nDOMAIN=example.com\nPUID=1000\nPGID=1000\nSTACK_TZ=America/Indiana/Indianapolis\n"
+	must(t, os.WriteFile(filepath.Join(r.stackDir, ".env"), []byte(env), 0o640))
+	for _, svc := range r.services {
+		dir := filepath.Join(r.appdata, svc)
+		if svc == o.fuse {
+			src := filepath.Join(t.TempDir(), "fuse-src")
+			must(t, os.MkdirAll(src, 0o755))
+			must(t, os.MkdirAll(dir, 0o755))
+			if _, err := exec.LookPath("bindfs"); err != nil {
+				needs(t, "bindfs isn't installed")
+			}
+			if out, err := exec.Command("bindfs", "-o", "allow_other", src, dir).CombinedOutput(); err != nil {
+				needs(t, "bindfs couldn't mount: %v %s", err, out)
+			}
+			t.Cleanup(func() { exec.Command("fusermount", "-u", dir).Run() })
+		}
+		must(t, os.MkdirAll(dir, 0o755))
+		if strings.HasPrefix(svc, "sonarr") {
+			r.put(svc, "config.xml", "<Config/>")
+		}
+		r.ports[svc] = freePort(t)
+	}
+	if len(r.services) > 0 {
+		r.writeCompose()
+		r.compose("up", "-d")
+	}
+	r.e = New(r.stackDir, o.state, r.run, realProbe{})
+	r.e.Poll, r.e.HealthTimeout = 200*time.Millisecond, 8*time.Second
+	r.e.Reg = scratchRegistry{sock: strings.TrimPrefix(host, "unix://")}
+	r.e.Log = func(_, line string) {
+		r.mu.Lock()
+		r.lines = append(r.lines, line)
+		r.mu.Unlock()
+	}
+	for _, svc := range r.services {
+		r.answers(svc)
+		for _, f := range realSvcs[svc].dbfiles {
+			r.own(svc, f)
+			r.own(svc, f+"-shm")
+		}
+	}
+	return r
+}
+
+// newPair is the Sonarr pair on v1, with a v2 that answers (or fails, its
+// fail marker written in both folders) and writes a -wal file.
+func newPair(t *testing.T, failNew bool) *realStack {
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"},
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "WAL=1"}}})
+	if failNew {
+		r.both("fail-2", "")
+	}
+	r.pend("sonarr", "v2")
+	return r
+}
+
+func (r *realStack) sh(args ...string) string {
+	r.t.Helper()
+	out, err := r.d.Output(r.ctx, "docker", args...)
+	if err != nil {
+		r.t.Fatalf("docker %v: %v", args, err)
+	}
+	return strings.TrimSpace(out)
+}
+
+func (r *realStack) compose(args ...string) {
+	r.t.Helper()
+	full := append([]string{"compose", "--project-directory", r.stackDir, "-f", filepath.Join(r.stackDir, "docker-compose.yml")}, args...)
+	if out, err := r.d.Run(r.ctx, "docker", full...); err != nil {
+		r.t.Fatalf("docker %v: %v\n%s", full, err, out)
+	}
+}
+
+func (r *realStack) writeCompose() {
+	r.t.Helper()
+	var b strings.Builder
+	b.WriteString("services:\n")
+	for _, svc := range r.services {
+		s := realSvcs[svc]
+		env := map[string]string{"PORT": fmt.Sprint(s.port), "DBFILES": strings.Join(s.dbfiles, "|")}
+		for k, v := range s.env {
+			env[k] = v
+		}
+		for k, v := range r.env[svc] {
+			env[k] = v
+		}
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		fmt.Fprintf(&b, "  %s:\n    image: %s\n    container_name: %s\n    environment:\n", svc, r.ref, svc)
+		for _, k := range keys {
+			fmt.Fprintf(&b, "      %s: %q\n", k, env[k])
+		}
+		fmt.Fprintf(&b, "    ports: [\"127.0.0.1:%d:%d\"]\n    volumes: [%q]\n", r.ports[svc], s.port, filepath.Join(r.appdata, svc)+":/config")
+	}
+	b.WriteString(r.top)
+	must(r.t, os.WriteFile(filepath.Join(r.stackDir, "docker-compose.yml"), []byte(b.String()), 0o644))
+}
+
+// netChange is a project-level change no service's hash holds: the default
+// network's labels. A compose run for some of the project's services warns
+// about it, which the dry-run guard refuses.
+const netChange = "networks:\n  default:\n    labels: {changed-by-hand: \"1\"}\n"
+
+func (r *realStack) answers(svc string) {
+	r.t.Helper()
+	ent, ok, err := r.e.Entry(r.entryOf(svc))
+	if err != nil || !ok {
+		r.t.Fatalf("%s's entry: %v", svc, err)
+	}
+	if err := r.e.waitEntry(r.ctx, ent, svc); err != nil {
+		r.t.Fatalf("%s didn't answer: %v", svc, err)
+	}
+}
+
+func (r *realStack) entryOf(svc string) string {
+	if svc == "sonarr4k" {
+		return "sonarr"
+	}
+	return svc
+}
+
+func (r *realStack) path(svc, rel string) string { return filepath.Join(r.appdata, svc, rel) }
+
+// put writes a file into a settings folder as its app's user would own it.
+func (r *realStack) put(svc, rel, body string) {
+	r.t.Helper()
+	p := r.path(svc, rel)
+	must(r.t, os.MkdirAll(filepath.Dir(p), 0o755))
+	must(r.t, os.WriteFile(p, []byte(body), realMode))
+	r.own(svc, rel)
+}
+
+func (r *realStack) own(svc, rel string) {
+	r.t.Helper()
+	p := r.path(svc, rel)
+	if _, err := os.Lstat(p); err != nil {
+		return
+	}
+	must(r.t, os.Chown(p, realUID, realGID))
+	must(r.t, os.Chmod(p, realMode))
+}
+
+// both writes a marker into each of the pair's folders.
+func (r *realStack) both(rel, body string) {
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		must(r.t, os.WriteFile(r.path(svc, rel), []byte(body), 0o644))
+	}
+}
+
+func (r *realStack) unboth(rel string) {
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		must(r.t, os.Remove(r.path(svc, rel)))
+	}
+}
+
+// pend records the update a check would have found: the entry running v1,
+// its candidate the image named.
+func (r *realStack) pend(entry, candidate string) {
+	r.t.Helper()
+	ent, ok, err := r.e.Entry(entry)
+	if err != nil || !ok {
+		r.t.Fatalf("%s: %v", entry, err)
+	}
+	r.sh("tag", r.img[candidate], candidateTag(entry))
+	must(r.t, r.e.writeUpdates(Updates{Checked: time.Now(), Asked: "person", Entries: []EntryState{{
+		Name: entry, Group: ent.Group, Services: ent.Services, State: StateUpdate, Reason: ReasonNewImage,
+		Ref: r.ref, Running: r.img["v1"], Candidate: r.img[candidate]}}}))
+}
+
+func (r *realStack) update(entry string) (Op, error) {
+	s := stateOf(r.t, r.e, entry)
+	return r.e.Update(r.ctx, entry, s.Running, s.Candidate, Root, nil)
+}
+
+func (r *realStack) recover() {
+	r.t.Helper()
+	if errs := r.e.Recover(r.ctx); len(errs) != 0 {
+		r.t.Fatalf("recover: %v", errs)
+	}
+}
+
+func (r *realStack) op(id string) Op {
+	r.t.Helper()
+	op, ok, err := r.e.OpByID(id)
+	if err != nil || !ok {
+		r.t.Fatalf("op %s: %v %v", id, ok, err)
+	}
+	return op
+}
+
+func (r *realStack) live(svc string) (liveContainer, bool) {
+	r.t.Helper()
+	c, ok, err := r.e.live(r.ctx, svc)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return c, ok
+}
+
+// runs says svc runs the image named.
+func (r *realStack) runs(svc, image string) {
+	r.t.Helper()
+	c, ok := r.live(svc)
+	if !ok || c.Image != r.img[image] || !c.Running {
+		r.t.Errorf("%s: there %v, runs %s (%v), want %s", svc, ok, c.Image, c.Running, image)
+	}
+}
+
+// tagNames says ref names the image named.
+func (r *realStack) tagNames(ref, image string) {
+	r.t.Helper()
+	id, ok, err := r.e.imageID(r.ctx, ref)
+	if err != nil || !ok || id != r.img[image] {
+		r.t.Errorf("%s names %s (%v %v), want %s", ref, id, ok, err, image)
+	}
+}
+
+func (r *realStack) read(svc, rel string) string {
+	b, err := os.ReadFile(r.path(svc, rel))
+	if err != nil {
+		return "(" + err.Error() + ")"
+	}
+	return string(b)
+}
+
+// restored says a file holds body with the owner, group and mode it had
+// before the update.
+func (r *realStack) restored(svc, rel, body string) {
+	r.t.Helper()
+	if got := r.read(svc, rel); got != body {
+		r.t.Errorf("%s's %s holds %q, want %q", svc, rel, got, body)
+		return
+	}
+	st, err := os.Stat(r.path(svc, rel))
+	must(r.t, err)
+	sys := st.Sys().(*syscall.Stat_t)
+	if sys.Uid != realUID || sys.Gid != realGID || st.Mode().Perm() != realMode {
+		r.t.Errorf("%s's %s: %d:%d %o, want %d:%d %o", svc, rel, sys.Uid, sys.Gid, st.Mode().Perm(), realUID, realGID, realMode)
+	}
+}
+
+// putBackPair says the pair is back on v1 with its databases restored and
+// what v2 wrote set aside (the -wal file it made among them).
+func (r *realStack) putBackPair(op Op) {
+	r.t.Helper()
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		r.runs(svc, "v1")
+		r.restored(svc, "sonarr.db", "migrated by 1")
+		if _, err := os.Lstat(r.path(svc, "sonarr.db-wal")); err == nil {
+			r.t.Errorf("%s: the -wal file v2 made is still in place", svc)
+		}
+	}
+	r.tagNames(r.ref, "v1")
+}
+
+func (r *realStack) logged(sub string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, l := range r.lines {
+		if strings.Contains(l, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *realStack) cleanup() {
+	ctx := context.Background()
+	if _, err := os.Stat(filepath.Join(r.stackDir, "docker-compose.yml")); err == nil {
+		r.d.cmd(ctx, "docker", "compose", "--project-directory", r.stackDir, "-f", filepath.Join(r.stackDir, "docker-compose.yml"), "down").Run()
+	}
+	for _, svc := range r.services {
+		r.d.cmd(ctx, "docker", "rm", "-f", svc).Run()
+	}
+	out, _ := r.d.Output(ctx, "docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
+	repo, _, _ := strings.Cut(r.ref, ":")
+	for _, tag := range strings.Fields(out) {
+		if strings.HasPrefix(tag, "localhost/fakeapp:") || strings.HasPrefix(tag, "aurora-store/") || strings.HasPrefix(tag, repo+":") {
+			r.d.cmd(ctx, "docker", "image", "rm", tag).Run()
+		}
+	}
+}
+
+func freePort(t *testing.T) int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
+
+// ---- an update that passes, and one put back ----
+
+func TestARealUpdateThatAnswers(t *testing.T) {
+	r := newPair(t, false)
+	op, err := r.update("sonarr")
+	if err != nil || op.State != "done" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		r.runs(svc, "v2")
+		if got := r.read(svc, "sonarr.db"); got != "migrated by 2" {
+			t.Errorf("%s's database: %q", svc, got)
+		}
+		if got := read(t, r.e.copyPath(&op, svc, "sonarr.db")); got != "migrated by 1" {
+			t.Errorf("%s's copy: %q", svc, got)
+		}
+	}
+	r.tagNames(r.ref, "v2")
+	r.tagNames(op.Update.Rollback, "v1")
+	if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent || s.Running != r.img["v2"] {
+		t.Errorf("the list: %+v", s)
+	}
+}
+
+func TestARealUpdateThatDoesntAnswerIsPutBack(t *testing.T) {
+	r := newPair(t, true)
+	op, err := r.update("sonarr")
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	r.putBackPair(op)
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if got := r.read(svc, "sonarr.db"+setAsideMark+op.ID); got != "migrated by 2" {
+			t.Errorf("v2's database, set aside: %q", got)
+		}
+		if got := r.read(svc, "sonarr.db-wal"+setAsideMark+op.ID); got != "wal of 2" {
+			t.Errorf("v2's -wal file, set aside: %q", got)
+		}
+	}
+	if s := stateOf(t, r.e, "sonarr"); s.State != StateFailed || s.Failed == "" {
+		t.Errorf("the list: %+v", s)
+	}
+	if err := r.e.ready(); err != nil {
+		t.Errorf("the Store is locked: %v", err)
+	}
+}
+
+// "Try again" on the candidate that failed, once it answers: the failed
+// last time mark goes.
+func TestARealTryAgainThatSucceeds(t *testing.T) {
+	r := newPair(t, true)
+	if op, _ := r.update("sonarr"); op.State != "rolled_back" {
+		t.Fatalf("%s", op.State)
+	}
+	r.unboth("fail-2")
+	op, err := r.update("sonarr")
+	if err != nil || op.State != "done" {
+		t.Fatalf("try again: %v (%s)", err, op.State)
+	}
+	r.runs("sonarr", "v2")
+	r.runs("sonarr4k", "v2")
+	if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent || s.Failed != "" {
+		t.Errorf("the list: %+v", s)
+	}
+}
+
+// The update check through a registry (registry:2, a multi-platform index
+// pushed with buildx), then the update it found.
+func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
+	host := scratchHost(t)
+	reg := os.Getenv("STORE_SCRATCH_REGISTRY")
+	if reg == "" {
+		needs(t, "set STORE_SCRATCH_REGISTRY to a registry:2 the scratch daemon reaches (host:port) to run this")
+	}
+	ref := reg + "/fakeapp:latest"
+	d := realDocker{host: host}
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := d.cmd(context.Background(), "docker", args...).CombinedOutput(); err != nil {
+			t.Fatalf("docker %v: %v\n%s", args, err, out)
+		}
+	}
+	push := func(tag string, env ...string) {
+		t.Helper()
+		df := filepath.Join(t.TempDir(), "Dockerfile")
+		must(t, os.WriteFile(df, []byte(dockerfile(env...)), 0o644))
+		run("buildx", "build", "-q", "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", tag, fakeAppDir(t))
+	}
+	// The stack is made on what the registry names, pulled.
+	push(ref, "APPV=1")
+	run("pull", "-q", ref)
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, ref: ref})
+	r.img["v1"] = r.sh("image", "inspect", "--format", "{{.Id}}", ref)
+	// A new version reaches the registry alone: buildx's push through the
+	// daemon would also move the local tag (and on the containerd store the
+	// image it named would go), so v2 is pushed under a tag of its own,
+	// named latest in the registry only, and its local tag removed, so the
+	// check pulls it.
+	push(reg+"/fakeapp:v2", "APPV=2")
+	run("buildx", "imagetools", "create", "-t", ref, reg+"/fakeapp:v2")
+	run("image", "rm", reg+"/fakeapp:v2")
+	if err := r.e.NightlyCheck(r.ctx); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	s := stateOf(t, r.e, "sonarr")
+	if s.State != StateUpdate || s.Running != r.img["v1"] || s.Candidate == "" || !strings.HasPrefix(s.Digest, "sha256:") {
+		t.Fatalf("the check found %+v", s)
+	}
+	r.img["v2"] = s.Candidate
+	op, err := r.update("sonarr")
+	if err != nil || op.State != "done" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	r.runs("sonarr", "v2")
+	r.runs("sonarr4k", "v2")
+	r.tagNames(ref, "v2")
+	if err := r.e.NightlyCheck(r.ctx); err != nil {
+		t.Fatalf("check again: %v", err)
+	}
+	if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent {
+		t.Errorf("after the update the check finds %+v", s)
+	}
+}
+
+// ---- crashes and stops, put back by recover ----
+
+func TestARealCrashAtEachPhaseIsPutBackByRecover(t *testing.T) {
+	cases := []struct {
+		entry  string
+		phases []string
+	}{
+		{"sonarr", []string{phaseTagged, phaseStopping, phaseCopying, phaseRecreating, phaseProbing}},
+		{"homepage", []string{phaseTagged, phaseRecreating, phaseProbing}}, // copies nothing
+	}
+	for _, c := range cases {
+		for _, phase := range c.phases {
+			t.Run(c.entry+"/"+phase, func(t *testing.T) {
+				var r *realStack
+				if c.entry == "sonarr" {
+					r = newPair(t, false)
+				} else {
+					r = newReal(t, realOpts{services: []string{"homepage"},
+						images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
+					r.pend("homepage", "v2")
+				}
+				r.e.crash = func(step string) bool { return step == "phase "+phase }
+				op, err := r.update(c.entry)
+				if !errors.Is(err, errCrash) {
+					t.Fatalf("update: %v", err)
+				}
+				r.e.crash = nil
+				if got := r.op(op.ID); got.State != "running" {
+					t.Fatalf("the crash leaves it %s", got.State)
+				}
+				r.recover()
+				if got := r.op(op.ID); got.State != "rolled_back" {
+					t.Fatalf("recover ends it %s", got.State)
+				}
+				if c.entry == "sonarr" {
+					r.putBackPair(op)
+				} else {
+					r.runs("homepage", "v1")
+					r.tagNames(r.ref, "v1")
+				}
+				if s := stateOf(t, r.e, c.entry); s.State != StateUpdate {
+					t.Errorf("a crash isn't a failure: %+v", s)
+				}
+			})
+		}
+	}
+}
+
+func TestARealStopDuringThePutBacksWaitIsFinishedByRecover(t *testing.T) {
+	r := newPair(t, true)
+	r.both("delay-1", "2s") // the old version takes 2 s to answer from now on
+	first, _ := r.live("sonarr")
+	stop := make(chan struct{})
+	r.e.Stopping = stop
+	watching, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	go func() {
+		// Once the put-back has made the old containers again (another
+		// container than the first, on v1), the engine stops: its probe
+		// wait ends at once.
+		for watching.Err() == nil {
+			c, ok, _ := r.e.live(context.Background(), "sonarr")
+			if ok && c.ID != first.ID && c.Image == r.img["v1"] && c.Running {
+				close(stop)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	op, err := r.update("sonarr")
+	cancel()
+	if op.ID == "" {
+		t.Fatalf("no op: %v", err)
+	}
+	if got := r.op(op.ID); got.State != "running" {
+		t.Fatalf("the op is left for recover, not %s (%v)", got.State, err)
+	}
+	r.e.Stopping = nil
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("%s", got.State)
+	}
+	r.putBackPair(op)
+}
+
+// The old version doesn't answer either: rollback_failed, the Store locked;
+// meanwhile the old version writes to its database. Once it's fixed, recover
+// ends it without restoring again, so that write is kept.
+func TestARealOldImageThatFailsIsFinishedByRecoverOnceFixed(t *testing.T) {
+	r := newPair(t, true)
+	r.e.crash = func(step string) bool {
+		if step == "phase "+phaseTagged {
+			r.both("fail-1", "")
+		}
+		return false
+	}
+	op, _ := r.update("sonarr")
+	r.e.crash = nil
+	if got := r.op(op.ID); got.State != "rollback_failed" {
+		t.Fatalf("%s", got.State)
+	}
+	if err := r.e.ready(); err == nil {
+		t.Error("no op starts while it's rollback_failed")
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		r.runs(svc, "v1")
+		r.restored(svc, "sonarr.db", "migrated by 1")
+		r.put(svc, "sonarr.db", "written by 1 since")
+	}
+	r.unboth("fail-1")
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("recover ends it %s", got.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		r.runs(svc, "v1")
+		r.restored(svc, "sonarr.db", "written by 1 since")
+	}
+}
+
+// ---- refusals before anything changes ----
+
+func (r *realStack) unchanged(op Op, err error, before map[string]liveContainer) {
+	r.t.Helper()
+	if err == nil || op.ID != "" {
+		r.t.Fatalf("not refused: %v (op %q)", err, op.ID)
+	}
+	for svc, c := range before {
+		now, ok := r.live(svc)
+		if !ok || now.ID != c.ID || !now.Running {
+			r.t.Errorf("%s changed: %+v", svc, now)
+		}
+	}
+	r.tagNames(r.ref, "v1")
+}
+
+func (r *realStack) snapshot() map[string]liveContainer {
+	m := map[string]liveContainer{}
+	for _, svc := range r.services {
+		m[svc], _ = r.live(svc)
+	}
+	return m
+}
+
+func TestARealAppNotAnsweringIsRefused(t *testing.T) {
+	r := newPair(t, false)
+	r.both("fail-1", "")
+	before := r.snapshot()
+	op, err := r.update("sonarr")
+	r.unchanged(op, err, before)
+}
+
+func TestARealLinkWhereADatabaseShouldBeIsRefused(t *testing.T) {
+	r := newPair(t, false)
+	secret := filepath.Join(t.TempDir(), "secret")
+	must(t, os.WriteFile(secret, []byte("not the app's"), 0o600))
+	must(t, os.Rename(r.path("sonarr4k", "sonarr.db"), r.path("sonarr4k", "sonarr.db.real")))
+	must(t, os.Symlink(secret, r.path("sonarr4k", "sonarr.db")))
+	before := r.snapshot()
+	op, err := r.update("sonarr")
+	r.unchanged(op, err, before)
+	if got := read(t, secret); got != "not the app's" {
+		t.Errorf("written through the link: %q", got)
+	}
+	if ents, _ := os.ReadDir(r.e.journalDir()); len(ents) != 0 {
+		t.Errorf("the journal holds %d entries", len(ents))
+	}
+}
+
+func TestARealPairSplitAcrossTwoImagesIsRefused(t *testing.T) {
+	r := newPair(t, false)
+	r.sh("tag", r.img["v2"], r.ref)
+	r.compose("up", "-d", "--no-deps", "sonarr4k")
+	r.sh("tag", r.img["v1"], r.ref)
+	r.answers("sonarr4k")
+	before := r.snapshot()
+	op, err := r.update("sonarr")
+	if err == nil || op.ID != "" {
+		t.Fatalf("not refused: %v", err)
+	}
+	for svc, c := range before {
+		if now, _ := r.live(svc); now.ID != c.ID {
+			t.Errorf("%s changed", svc)
+		}
+	}
+}
+
+// A filesystem that refuses RENAME_NOREPLACE (a FUSE mount whose daemon
+// has no rename flags, as bindfs on libfuse 2): refused before anything stops.
+func TestARealFilesystemWithoutNoReplaceIsRefused(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, fuse: "sonarr4k",
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
+	r.pend("sonarr", "v2")
+	before := r.snapshot()
+	op, err := r.update("sonarr")
+	r.unchanged(op, err, before)
+}
+
+// The journal and the settings folders on one filesystem with room for the
+// copies but not for a restore too: refused before anything stops.
+func TestARealFilesystemWithRoomForTheCopiesButNotARestoreIsRefused(t *testing.T) {
+	scratchHost(t)
+	mnt := t.TempDir()
+	// Two 700 MiB databases (sparse): their copies need 1.4 GiB and 5 GiB
+	// to spare, a restore too 2.8 GiB and 5 GiB, on 7 GiB.
+	if out, err := exec.Command("mount", "-t", "tmpfs", "-o", "size=7g", "tmpfs", mnt).CombinedOutput(); err != nil {
+		needs(t, "a tmpfs couldn't be mounted: %v %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("umount", "-l", mnt).Run() })
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, appdata: filepath.Join(mnt, "appdata"),
+		state: filepath.Join(mnt, "state"), images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
+	r.pend("sonarr", "v2")
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		must(t, os.Truncate(r.path(svc, "sonarr.db"), 700<<20))
+	}
+	before := r.snapshot()
+	op, err := r.update("sonarr")
+	r.unchanged(op, err, before)
+	if !errors.Is(err, errNoRoom) {
+		t.Errorf("refused for %v", err)
+	}
+}
+
+// ---- a guard refusal ----
+
+// A project-level change made after the check (the default network's
+// labels): the dry-run guard refuses at rule 4.4, and the put-back's probe
+// fails too, but the app ran its old image throughout, so it ends
+// rolled_back with a warning and the Store isn't locked.
+func TestARealGuardRefusalWhosePutBackProbeFails(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k", "homepage"},
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
+	r.pend("sonarr", "v2")
+	before := r.snapshot()
+	r.e.crash = func(step string) bool {
+		if step == "phase "+phaseTagged {
+			r.top = netChange
+			r.writeCompose()
+			r.both("fail-1", "")
+		}
+		return false
+	}
+	op, err := r.update("sonarr")
+	r.e.crash = nil
+	if err == nil || op.State != "rolled_back" || len(op.Warnings) == 0 {
+		t.Fatalf("update: %v (%s, warnings %v)", err, op.State, op.Warnings)
+	}
+	if err := r.e.ready(); err != nil {
+		t.Errorf("the Store is locked: %v", err)
+	}
+	if n := r.run.upCount(); n != 0 {
+		t.Errorf("compose ran %d times", n)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if now, _ := r.live(svc); now.ID != before[svc].ID || now.Image != r.img["v1"] {
+			t.Errorf("%s was touched", svc)
+		}
+	}
+	r.tagNames(r.ref, "v1")
+}
+
+// A project-level change made before recover: the put-back's guard refuses,
+// nothing is made again, and the op ends rollback_failed; with the change
+// undone, recover finishes it.
+func TestARealProjectChangeBeforeRecoverIsRefusedByTheGuard(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k", "homepage"},
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
+	r.pend("sonarr", "v2")
+	r.e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+	op, _ := r.update("sonarr")
+	r.e.crash = nil
+	r.top = netChange
+	r.writeCompose()
+	ups := r.run.upCount()
+	r.e.Recover(r.ctx)
+	if got := r.op(op.ID); got.State != "rollback_failed" {
+		t.Fatalf("recover ends it %s", got.State)
+	}
+	if n := r.run.upCount(); n != ups {
+		t.Errorf("compose ran %d more times", n-ups)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c, _ := r.live(svc); c.Image != r.img["v2"] {
+			t.Errorf("%s was made again: %s", svc, c.Image)
+		}
+	}
+	r.top = ""
+	r.writeCompose()
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("recover ends it %s", got.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		r.runs(svc, "v1")
+		r.restored(svc, "sonarr.db", "migrated by 1")
+	}
+}
+
+// ---- the put-back's harder moments ----
+
+// A container restarted while the copies are taken: put back, restoring
+// nothing (the new version never ran).
+func TestARealContainerStartedMidCopyIsPutBack(t *testing.T) {
+	r := newPair(t, false)
+	r.e.crash = func(step string) bool {
+		if step == "phase "+phaseCopying {
+			r.sh("start", "sonarr4k")
+		}
+		return false
+	}
+	op, err := r.update("sonarr")
+	r.e.crash = nil
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		r.runs(svc, "v1")
+		r.restored(svc, "sonarr.db", "migrated by 1")
+	}
+	if len(op.Update.SetAside) != 0 {
+		t.Errorf("set aside %v", op.Update.SetAside)
+	}
+	if s := stateOf(t, r.e, "sonarr"); s.State != StateUpdate {
+		t.Errorf("the list: %+v", s)
+	}
+}
+
+// A restore that can't run (no room once v2 has run): rollback_failed with
+// the containers left stopped; recover runs it again once there's room.
+func TestARealRestoreThatFailsOnceIsRunAgainByRecover(t *testing.T) {
+	r := newPair(t, true)
+	var mu sync.Mutex
+	noRoom := false
+	r.run.setBefore(func(args []string) error {
+		if isUp(args) {
+			mu.Lock()
+			noRoom = true
+			mu.Unlock()
+		}
+		return nil
+	})
+	r.e.freeSpace = func(path string) (uint64, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if noRoom && strings.HasPrefix(path, r.appdata) {
+			return 0, nil
+		}
+		return 100 << 30, nil
+	}
+	op, _ := r.update("sonarr")
+	r.run.setBefore(nil)
+	if got := r.op(op.ID); got.State != "rollback_failed" {
+		t.Fatalf("%s", got.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c, _ := r.live(svc); c.Running {
+			t.Errorf("%s runs on unrestored files", svc)
+		}
+	}
+	mu.Lock()
+	noRoom = false
+	mu.Unlock()
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("recover ends it %s", got.State)
+	}
+	r.putBackPair(op)
+}
+
+// A container started between the restore and the recreate (here, just
+// before the put-back tags the old image back): restored again.
+func TestARealContainerStartedAfterTheRestoreIsRestoredAgain(t *testing.T) {
+	r := newPair(t, true)
+	var once sync.Once
+	r.run.setBefore(func(args []string) error {
+		if len(args) == 3 && args[0] == "tag" && strings.HasPrefix(args[1], "aurora-store/rollback:") && args[2] == r.ref {
+			once.Do(func() { r.d.Run(r.ctx, "docker", "start", "sonarr") })
+		}
+		return nil
+	})
+	op, err := r.update("sonarr")
+	r.run.setBefore(nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if !r.logged("restoring it again") {
+		t.Error("the container started on the restored files wasn't restored again")
+	}
+	r.putBackPair(op)
+}
+
+// A container started after the put-back's last check of it, just before
+// its removal: Docker refuses to remove it, and it's restored again.
+func TestARealContainerStartedBeforeItsRemovalIsRestoredAgain(t *testing.T) {
+	r := newPair(t, true)
+	var once sync.Once
+	r.run.setBefore(func(args []string) error {
+		if slices.Equal(args, []string{"rm", "sonarr"}) {
+			once.Do(func() { r.d.Run(r.ctx, "docker", "start", "sonarr") })
+		}
+		return nil
+	})
+	op, err := r.update("sonarr")
+	r.run.setBefore(nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if !r.logged("restoring it again") {
+		t.Error("not restored again")
+	}
+	r.putBackPair(op)
+}
+
+// Compose failing after the put-back removed the new containers: recover
+// makes them, restoring nothing again.
+func TestARealComposeFailingAfterARemovalIsFinishedByRecover(t *testing.T) {
+	r := newPair(t, true)
+	var mu sync.Mutex
+	n := 0
+	r.run.setBefore(func(args []string) error {
+		if !isUp(args) {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if n++; n == 2 { // the put-back's
+			return errors.New("compose failed")
+		}
+		return nil
+	})
+	op, _ := r.update("sonarr")
+	r.run.setBefore(nil)
+	got := r.op(op.ID)
+	if got.State != "rollback_failed" {
+		t.Fatalf("%s", got.State)
+	}
+	if _, ok := r.live("sonarr"); ok {
+		t.Fatal("the stopped new container wasn't removed before compose")
+	}
+	aside := len(got.Update.SetAside)
+	r.recover()
+	got = r.op(op.ID)
+	if got.State != "rolled_back" || len(got.Update.SetAside) != aside {
+		t.Fatalf("%s; set aside %d then %d", got.State, aside, len(got.Update.SetAside))
+	}
+	r.putBackPair(op)
+}
+
+// A crash between that removal and compose: the same.
+func TestARealCrashBetweenARemovalAndComposeIsFinishedByRecover(t *testing.T) {
+	r := newPair(t, true)
+	r.e.crash = func(step string) bool { return step == "put back: compose" }
+	op, err := r.update("sonarr")
+	r.e.crash = nil
+	if !errors.Is(err, errCrash) {
+		t.Fatalf("update: %v", err)
+	}
+	got := r.op(op.ID)
+	if got.State != "running" {
+		t.Fatalf("%s", got.State)
+	}
+	if _, ok := r.live("sonarr"); ok {
+		t.Fatal("the stopped new container wasn't removed before compose")
+	}
+	aside := len(got.Update.SetAside)
+	r.recover()
+	got = r.op(op.ID)
+	if got.State != "rolled_back" || len(got.Update.SetAside) != aside {
+		t.Fatalf("%s; set aside %d then %d", got.State, aside, len(got.Update.SetAside))
+	}
+	r.putBackPair(op)
+}
+
+// A pull outside the Store moving the app's tag back to the new image
+// between the put-back's retag and its compose: the containers made from it
+// count as ones that ran, and are restored again.
+func TestARealTagMovedBeforeThePutBacksComposeIsRestoredAgain(t *testing.T) {
+	r := newPair(t, true)
+	var mu sync.Mutex
+	n := 0
+	r.run.setBefore(func(args []string) error {
+		if !isUp(args) {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if n++; n == 2 {
+			r.d.Run(r.ctx, "docker", "tag", r.img["v2"], r.ref)
+		}
+		return nil
+	})
+	op, err := r.update("sonarr")
+	r.run.setBefore(nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if !r.logged("restoring it again") {
+		t.Error("the containers made from the moved tag don't count as ones that ran")
+	}
+	r.putBackPair(op)
+}
+
+// A setting changed in the compose file before recover: the put-back makes
+// the containers again with it.
+func TestARealSettingChangedBeforeRecoverIsMadeWithIt(t *testing.T) {
+	r := newPair(t, false)
+	r.e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+	op, _ := r.update("sonarr")
+	r.e.crash = nil
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		r.env[svc] = map[string]string{"CHANGED": "by hand"}
+	}
+	r.writeCompose()
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("%s", got.State)
+	}
+	r.putBackPair(op)
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		env := r.sh("inspect", "--type", "container", "--format", "{{range .Config.Env}}{{println .}}{{end}}", svc)
+		if !strings.Contains(env, "CHANGED=by hand") {
+			t.Errorf("%s wasn't made with the changed setting", svc)
+		}
+	}
+}
+
+// A shared pair with one container back on the old image and running and
+// the other missing: compose runs for the missing one's service alone.
+func TestARealPairWithOneOldUpAndOneMissing(t *testing.T) {
+	r := newPair(t, false)
+	r.e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+	op, _ := r.update("sonarr")
+	r.e.crash = nil
+	r.sh("tag", r.img["v1"], r.ref)
+	r.compose("up", "-d", "--no-deps", "sonarr")
+	r.sh("rm", "-f", "sonarr4k")
+	r.run.mu.Lock()
+	r.run.dry = nil
+	r.run.mu.Unlock()
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("%s", got.State)
+	}
+	r.putBackPair(op)
+	want := map[string][]string{"sonarr4k": {"Creating", "Created", "Starting", "Started"}}
+	if got := r.run.verbs(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the put-back's dry runs: %v, want %v", got, want)
+	}
+}
+
+// A container removed by hand before recover, its pair standing stopped on
+// the new image: compose makes one and makes the other again. These are the
+// lines the dry-run guard's pins rest on, from a real compose.
+func TestARealPutBackMakesAMissingContainerAgain(t *testing.T) {
+	r := newPair(t, false)
+	r.e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+	op, _ := r.update("sonarr")
+	r.e.crash = nil
+	r.sh("rm", "-f", "sonarr4k")
+	r.run.mu.Lock()
+	r.run.dry = nil
+	r.run.mu.Unlock()
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("%s", got.State)
+	}
+	r.putBackPair(op)
+	want := map[string][]string{"sonarr": {"Recreate", "Recreated", "Starting", "Started"}, "sonarr4k": {"Creating", "Created", "Starting", "Started"}}
+	if got := r.run.verbs(); !reflect.DeepEqual(got, want) {
+		t.Errorf("the put-back's dry run: %v, want %v (raw %q)", got, want, r.run.dry)
+	}
+}
+
+// An update to another reference (rule 2's reference change), put back:
+// the old reference names the old image again and the new one nothing.
+func TestARealReferenceChangeIsPutBackToTheOldReference(t *testing.T) {
+	r := newPair(t, true)
+	next := "localhost/fakeapp:next"
+	old := r.ref
+	r.ref = next
+	r.writeCompose()
+	r.ref = old
+	s := stateOf(t, r.e, "sonarr")
+	s.Ref, s.Reason = next, ReasonRefMoved
+	must(t, r.e.writeUpdates(Updates{Checked: time.Now(), Asked: "person", Entries: []EntryState{s}}))
+	op, err := r.update("sonarr")
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if op.Update.Ref != next || op.Update.Made != old {
+		t.Fatalf("ref %s, made %s", op.Update.Ref, op.Update.Made)
+	}
+	r.putBackPair(op)
+	if _, ok, _ := r.e.imageID(r.ctx, next); ok {
+		t.Errorf("%s still names an image", next)
+	}
+}
+
+// ---- the whole-folder fallback (a draft) ----
+
+func TestARealDraftCopiesItsWholeFolder(t *testing.T) {
+	r := newReal(t, realOpts{images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "WAL=1", "EXTRA=made-by-2.txt"}}})
+	sd, err := r.e.Propose(freshRSSDraft(), ProposerRoot)
+	must(t, err)
+	port := freePort(t)
+	dir := filepath.Join(r.appdata, "freshrss")
+	must(t, os.MkdirAll(filepath.Join(dir, "data", "users"), 0o755))
+	r.put("freshrss", "config.php", "<?php // v1")
+	must(t, os.Symlink("/etc/hostname", filepath.Join(dir, "link")))
+	appDir := r.e.appDir("freshrss")
+	must(t, os.MkdirAll(appDir, 0o755))
+	rec, _ := json.Marshal(Record{App: "freshrss", Draft: sd.ID, HostPort: port, Installed: time.Now(), Op: "test"})
+	must(t, os.WriteFile(filepath.Join(appDir, "store.json"), rec, 0o600))
+	compose := fmt.Sprintf("services:\n  freshrss:\n    image: %s\n    container_name: freshrss\n    environment: {PORT: \"80\", DBFILES: \"data/users/db.sqlite\"}\n    ports: [\"127.0.0.1:%d:80\"]\n    volumes: [%q]\n",
+		r.ref, port, dir+":/config")
+	must(t, os.WriteFile(filepath.Join(appDir, "compose.yaml"), []byte(compose), 0o600))
+	r.services = append(r.services, "freshrss")
+	if out, err := r.d.Run(r.ctx, "docker", "compose", "-f", filepath.Join(appDir, "compose.yaml"), "up", "-d"); err != nil {
+		t.Fatalf("compose up: %v %s", err, out)
+	}
+	t.Cleanup(func() {
+		r.d.cmd(context.Background(), "docker", "compose", "-f", filepath.Join(appDir, "compose.yaml"), "down").Run()
+	})
+	ent, ok, err := r.e.Entry("freshrss")
+	if err != nil || !ok || !ent.Copies.Whole {
+		t.Fatalf("its entry: %+v %v %v", ent, ok, err)
+	}
+	must(t, r.e.waitEntry(r.ctx, ent, "freshrss"))
+	r.own("freshrss", "data/users/db.sqlite")
+	r.own("freshrss", "data/users/db.sqlite-shm")
+	must(t, os.WriteFile(filepath.Join(dir, "fail-2"), nil, 0o644))
+	r.pend("freshrss", "v2")
+	op, err := r.update("freshrss")
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	r.runs("freshrss", "v1")
+	r.restored("freshrss", "data/users/db.sqlite", "migrated by 1")
+	r.restored("freshrss", "config.php", "<?php // v1")
+	for _, rel := range []string{"made-by-2.txt", "data/users/db.sqlite-wal"} {
+		if _, err := os.Lstat(filepath.Join(dir, rel)); err == nil {
+			t.Errorf("%s, which v2 made, is still in place", rel)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, rel+setAsideMark+op.ID)); err != nil {
+			t.Errorf("%s wasn't set aside: %v", rel, err)
+		}
+	}
+	if !slices.Contains(op.Update.Skipped, "freshrss: link") {
+		t.Errorf("the link isn't listed as skipped: %v", op.Update.Skipped)
+	}
+	if l, err := os.Readlink(filepath.Join(dir, "link")); err != nil || l != "/etc/hostname" {
+		t.Errorf("the link: %q %v", l, err)
+	}
+}
+
+// ---- Plex: an entry that updates itself ----
+
+func newPlex(t *testing.T, extra ...string) *realStack {
+	r := newReal(t, realOpts{services: append([]string{"plex"}, extra...),
+		images: map[string][]string{"v1": {"APPV=1.40.0"}, "v2": {"APPV=1.41.0"}}})
+	r.pend("plex", "v2")
+	return r
+}
+
+func (r *realStack) plexDB() string { return stackRows["plex"].Files[0] }
+
+// Plex on VERSION latest: the update fails; the put-back's start of the old
+// image downloads the failing version onto the restored files, so it fails
+// too. With VERSION pinned to the version it ran (the runbook's fix), recover
+// restores again and makes it with the pinned value.
+func TestARealPlexOnLatestIsRestoredAgainWithItsVersionPinned(t *testing.T) {
+	r := newPlex(t)
+	must(t, os.WriteFile(r.path("plex", "fail-1.41.0"), nil, 0o644))
+	r.e.crash = func(step string) bool {
+		if step == "phase "+phaseTagged {
+			// From now on, the newest version is the one that fails.
+			must(t, os.WriteFile(r.path("plex", "newest"), []byte("1.41.0"), 0o644))
+		}
+		return false
+	}
+	op, _ := r.update("plex")
+	r.e.crash = nil
+	got := r.op(op.ID)
+	if got.State != "rollback_failed" || got.Update.SelfVersion != "1.40.0" {
+		t.Fatalf("%s, recorded %q", got.State, got.Update.SelfVersion)
+	}
+	r.env["plex"] = map[string]string{"VERSION": "1.40.0"}
+	r.writeCompose()
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("recover ends it %s", got.State)
+	}
+	r.runs("plex", "v1")
+	if v, err := r.e.containerVersion(r.ctx, "plex"); err != nil || v != "1.40.0" {
+		t.Errorf("plex runs on VERSION %q (%v)", v, err)
+	}
+	r.restored("plex", r.plexDB(), "migrated by 1.40.0")
+}
+
+// Plex: a guard refusal at rule 4.4 puts it back without compose, and the
+// Store isn't locked.
+func TestARealPlexGuardRefusalRunsNoCompose(t *testing.T) {
+	r := newPlex(t, "homepage")
+	before := r.snapshot()
+	r.e.crash = func(step string) bool {
+		if step == "phase "+phaseTagged {
+			r.top = netChange
+			r.writeCompose()
+		}
+		return false
+	}
+	op, err := r.update("plex")
+	r.e.crash = nil
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if n := r.run.upCount(); n != 0 {
+		t.Errorf("compose ran %d times", n)
+	}
+	if err := r.e.ready(); err != nil {
+		t.Errorf("the Store is locked: %v", err)
+	}
+	if c, _ := r.live("plex"); c.ID != before["plex"].ID || !c.Running {
+		t.Errorf("plex: %+v", c)
+	}
+	r.tagNames(r.ref, "v1")
+}
+
+// Plex: the engine stops while the copies are taken: its old container is
+// started again as it was (the new version never ran), with no compose run.
+func TestARealPlexStopMidCopyStartsItsOldContainer(t *testing.T) {
+	r := newPlex(t)
+	before := r.snapshot()
+	stop := make(chan struct{})
+	r.e.Stopping = stop
+	r.e.crash = func(step string) bool {
+		if step == "phase "+phaseCopying {
+			close(stop)
+		}
+		return false
+	}
+	op, _ := r.update("plex")
+	r.e.crash = nil
+	if op.ID == "" {
+		t.Fatal("no op")
+	}
+	if c, _ := r.live("plex"); c.ID != before["plex"].ID || !c.Running {
+		t.Errorf("plex's old container isn't running again: %+v", c)
+	}
+	if n := r.run.upCount(); n != 0 {
+		t.Errorf("compose ran %d times", n)
+	}
+	r.e.Stopping = nil
+	if got := r.op(op.ID); got.State == "running" {
+		r.recover()
+	}
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("%s", got.State)
+	}
+	r.runs("plex", "v1")
+	r.restored("plex", r.plexDB(), "migrated by 1.40.0")
+	if n := r.run.upCount(); n != 0 {
+		t.Errorf("compose ran %d times", n)
+	}
+}
