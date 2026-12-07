@@ -348,6 +348,13 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 				if serr := e.save(op); serr != nil {
 					e.setUnsaved(op, serr)
 				}
+				if op.Kind == "update" && op.State == "rollback_failed" {
+					// A person's recover of a rollback_failed update: the
+					// engine's start leaves those as they are, so it's theirs
+					// to run again.
+					e.logf(op.ID, "→ the engine is stopping: run aurora-store recover again once it's back to put %s back", op.App)
+					return fmt.Errorf("%v; the engine stopped while putting it back, and its start leaves a rollback_failed update as it is: run aurora-store recover again once it's back", cause)
+				}
 				e.logf(op.ID, "→ the engine is stopping: its next start puts %s back", op.App)
 				return fmt.Errorf("%v; the engine stopped while putting it back, so its next start puts it back", cause)
 			}

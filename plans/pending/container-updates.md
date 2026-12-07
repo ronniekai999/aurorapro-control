@@ -207,7 +207,8 @@ These rules hold in every step below.
    **The dry-run guard**: `docker compose up -d --no-deps --dry-run <service> --pull=never` (with the
    scratch override for apply-settings), run once the tag has moved (rule 4.3) and before
    anything is stopped, refusing unless every line of its output is one the step's test pins,
-   for the compose version CI and the server both run, as recreating only that service's
+   for the compose version CI and the server both run (5.8.1: the guard asks `docker compose
+   version --short` first and refuses any other answer, or none), as recreating only that service's
    containers; any other line refuses, and a refusal runs the put-back. It also runs before
    every compose command a put-back (rule 5.3) or `settings_up` runs, since a project-level
    change deployed meanwhile (a network's settings) is in no service's hash; its pinned lines
@@ -331,7 +332,9 @@ These rules hold in every step below.
       or a restore that fails (no room, a read or write error), and the put-back stops
       here: the container(s) left stopped, the op `rollback_failed`, naming why. That's the
       one case an update leaves an app down on purpose (down and intact beats up on a
-      half-restored database), and `aurora-store recover` runs the put-back again from the
+      half-restored database; Docker keeps it stopped across its own restart under
+      `restart: unless-stopped`, which every service in `server/` and every Store app has,
+      but starts one with `restart: always` again), and `aurora-store recover` runs the put-back again from the
       top. A restore once begun finishes: an engine stop during one waits for it, finishes
       5.2 and 5.3 (seconds: nothing is pulled), and leaves only 5.4's probe to the next
       start's recover, so the old version is up while the engine is down.
@@ -434,7 +437,10 @@ These rules hold in every step below.
       the version the op recorded, which 5.3 then recreates it with; when the old version is
       up and only answered late, recover probes it again and restores nothing over what it
       wrote, or `aurora-store abandon` leaves it as it is). An engine stop during this wait
-      leaves the op to the next start's recover; it isn't marked `rollback_failed`.
+      leaves the op to the next start's recover; it isn't marked `rollback_failed`. One
+      during `aurora-store recover` of an op already `rollback_failed` leaves it so, which
+      the engine's start leaves as it is, so the person runs recover again (its log and
+      error say so).
    Afterwards the entry reads `failed last time` when the put-back followed a failed probe or
    start (except step 1.3's "can't tell" cases), and `update` when it followed an engine
    stop, a crash, a refusal before any container changed, or rule 4.6's refusal after the
@@ -647,7 +653,7 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   the containerd image store: the scratch daemon's Docker 29.9.3, and CI's runner, whose
   image brings Docker 28.0.4; the server runs 29.10.1, which neither is):
   - The Check now that desktop drafts 3.2's deploy ran on the server (step 1.1's engine,
-    Dec 7; its output, names and states only) read no entry `settings changed`: compose's
+    Dec 7 02:46 UTC, Dec 6 in Indianapolis; its output, names and states only) read no entry `settings changed`: compose's
     hash run by the engine under systemd matched every label of containers made from a
     root shell, with
     Plex's, Caddy's and wg-easy's profiles active (`COMPOSE_PROFILES`).

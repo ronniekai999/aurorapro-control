@@ -520,11 +520,23 @@ var guardVerbs = map[guardKind]map[string]bool{
 // errGuard is the dry-run guard's refusal, in fixed words.
 const errGuard = fixedErr("compose's dry run showed something besides this entry's own containers, so nothing was run")
 
+// pinnedCompose is the compose version dryLineRE's lines were pinned for (and
+// halfMade's temporary names measured on). The guard asks compose's version
+// before its dry run and refuses any other, so after an upgrade on the server
+// every update, and every compose a put-back runs, is refused until a reviewed
+// change pins that version's lines (rule 3).
+const pinnedCompose = "5.8.1"
+
+const errComposeVersion = fixedErr("this server's docker compose isn't 5.8.1, the version the Store's dry-run guard was checked with, so nothing was run; a reviewed change must pin the new version's lines first")
+
 // dryRunGuard runs compose's dry run of up -d --no-deps for svcs (with the
 // scratch override naming image, when image isn't "") and refuses unless
 // every line is one pinned for kind, naming only svcs' containers, and every
 // one of them is named. Compose's output is never logged (rule 9).
 func (e *Engine) dryRunGuard(ctx context.Context, ent UpdateEntry, svcs []string, image string, kind guardKind) error {
+	if v, err := e.stdout(ctx, "docker", "compose", "version", "--short"); err != nil || strings.TrimSpace(v) != pinnedCompose {
+		return errComposeVersion
+	}
 	args := ent.composeArgs()
 	if image != "" {
 		scratch, err := e.scratchOverride(ent, svcs, image)

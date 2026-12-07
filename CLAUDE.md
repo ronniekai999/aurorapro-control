@@ -257,8 +257,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
   owner, group and mode (each written first as `.aurora-store-restore-<random>` beside its
-  place, then renamed over it: an engine killed in between leaves that file, a full copy,
-  for a person to remove), makes again a folder the new version removed (with its
+  place, then renamed over it: an engine killed in between leaves that file, a copy,
+  partial if it was killed mid-write, for a person to remove), makes again a folder the new version removed (with its
   recorded owner, group and mode), renames aside each file it replaces
   (`<name>.aurora-store-<op>`, kept; a name too long for that keeps what fits of its start,
   then `~` and 8 hex of its hash, and on a filesystem with shorter names, 8 hex of the
@@ -336,8 +336,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   each compose a put-back runs) refuses unless every line is one `dryLineRE` pins (the
   lines of compose 5.8.1, the server's version on Dec 6; a real-Docker test sees each):
   any warning refuses, a changed network or an orphan container in the project (stopped
-  or running) included, and a compose upgrade refuses every update until a reviewed PR
-  adds its lines. Every compose up of an update or a put-back, and its dry run, ends
+  or running) included. It asks `docker compose version --short` first and refuses
+  anything but `5.8.1`, so a compose upgrade refuses every update, and every compose a
+  put-back runs, until a reviewed PR pins the new version's lines. Every compose up of an update or a put-back, and its dry run, ends
   `--pull=never`: compose never pulls then, whatever a service's `pull_policy` says.
   After the recreate each new container must be made from the candidate (a tag moved
   meanwhile is put back, the candidate not blamed). A Store app whose catalog has
@@ -381,7 +382,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   old version is still stopped and the update's own recreate: what an outside start of
   the old version writes then, a put-back's first pass restores over (it's in the
   set-aside file). A failed restore leaves the app stopped and the op
-  `rollback_failed`, its tag still on the new image: never start it by hand; run
+  `rollback_failed`, its tag still on the new image (stopped across a daemon restart only
+  under `restart: unless-stopped`, as every service in `server/` and every Store app has;
+  one with `restart: always` would start again then): never start it by hand; run
   `aurora-store recover` (`POST /v1/recover` answers once it starts; `GET /v1/recover`,
   root's, gives the last recover's end and problems). The journal's database copies
   hold what the apps keep there (API keys, password hashes; wg-easy's WireGuard private

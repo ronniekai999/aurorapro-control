@@ -32,6 +32,14 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return last + "\n", nil, true
 	}
 	switch {
+	case len(args) == 3 && args[0] == "compose" && args[1] == "version" && args[2] == "--short":
+		if d.composeVersion == "!" {
+			return "", errors.New("exit 1"), true
+		}
+		if d.composeVersion != "" {
+			return d.composeVersion + "\n", nil, true
+		}
+		return "5.8.1\n", nil, true
 	case args[0] == "inspect" && len(args) > 4 && args[4] == "{{.RestartCount}} {{.State.Status}} {{.State.ExitCode}}":
 		c, ok := d.containers[last]
 		if !ok {
@@ -477,6 +485,42 @@ func TestADryRunShowingAnythingElseRefusesAndChangesNothing(t *testing.T) {
 	}
 }
 
+// Compose's lines are pinned for one version: any other, or none read,
+// refuses before the dry run, an update's and a put-back's alike.
+func TestAComposeOtherThanThePinnedVersionRefuses(t *testing.T) {
+	for _, v := range []string{"5.9.0", "v5.8.1", "5.8.10", "!"} {
+		t.Run(v, func(t *testing.T) {
+			e, d, _, oldID := updateFixture(t)
+			d.composeVersion = v
+			s := stateOf(t, e, "homepage")
+			op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+			if err == nil || op.State != "rolled_back" || !strings.Contains(err.Error(), string(errComposeVersion)) {
+				t.Fatalf("update: %v (%s)", err, op.State)
+			}
+			if d.callIndex([]string{"--dry-run"}, "") >= 0 || d.callIndex([]string{"stop"}, "") >= 0 {
+				t.Error("compose's dry run, or a stop, ran on an unpinned compose")
+			}
+			if c := d.container("homepage"); c.id != oldID || !c.running {
+				t.Errorf("homepage runs %s", c.id)
+			}
+		})
+	}
+	t.Run("a put-back's", func(t *testing.T) {
+		e, d, p, _ := updateFixture(t)
+		failNew(p, d, "homepage")
+		d.onUp = func([]string) { d.composeVersion = "5.9.0" }
+		s := stateOf(t, e, "homepage")
+		op, _ := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+		got, _, _ := e.OpByID(op.ID)
+		if got.State != "rollback_failed" {
+			t.Fatalf("%s", got.State)
+		}
+		if d.container("homepage").id != iid("e") {
+			t.Error("compose ran on an unpinned compose")
+		}
+	})
+}
+
 func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -621,6 +665,46 @@ func TestAStopDuringThePutBacksWaitLeavesItToRecover(t *testing.T) {
 	}
 	if after := stateOf(t, e, "homepage"); after.State != StateFailed {
 		t.Errorf("its probe failed before the stop: %+v", after)
+	}
+}
+
+// A stop during a person's recover of a rollback_failed update leaves it so,
+// and the engine's start leaves those as they are: its error says to run
+// recover again, never that the next start puts it back.
+func TestAStopDuringARecoverOfARollbackFailedUpdateSaysToRunItAgain(t *testing.T) {
+	e, d, p, oldID := updateFixture(t)
+	failNew(p, d, "homepage")
+	d.onUp = func([]string) { d.dryExtra = " Network mediastack_default Creating \n" }
+	s := stateOf(t, e, "homepage")
+	op, _ := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+	if got, _, _ := e.OpByID(op.ID); got.State != "rollback_failed" {
+		t.Fatalf("%s", got.State)
+	}
+	stop := make(chan struct{})
+	e.Stopping = stop
+	d.dryExtra = ""
+	p.answer = func(string, string) error { return errors.New("answered 500") }
+	d.onUp = func([]string) {
+		if d.containers["homepage"].id == oldID {
+			close(stop)
+		}
+	}
+	errs := e.RecoverNow(context.Background())
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "run aurora-store recover again") || strings.Contains(errs[0].Error(), "next start puts it back") {
+		t.Fatalf("recover: %v", errs)
+	}
+	if got, _, _ := e.OpByID(op.ID); got.State != "rollback_failed" {
+		t.Fatalf("a stop during the wait leaves it rollback_failed, not %s", got.State)
+	}
+	e.Stopping, d.onUp, p.answer = nil, nil, nil
+	if errs := e.RecoverAtStart(context.Background()); len(errs) != 1 {
+		t.Fatalf("the engine's start: %v", errs)
+	}
+	if errs := e.RecoverNow(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover again: %v", errs)
+	}
+	if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+		t.Errorf("recover again ends it %s", got.State)
 	}
 }
 

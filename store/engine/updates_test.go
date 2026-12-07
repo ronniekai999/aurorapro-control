@@ -89,6 +89,9 @@ type updDocker struct {
 	// read of a container (live) and of its mounts (anonVolume).
 	onLive, onMounts func(name string)
 	dryOmit          map[string]bool // services a dry run prints nothing for
+	// composeVersion is what compose version --short prints ("" is 5.8.1,
+	// the version the guard pins).
+	composeVersion string
 }
 
 type tempContainer struct {
