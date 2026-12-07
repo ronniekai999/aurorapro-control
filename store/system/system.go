@@ -69,6 +69,39 @@ func (h HTTP) Health(ctx context.Context, port int, path string) error {
 	return nil
 }
 
+// HealthAt checks http://<addr><path> answers 200: an update's probe of an app
+// on the address Docker publishes its port at (the arrs and SABnzbd publish on
+// ADMIN_BIND, not 127.0.0.1). addr is host:port, from docker inspect.
+func (h HTTP) HealthAt(ctx context.Context, addr, path string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || net.ParseIP(host) == nil {
+		return fmt.Errorf("%q isn't an address and port", addr)
+	}
+	if p, err := strconv.Atoi(port); err != nil || p <= 0 || p > 65535 {
+		return fmt.Errorf("%q isn't an address and port", addr)
+	}
+	if !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("%q isn't a path", path)
+	}
+	c := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+path, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("answered %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// The engine asks for HealthAt through this interface.
+var _ engine.AddrProber = HTTP{}
+
 // FrontPage checks http://127.0.0.1:<port>/ answers as a draft's app's
 // front page may (frontPageOK); a redirect isn't followed.
 func (h HTTP) FrontPage(ctx context.Context, port int) error {

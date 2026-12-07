@@ -26,6 +26,7 @@ import (
 type updContainer struct {
 	image, id, hash string
 	running         bool
+	restarts        int // Docker's RestartCount (update_test.go's probes read it)
 }
 
 type updDocker struct {
@@ -62,6 +63,13 @@ type updDocker struct {
 	// afterTagsRead runs after each read of an image's tag count, with the
 	// fake's lock held (it may change the maps, not call the fake).
 	afterTagsRead func(id string)
+	// For an update (update_test.go): each service's published ports
+	// (inspect's JSON), extra lines a dry run prints, a compose up that
+	// fails, and a hook after each compose up (with the lock held).
+	ports    map[string]string
+	dryExtra string
+	failUp   bool
+	onUp     func(svcs []string)
 }
 
 // Output is stdout alone, as system.Exec's: a failed command prints nothing
@@ -118,6 +126,9 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		d.mu.Lock()
 	}
 	defer d.mu.Unlock()
+	if out, err, ok := d.updateCmd(args); ok {
+		return out, err
+	}
 	switch {
 	case len(args) > 2 && args[0] == "inspect" && args[1] == "--type":
 		if d.failInspect[last] {

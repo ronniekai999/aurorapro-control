@@ -1,0 +1,621 @@
+package engine
+
+// Container updates (plans/pending/container-updates.md), step 1.2: an update
+// of one entry (rule 4), its put-back (rule 5), the dry-run guard (rule 3) and
+// the probes (rule 8).
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
+)
+
+const (
+	rollbackRepo = "aurora-store/rollback"
+	// updatePrecheck bounds rule 4.1's checks together, so a write on the
+	// proposer's socket answers inside its 30 s.
+	updatePrecheck = 20 * time.Second
+	// probeOnceTimeout bounds rule 4.1's one try of the app as it runs now.
+	probeOnceTimeout = 10 * time.Second
+	// runningFor is how long an entry with no published port must run
+	// without a restart to count as answering (rule 8).
+	runningFor = 60 * time.Second
+
+	// An update's phases (rule 4.3), saved before each step's command runs.
+	phaseTagged     = "tagged"
+	phaseStopping   = "stopping"
+	phaseCopying    = "copying"
+	phaseRecreating = "recreating"
+	phaseProbing    = "probing"
+)
+
+// UpdateRun is an update op's record (Op.Update): what it set out to do and
+// how far it got. The put-back reads it, with the containers' live state, and
+// never which steps the journal marked done (rule 5).
+type UpdateRun struct {
+	// Entry is the entry as the list had it when the update began, so a
+	// put-back after the list changed (an app removed) still knows its
+	// project, services and probes.
+	Entry UpdateEntry `json:"entry"`
+	// Ref is the reference its compose files name: the candidate is tagged
+	// onto it. Made is the reference its containers were made from; the two
+	// differ for an update to another reference (rule 2's reference change).
+	Ref  string `json:"ref"`
+	Made string `json:"made"`
+	// Running is the image its containers ran, kept under Rollback;
+	// Candidate the image brought in, with its registry digest.
+	Running   string `json:"running"`
+	Candidate string `json:"candidate"`
+	Digest    string `json:"digest,omitempty"`
+	Rollback  string `json:"rollback"`
+	// RefTag keeps what Ref named before the update, for a reference change
+	// (rule 4.2); RefNamed says Ref named an image then (else the put-back
+	// untags it).
+	RefTag   string `json:"ref_tag,omitempty"`
+	RefNamed bool   `json:"ref_named,omitempty"`
+	// Phase is how far it got (rule 4.3), saved before each step's command.
+	Phase string `json:"phase,omitempty"`
+	// CopiesComplete is rule 4.6's: every copy written and synced.
+	CopiesComplete bool `json:"copies_complete,omitempty"`
+	// NewRan is rule 5.1's: a container was found made from the new image
+	// before the update's own recreate, so the new version ran without
+	// copies (kept for every later pass).
+	NewRan bool `json:"new_ran,omitempty"`
+	// Failed is set when the new image failed its start or its probe: the
+	// entry then reads failed last time once it's put back.
+	Failed bool `json:"failed,omitempty"`
+	// Reason is, for a put-back the entry should read `update` after, the
+	// words it reads with (the guard's refusal, say).
+	Reason string `json:"reason,omitempty"`
+}
+
+func rollbackTag(entry, op string) string { return rollbackRepo + ":" + entry + "-" + op }
+
+// errLaterProbes refuses the entries whose probes come with step 1.3, so an
+// engine with 1.2 alone can't update them with only a 60-second probe.
+const errLaterProbes = fixedErr("the Store can't update this entry yet: its probe comes with a later step")
+
+// errSettingsUnknown refuses an entry whose copies aren't known.
+const errSettingsUnknown = fixedErr("what to copy before updating it isn't known, so the Store doesn't update it")
+
+// Update applies the candidate the last check downloaded for entry name
+// (rule 4). running and candidate are the image ids the caller showed: the
+// update is refused when either has changed since, so a pull or a reinstall
+// in between never has an older image applied over it.
+func (e *Engine) Update(ctx context.Context, name, running, candidate string, by Who, started func(opID string)) (Op, error) {
+	if err := by.Check(); err != nil {
+		return Op{}, err
+	}
+	if !e.mu.TryLock() {
+		return Op{}, ErrBusy
+	}
+	defer e.mu.Unlock()
+	if err := e.ready(); err != nil {
+		return Op{}, err
+	}
+	run, err := e.updatePrecheck(ctx, name, running, candidate)
+	if err != nil {
+		return Op{}, err
+	}
+	if e.stopping() {
+		return Op{}, errNotNow
+	}
+	op, err := e.newOp("update", name, catalog.Settings{}, by)
+	if err != nil {
+		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
+	}
+	op.Update = run
+	run.Rollback = rollbackTag(name, op.ID)
+	if err := e.save(op); err != nil {
+		return *op, e.rollback(ctx, op, err)
+	}
+	if started != nil {
+		started(op.ID)
+	}
+	e.logf(op.ID, "→ update %s (%s)", name, by.from())
+	if err := e.update(ctx, op); err != nil {
+		if errors.Is(err, errCrash) {
+			return *op, err
+		}
+		return *op, e.rollback(ctx, op, err)
+	}
+	if err := e.setEntryAfter(op, StateCurrent); err != nil {
+		e.logf(op.ID, "! the update list couldn't be written (%v); the next check reads it again", err)
+	}
+	e.logf(op.ID, "done: %s runs its new image", name)
+	return *op, e.finish(op)
+}
+
+// updatePrecheck is rule 4.1, before anything changes and within
+// updatePrecheck: a refusal journals nothing.
+func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate string) (*UpdateRun, error) {
+	ctx, cancel := context.WithTimeout(ctx, updatePrecheck)
+	defer cancel()
+	ent, ok, err := e.Entry(name)
+	switch {
+	case err != nil:
+		return nil, err
+	case !ok:
+		return nil, fmt.Errorf("%s isn't on the Store's update list", clipID(name))
+	case ent.Group == GroupPlumbing || ent.Group == GroupMonitoring:
+		return nil, errLaterProbes
+	case ent.Settings == SettingsUnknown:
+		return nil, errSettingsUnknown
+	}
+	for _, p := range ent.Probes {
+		if p.Kind == "later" {
+			return nil, errLaterProbes
+		}
+	}
+	u, err := e.readUpdates()
+	if err != nil {
+		return nil, fmt.Errorf("the update list can't be read: %v", err)
+	}
+	var st EntryState
+	for _, s := range u.Entries {
+		if s.Name == name {
+			st = s
+		}
+	}
+	switch {
+	case st.State != StateUpdate && st.State != StateFailed:
+		return nil, fixedErr("the last check found no update for it; check again")
+	case st.Running != running || st.Candidate != candidate || running == "" || candidate == "":
+		return nil, fixedErr("its images changed since the list was shown; check again")
+	}
+	var made string
+	for i, svc := range ent.Services {
+		c, ok, err := e.inspectContainer(ctx, svc)
+		switch {
+		case err != nil:
+			return nil, err
+		case !ok:
+			return nil, fixedErr("its container isn't there")
+		case !c.Running:
+			return nil, fixedErr("its container isn't running (an update never starts one)")
+		case c.ID != running:
+			return nil, fixedErr("its images changed since the list was shown; check again")
+		case i > 0 && c.Image != made:
+			return nil, fixedErr("its containers were made from different image references")
+		}
+		made = c.Image
+	}
+	if e.candidateID(ctx, name) != candidate {
+		return nil, fixedErr("its images changed since the list was shown; check again")
+	}
+	if !ent.Own {
+		if err := e.rootOnly(ent); err != nil {
+			e.logf("", "update %s: %v", name, err)
+			return nil, fixedErr(ReasonNotRoots)
+		}
+	}
+	var ref string
+	for i, svc := range ent.Services {
+		r, err := e.composeRef(ctx, ent, svc)
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 && r != ref {
+			return nil, fixedErr("its services name different images")
+		}
+		ref = r
+	}
+	if pinned(ref) {
+		return nil, fixedErr("its compose files pin it to a digest")
+	}
+	if err := e.sameSettings(ctx, ent, made); err != nil {
+		return nil, err
+	}
+	for _, svc := range ent.Services {
+		if err := e.probeOnce(ctx, ent, svc); err != nil {
+			return nil, fmt.Errorf("it isn't answering now, so it isn't updated (%v)", err)
+		}
+	}
+	if ent.Settings != "" {
+		// Rule 6's copies come with this step's next part; until then an
+		// entry with something to copy is refused before anything changes.
+		return nil, errCopiesNotYet
+	}
+	return &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest}, nil
+}
+
+// errCopiesNotYet refuses, for now, an entry whose update copies databases.
+const errCopiesNotYet = fixedErr("its databases' copies aren't built yet, so the Store doesn't update it")
+
+// sameSettings is rule 3: each service's settings hash, with its image set to
+// made, equals its container's label.
+func (e *Engine) sameSettings(ctx context.Context, ent UpdateEntry, made string) error {
+	for _, svc := range ent.Services {
+		c, ok, err := e.inspectContainer(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fixedErr("its container isn't there")
+		}
+		h, err := e.settingsHash(ctx, ent, svc, made)
+		if err != nil {
+			return err
+		}
+		if h != c.Hash {
+			return fixedErr("its settings changed since its container was made; apply them on the server first (aurora-store updates apply-settings " + ent.Name + ")")
+		}
+	}
+	return nil
+}
+
+// update is rule 4.2 on, with the lock held and the op journaled.
+func (e *Engine) update(ctx context.Context, op *Op) error {
+	run := op.Update
+	ent := run.Entry
+	// 4.2: the running image kept under the op's own tag, and, for a
+	// reference change, what that reference names now.
+	if _, err := e.Run.Run(ctx, "docker", "tag", run.Running, run.Rollback); err != nil {
+		return fixedErr("its running image couldn't be tagged to keep it")
+	}
+	if run.Ref != run.Made {
+		id, ok, err := e.imageID(ctx, run.Ref)
+		if err != nil {
+			return err
+		}
+		if ok {
+			run.RefTag, run.RefNamed = run.Rollback+"-ref", true
+			if _, err := e.Run.Run(ctx, "docker", "tag", id, run.RefTag); err != nil {
+				return fixedErr("its new reference's image couldn't be tagged to keep it")
+			}
+		}
+	}
+	if err := e.step(op, "kept the running image"); err != nil {
+		return err
+	}
+	// 4.3: the one undo, then the candidate onto the app's own reference.
+	if err := e.push(op, Undo{Kind: "put_back", App: op.App}); err != nil {
+		return err
+	}
+	if err := e.setPhase(op, phaseTagged); err != nil {
+		return err
+	}
+	if _, err := e.Run.Run(ctx, "docker", "tag", run.Candidate, run.Ref); err != nil {
+		return fixedErr("its new image couldn't be tagged onto its reference")
+	}
+	if err := e.step(op, "tagged the new image"); err != nil {
+		return err
+	}
+	// 4.4: the dry-run guard.
+	if err := e.dryRunGuard(ctx, ent, ent.Services, "", guardUpdate); err != nil {
+		run.Reason = err.Error()
+		return err
+	}
+	if err := e.step(op, "compose's dry run shows only this entry's containers recreated"); err != nil {
+		return err
+	}
+	// 4.6 (rule 6's copies) comes with this step's next part.
+	// 4.7: recreate.
+	if err := e.setPhase(op, phaseRecreating); err != nil {
+		return err
+	}
+	if err := e.composeUp(ctx, ent, ent.Services, ""); err != nil {
+		run.Failed = true
+		return fixedErr("its new containers couldn't be made")
+	}
+	if err := e.step(op, "made the new containers"); err != nil {
+		return err
+	}
+	// 4.8: wait for the probe.
+	if err := e.setPhase(op, phaseProbing); err != nil {
+		return err
+	}
+	for _, svc := range ent.Services {
+		e.logf(op.ID, "→ waiting for %s to answer (the Store waits up to %s)", svc, waitWords(e.HealthTimeout))
+		if err := e.waitEntry(ctx, ent, svc); err != nil {
+			if !errors.Is(err, errStopping) {
+				run.Failed = true
+			}
+			return fmt.Errorf("%s: %v", svc, err)
+		}
+	}
+	return e.step(op, "the new version answers")
+}
+
+// setPhase saves how far the update got, before the step's command runs.
+func (e *Engine) setPhase(op *Op, phase string) error {
+	if e.crash != nil && e.crash("phase "+phase) {
+		return errCrash
+	}
+	op.Update.Phase = phase
+	return e.save(op)
+}
+
+// ---- the dry-run guard (rule 3) ----
+
+// The lines compose prints for a dry run, pinned for the compose version CI
+// and the server run (5.8.1, Dec 6: no TTY, a space first and last, and no
+// "DRY-RUN MODE" prefix). Any other line refuses.
+var dryLineRE = regexp.MustCompile(`^ Container ([A-Za-z0-9][A-Za-z0-9_.-]*) (Running|Recreate|Recreated|Creating|Created|Starting|Started) $`)
+
+// What a dry run may show for each container: an update's recreates it; a
+// put-back's may also make a missing one, start a stopped one, or leave an
+// up-to-date one running.
+type guardKind int
+
+const (
+	guardUpdate guardKind = iota
+	guardPutBack
+)
+
+var guardVerbs = map[guardKind]map[string]bool{
+	guardUpdate:  {"Recreate": true, "Recreated": true, "Starting": true, "Started": true},
+	guardPutBack: {"Recreate": true, "Recreated": true, "Creating": true, "Created": true, "Starting": true, "Started": true, "Running": true},
+}
+
+// errGuard is the dry-run guard's refusal, in fixed words.
+const errGuard = fixedErr("compose's dry run showed something besides this entry's own containers, so nothing was run")
+
+// dryRunGuard runs compose's dry run of up -d --no-deps for svcs (with the
+// scratch override naming image, when image isn't "") and refuses unless
+// every line is one pinned for kind, naming only svcs' containers, and every
+// one of them is named. Compose's output is never logged (rule 9).
+func (e *Engine) dryRunGuard(ctx context.Context, ent UpdateEntry, svcs []string, image string, kind guardKind) error {
+	args := ent.composeArgs()
+	if image != "" {
+		scratch, err := e.scratchOverride(ent, svcs, image)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(scratch)
+		args = append(args, "-f", scratch)
+	}
+	args = append(append(args, "up", "-d", "--no-deps", "--dry-run"), svcs...)
+	out, err := e.Run.Run(ctx, "docker", args...)
+	if err != nil {
+		return errGuard
+	}
+	want := map[string]bool{}
+	for _, s := range svcs {
+		want[s] = true
+	}
+	seen := map[string]bool{}
+	for _, l := range strings.Split(out, "\n") {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		m := dryLineRE.FindStringSubmatch(l)
+		if m == nil || !want[m[1]] || !guardVerbs[kind][m[2]] {
+			return errGuard
+		}
+		seen[m[1]] = true
+	}
+	for _, s := range svcs {
+		if !seen[s] {
+			return errGuard
+		}
+	}
+	return nil
+}
+
+// scratchOverride writes a compose override in the engine's own folder naming
+// image for svcs (never a project's own files: the Always/Never list).
+func (e *Engine) scratchOverride(ent UpdateEntry, svcs []string, image string) (string, error) {
+	if !validRef(image) {
+		return "", fixedErr("its image reference can't be read")
+	}
+	dir := filepath.Join(e.StateDir, updateScratchDirN)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("services:\n")
+	for _, s := range svcs {
+		fmt.Fprintf(&b, "  %s:\n    image: %s\n", s, strconv.Quote(image))
+	}
+	p := filepath.Join(dir, "compose-"+ent.Name+".yaml")
+	return p, writeAtomic(p, []byte(b.String()), 0o600)
+}
+
+// ---- probes (rule 8) ----
+
+// AddrProber asks an app on the address Docker publishes its port at: the
+// arrs and SABnzbd publish on ADMIN_BIND, not 127.0.0.1 (rule 8).
+type AddrProber interface {
+	HealthAt(ctx context.Context, addr, path string) error
+}
+
+// probeOnce is rule 4.1's one try, of at most probeOnceTimeout and without
+// FirstLogin.Made.
+func (e *Engine) probeOnce(ctx context.Context, ent UpdateEntry, svc string) error {
+	ctx, cancel := context.WithTimeout(ctx, probeOnceTimeout)
+	defer cancel()
+	p := ent.Probes[svc]
+	switch p.Kind {
+	case "store":
+		a, err := e.entryApp(ent)
+		if err != nil {
+			return err
+		}
+		return e.healthCheck(a)(ctx)
+	case "http":
+		addr, ok, err := e.published(ctx, svc, p.Port)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return e.runningNow(ctx, svc)
+		}
+		return e.healthAt(ctx, addr, p.Path)
+	case "running":
+		return e.runningNow(ctx, svc)
+	}
+	return errLaterProbes
+}
+
+// entryApp is a Store app's catalog entry (or its draft's), for its probe.
+func (e *Engine) entryApp(ent UpdateEntry) (catalog.App, error) {
+	f, ok, err := e.Lookup(ent.Name)
+	if err != nil || !ok || f.App.ID == "" {
+		return catalog.App{}, fixedErr("its catalog entry can't be read, so it can't be asked")
+	}
+	return f.App, nil
+}
+
+func (e *Engine) healthAt(ctx context.Context, addr, path string) error {
+	ap, ok := e.Probe.(AddrProber)
+	if !ok {
+		return fixedErr("it can't be asked on its published address")
+	}
+	return ap.HealthAt(ctx, addr, path)
+}
+
+// runningNow says the container runs (a probe for one with no published port,
+// tried once).
+func (e *Engine) runningNow(ctx context.Context, svc string) error {
+	_, status, _, ok := e.containerState(ctx, svc)
+	if !ok || status != "running" {
+		return fixedErr("its container isn't running")
+	}
+	return nil
+}
+
+// published is the host address Docker publishes the container's port at
+// (0.0.0.0 read as 127.0.0.1); ok is false when it publishes none.
+func (e *Engine) published(ctx context.Context, svc string, port int) (string, bool, error) {
+	out, err := e.stdout(ctx, "docker", "inspect", "--type", "container", "--format", "{{json .NetworkSettings.Ports}}", svc)
+	if err != nil {
+		return "", false, fixedErr("its container couldn't be read")
+	}
+	var ports map[string][]struct {
+		HostIP   string `json:"HostIp"`
+		HostPort string `json:"HostPort"`
+	}
+	line := strings.TrimSpace(out)
+	if i := strings.LastIndex(line, "\n"); i >= 0 {
+		line = line[i+1:]
+	}
+	if err := json.Unmarshal([]byte(line), &ports); err != nil {
+		return "", false, fixedErr("its container couldn't be read")
+	}
+	for _, b := range ports[strconv.Itoa(port)+"/tcp"] {
+		hp, err := strconv.Atoi(b.HostPort)
+		if err != nil || hp <= 0 || hp > 65535 {
+			continue
+		}
+		host := b.HostIP
+		switch host {
+		case "", "0.0.0.0":
+			host = "127.0.0.1"
+		case "::":
+			host = "::1"
+		}
+		if net.ParseIP(host) == nil {
+			continue
+		}
+		return net.JoinHostPort(host, b.HostPort), true, nil
+	}
+	return "", false, nil
+}
+
+// waitEntry waits for one service's probe (rule 8) through waitFor: up to
+// HealthTimeout, ending early when its container exits, dies or restarts
+// crashLoop times. A Store app with FirstLogin.Made also runs that once its
+// health check passes, as an install does.
+func (e *Engine) waitEntry(ctx context.Context, ent UpdateEntry, svc string) error {
+	p := ent.Probes[svc]
+	var probe func(context.Context) error
+	var app catalog.App
+	switch p.Kind {
+	case "store":
+		a, err := e.entryApp(ent)
+		if err != nil {
+			return err
+		}
+		app, probe = a, e.healthCheck(a)
+	case "http":
+		probe = func(c context.Context) error {
+			addr, ok, err := e.published(c, svc, p.Port)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return e.ranFor(c, svc)
+			}
+			return e.healthAt(c, addr, p.Path)
+		}
+	case "running":
+		probe = func(c context.Context) error { return e.ranFor(c, svc) }
+	default:
+		return errLaterProbes
+	}
+	e.ranSince = map[string]time.Time{}
+	if err := e.waitFor(ctx, svc, probe); err != nil {
+		return err
+	}
+	if app.FirstLogin != nil && app.FirstLogin.Made != nil {
+		return e.adminMade(ctx, app)
+	}
+	return nil
+}
+
+// ranFor answers once the container has run, without a restart, for
+// RunningFor since the wait first saw it running.
+func (e *Engine) ranFor(ctx context.Context, svc string) error {
+	restarts, status, _, ok := e.containerState(ctx, svc)
+	if !ok || status != "running" {
+		delete(e.ranSince, svc)
+		return fixedErr("its container isn't running")
+	}
+	key := svc + "#" + strconv.Itoa(restarts)
+	first, seen := e.ranSince[key]
+	if !seen {
+		e.ranSince[key] = e.Now()
+		return fixedErr("it hasn't run long enough yet")
+	}
+	need := e.RunningFor
+	if need == 0 {
+		need = runningFor
+	}
+	if e.Now().Sub(first) < need {
+		return fixedErr("it hasn't run long enough yet")
+	}
+	return nil
+}
+
+// ---- the list after an op ----
+
+// setEntryAfter rewrites the entry in updates.json once an op on it ends
+// (rule 2): done, it reads current and runs its candidate; put back, it reads
+// as rule 5 says, still running its old image.
+func (e *Engine) setEntryAfter(op *Op, state string) error {
+	run := op.Update
+	u, err := e.readUpdates()
+	if err != nil {
+		return err
+	}
+	for i := range u.Entries {
+		s := &u.Entries[i]
+		if s.Name != op.App {
+			continue
+		}
+		switch state {
+		case StateCurrent:
+			s.State, s.Reason, s.Running = StateCurrent, "", run.Candidate
+			s.Candidate, s.Digest, s.Failed = "", "", ""
+		case StateFailed:
+			s.State, s.Reason, s.Running = StateFailed, "", run.Running
+			s.Candidate, s.Digest = run.Candidate, run.Digest
+			s.Failed = s.candidateKey()
+		default:
+			s.State, s.Reason, s.Running = StateUpdate, run.Reason, run.Running
+		}
+		return e.writeUpdates(u)
+	}
+	return nil
+}

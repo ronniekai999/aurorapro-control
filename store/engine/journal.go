@@ -193,6 +193,10 @@ type Op struct {
 	// couldn't be read or failed its rule.
 	ImageDigest  string `json:"image_digest,omitempty"`
 	ImageVersion string `json:"image_version,omitempty"`
+	// Update is an update's record (container updates, rule 4): App is then
+	// the entry's name, and its one undo, put_back, reads this with the
+	// containers' live state.
+	Update *UpdateRun `json:"update,omitempty"`
 }
 
 // Step is one finished step.
@@ -203,7 +207,7 @@ type Step struct {
 
 // Undo is how to take one change back.
 type Undo struct {
-	Kind   string `json:"kind"`             // remove_file, remove_key, remove_login, restore_file, remove_dir, compose_down, compose_up, caddy_reload
+	Kind   string `json:"kind"`             // remove_file, remove_key, remove_login, restore_file, remove_dir, compose_down, compose_up, caddy_reload, put_back (an update's, rule 5)
 	Path   string `json:"path,omitempty"`   // the file or folder
 	Backup string `json:"backup,omitempty"` // restore_file: the copy in the op's folder
 	App    string `json:"app,omitempty"`    // compose_down, compose_up, remove_key (whose database decides)
@@ -331,7 +335,22 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 			kept = true
 			continue
 		}
-		uerr := e.undo(ctx, u)
+		var uerr error
+		if u.Kind == "put_back" {
+			uerr = e.putBack(ctx, op)
+			if errors.Is(uerr, errLeaveForRecover) {
+				// The engine is stopping during the put-back's probe wait:
+				// the op is left as it is, and the next start's recover runs
+				// the put-back again (rule 5.4), never marked failed for it.
+				if serr := e.save(op); serr != nil {
+					e.setUnsaved(op, serr)
+				}
+				e.logf(op.ID, "→ the engine is stopping: its next start puts %s back", op.App)
+				return fmt.Errorf("%v; the engine stopped while putting it back, so its next start puts it back", cause)
+			}
+		} else {
+			uerr = e.undo(ctx, u)
+		}
 		leftIn := errors.Is(uerr, errLeftInPlace)
 		if uerr != nil && !leftIn {
 			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.What(), uerr))
@@ -364,6 +383,15 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		err = fmt.Errorf("%v (everything was put back but what its log says is kept)", cause)
 	} else {
 		err = fmt.Errorf("%v (everything was put back)", cause)
+	}
+	if op.Update != nil && op.State == "rolled_back" {
+		state := StateUpdate
+		if op.Update.Failed {
+			state = StateFailed
+		}
+		if uerr := e.setEntryAfter(op, state); uerr != nil {
+			e.logf(op.ID, "! the update list couldn't be written (%v); the next check reads it again", uerr)
+		}
 	}
 	if serr := e.save(op); serr != nil {
 		e.setUnsaved(op, serr)

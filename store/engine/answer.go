@@ -62,6 +62,21 @@ func (e *Engine) health(ctx context.Context, a catalog.App) error {
 // or has restarted crashLoop times since the wait began. Its error says
 // which, or that the wait ran out, with the check's last error.
 func (e *Engine) waitAnswers(ctx context.Context, a catalog.App) error {
+	return e.waitFor(ctx, a.ID, e.healthCheck(a))
+}
+
+// healthCheck is the app's health check as a check waitFor can run (an
+// update's one try runs it once too).
+func (e *Engine) healthCheck(a catalog.App) func(context.Context) error {
+	return func(c context.Context) error { return e.health(c, a) }
+}
+
+// waitFor waits for check, up to HealthTimeout, and lets the app go early
+// once its container (named name) has stopped (exited, or dead) or has
+// restarted crashLoop times since the wait began: every wait for an app to
+// answer goes through it (an install's through waitAnswers, an update's
+// through waitEntry).
+func (e *Engine) waitFor(ctx context.Context, name string, check func(context.Context) error) error {
 	// Restarts are counted from the first read that answers (after the
 	// first check that fails: an app that answers at once is never read),
 	// so a container compose didn't recreate isn't judged by its past ones.
@@ -70,11 +85,11 @@ func (e *Engine) waitAnswers(ctx context.Context, a catalog.App) error {
 	// sets it to 0 again at every start, the restart policy's included.
 	crashCode := -1
 	err := e.wait(ctx, e.HealthTimeout, func(c context.Context) error {
-		herr := e.health(c, a)
+		herr := check(c)
 		if herr == nil {
 			return nil
 		}
-		restarts, status, code, ok := e.containerState(c, a.ID)
+		restarts, status, code, ok := e.containerState(c, name)
 		if !ok {
 			return herr // can't tell: the wait goes on
 		}

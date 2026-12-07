@@ -75,6 +75,7 @@ type Engine struct {
 	Log func(op, line string)
 
 	HealthTimeout  time.Duration // how long a started app gets to answer (healthTimeout; a stopped or crash-looping container is let go early)
+	RunningFor     time.Duration // an update's probe for an entry with no published port: running this long without a restart (0: runningFor)
 	AddressTimeout time.Duration // how long Caddy gets to serve the address (certificate included)
 	KeyTimeout     time.Duration // how long the app gets to write its API key
 	MadeTimeout    time.Duration // how long the app's check that its first admin is made gets (madeTimeout)
@@ -116,6 +117,9 @@ type Engine struct {
 	// tests set their own uid).
 	freeSpace func(path string) (uint64, error)
 	ownerUID  int
+	// ranSince is when an update's wait first saw each container running
+	// (ranFor), by service and restart count; used with mu held.
+	ranSince map[string]time.Time
 
 	// Test seams: crash makes a step return as if the process died there
 	// (no rollback); failSave fails a journal save.
