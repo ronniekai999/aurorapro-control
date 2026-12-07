@@ -125,11 +125,13 @@ type putBackView struct {
 var putBackTitles = map[string]string{
 	"remove_file":  "Removed the new file",
 	"remove_key":   "Its new key: taken out, or kept if its database was made with it",
+	"remove_login": "Removed the new login file",
 	"restore_file": "Put the file back",
 	"remove_dir":   "Removed the new folder",
 	"compose_down": "Stopped and removed the container",
 	"compose_up":   "Started the container again",
 	"caddy_reload": "Caddy reloaded",
+	"put_back":     "Put the old image and its databases back",
 }
 
 type stepView struct {

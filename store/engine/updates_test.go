@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"go.yaml.in/yaml/v3"
 )
 
 // ---- a fake Docker for the check ----
@@ -26,6 +28,9 @@ import (
 type updContainer struct {
 	image, id, hash string
 	running         bool
+	restarts        int    // Docker's RestartCount (update_test.go's probes read it)
+	cid, finished   string // its own id and State.FinishedAt (update_test.go)
+	version         string // the VERSION it was made with ("" for none)
 }
 
 type updDocker struct {
@@ -62,6 +67,37 @@ type updDocker struct {
 	// afterTagsRead runs after each read of an image's tag count, with the
 	// fake's lock held (it may change the maps, not call the fake).
 	afterTagsRead func(id string)
+	// For an update (update_test.go): each service's published ports
+	// (inspect's JSON), extra lines a dry run prints, a compose up that
+	// fails, and a hook after each compose up (with the lock held).
+	ports    map[string]string
+	mounts   map[string]string // service -> inspect's {{json .Mounts}}
+	dryExtra string
+	failUp   bool
+	onUp     func(svcs []string)
+	onStop   func(svcs []string)
+	seq      int
+	versions map[string]string   // service -> the VERSION compose gives it
+	preUp    func(svcs []string) // before a compose up makes containers (lock held)
+	// pending: image ids whose app, asked by docker exec (an app's
+	// FirstLogin.Made), says a migration is still to run (exit 1).
+	pending map[string]bool
+	// temps: containers compose's recreate left under a temporary name
+	// (<12 hex>_<service>), by name.
+	temps map[string]tempContainer
+	// onLive and onMounts run (lock held) before the answer to the put-back's
+	// read of a container (live) and of its mounts (anonVolume).
+	onLive, onMounts func(name string)
+	dryOmit          map[string]bool // services a dry run prints nothing for
+	// composeVersion is what compose version --short prints ("" is 5.8.1,
+	// the version the guard pins).
+	composeVersion string
+	failHash       bool // compose config --hash fails
+}
+
+type tempContainer struct {
+	service, dir     string // its compose labels: service, and project working dir
+	started, running bool
 }
 
 // Output is stdout alone, as system.Exec's: a failed command prints nothing
@@ -118,6 +154,9 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		d.mu.Lock()
 	}
 	defer d.mu.Unlock()
+	if out, err, ok := d.updateCmd(args); ok {
+		return out, err
+	}
 	switch {
 	case len(args) > 2 && args[0] == "inspect" && args[1] == "--type":
 		if d.failInspect[last] {
@@ -248,7 +287,10 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		return strings.Join(users, "\n"), nil
 	case args[0] == "info":
-		return "/var/lib/docker\n", nil
+		if d.containerd {
+			return "/var/lib/docker\t[[\"driver-type\",\"io.containerd.snapshotter.v1\"]]\n", nil
+		}
+		return "/var/lib/docker\t[[\"Backing Filesystem\",\"extfs\"],[\"Supports d_type\",\"true\"]]\n", nil
 	case args[0] == "images":
 		var tags []string
 		for ref := range d.images {
@@ -269,6 +311,8 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		b, _ := json.Marshal(map[string]any{"name": "project", "services": svcs})
 		return "WARN[0000] a warning compose prints on stderr {with braces}\n" + string(b) + "\n", nil
+	case args[0] == "compose" && hasArg(args, "--hash") && d.failHash:
+		return "service \"x\" refers to undefined volume", errors.New("exit 1")
 	case args[0] == "compose" && hasArg(args, "--hash"):
 		for i, a := range args {
 			if a == "-f" && strings.Contains(args[i+1], "override-") {
@@ -433,7 +477,7 @@ func neverChanged(t *testing.T, d *updDocker) {
 			t.Errorf("the check ran compose on a container: %s", c)
 		case f[1] == "stop" || f[1] == "start" || f[1] == "restart" || f[1] == "rm" || f[1] == "kill":
 			t.Errorf("the check touched a container: %s", c)
-		case f[1] == "image" && f[2] == "rm" && !strings.HasPrefix(f[3], candidateRepo+":") && !strings.Contains(f[3], "@sha256:"):
+		case f[1] == "image" && f[2] == "rm" && !strings.HasPrefix(f[3], candidateRepo+":") && !strings.HasPrefix(f[3], rollbackRepo+":") && !strings.Contains(f[3], "@sha256:"):
 			t.Errorf("the check removed an image by a name not its own: %s", c)
 		case f[1] == "image" && f[2] == "rm" && hasArg(f, "-f"), f[1] == "rmi":
 			t.Errorf("the check forced a removal: %s", c)
@@ -643,8 +687,17 @@ func TestEachStateIsTheFirstThatApplies(t *testing.T) {
 	delete(reg.digests, "example.com/diun:latest")                   // unreadable
 	r4k := d.containers["radarr4k"]
 	r4k.id = iid("9")
-	d.containers["radarr4k"] = r4k                                                                 // split
-	d.hashes["seerr"] = hh("d")                                                                    // settings changed
+	d.containers["radarr4k"] = r4k // split
+	d.hashes["seerr"] = hh("d")    // settings changed
+	// Two at once, the first wins (PR #42's review 10: pinned moved after
+	// split passed every test): sonarr pinned and split, radarr split and
+	// with its settings changed too.
+	d.compose["sonarr"] = "example.com/sonarr:latest@" + dg("9")
+	d.compose["sonarr4k"] = d.compose["sonarr"]
+	s4k := d.containers["sonarr4k"]
+	s4k.id = iid("9")
+	d.containers["sonarr4k"] = s4k
+	d.hashes["radarr"] = hh("d")
 	if err := os.Chmod(filepath.Join(e.StackDir, "tinyauth", "compose.yaml"), 0o666); err != nil { // not root's
 		t.Fatal(err)
 	}
@@ -653,7 +706,7 @@ func TestEachStateIsTheFirstThatApplies(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"prowlarr": StateMissing, "homepage": StateStopped, "autokuma": StatePinned, "diun": StateUnreadable,
-		"radarr": StateSplit, "seerr": StateSettings, "tinyauth": StateNotRoots, "sonarr": StateCurrent,
+		"radarr": StateSplit, "seerr": StateSettings, "tinyauth": StateNotRoots, "sonarr": StatePinned, "emby": StateCurrent,
 	} {
 		if s := stateOf(t, e, name); s.State != want {
 			t.Errorf("%s reads %q (%s), want %q", name, s.State, s.Reason, want)
@@ -1140,19 +1193,64 @@ func TestDozzleCopiesNothingAndReferencesHaveNoDotParts(t *testing.T) {
 
 // ---- the second review's cases ----
 
+// envFileForms are compose texts and the env files the engine reads them as
+// naming; envFileOtherForms are every other form compose takes, which the
+// engine refuses or reads as an env file the list doesn't know.
+var envFileForms = map[string]string{
+	"services:\n  a:\n    env_file: ./a.env\n":                                                                "a.env",
+	"services:\n  a:\n    env_file: [\"x.env\", 'y.env']\n":                                                   "x.env y.env",
+	"services:\n  a:\n    env_file:\n      - x.env\n      - ./y.env\n    image: z\n":                          "x.env y.env",
+	"services:\n  a:\n    env_file:\n      # note\n      - path: ./w.env\n        required: false\n":          "w.env",
+	"services:\n  a:\n    image: z # env_file in a comment\n":                                                 "",
+	"services:\n  a:\n    env_file: .env\n":                                                                   ".env",
+	"services:\n  a:\n    env_file:\n    - ./i.env\n    - path: j.env\n      required: false\n    image: z\n": "i.env j.env",
+	"services:\r\n  a:\r\n    env_file: ./c.env\r\n":                                                          "c.env",
+	"x-app: &app\n  restart: always\nservices:\n  a:\n    <<: *app\n    command: [\"a\\\\.b\", \"it's\"]\n":   "",
+	"services:\n  a:\n    command: \"over\n      two lines\"\n":                                               "",
+}
+
+var envFileOtherForms = []string{
+	"include:\n  - other.yaml\n",
+	"services:\n  a:\n    extends:\n      file: base.yaml\n      service: b\n",
+	"services:\n  a:\n    env_file: ${HOME}/x.env\n",
+	"services:\n  a:\n    env_file: /etc/x.env\n",
+	"services:\n  a:\n    env_file: {path: x.env}\n",
+	"services:\n  a:\n    env_file:\n      - path: x.env\n        other: y\n",
+	"services:\n  a:\n    \"env_file\": ./s.env\n",
+	"services:\n  a:\n    'env_file': ./s.env\n",
+	"services:\n  a: {image: x, env_file: ./s.env}\n",
+	"x-e: &e {env_file: ./s.env}\nservices:\n  a:\n    <<: *e\n",
+	"{\"services\": {\"a\": {\"env_file\": \"./s.env\"}}}\n",
+	"{include: [other.yaml]}\n",
+	"\"include\":\n  - other.yaml\n",
+	"services:\n  a:\n    env_file:\n    - ./i.env\n    - {path: k.env}\n",
+	"services:\n  a:\n    \"env\\x5ffile\": ./evil.env\n",
+	"\"incl\\x75de\": [./o.yml]\n",
+	"services:\n  a:\n    \"ext\\x65nds\": {file: ./o.yml, service: o}\n",
+	"services:\n  a:\n    ? env_file\n    : ./evil.env\n",
+	"services:\n  a:\n    ? |-\n      env_file\n    : ./evil.env\n",
+	"x-k: &k env_file\nservices:\n  a:\n    *k : ./evil.env\n",
+	"services:\n  a:\n    <<: [env_file: ./evil.env]\n",
+	"x-l: &l [env_file: ./e.env]\nservices:\n  a:\n    <<: *l\n",
+	"services:\n  svc: {labels: {a: \"b #\"}, image: x, env_file: ./evil.env}\n",
+	"services:\n  a:\n    label_file: ./labels\n",
+	"services:\n  a:\n    image: x\n---\nservices:\n  b:\n    env_file: ./evil.env\n",
+	"services:\n  a:\n    env_file: \".env #x\"\n",
+	// From the fifth review: tags, anchors before quoted keys, aliases in
+	// flow mappings, false comments, lone line breaks, a quoted comma.
+	"services:\n  a:\n    !!binary ZW52X2ZpbGU=: x.env\n",
+	"services:\n  a:\n    !!str \"env\\x5ffile\": evil.env\n",
+	"services:\n  a:\n    &k \"env_file\": evil.env\n",
+	"!!str \"incl\\x75de\": [o.yaml]\n",
+	"services:\n  app: {image: alpine, x-n: &n \" # \", env_file: evil.env}\n",
+	"x-k: &a env_file\nservices:\n  app: {image: alpine, *a : evil.env}\n",
+	"services:\n  a:\n    image: alpine #\r    env_file: evil.env\n",
+	"services:\n  a:\n    image: alpine #\u0085    env_file: evil.env\n",
+	"services:\n  a:\n    env_file: [\"wg-easy-init.env,.env\"]\n",
+}
+
 func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
-	for text, want := range map[string]string{
-		"services:\n  a:\n    env_file: ./a.env\n":                                                                "a.env",
-		"services:\n  a:\n    env_file: [\"x.env\", 'y.env']\n":                                                   "x.env y.env",
-		"services:\n  a:\n    env_file:\n      - x.env\n      - ./y.env\n    image: z\n":                          "x.env y.env",
-		"services:\n  a:\n    env_file:\n      # note\n      - path: ./w.env\n        required: false\n":          "w.env",
-		"services:\n  a:\n    image: z # env_file in a comment\n":                                                 "",
-		"services:\n  a:\n    env_file: .env\n":                                                                   ".env",
-		"services:\n  a:\n    env_file:\n    - ./i.env\n    - path: j.env\n      required: false\n    image: z\n": "i.env j.env",
-		"services:\r\n  a:\r\n    env_file: ./c.env\r\n":                                                          "c.env",
-		"x-app: &app\n  restart: always\nservices:\n  a:\n    <<: *app\n    command: [\"a\\\\.b\", \"it's\"]\n":   "",
-		"services:\n  a:\n    command: \"over\n      two lines\"\n":                                               "",
-	} {
+	for text, want := range envFileForms {
 		got, err := composeEnvFiles(text)
 		if err != nil || strings.Join(got, " ") != want {
 			t.Errorf("%q: %v %v, want %q", text, got, err, want)
@@ -1173,45 +1271,7 @@ func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
 		}
 		return false
 	}
-	for _, text := range []string{
-		"include:\n  - other.yaml\n",
-		"services:\n  a:\n    extends:\n      file: base.yaml\n      service: b\n",
-		"services:\n  a:\n    env_file: ${HOME}/x.env\n",
-		"services:\n  a:\n    env_file: /etc/x.env\n",
-		"services:\n  a:\n    env_file: {path: x.env}\n",
-		"services:\n  a:\n    env_file:\n      - path: x.env\n        other: y\n",
-		"services:\n  a:\n    \"env_file\": ./s.env\n",
-		"services:\n  a:\n    'env_file': ./s.env\n",
-		"services:\n  a: {image: x, env_file: ./s.env}\n",
-		"x-e: &e {env_file: ./s.env}\nservices:\n  a:\n    <<: *e\n",
-		"{\"services\": {\"a\": {\"env_file\": \"./s.env\"}}}\n",
-		"{include: [other.yaml]}\n",
-		"\"include\":\n  - other.yaml\n",
-		"services:\n  a:\n    env_file:\n    - ./i.env\n    - {path: k.env}\n",
-		"services:\n  a:\n    \"env\\x5ffile\": ./evil.env\n",
-		"\"incl\\x75de\": [./o.yml]\n",
-		"services:\n  a:\n    \"ext\\x65nds\": {file: ./o.yml, service: o}\n",
-		"services:\n  a:\n    ? env_file\n    : ./evil.env\n",
-		"services:\n  a:\n    ? |-\n      env_file\n    : ./evil.env\n",
-		"x-k: &k env_file\nservices:\n  a:\n    *k : ./evil.env\n",
-		"services:\n  a:\n    <<: [env_file: ./evil.env]\n",
-		"x-l: &l [env_file: ./e.env]\nservices:\n  a:\n    <<: *l\n",
-		"services:\n  svc: {labels: {a: \"b #\"}, image: x, env_file: ./evil.env}\n",
-		"services:\n  a:\n    label_file: ./labels\n",
-		"services:\n  a:\n    image: x\n---\nservices:\n  b:\n    env_file: ./evil.env\n",
-		"services:\n  a:\n    env_file: \".env #x\"\n",
-		// From the fifth review: tags, anchors before quoted keys, aliases in
-		// flow mappings, false comments, lone line breaks, a quoted comma.
-		"services:\n  a:\n    !!binary ZW52X2ZpbGU=: x.env\n",
-		"services:\n  a:\n    !!str \"env\\x5ffile\": evil.env\n",
-		"services:\n  a:\n    &k \"env_file\": evil.env\n",
-		"!!str \"incl\\x75de\": [o.yaml]\n",
-		"services:\n  app: {image: alpine, x-n: &n \" # \", env_file: evil.env}\n",
-		"x-k: &a env_file\nservices:\n  app: {image: alpine, *a : evil.env}\n",
-		"services:\n  a:\n    image: alpine #\r    env_file: evil.env\n",
-		"services:\n  a:\n    image: alpine #\u0085    env_file: evil.env\n",
-		"services:\n  a:\n    env_file: [\"wg-easy-init.env,.env\"]\n",
-	} {
+	for _, text := range envFileOtherForms {
 		if !caught(text) {
 			got, err := composeEnvFiles(text)
 			t.Errorf("%q slipped past: %v %v", text, got, err)
@@ -1364,24 +1424,32 @@ func TestTheFailedMarkHoldsWhenThatImageIsPulledOntoTheTag(t *testing.T) {
 	}
 }
 
+// containerd's own folder counts for the 10 GiB on the containerd image
+// store, where it keeps the images, and not under the classic store, where
+// it holds none (PR #42's review 8).
 func TestContainerdsOwnStoreCountsForTheTenGiB(t *testing.T) {
-	e, d, reg := updFixture(t)
-	old := containerdRoot
-	containerdRoot = t.TempDir()
-	defer func() { containerdRoot = old }()
-	e.freeSpace = func(p string) (uint64, error) {
-		if p == containerdRoot {
-			return 1 << 30, nil
-		}
-		return 100 << 30, nil
-	}
-	reg.digests["example.com/sonarr:latest"] = dg("b")
-	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
-	if err := e.NightlyCheck(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if d.saw(" pull ") {
-		t.Error("it pulled with containerd's disk short")
+	for _, store := range []bool{true, false} {
+		t.Run(fmt.Sprintf("containerd %v", store), func(t *testing.T) {
+			e, d, reg := updFixture(t)
+			d.containerd = store
+			old := containerdRoot
+			containerdRoot = t.TempDir()
+			defer func() { containerdRoot = old }()
+			e.freeSpace = func(p string) (uint64, error) {
+				if p == containerdRoot {
+					return 1 << 30, nil
+				}
+				return 100 << 30, nil
+			}
+			reg.digests["example.com/sonarr:latest"] = dg("b")
+			d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+			if err := e.NightlyCheck(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if d.saw(" pull ") == store {
+				t.Errorf("pulled %v with containerd's disk short", d.saw(" pull "))
+			}
+		})
 	}
 }
 
@@ -1496,32 +1564,67 @@ func TestAComposeFileOverOneMiBIsntRoots(t *testing.T) {
 }
 
 func TestARemovalRunsOnPastAStop(t *testing.T) {
+	// The stop comes right after the download, before its image is read
+	// (PR #42's review 9: firing it at the tag left the read unpinned), or
+	// while the tag is being moved.
+	for _, at := range []string{"pull", "tag"} {
+		t.Run(at, func(t *testing.T) {
+			e, d, reg := updFixture(t)
+			ref := "example.com/sonarr:latest"
+			reg.digests[ref] = dg("7")
+			d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+			d.images[candidateTag("sonarr")] = iid("8")
+			d.images["example.com/sonarr@"+dg("8")] = iid("8") // both pulled by digest, so held by it
+			d.images["example.com/sonarr@"+dg("b")] = iid("e")
+			if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+				t.Fatal(err)
+			}
+			stop := make(chan struct{})
+			e.Stopping = stop
+			d.strict = true
+			var once sync.Once
+			hook := func() {
+				once.Do(func() {
+					close(stop)
+					time.Sleep(50 * time.Millisecond) // the check's context is cancelled by now
+				})
+			}
+			if at == "pull" {
+				d.onPull = hook
+			} else {
+				d.onTag = hook
+			}
+			_ = e.NightlyCheck(context.Background())
+			if !d.removed[iid("e")] {
+				t.Error("the recorded old candidate is removed though a stop came while it was being replaced")
+			}
+			if d.images[candidateTag("sonarr")] != iid("7") {
+				t.Error("a pulled image is tagged though a stop came after its download")
+			}
+		})
+	}
+}
+
+// The candidate the last check downloaded, still under the Store's tag but
+// no longer under its digest reference, isn't downloaded again: only the
+// reuse path can tell (PR #42's review 9: "already here under its digest"
+// covered it).
+func TestTheLastCandidateIsReusedByItsTag(t *testing.T) {
 	e, d, reg := updFixture(t)
 	ref := "example.com/sonarr:latest"
 	reg.digests[ref] = dg("7")
-	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
-	d.images[candidateTag("sonarr")] = iid("8")
-	d.images["example.com/sonarr@"+dg("8")] = iid("8") // both pulled by digest, so held by it
-	d.images["example.com/sonarr@"+dg("b")] = iid("e")
-	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+	d.images[candidateTag("sonarr")] = iid("7")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", State: StateUpdate, Candidate: iid("7"), Digest: dg("7")}}}); err != nil {
 		t.Fatal(err)
 	}
-	stop := make(chan struct{})
-	e.Stopping = stop
-	d.strict = true
-	var once sync.Once
-	d.onTag = func() {
-		once.Do(func() {
-			close(stop)
-			time.Sleep(50 * time.Millisecond) // the check's context is cancelled by now
-		})
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	_ = e.NightlyCheck(context.Background())
-	if !d.removed[iid("e")] {
-		t.Error("the recorded old candidate is removed though a stop came while it was being replaced")
+	if i := d.callIndex([]string{"pull"}, ""); i >= 0 {
+		t.Errorf("downloaded again: %s", d.calls[i])
 	}
-	if d.images[candidateTag("sonarr")] != iid("7") {
-		t.Error("a pulled image is tagged though a stop came after its download")
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("7") || s.Digest != dg("7") {
+		t.Errorf("sonarr: %+v", s)
 	}
 }
 
@@ -2688,5 +2791,148 @@ func TestACheckClearsOnlyItsOwnMark(t *testing.T) {
 	e.endCheck(b)
 	if !e.checks.started.IsZero() {
 		t.Fatalf("the next check's end left its mark: %v", e.checks.started)
+	}
+}
+
+// Free space is counted in fragments (Frsize), as POSIX and stat -f count
+// Bavail, not in Bsize, the preferred I/O size; Bsize only when a
+// filesystem reports no fragment size (PR #46's review).
+func TestFreeSpaceIsCountedInFragments(t *testing.T) {
+	if got := freeBytes(syscall.Statfs_t{Bavail: 10, Bsize: 4096, Frsize: 1024}); got != 10240 {
+		t.Errorf("Frsize 1024: %d", got)
+	}
+	if got := freeBytes(syscall.Statfs_t{Bavail: 10, Bsize: 4096}); got != 40960 {
+		t.Errorf("no Frsize: %d", got)
+	}
+}
+
+// A check releases the engine's lock before it clears its mark, so a Check
+// now asked as one ends gets the 15 minutes' answer, not busy (PR #45's
+// review: the order was unpinned).
+func TestACheckReleasesTheLockBeforeItsMark(t *testing.T) {
+	e, _, _ := updFixture(t)
+	type seen struct{ lockFree, markSet bool }
+	var got []seen
+	e.checkUnlocked = func() {
+		free := e.mu.TryLock()
+		if free {
+			e.mu.Unlock()
+		}
+		e.checks.mu.Lock()
+		got = append(got, seen{free, !e.checks.started.IsZero()})
+		e.checks.mu.Unlock()
+	}
+	run, _, err := e.CheckNow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(context.Background())
+	if _, _, err := e.CheckNow(); !errors.As(err, new(*ErrCheckSoon)) {
+		t.Errorf("a Check now just after one: %v", err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != (seen{true, true}) || got[1] != (seen{true, true}) {
+		t.Errorf("between the unlock and the mark's end: %+v", got)
+	}
+}
+
+// Each stack entry matches the live stack's compose files (server/, the
+// server's copies): its services are there, its settings path is a volume
+// mounted from APPDATA, and an HTTP probe's port is one its service
+// publishes (PR #42's review 10: only SABnzbd's path was pinned). Seerr's
+// and Tinyauth's projects aren't in this repo.
+func TestTheStackEntriesMatchTheStacksComposeFiles(t *testing.T) {
+	type service struct {
+		Ports   []string `yaml:"ports"`
+		Volumes []string `yaml:"volumes"`
+	}
+	read := func(file string) map[string]service {
+		b, err := os.ReadFile(filepath.Join("..", "..", "server", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f struct {
+			Services map[string]service `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(b, &f); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		return f.Services
+	}
+	files := map[string]map[string]service{"": read("docker-compose.yml"), "monitoring": read("monitoring/compose.yaml")}
+	e := New("/opt/mediastack", t.TempDir(), nil, nil)
+	checked := 0
+	for _, ent := range e.stackEntries() {
+		rel, err := filepath.Rel(e.StackDir, ent.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel == "." {
+			rel = ""
+		}
+		svcs, ok := files[rel]
+		if !ok {
+			continue // seerr/, tinyauth/
+		}
+		for _, name := range ent.Services {
+			svc, ok := svcs[name]
+			if !ok {
+				t.Errorf("%s: no service %s in its compose file", ent.Name, name)
+				continue
+			}
+			checked++
+			if ent.Settings != "" {
+				mounted := false
+				for _, v := range svc.Volumes {
+					parts := strings.Split(v, ":")
+					// The monitoring project has no .env: it names the
+					// server's APPDATA, /srv/appdata, outright.
+					fromAppdata := strings.HasPrefix(parts[0], "${APPDATA}/") || strings.HasPrefix(parts[0], "/srv/appdata/")
+					mounted = mounted || (len(parts) >= 2 && fromAppdata && parts[1] == ent.Settings)
+				}
+				if !mounted {
+					t.Errorf("%s: its settings path %s isn't mounted from APPDATA (%v)", name, ent.Settings, svc.Volumes)
+				}
+			}
+			if p := ent.Probes[name]; p.Kind == "http" {
+				published := false
+				for _, port := range svc.Ports {
+					port, _, _ = strings.Cut(port, "/")
+					parts := strings.Split(port, ":")
+					published = published || parts[len(parts)-1] == strconv.Itoa(p.Port)
+				}
+				if !published {
+					t.Errorf("%s: its probe's port %d isn't one it publishes (%v)", name, p.Port, svc.Ports)
+				}
+			}
+		}
+	}
+	if checked < 12 {
+		t.Errorf("only %d services checked", checked)
+	}
+}
+
+// A nightly check skipped while an op wasn't finished or put back says so in
+// the list, keeping the last check's entries (PR #42's review 10).
+func TestASkippedNightlyCheckIsNotedInTheList(t *testing.T) {
+	e, _, _ := updFixture(t)
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := e.UpdateList()
+	must(t, err)
+	op, err := e.newOp("install", "bazarr", catalog.Settings{}, Root)
+	must(t, err)
+	op.State = "rollback_failed"
+	must(t, e.save(op))
+	if err := e.NightlyCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "skipped") {
+		t.Fatalf("not skipped: %v", err)
+	}
+	u, err := e.UpdateList()
+	must(t, err)
+	if !strings.Contains(u.Note, "was skipped") || len(u.Entries) != len(before.Entries) || !u.Checked.Equal(before.Checked) {
+		t.Errorf("the list after a skipped check: note %q, %d entries (was %d), checked %v (was %v)", u.Note, len(u.Entries), len(before.Entries), u.Checked, before.Checked)
 	}
 }

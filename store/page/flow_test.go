@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -731,5 +733,37 @@ func TestTheFirstAdminRowSaysWhyThePasswordIsAskedAgain(t *testing.T) {
 	rv.FirstAdmin.MadeBy = engine.MadeByStore
 	if n := note(rv); !strings.Contains(n, "an earlier install from the Store made") || !strings.Contains(n, "that's admin@example.com with the password typed for one of those installs") {
 		t.Errorf("asked again over an earlier install's database: %q", n)
+	}
+}
+
+// Every undo the engine pushes has its own title on an op's page, the
+// update's put_back included (PR #47's review: a missing one fell back to its
+// kind's words without anything noticing).
+func TestEveryUndoTheEnginePushesHasATitle(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "engine", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`Undo\{Kind: "([a-z_]+)"`)
+	seen := map[string]bool{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
+			seen[m[1]] = true
+		}
+	}
+	if !seen["put_back"] || len(seen) < 8 {
+		t.Fatalf("read the engine's undo kinds as %v", seen)
+	}
+	for k := range seen {
+		if putBackTitles[k] == "" {
+			t.Errorf("undo %s has no title", k)
+		}
 	}
 }

@@ -298,6 +298,12 @@ func TestEveryHealthWaitCanStopEarly(t *testing.T) {
 	if uses != 4 {
 		t.Errorf("waitAnswers used %d times, not 4 (install, firstOver, tileOn, SaveTileKey)", uses)
 	}
+	// An update's waits (its own and its put-back's) go through waitFor too.
+	b, err := os.ReadFile("update.go")
+	must(t, err)
+	if n := strings.Count(string(b), "e.waitFor(ctx, svc, probe)"); n != 1 {
+		t.Errorf("waitEntry waits through waitFor %d times, not once", n)
+	}
 }
 
 // A stop during the tile key's wait puts the install back, rather than

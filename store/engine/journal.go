@@ -193,6 +193,10 @@ type Op struct {
 	// couldn't be read or failed its rule.
 	ImageDigest  string `json:"image_digest,omitempty"`
 	ImageVersion string `json:"image_version,omitempty"`
+	// Update is an update's record (container updates, rule 4): App is then
+	// the entry's name, and its one undo, put_back, reads this with the
+	// containers' live state.
+	Update *UpdateRun `json:"update,omitempty"`
 }
 
 // Step is one finished step.
@@ -203,7 +207,7 @@ type Step struct {
 
 // Undo is how to take one change back.
 type Undo struct {
-	Kind   string `json:"kind"`             // remove_file, remove_key, remove_login, restore_file, remove_dir, compose_down, compose_up, caddy_reload
+	Kind   string `json:"kind"`             // remove_file, remove_key, remove_login, restore_file, remove_dir, compose_down, compose_up, caddy_reload, put_back (an update's, rule 5)
 	Path   string `json:"path,omitempty"`   // the file or folder
 	Backup string `json:"backup,omitempty"` // restore_file: the copy in the op's folder
 	App    string `json:"app,omitempty"`    // compose_down, compose_up, remove_key (whose database decides)
@@ -331,7 +335,32 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 			kept = true
 			continue
 		}
-		uerr := e.undo(ctx, u)
+		var uerr error
+		if u.Kind == "put_back" {
+			uerr = e.putBack(ctx, op)
+			if errors.Is(uerr, errCrash) {
+				return errCrash // a test's crash inside the put-back: left as saved
+			}
+			if errors.Is(uerr, errLeaveForRecover) {
+				// The engine is stopping during the put-back's probe wait:
+				// the op is left as it is, and the next start's recover runs
+				// the put-back again (rule 5.4), never marked failed for it.
+				if serr := e.save(op); serr != nil {
+					e.setUnsaved(op, serr)
+				}
+				if op.Kind == "update" && op.State == "rollback_failed" {
+					// A person's recover of a rollback_failed update: the
+					// engine's start leaves those as they are, so it's theirs
+					// to run again.
+					e.logf(op.ID, "→ the engine is stopping: run aurora-store recover again once it's back to put %s back", op.App)
+					return fmt.Errorf("%v; the engine stopped while putting it back, and its start leaves a rollback_failed update as it is: run aurora-store recover again once it's back", cause)
+				}
+				e.logf(op.ID, "→ the engine is stopping: its next start puts %s back", op.App)
+				return fmt.Errorf("%v; the engine stopped while putting it back, so its next start puts it back", cause)
+			}
+		} else {
+			uerr = e.undo(ctx, u)
+		}
 		leftIn := errors.Is(uerr, errLeftInPlace)
 		if uerr != nil && !leftIn {
 			failed = append(failed, fmt.Sprintf("%s %s: %v", u.Kind, u.What(), uerr))
@@ -364,6 +393,15 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		err = fmt.Errorf("%v (everything was put back but what its log says is kept)", cause)
 	} else {
 		err = fmt.Errorf("%v (everything was put back)", cause)
+	}
+	if op.Update != nil && op.State == "rolled_back" {
+		state := StateUpdate
+		if op.Update.Failed {
+			state = StateFailed
+		}
+		if uerr := e.setEntryAfter(op, state); uerr != nil {
+			e.logf(op.ID, "! the update list couldn't be written (%v); the next check reads it again", uerr)
+		}
 	}
 	if serr := e.save(op); serr != nil {
 		e.setUnsaved(op, serr)
@@ -497,24 +535,98 @@ func (e *Engine) leftDatabase(op *Op) {
 // Recover puts back what didn't end cleanly: an op still "running" (the
 // engine stopped during it) and one whose put-back failed earlier (each undo
 // is safe to run again). Only an app's newest op is replayed: an older one
-// never runs over what came after it. The engine calls it once at start,
-// before it takes requests; "aurora-store recover" calls it again.
+// never runs over what came after it. "aurora-store recover" runs it
+// (RecoverWith); the engine's own start runs RecoverAtStart.
 func (e *Engine) Recover(ctx context.Context) []error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx)
+	return e.recoverLocked(ctx, nil, false)
+}
+
+// RecoverAtStart is Recover as the engine runs it once at start, before it
+// takes requests, with no person asking: an update whose put-back already
+// ended rollback_failed is left as it is, and named, for aurora-store
+// recover. A put-back's pass is for a person who has read the op: it stops
+// the app if it's running (a recover's settle), and restores a self-updating
+// container's copies again, setting aside whatever it wrote since, which an
+// app brought up by hand and used for days would lose at a reboot (PR #47's
+// review). An op still running (the engine went down during it) and any
+// other kind's rollback_failed are put back as Recover puts them.
+func (e *Engine) RecoverAtStart(ctx context.Context) []error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.recoverLocked(ctx, nil, true)
 }
 
 // RecoverNow is Recover for a request: it doesn't wait behind a running op.
 func (e *Engine) RecoverNow(ctx context.Context) []error {
+	return e.RecoverWith(ctx, RecoverOpts{})
+}
+
+// RecoverOpts is how a request's recover runs (aurora-store recover).
+type RecoverOpts struct {
+	// RestoreAgain names an update op whose put-back restores its copies
+	// again regardless of what it restored before (--restore-again).
+	RestoreAgain string
+	// Started is called once the engine's lock is held, before anything is
+	// put back: the request answers then rather than when it ends.
+	Started func()
+	// Op is called with true before an op's put-back and false after, so the
+	// API reads it as running meanwhile.
+	Op func(id string, on bool)
+}
+
+// RecoverWith is Recover for a request: it doesn't wait behind a running op,
+// says when it has started, and says which op it's putting back.
+func (e *Engine) RecoverWith(ctx context.Context, o RecoverOpts) []error {
 	if !e.mu.TryLock() {
 		return []error{ErrBusy}
 	}
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx)
+	if o.Started != nil {
+		o.Started()
+	}
+	if o.RestoreAgain != "" {
+		if err := e.markRestoreAgain(o.RestoreAgain); err != nil {
+			return []error{err}
+		}
+	}
+	return e.recoverLocked(ctx, o.Op, false)
 }
 
-func (e *Engine) recoverLocked(ctx context.Context) []error {
+// RecoverRestoreAgain is aurora-store recover --restore-again <op>: the
+// update op's put-back restores its copies again regardless of what it
+// restored before (rule 5.1; the runbook says when: only if the new image ran
+// on the restored files where the engine couldn't see it), then recover runs.
+func (e *Engine) RecoverRestoreAgain(ctx context.Context, id string) []error {
+	return e.RecoverWith(ctx, RecoverOpts{RestoreAgain: id})
+}
+
+// markRestoreAgain clears an update op's restored record (called with mu
+// held), so its put-back's next pass restores every container.
+func (e *Engine) markRestoreAgain(id string) error {
+	op, ok, err := e.OpByID(id)
+	switch {
+	case err != nil:
+		return err
+	case !ok:
+		return fmt.Errorf("no operation %s", clipID(id))
+	case op.Update == nil || !op.Update.CopiesComplete:
+		return fmt.Errorf("operation %s is no update with copies to restore", op.ID)
+	case op.State != "running" && op.State != "rollback_failed":
+		return fmt.Errorf("operation %s ended (%s); there's nothing to put back", op.ID, op.State)
+	}
+	op.Update.Restored = nil
+	if err := e.save(&op); err != nil {
+		return err
+	}
+	e.logf(op.ID, "→ asked to restore its copies again")
+	return nil
+}
+
+func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool), atStart bool) []error {
+	e.recovering = true
+	defer func() { e.recovering = false }()
 	// First, the ending this engine couldn't save: the engine knows how that
 	// op ended, so it records it rather than putting it back.
 	if e.unsaved != nil {
@@ -542,12 +654,22 @@ func (e *Engine) recoverLocked(ctx context.Context) []error {
 			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
 			continue
 		}
+		if atStart && op.Kind == "update" && op.State == "rollback_failed" {
+			errs = append(errs, fmt.Errorf("update %s ended rollback_failed, and the engine's start leaves it as it is; read aurora-store status %s, then run aurora-store recover", op.App, op.ID))
+			continue
+		}
 		cause := fmt.Errorf("the engine stopped during %s %s", op.Kind, op.App)
 		if op.State == "rollback_failed" {
 			cause = fmt.Errorf("putting back %s %s again", op.Kind, op.App)
 		}
 		e.logf(op.ID, "→ %v", cause)
+		if hook != nil {
+			hook(op.ID, true)
+		}
 		err := e.rollback(ctx, op, cause)
+		if hook != nil {
+			hook(op.ID, false)
+		}
 		// Reported unless everything went back and the journal says so: a
 		// put-back that failed, or one that stopped because the journal
 		// couldn't be saved (the op still reads as running).
@@ -684,5 +806,17 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	// The folder too, so the rename survives a power cut: an update's
+	// phase is saved before the command it names runs (rule 4.3), and a
+	// journal that went back a step after one would put it back wrongly
+	// (PR #47's review).
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

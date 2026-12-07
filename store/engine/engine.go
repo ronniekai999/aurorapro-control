@@ -75,6 +75,7 @@ type Engine struct {
 	Log func(op, line string)
 
 	HealthTimeout  time.Duration // how long a started app gets to answer (healthTimeout; a stopped or crash-looping container is let go early)
+	RunningFor     time.Duration // an update's probe for an entry with no published port: running this long without a restart (0: runningFor)
 	AddressTimeout time.Duration // how long Caddy gets to serve the address (certificate included)
 	KeyTimeout     time.Duration // how long the app gets to write its API key
 	MadeTimeout    time.Duration // how long the app's check that its first admin is made gets (madeTimeout)
@@ -100,8 +101,12 @@ type Engine struct {
 	// the engine restarts (and Recover reads the journal again), no new op
 	// starts, so nothing is built on a record that's wrong.
 	broken  error
-	unsaved *Op        // the op whose ending couldn't be saved, tried again by Recover
-	umu     sync.Mutex // guards unsaved for OpByID, which runs without mu
+	unsaved *Op // the op whose ending couldn't be saved, tried again by Recover
+	// recovering is set while recover puts ops back (with mu held): an
+	// update's put-back then stops the entry's running containers first
+	// (settle).
+	recovering bool
+	umu        sync.Mutex // guards unsaved for OpByID, which runs without mu
 
 	// Reg asks the registry, through the Docker daemon, for a reference's
 	// current digest (container updates, rule 1); nil: every entry reads
@@ -115,7 +120,13 @@ type Engine struct {
 	// statfs); ownerUID is whom rule 9 wants a project to belong to (0, root;
 	// tests set their own uid).
 	freeSpace func(path string) (uint64, error)
-	ownerUID  int
+	// checkUnlocked is a test's hook, run once a check has released the
+	// engine's lock and before it clears its mark.
+	checkUnlocked func()
+	ownerUID      int
+	// ranSince is when an update's wait first saw each container running
+	// (ranFor), by service and restart count; used with mu held.
+	ranSince map[string]time.Time
 
 	// Test seams: crash makes a step return as if the process died there
 	// (no rollback); failSave fails a journal save.
