@@ -1,6 +1,6 @@
 # Desktop drafts deploy (3.2): the Store's engine and page, then Lumi
 
-**Run Dec 6 and 7, 2026** (Firefox run twice and undone; Chrome run and undone on Dec 7; recorded in CLAUDE.md and `plans/archive/desktop-drafts.md`'s execution record). This is desktop drafts' step 3.2, written at step 3.1. Changed after Firefox's run (Chrome's, on Dec 7, used the changed lines): step 7.5's profile path (current Firefox keeps its profile in `.config/mozilla`, not `.mozilla`; step 8's lines follow it), what its count leads to (the folder-mode check, marked there), and "Afterwards", which now says when each half of this deploy's copies goes.
+**Run Dec 6 and 7, 2026** (Firefox run twice and undone; Chrome run and undone on Dec 7; recorded in CLAUDE.md and `plans/archive/desktop-drafts.md`'s execution record). This is desktop drafts' step 3.2, written at step 3.1. Changed after Firefox's run (Chrome's, on Dec 7, used the changed lines): the Rollback's opening (when R2 and R3 may run alone), step 7.5's profile path (current Firefox keeps its profile in `.config/mozilla`, not `.mozilla`; step 8's lines follow it), what its count leads to (the folder-mode check, marked there), and "Afterwards", which now says when each half of this deploy's copies goes.
 
 **What changes:**
 - **The Store's engine and page** (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built by `deploy/install.sh` from merged `main` at 3.1's merge. They bring:
@@ -405,7 +405,7 @@ Once Firefox is accepted, two sets of copies can go, and this deploy's stay:
 
 ## Rollback
 
-Use it if a step above says to, or later to go back while the copies remain. It puts back what was live before this deploy: Lumi at #76's merge and #38's programs. So run R1 only while no later Lumi deploy has run (#78 is live, or step 5 stopped part-way), and R2 and R3 only while no later deploy of the Store's programs has run; after one, roll that one back instead. Once a later Lumi deploy has removed Lumi's half (`lumi:before-dd32`, `/root/dd32-backup/lumi-*`), R1 can't run, and R2 and R3 may run alone: #38's engine then refuses the desktop drafts that Lumi proposes (their new fields) and takes the rest. Run its steps in order:
+Use it if a step above says to, or later to go back while the copies remain. It puts back what was live before this deploy: Lumi at #76's merge and #38's programs. So run R1 only while no later Lumi deploy has run (#78 is live, or step 5 stopped part-way), and R2 and R3 only while no later deploy of the Store's programs has run; after one, roll that one back instead. Once a later Lumi deploy has run, R1 doesn't (and can't once Lumi's half, `lumi:before-dd32` and `/root/dd32-backup/lumi-*`, is gone), and R2 and R3 may run alone: #38's engine then refuses the desktop drafts that Lumi proposes (their new fields) and takes the rest. Run its steps in order:
 1. **Lumi first.** An older engine refuses a desktop draft's new fields, so Lumi goes back before the engine.
 2. **Then any op left unfinished, and the waiting desktop drafts.** An op the engine puts back can leave a draft waiting again, so the ops come first. An older engine would read a kept desktop draft without its new fields, and install it without its shared memory, without the origin check and frame rule on its route, and with the generic draft review.
 3. **Then the programs.**

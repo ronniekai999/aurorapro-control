@@ -454,7 +454,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `Content-Security-Policy` `frame-ancestors`, which browsers read first, wins. A
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed; none was installed at desktop drafts 3.2's
-  deploy (Dec 6), so every live draft route has the check and the frame rule. Chrome's
+  deploy (Dec 6), none is installed now (Dec 7), and every draft this engine installs
+  gets the check and the frame rule. Chrome's
   logged-in desktop page answered `SAMEORIGIN` with no `Content-Security-Policy` (Dec 7;
   Firefox's wasn't looked at).
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
@@ -598,11 +599,15 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   own or share them (`lumi-ops` had both until Nov 28). Since the 2.0b cleanup (Nov 29)
   a login-less `seerr` user and group (1000:1000, home `/nonexistent`, shell `nologin`,
   password locked) hold both ids (`getent passwd 1000`, `getent group 1000`).
-- Neither the appdata disk (`/`, which holds `/srv/appdata`) nor `/data` is mounted
-  `nosuid,nodev` (Dec 7). A desktop draft runs as root inside, so it can leave a
-  setuid-root program or a device file in its folder (in `/data` too, with library writes
-  on), which any non-root process on the server could then use. Before a desktop is kept
-  installed, appdata gets `nosuid,nodev` (Ronnie, Dec 7); none is installed now.
+- `/srv/appdata` is a `nosuid,nodev` bind mount of itself, and `/data` is mounted
+  `nosuid,nodev` (fstab, since Dec 7; the old one is `/root/fstab.before-nosuid`). Never
+  put them on `/` itself, which holds appdata: that would switch off sudo and su. They
+  stop a setuid-root program or a device file that a container's root leaves there (a
+  desktop draft gives root inside; Caddy, wg-easy and Dozzle run as root) from working
+  for a non-root process on the server. A running container keeps the mounts it started
+  with, so a change to these mounts needs every container restarted, and the bind's
+  `nofail` lets Docker start without it if it fails at boot: after a reboot, run the
+  per-container check in `plans/archive/desktop-drafts.md`'s execution record.
 - Run `setup.sh` from a root login, never through `sudo` (nor from a shell `sudo`
   started, which keeps `SUDO_USER`): its `create_user` adds `$SUDO_USER` to the `media`
   and `docker` groups. The `docker` group must stay empty, since a member can use the
@@ -650,9 +655,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32`,
     `/root/dd32-backup/lumi-*`, its `.env` among them) until the next deploy of Lumi,
     each of which takes its own first: never `rm -r` the whole folder for one half. Once
-    Lumi's half is gone, R1 can't run and R2 and R3 may run alone: #38's engine then
-    refuses the desktop drafts a later Lumi proposes (their new fields), and takes the
-    rest.
+    a later Lumi deploy has run, R1 doesn't (and can't once Lumi's half is gone), and R2
+    and R3 may run alone: #38's engine then refuses the desktop drafts that Lumi proposes
+    (their new fields), and takes the rest.
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
     recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it

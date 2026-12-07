@@ -660,7 +660,7 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   `-rw-r-----` (Seerr, Tinyauth and monitoring have none); no `include`, `extends` or
   `label_file`; and no env file named but `.env` and `wg-easy-init.env`, which is gone and
   marked `required: false`. Step 0.3: 1630 GiB free on Docker's disk; Docker 29.10.1 (its
-  verdict ok); firewall backend iptables; the containerd
+  verdict ok); firewall backend iptables, with Docker's firewall rules on; the containerd
   image store; Caddy v2.11.9; the deploy went on past the `DOMAIN` check. These, and step
   6's hand-run check (17 entries read, nine to update, none `not root's`, `settings
   changed` or `unreadable`), are on container updates 1.2's ClickUp task. Step 0.3's five
@@ -668,18 +668,41 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   `DOCKER_INSECURE_NO_IPTABLES_RAW`, a bridge's `trusted_host_interfaces`) weren't kept
   line by line, nor were the disks' mount options: both were read again on Dec 7 (next).
 - Read again on Dec 7, after Firefox's runs and before Chrome's. At 21:04 UTC: step 0.3's
-  five setting counts each 0 (none of the five settings the runbook checks was set, the
-  three that would open loopback-published ports to the network among them), and neither
-  the appdata disk (`/`, which holds `/srv/appdata`) nor the library disk (`/data`) is
-  mounted `nosuid` or `nodev`. At 21:15: `/srv` and `/srv/appdata` are root's `755`, each
-  desktop's folder `media`'s `755`, and appdata held no setuid, setgid or device file.
-  At 23:22, after Chrome's run: still no such file; `media` has no member but itself (by
-  supplementary or primary group); the accounts with a shell are root and `postgres`
-  (uid 102). So a setuid-root program or device file a desktop's root leaves in its own
-  folder would work on the server for any non-root process there (PostgreSQL's among
-  them), after a second break-in; with no desktop installed, nothing can leave one.
-  Ronnie's call (Dec 7): fine while no desktop is installed; before one is kept installed,
-  appdata gets `nosuid,nodev`.
+  five counts each 0, so none of the four settings they look for is set
+  (`allow-direct-routing` or `"iptables": false` in `daemon.json`, dockerd's arguments or
+  its unit; `DOCKER_INSECURE_NO_IPTABLES_RAW`; a bridge's `trusted_host_interfaces`), and
+  neither the appdata disk (`/`, which holds `/srv/appdata`) nor the library disk
+  (`/data`) was mounted `nosuid` or `nodev`. At 21:15: `/srv` and `/srv/appdata` are
+  root's `755`, Firefox's folder `media`'s `755` (Chrome's, made at its run, is too), and
+  appdata held no setuid, setgid or device file. At 23:22, after Chrome's run: still no
+  such file; `media` has no member but itself (by supplementary or primary group); the
+  accounts with a shell are root and `postgres` (uid 102).
+- So a setuid-root program or device file a container's root left in its folder would
+  have worked on the server for any non-root process there (PostgreSQL's among them),
+  after a second break-in: a desktop's (it gives root inside), and already, with no desktop
+  installed, Caddy's (the one public listener), wg-easy's or Dozzle's, which run as root
+  with folders in appdata. Ronnie had both disks remounted `nosuid,nodev` (Dec 7, 23:38
+  UTC): `/data`'s fstab line gained `nosuid,nodev` and was remounted in place, and
+  `/srv/appdata` became a bind mount of itself (`bind,nosuid,nodev,nofail,
+  x-systemd.before=docker.service`; never `/` itself, which would switch off sudo and
+  su), with `findmnt --verify` clean (but for the swap file's usual warning) and the old
+  fstab kept as `/root/fstab.before-nosuid`. All 33 running containers were restarted
+  (23:42), since a running one keeps the mounts it started with. Then `findmnt` showed
+  `nosuid,nodev` on both, `srv-appdata.mount` was active, none of the 33 had an appdata or
+  `/data` mount without both (a check over each container's `/proc/<pid>/mountinfo`,
+  which had listed 21 of them before the restart), and none was left stopped. A reboot
+  hasn't tested the bind yet: with `nofail`, one that fails at boot lets Docker start
+  without it rather than hold the server, so the check is run again after the next
+  reboot. The check (prints each running container with an appdata or `/data` mount
+  that lacks either option, then the count checked):
+  ```
+  for m in /data /srv/appdata; do findmnt -no TARGET,OPTIONS "$m"; done
+  dd=$(mountpoint -d /data); rd=$(mountpoint -d /)
+  for c in $(docker ps --format '{{.Names}}'); do
+    p=$(docker inspect -f '{{.State.Pid}}' "$c")
+    awk -v dd="$dd" -v rd="$rd" -v c="$c" '($3==dd || ($3==rd && $4 ~ /^\/srv\/appdata(\/|$)/)) && ($6 !~ /(^|,)nosuid(,|$)/ || $6 !~ /(^|,)nodev(,|$)/) {n++} END {if (n) print c": "n" without nosuid,nodev"}' /proc/$p/mountinfo
+  done; echo "checked $(docker ps -q | wc -l) containers"
+  ```
 - Firefox from Lumi's draft, run twice: Lumi proposed it twice, and the Store installed it
   at 02:57 and 03:09 UTC on Dec 7 (Dec 6 in Indianapolis) and undid each from the Store
   page (03:02, 03:27), on purpose (Ronnie, Dec 7). Which run the checks below came from
@@ -738,8 +761,9 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   in `700` folders owned by `media`, so no other login can reach them, and the line stays
   as it is (Ronnie, Dec 7), for Chrome's 124 too: the runbook now adds the line only when
   some counted file has every folder on its path open to the group or others.
-- Chrome wasn't run during the deploy, though this record first said it had been
-  (installed from Lumi's draft, used and undone): the Store's journal and activity show no
+- Chrome wasn't run during the deploy, though the 3.2 ClickUp task's Dec 6 notes and this
+  PR's first draft of the record said it had been (installed from Lumi's draft, used and
+  undone): the Store's journal and activity show no
   Chrome op before Dec 7 21:22 UTC, and no draft named Chrome before then; that evening's
   second install was Firefox again. Its run (step 8) was on Dec 7, above.
 - Step 9 ran with no desktop installed (Firefox undone, Chrome not yet run), not with
@@ -767,8 +791,10 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
 - Whether Selkies' page checks where a `postMessage` comes from, and whether it acts on
   query or fragment parameters beyond the sharing roles. Both stay known gaps, behind
   Tinyauth.
-- The appdata disk isn't `nosuid,nodev`: before a desktop is kept installed, it gets
-  `nosuid,nodev` (Ronnie, Dec 7). None is installed now.
+- After the next reboot: the appdata bind mount and every container's `nosuid,nodev`
+  checked again (above).
+- Step 9's free space with a desktop kept: it ran with none installed, so the first
+  desktop kept gets the morning-after look again (a desktop's candidate is 1 to 5 GB).
 - Lumi's README still carries the d27 rollback, which can't run now. Its next deploy
   removes exactly `lumi:before-dd32` and `/root/dd32-backup/lumi-*`, never the whole
   folder, whose other half (`programs.sha256`, `src.before`, `install.sh.before`) is the
