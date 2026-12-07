@@ -9,7 +9,7 @@ code is in the lumi repo, and here it brought
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
 `plans/pending/container-updates.md` (planned Dec 5; Phase 3's tools are in the lumi repo);
 LinuxServer's desktop apps as drafts: `plans/archive/desktop-drafts.md` (done: deployed
-Dec 6, Firefox kept; step 2.1 is in the lumi repo; its follow-ups are in ClickUp);
+Dec 6, Firefox and Chrome run and undone; step 2.1 is in the lumi repo; its follow-ups are in ClickUp);
 tracker: ClickUp (AuroraPro › Lumi › Server).
 
 ## Workflow
@@ -341,8 +341,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `Content-Security-Policy` `frame-ancestors`, which browsers read first, wins. A
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed; none was installed at desktop drafts 3.2's
-  deploy (Dec 6), so every live draft route has the check and the frame rule (whether a
-  desktop page's own frame rule replaces it is a ClickUp follow-up).
+  deploy (Dec 6), so every live draft route has the check and the frame rule. A logged-in
+  desktop page answers `SAMEORIGIN` with no `Content-Security-Policy` (Chrome's, Dec 7).
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
   step).
 - Every file is backed up before it is changed. A step that fails puts everything back.
@@ -529,7 +529,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     memory, origin check and frame rule, then the programs). The programs' copies stay
     until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32`,
     `/root/dd32-backup/lumi-*`, its `.env` among them) until the next deploy of Lumi,
-    each of which takes its own first: never `rm -r` the whole folder for one half.
+    each of which takes its own first: never `rm -r` the whole folder for one half. Once
+    Lumi's half is gone, R1 can't run and R2 and R3 may run alone: #38's engine then
+    refuses the desktop drafts a later Lumi proposes (their new fields), and takes the
+    rest.
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
     recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
