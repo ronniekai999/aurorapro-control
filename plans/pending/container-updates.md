@@ -1063,7 +1063,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Step | Status |
 | --- | --- |
 | 1.1 the list and the check | merged (#42, Dec 5); deployed with desktop drafts 3.2 |
-| 1.2 update one | in review (#47) |
+| 1.2 update one | merged (#47, Dec 7) |
 | 1.2b apply-settings | planned |
 | 1.2c the deployed page names the new ops | planned |
 | 1.3 plumbing and monitoring | planned |
