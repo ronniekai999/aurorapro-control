@@ -65,7 +65,7 @@ func main() {
 	case "status":
 		err = status(args)
 	case "recover":
-		err = recoverCmd()
+		err = recoverCmd(args)
 	case "abandon":
 		err = abandonCmd(args)
 	case "propose":
@@ -96,7 +96,9 @@ func usage(code int) {
   aurora-store remove <app> [-y]        takes it out; its settings are kept
   aurora-store activity                 recent installs and removes
   aurora-store status <op>              one operation's steps and log
-  aurora-store recover                  put back an operation that didn't end cleanly
+  aurora-store recover [--restore-again <op>]
+                                        put back an operation that didn't end cleanly
+                                        (--restore-again: an update's copies, restored regardless)
   aurora-store abandon <op> [note] [-y]
                                         set one aside after you've looked at it
   aurora-store propose <file>           keep a draft (one LinuxServer image, as JSON)
@@ -105,6 +107,8 @@ func usage(code int) {
                                         (drafts are reviewed and installed on the Store page)
   aurora-store updates [list]           what can be updated, as the last check found it
   aurora-store updates check            check now (downloads new images; changes no container)
+  aurora-store updates apply <name> [-y]
+                                        update one entry: copies its databases, puts it back if it fails
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
@@ -176,7 +180,7 @@ func serve(args []string) error {
 	defer cancelOps()
 	eng.Stopping = closedWhenDone(ctx)
 
-	for _, err := range eng.Recover(opCtx) {
+	for _, err := range eng.RecoverAtStart(opCtx) {
 		fmt.Fprintln(os.Stderr, "recover:", err)
 	}
 
@@ -656,9 +660,10 @@ func storeDomain(address string) string {
 // follow prints an op's log as it runs, until it ends.
 func follow(op string) error {
 	seen := 0
+	c := client() // one connection for the whole follow, not one a second
 	for {
 		var s api.OpStatus
-		if err := client().Do(context.Background(), "GET", "/v1/ops/"+op, nil, &s); err != nil {
+		if err := c.Do(context.Background(), "GET", "/v1/ops/"+op, nil, &s); err != nil {
 			return err
 		}
 		for ; seen < len(s.Log); seen++ {
@@ -704,11 +709,55 @@ func via(w engine.Who) string {
 	return ""
 }
 
-func recoverCmd() error {
-	var r api.Recovered
-	if err := client().Do(context.Background(), "POST", "/v1/recover", nil, &r); err != nil {
+// recoverCmd starts a recover and follows it to its end, reading its state
+// again every few seconds: an update's put-back (a restore, then up to 10
+// minutes' probe) can outlast one request.
+func recoverCmd(args []string) error {
+	var req api.RecoverRequest
+	switch {
+	case len(args) == 0:
+	case len(args) == 2 && args[0] == "--restore-again":
+		req.RestoreAgain = args[1]
+	default:
+		usage(2)
+	}
+	ctx := context.Background()
+	c := client()
+	var started api.RecoverStatus
+	if err := c.Do(ctx, "POST", "/v1/recover", req, &started); err != nil {
 		return err
 	}
+	r := started
+	if started.Started.IsZero() {
+		// An engine from before container updates (the one running until a
+		// deploy restarts it) answers once it has put everything back, with
+		// its problems and no start: that answer is the outcome.
+		return recovered(r)
+	}
+	fmt.Println("putting back what didn't end cleanly (aurora-store activity shows each one)...")
+	for {
+		time.Sleep(recoverPoll)
+		r = api.RecoverStatus{} // each answer read whole: a field it leaves out is zero
+		if err := c.Do(ctx, "GET", "/v1/recover", nil, &r); err != nil {
+			return err
+		}
+		if !r.Started.Equal(started.Started) {
+			// The engine keeps the last recover in memory: it restarted
+			// meanwhile (or another recover began after this one ended).
+			return errors.New("the Store's engine no longer has this recover (it restarted meanwhile?); aurora-store activity shows what's left, and aurora-store recover runs it again")
+		}
+		if !r.Running {
+			break
+		}
+	}
+	return recovered(r)
+}
+
+// recoverPoll is how often recoverCmd reads the recover's state again.
+var recoverPoll = 2 * time.Second
+
+// recovered says how a recover ended.
+func recovered(r api.RecoverStatus) error {
 	if len(r.Problems) == 0 {
 		fmt.Println("Nothing left to put back.")
 		return nil
@@ -849,6 +898,17 @@ func status(args []string) error {
 	for _, l := range s.Left {
 		fmt.Println("not put back yet:", l)
 	}
+	if u := s.Update; u != nil {
+		if u.SelfVersion != "" {
+			// The plan's Plex paragraph: the version to set VERSION to in its
+			// compose override before aurora-store recover, when the put-back
+			// failed on the version it downloads on its own.
+			fmt.Println("it updates itself; the version it ran before the update:", u.SelfVersion)
+		}
+		for _, k := range u.Skipped {
+			fmt.Println("left out of its copy (not a plain file):", k)
+		}
+	}
 	return nil
 }
 
@@ -860,9 +920,62 @@ func updatesCmd(args []string) error {
 		return printUpdates(context.Background())
 	case len(args) == 1 && args[0] == "check":
 		return checkUpdatesCmd()
+	case len(args) >= 2 && len(args) <= 3 && args[0] == "apply":
+		yes := len(args) == 3 && isYes(args[2])
+		if len(args) == 3 && !yes {
+			usage(2)
+		}
+		return applyCmd(args[1], yes)
 	}
 	usage(2)
 	return nil
+}
+
+// applyCmd updates one entry: the image ids it passes are the ones it reads
+// from the list at that moment (the engine refuses when either has changed
+// since), and it follows the op to its end.
+func applyCmd(name string, yes bool) error {
+	ctx := context.Background()
+	var u engine.Updates
+	if err := client().Do(ctx, "GET", "/v1/updates", nil, &u); err != nil {
+		return err
+	}
+	var st *engine.EntryState
+	for i := range u.Entries {
+		if u.Entries[i].Name == name {
+			st = &u.Entries[i]
+		}
+	}
+	switch {
+	case st == nil:
+		return fmt.Errorf("%s isn't on the update list (aurora-store updates)", name)
+	case st.State != engine.StateUpdate && st.State != engine.StateFailed:
+		return fmt.Errorf("%s reads %s, so there's nothing to apply", name, st.State)
+	}
+	what := "update " + name
+	if st.State == engine.StateFailed {
+		what = "try " + name + "'s update again (it failed last time)"
+	}
+	fmt.Printf("%s: %s, from %s to %s.\n", what, st.Reason, short(st.Running), short(st.Candidate))
+	fmt.Println("Its databases, if it has any, are copied first with its containers stopped; then it's made again from the new image, and if it doesn't answer, its old image (and those copies) are put back.")
+	if !yes && !confirm("Go ahead?") {
+		return errors.New("nothing was changed")
+	}
+	var started api.Started
+	if err := client().Do(ctx, "POST", "/v1/updates/apply", api.ApplyRequest{Name: name, Running: st.Running, Candidate: st.Candidate}, &started); err != nil {
+		return err
+	}
+	fmt.Println("journal:", started.Op)
+	return follow(started.Op)
+}
+
+// short is an image id's first 12 hex digits.
+func short(id string) string {
+	id = strings.TrimPrefix(id, "sha256:")
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	return id
 }
 
 func checkUpdatesCmd() error {
@@ -912,7 +1025,15 @@ func printUpdates(ctx context.Context) error {
 		if len(s.Services) > 1 {
 			name += " (" + strings.Join(s.Services, " + ") + ")"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, s.Group, s.State, s.Reason)
+		why := s.Reason
+		switch s.Version {
+		case "":
+		case "latest", "public":
+			why = strings.TrimPrefix(why+"; ", "; ") + "it updates itself at every start (VERSION " + s.Version + "), which the Store doesn't put back"
+		default:
+			why = strings.TrimPrefix(why+"; ", "; ") + "its VERSION is pinned to " + s.Version
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, s.Group, s.State, why)
 	}
 	tw.Flush()
 	fmt.Printf("%d to update\n", u.UpdateCount())

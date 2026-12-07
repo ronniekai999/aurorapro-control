@@ -108,3 +108,91 @@ jobs:
           [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
           grep -q -- '--- PASS: TestARealBrowsersFormsAreTaken' /tmp/browser-test.log || { echo "TestARealBrowsersFormsAreTaken didn't run and pass"; exit 1; }
           grep -q -- '--- PASS: TestADraftsTextStaysInItsBoxes' /tmp/browser-test.log || { echo "TestADraftsTextStaysInItsBoxes didn't run and pass"; exit 1; }
+  real-docker:
+    # Container updates against real Docker (store/engine/realupdate_test.go,
+    # and 1.1's TestOldCandidatesGoOnARealDaemon): the runner's own daemon
+    # (whatever Docker its image has: 28.0.4 on ubuntu24/20261129, where the
+    # server runs 29.10.1; the scratch daemon a developer runs it on is
+    # 29.9.3) switched to the containerd image store, as the server's is, compose 5.8.1
+    # (the server's, Dec 6), a registry:2 the update check asks, buildx for a
+    # multi-platform index, bindfs for a filesystem without rename flags, and
+    # root (rule 9 wants the stack's project root's). The runner is a
+    # throwaway VM, so its daemon is the tests' scratch daemon; they refuse
+    # the default socket's name (on the server, the live daemon's), so they
+    # reach it through a link.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Go 1.26.0, as go.mod names it
+        run: |
+          set -eu
+          curl -fsSL -o /tmp/go.tgz https://go.dev/dl/go1.26.0.linux-amd64.tar.gz
+          echo "aac1b08a0fb0c4e0a7c1555beb7b59180b05dfc5a3d62e40e9de90cd42f88235  /tmp/go.tgz" | sha256sum -c -
+          sudo rm -rf /usr/local/go
+          sudo tar -C /usr/local -xzf /tmp/go.tgz
+          /usr/local/go/bin/go version
+      - name: the daemon, compose, a registry and bindfs as the tests need them
+        run: |
+          set -eu
+          # The containerd image store: image ids are index digests, and an
+          # old candidate's removal follows that store's rules. The label is
+          # what the tests' guard asks of a scratch daemon (this runner's own
+          # daemon, thrown away with it).
+          if [ -s /etc/docker/daemon.json ]; then
+            sudo jq '.features["containerd-snapshotter"] = true | .labels = ((.labels // []) + ["aurora-store-scratch=yes"])' /etc/docker/daemon.json > /tmp/daemon.json
+          else
+            echo '{"features":{"containerd-snapshotter":true},"labels":["aurora-store-scratch=yes"]}' > /tmp/daemon.json
+          fi
+          sudo install -D -m 644 /tmp/daemon.json /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1 || { docker info; echo "the daemon isn't on the containerd image store"; exit 1; }
+          docker info --format '{{json .Labels}}' | grep -q '"aurora-store-scratch=yes"' || { docker info; echo "the daemon doesn't carry the scratch label"; exit 1; }
+          docker version
+          # Compose 5.8.1, checked against its release's published sha256; the
+          # dry-run guard's pinned lines are this version's.
+          curl -fsSL -o /tmp/docker-compose https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64
+          echo "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359  /tmp/docker-compose" | sha256sum -c -
+          sudo install -D -m 755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+          [ "$(sudo docker compose version --short)" = "5.8.1" ] || { sudo docker compose version; echo "root's docker compose isn't 5.8.1"; exit 1; }
+          docker buildx version
+          # registry:2, pinned by its index digest.
+          docker run -d --name scratch-registry -p 127.0.0.1:5000:5000 registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:5000/v2/ >/dev/null && break; sleep 1; done
+          curl -fsS http://127.0.0.1:5000/v2/ >/dev/null
+          # 1.1's test pulls an image by its digest: one pushed here, away
+          # from Docker Hub's anonymous limit.
+          mkdir -p /tmp/scratch-image && echo x > /tmp/scratch-image/x
+          printf 'FROM scratch\nCOPY x /x\n' > /tmp/scratch-image/Dockerfile
+          docker buildx build -q --push -t localhost:5000/scratch-test:latest /tmp/scratch-image
+          sudo apt-get update -q >/dev/null
+          sudo apt-get install -y -q bindfs >/dev/null
+          # The link is root's, in a folder of root's: root doesn't follow
+          # another user's link in a sticky folder like /tmp
+          # (fs.protected_symlinks).
+          sudo install -d -m 755 /run/scratch-docker
+          sudo ln -sf /var/run/docker.sock /run/scratch-docker/docker.sock
+      - name: container updates against real Docker
+        run: |
+          # As root, every scenario required (STORE_REAL_ALL: one that can't
+          # make its mount fails rather than skips); the step needs each
+          # test's own PASS line, since a skip or a -run that matched nothing
+          # would pass. Output goes through a file: the step's shell has no
+          # pipefail.
+          status=0
+          sudo env PATH="/usr/local/go/bin:$PATH" HOME=/root \
+            STORE_SCRATCH_DOCKER=unix:///run/scratch-docker/docker.sock \
+            STORE_SCRATCH_REGISTRY=localhost:5000 \
+            STORE_SCRATCH_IMAGE=localhost:5000/scratch-test:latest \
+            STORE_COMPOSE="$(command -v docker)" \
+            STORE_REAL_ALL=1 \
+            go test -count=1 -timeout 25m -v -run 'TestAReal|TestOldCandidatesGoOnARealDaemon' ./store/engine/ > /tmp/real-test.log 2>&1 || status=$?
+          cat /tmp/real-test.log
+          [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
+          set -o pipefail
+          tests="$(grep -ho '^func Test[A-Za-z0-9_]*' store/engine/realupdate_test.go | sed 's/^func //') TestOldCandidatesGoOnARealDaemon"
+          # The file renamed or split would shrink the list to one name.
+          [ "$(echo $tests | wc -w)" -ge 40 ] || { echo "only $(echo $tests | wc -w) real-Docker tests listed"; exit 1; }
+          for t in $tests; do
+            grep -q -- "^--- PASS: $t " /tmp/real-test.log || { echo "$t didn't run and pass"; exit 1; }
+          done

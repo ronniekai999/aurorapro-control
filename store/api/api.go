@@ -122,6 +122,9 @@ type Server struct {
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	running map[string]bool // ops whose goroutine hasn't returned (the engine still holds its lock)
+	// recovered is the last recover's start, end and problems, kept in
+	// memory until the next (GET /v1/recover).
+	recovered RecoverStatus
 
 	// journalRead, when set, runs right after a read of the journal and
 	// before the second look at the held ops (heldAround): tests start an op
@@ -163,6 +166,8 @@ func (s *Server) routes() []route {
 		// Container updates: root's until the page's tab (step 2.1) marks them.
 		{"GET /v1/updates", false, s.updates},
 		{"POST /v1/updates/check", false, s.checkUpdates},
+		{"POST /v1/updates/apply", false, s.applyUpdate},
+		{"GET /v1/recover", false, s.lastRecover}, // the last recover's start, end and problems
 	}
 }
 
@@ -674,24 +679,92 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
 }
 
-// Recovered is the answer to a recover: what still couldn't be put back.
-type Recovered struct {
-	Problems []string `json:"problems"`
+// RecoverRequest is a recover's body, all of it optional: an update op whose
+// put-back restores its copies again regardless (--restore-again).
+type RecoverRequest struct {
+	RestoreAgain string `json:"restore_again,omitempty"`
 }
 
-func (s *Server) recover(w http.ResponseWriter, _ *http.Request) {
-	out := Recovered{Problems: []string{}}
-	// Tracked like an op, so a stop waits for it rather than cutting a
-	// put-back short.
-	s.wg.Add(1)
-	errs := s.Engine.RecoverNow(s.Ctx)
-	s.wg.Done()
-	for _, err := range errs {
-		if errors.Is(err, engine.ErrBusy) {
-			fail(w, 409, err)
+// RecoverStatus is a recover's start, end and what still couldn't be put
+// back (GET /v1/recover answers the last one's).
+type RecoverStatus struct {
+	Started  time.Time `json:"started,omitzero"`
+	Ended    time.Time `json:"ended,omitzero"`
+	Running  bool      `json:"running"`
+	Problems []string  `json:"problems"`
+}
+
+// recover starts a recover on the engine's lifetime and answers 202 once it
+// holds the engine's lock (409 while another op does): an update's put-back
+// can outlast a request (a restore, then up to 10 minutes' probe). Each op it
+// puts back reads as running meanwhile (s.running), and its problems are kept
+// for GET /v1/recover.
+func (s *Server) recover(w http.ResponseWriter, r *http.Request) {
+	var req RecoverRequest
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			fail(w, 400, errors.New("bad request: a recover names, at most, an op to restore again"))
 			return
 		}
-		out.Problems = append(out.Problems, err.Error())
+	}
+	started := make(chan time.Time, 1)
+	refused := make(chan error, 1)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		var began time.Time
+		errs := s.Engine.RecoverWith(s.Ctx, engine.RecoverOpts{
+			RestoreAgain: req.RestoreAgain,
+			Started: func() {
+				began = time.Now().UTC()
+				s.mu.Lock()
+				s.recovered = RecoverStatus{Started: began, Running: true, Problems: []string{}}
+				s.mu.Unlock()
+				started <- began
+			},
+			Op: func(id string, on bool) {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if s.running == nil {
+					s.running = map[string]bool{}
+				}
+				if on {
+					s.running[id] = true
+				} else {
+					delete(s.running, id)
+				}
+			},
+		})
+		if began.IsZero() {
+			refused <- errors.Join(errs...)
+			return
+		}
+		problems := []string{}
+		for _, err := range errs {
+			problems = append(problems, err.Error())
+		}
+		s.mu.Lock()
+		s.recovered = RecoverStatus{Started: began, Ended: time.Now().UTC(), Problems: problems}
+		s.mu.Unlock()
+	}()
+	select {
+	case began := <-started:
+		reply(w, 202, RecoverStatus{Started: began, Running: true, Problems: []string{}})
+	case err := <-refused:
+		code := 409
+		if !errors.Is(err, engine.ErrBusy) {
+			code = 500
+		}
+		fail(w, code, err)
+	}
+}
+
+func (s *Server) lastRecover(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	out := s.recovered
+	s.mu.Unlock()
+	if out.Problems == nil {
+		out.Problems = []string{}
 	}
 	reply(w, 200, out)
 }

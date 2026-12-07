@@ -2,13 +2,57 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// realDocker runs the docker CLI as it is, for TestOldCandidatesGoOnARealDaemon.
+// scratchLabel is the label a scratch daemon must carry (dockerd --label, or
+// "labels" in its daemon.json) before a test here makes, removes or tags
+// anything on it: a socket's path alone can't say the daemon isn't one whose
+// containers and images matter (CI's runner points the path at its own
+// daemon, which it labels).
+const scratchLabel = "aurora-store-scratch=yes"
+
+// scratchDaemon is STORE_SCRATCH_DOCKER, once it names a socket other than
+// the default one and the daemon there says it's a scratch one
+// (scratchLabel); the test is skipped while it's unset.
+func scratchDaemon(t *testing.T) string {
+	t.Helper()
+	host := os.Getenv("STORE_SCRATCH_DOCKER")
+	if host == "" {
+		t.Skip("set STORE_SCRATCH_DOCKER to a scratch Docker daemon's socket (unix:///...) to run this")
+	}
+	if !strings.HasPrefix(host, "unix:///") || host == "unix:///var/run/docker.sock" || host == "unix:///run/docker.sock" {
+		t.Fatalf("STORE_SCRATCH_DOCKER=%s: a scratch daemon's own socket, never the default one", host)
+	}
+	out, err := realDocker{host: host}.Output(context.Background(), "docker", "info", "--format", "{{json .Labels}}")
+	if err != nil {
+		t.Fatalf("STORE_SCRATCH_DOCKER=%s: docker info: %v", host, err)
+	}
+	var labels []string
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &labels); err != nil || !slices.Contains(labels, scratchLabel) {
+		t.Fatalf("STORE_SCRATCH_DOCKER=%s: the daemon there doesn't carry the label %s (its labels: %s), so it isn't taken for a scratch one", host, scratchLabel, strings.TrimSpace(out))
+	}
+	return host
+}
+
+// TestMain removes the real-Docker tests' fake app build folder once every
+// test has run (here, not in realupdate_test.go, whose Test functions CI
+// lists as the real-Docker tests it needs a PASS line for).
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if fakeApp.dir != "" {
+		os.RemoveAll(filepath.Dir(fakeApp.dir))
+	}
+	os.Exit(code)
+}
+
+// realDocker runs the docker CLI as it is, for the tests on a scratch daemon.
 type realDocker struct{ host string }
 
 func (r realDocker) cmd(ctx context.Context, name string, args ...string) *exec.Cmd {
@@ -35,17 +79,12 @@ func (r realDocker) Output(ctx context.Context, name string, args ...string) (st
 // entries would keep every old candidate for good (PR #44's second review,
 // measured on dockerd 29.9.3). It pulls hello-world from Docker Hub. Run it
 // against each store: dockerd --feature containerd-snapshotter=true, and
-// =false, each with its own --data-root, --exec-root and -H. STORE_SCRATCH_IMAGE
+// =false, each with its own --data-root, --exec-root and -H, and --label
+// aurora-store-scratch=yes (scratchDaemon refuses one without). STORE_SCRATCH_IMAGE
 // names another image to use (a tag on a local registry, away from Docker
 // Hub's anonymous limit).
 func TestOldCandidatesGoOnARealDaemon(t *testing.T) {
-	host := os.Getenv("STORE_SCRATCH_DOCKER")
-	if host == "" {
-		t.Skip("set STORE_SCRATCH_DOCKER to a scratch Docker daemon's socket (unix:///...) to run this")
-	}
-	if !strings.HasPrefix(host, "unix:///") || host == "unix:///var/run/docker.sock" || host == "unix:///run/docker.sock" {
-		t.Fatalf("STORE_SCRATCH_DOCKER=%s: a scratch daemon's own socket, never the default one", host)
-	}
+	host := scratchDaemon(t)
 	ctx := context.Background()
 	d := realDocker{host: host}
 	e := New(t.TempDir(), t.TempDir(), d, nil)

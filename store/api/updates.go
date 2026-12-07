@@ -75,3 +75,32 @@ func (s *Server) Nightly(stop, ops context.Context, now func() time.Time) {
 		}
 	}
 }
+
+// ApplyRequest is an update of one entry (root's, aurora-store updates
+// apply): the image ids the caller showed, so the engine refuses when either
+// has changed since (rule 4).
+type ApplyRequest struct {
+	Name      string `json:"name"`
+	Running   string `json:"running"`
+	Candidate string `json:"candidate"`
+}
+
+// applyUpdate starts an update and answers once it is journaled (202, with
+// the op's id), or refused before that (409 while another op holds the
+// engine's lock).
+func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
+	var req ApplyRequest
+	if err := decode(r, &req); err != nil || req.Name == "" {
+		fail(w, 400, errors.New("bad request: an update names an entry and the image ids it showed"))
+		return
+	}
+	by, err := who(r, "", false)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	s.start(w, func(started func(string)) error {
+		_, err := s.Engine.Update(s.Ctx, req.Name, req.Running, req.Candidate, by, started)
+		return err
+	})
+}

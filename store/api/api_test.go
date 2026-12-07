@@ -85,6 +85,12 @@ func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *S
 // setupAs is setupServer with the caller's uid as a knob (0 to start).
 func setupAs(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Server, *atomic.Int64) {
 	t.Helper()
+	return setupRun(t, probe, nil)
+}
+
+// setupRun is setupAs with the engine's runner given (nil: fakeRun).
+func setupRun(t *testing.T, probe engine.Prober, run engine.Runner) (*Client, *engine.Engine, *Server, *atomic.Int64) {
+	t.Helper()
 	root := t.TempDir()
 	stack := filepath.Join(root, "stack")
 	for _, d := range []string{"caddy-apps", "../appdata", "../proc"} {
@@ -105,7 +111,10 @@ func setupAs(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Serve
 			t.Fatal(err)
 		}
 	}
-	e := engine.New(stack, filepath.Join(root, "state"), fakeRun{appdata: filepath.Join(root, "appdata")}, probe)
+	if run == nil {
+		run = fakeRun{appdata: filepath.Join(root, "appdata")}
+	}
+	e := engine.New(stack, filepath.Join(root, "state"), run, probe)
 	e.ProcNet = filepath.Join(root, "proc")
 	e.Chown = func(string, int, int) error { return nil }
 	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond
@@ -535,7 +544,7 @@ func TestTheCallerIsTheSocketsPeer(t *testing.T) {
 	}
 	want := 403 // recover is root's
 	if os.Getuid() == 0 {
-		want = 200
+		want = 202 // started; GET /v1/recover says how it ended
 	}
 	if got := status(t, c, "POST", "/v1/recover", ""); got != want {
 		t.Fatalf("recover as uid %d: %d", os.Getuid(), got)
@@ -1176,5 +1185,38 @@ func TestTheGroupsCarryTheStacksTimeZone(t *testing.T) {
 	}
 	if g.TimeZone != "" || len(g.Groups) != 4 {
 		t.Fatalf("%+v", g)
+	}
+}
+
+// A recover answers once it has started, and GET /v1/recover says how the
+// last one ended: an update's put-back can outlast a request.
+func TestARecoverAnswersOnceStartedAndSaysHowItEnded(t *testing.T) {
+	c, _, srv := setupServer(t, slowProbe{})
+	var started RecoverStatus
+	if err := c.Do(context.Background(), "POST", "/v1/recover", RecoverRequest{}, &started); err != nil {
+		t.Fatal(err)
+	}
+	if !started.Running || started.Started.IsZero() {
+		t.Fatalf("started: %+v", started)
+	}
+	srv.Wait()
+	var last RecoverStatus
+	if err := c.Do(context.Background(), "GET", "/v1/recover", nil, &last); err != nil {
+		t.Fatal(err)
+	}
+	if last.Running || last.Ended.Before(last.Started) || !last.Started.Equal(started.Started) || len(last.Problems) != 0 {
+		t.Errorf("the last recover: %+v", last)
+	}
+	var e *Error
+	err := c.Do(context.Background(), "POST", "/v1/recover", RecoverRequest{RestoreAgain: "nothing-like-it"}, &started)
+	srv.Wait()
+	if err != nil && !errors.As(err, &e) {
+		t.Fatal(err)
+	}
+	if err := c.Do(context.Background(), "GET", "/v1/recover", nil, &last); err != nil {
+		t.Fatal(err)
+	}
+	if len(last.Problems) != 1 || !strings.Contains(last.Problems[0], "no operation") {
+		t.Errorf("a restore-again of no op is the recover's problem: %+v", last)
 	}
 }
