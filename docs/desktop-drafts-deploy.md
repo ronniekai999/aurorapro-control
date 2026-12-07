@@ -1,6 +1,6 @@
 # Desktop drafts deploy (3.2): the Store's engine and page, then Lumi
 
-**Run Dec 6 and 7, 2026** (Firefox kept, Chrome tried and undone; recorded in CLAUDE.md and `plans/archive/desktop-drafts.md`'s execution record). This is desktop drafts' step 3.2, written at step 3.1. Step 7.5's profile path is fixed below: current Firefox keeps its profile in `.config/mozilla`.
+**Run Dec 6 and 7, 2026** (Firefox kept, Chrome tried and undone; recorded in CLAUDE.md and `plans/archive/desktop-drafts.md`'s execution record). This is desktop drafts' step 3.2, written at step 3.1. Changed after the run: step 7.5's profile path (current Firefox keeps its profile in `.config/mozilla`, not `.mozilla`; step 8's lines follow it) and what its count leads to (the folder-mode check, marked there).
 
 **What changes:**
 - **The Store's engine and page** (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built by `deploy/install.sh` from merged `main` at 3.1's merge. They bring:
@@ -345,7 +345,7 @@ Otherwise wait for your call.
    ls -d "$A/firefox/.config/mozilla" 2>/dev/null | wc -l
    ```
    It prints:
-   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. If it's above `0`, tell me, with `stat -c '%a %U' "$A/firefox/.config/mozilla"`: a profile folder only its owner may enter (`700`) keeps such files from other logins, and the `/config` risk line gains "and other logins on the server may read them" only when the folders above them let others in. (Dec 6: 435 such files, in a `700` folder of `media`'s: no change.)
+   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. As run, a count above `0` meant the `/config` risk line gains "and other logins on the server may read them", by a follow-up change. (Added after the run:) send `stat -c '%a %U' "$A/firefox/.config/mozilla"` with it: a profile folder only its owner may enter (`700`) keeps such files from other logins. Dec 6: 435 such files, in `700` folders of `media`'s, and the line stays as it is (Ronnie, Dec 7).
    - `1`: the profile folder is where the count looked. A `0` means it isn't there, even after that use: send me `ls -A "$A/firefox"`, which prints the names in the app's folder (no contents).
 6. **Keep it or undo it** on the Store page.
 
@@ -354,7 +354,7 @@ Otherwise wait for your call.
 Chromium's sandbox behaves differently, so Chrome gets its own run of step 7:
 - ask Lumi for Chrome;
 - read `firefox` as `chrome` in every command, step 7.5's two profile lines included;
-- in both of those lines, read `.config/google-chrome` in place of `.config/mozilla`;
+- in those lines (the `stat` one too), read `.config/google-chrome` in place of `.config/mozilla`;
 - if the second prints `0`, send me `ls -A "$A/chrome" "$A/chrome/.config"` (in the same shell, after those lines) in place of step 7.5's, which prints the names in the app's folder and its `.config` (no contents).
 
 ## 9. The morning after

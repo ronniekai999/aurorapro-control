@@ -653,43 +653,70 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   first ran on its own on Dec 7 at 03:17 Indianapolis (08:17 UTC).
 
 **Verification (the runbook's checks, on the server)**
+- Pre-checks (Dec 6). Rule 9 (step 0.2) passed: every folder above each project is
+  root's `drwxr-xr-x`, every compose file root's `-rw-r--r--`, the stack's `.env`
+  `-rw-r-----`; no `include`, `extends` or `label_file`; the one env file a compose file
+  names, `wg-easy-init.env`, is gone and marked `required: false`. Step 0.3: 1630 GiB free
+  on Docker's disk; Docker 29.10.1 (its verdict ok), firewall backend iptables with
+  Docker's firewall rules on, so the desktop installs weren't held; the containerd image
+  store; Caddy v2.11.9; the deploy went on past the `DOMAIN` check. The two disks' mount
+  options (`nosuid`, `nodev`) aren't in this record (a ClickUp follow-up). These, and
+  step 6's hand-run check (17 entries read, nine to update, none `not root's`,
+  `settings changed` or `unreadable`), are on container updates 1.2's ClickUp task.
 - Firefox from Lumi's draft: `ShmSize` 1073741824. Through the real Caddy and Tinyauth,
   another subdomain's origin got 403 (plain and websocket) before Tinyauth, and no origin
   and the app's own got Tinyauth's 401. Every answer carried `SAMEORIGIN`, Tinyauth's 401
   included.
-- Firefox's desktop opened behind Tinyauth in a private window. Video played, uploads,
-  downloads and the clipboard worked, so Selkies' page and websocket work behind Caddy
-  and Tinyauth (the first "Not yet specified" item).
-- The saved-HTML question: a saved page opened from the side panel's file browser
-  downloads; the desktop's address doesn't serve its files as pages. Inside the desktop's
-  own Firefox it's a `file://` address, which is harmless.
+- Firefox's desktop opened behind Tinyauth. Video played, uploads, downloads and the
+  clipboard worked, so Selkies' page and websocket work behind Caddy and Tinyauth (the
+  first "Not yet specified" item).
+- The saved-HTML question: a page saved into `~/Desktop` and opened from the side panel's
+  file browser downloads rather than showing as a page. A direct link to such a file
+  wasn't tried. Inside the desktop's own Firefox it's a `file://` address, which is
+  harmless.
 - The sharing question: the side panel's "View only" link only lets you watch.
   LinuxServer's docs add that the "Player 2–4" links take gamepad input only, and that
   the links are the page's address plus a fragment, which Tinyauth guards like the page.
 - The profile is at `.config/mozilla` (current Firefox follows XDG), not the runbook's
   `.mozilla`; the runbook is fixed. 435 of its files are group- or other-readable by their
-  own modes, but `.config/mozilla` and its profile folders are `700`, owned by `media`.
-  No other login can reach them, so the `/config` risk line stays as it is.
-- Chrome was installed from Lumi's draft, used and undone. Its route is the same template
-  as Firefox's and wasn't checked separately.
+  own modes, but `.config/mozilla` and its profile folders are `700`, owned by `media`
+  (see the deviations for the risk line).
+- Chrome was installed from Lumi's draft, used and undone (see the deviations).
 - The morning after (Dec 7): the check read `asked by the schedule` at 08:17 UTC, with
   1623.4 GiB free and nine candidates (radarr, speedtest-tracker, dozzle, sonarr, sabnzbd,
-  prowlarr, bazarr, homepage, plex), 102 to 652 MB each, about 3.4 GB together.
+  prowlarr, bazarr, homepage, plex), 102 to 652 MB each by Docker's listed sizes (3.4 GB
+  added up; layers they share take disk once).
 
 **Deviations from the plan**
-- No draft was installed before the deploy, so none keeps its old route.
+- The profile count was above 0 (435 files), which the plan's acceptance said adds "and
+  other logins on the server may read them" to the `/config` risk line. Those files sit
+  in `700` folders owned by `media`, so no other login can reach them, and the line stays
+  as it is (Ronnie, Dec 7). That rests on Firefox's profile alone: Chrome's wasn't counted.
+- Chrome was installed, used and undone with none of the command checks run: its
+  `ShmSize`, the route's curl checks, and its profile count. Its route comes from the same
+  template as Firefox's.
+- Step 9 ran with Firefox alone kept, not Firefox and Chrome.
 - The DevTools look at the desktop page's own frame header wasn't done. The curl checks
-  through Caddy cover the route's side.
-- #38's copies (`.bak-s34l`, `/root/s34l-backup`) and Lumi's 2.7 copies
-  (`lumi:before-d27`, `/root/d27-backup`) were removed on Dec 7, once Firefox was
-  accepted. This deploy's copies (`*.bak-dd32`, `/root/dd32-backup`, `lumi:before-dd32`)
-  stay until the next deploy of the programs and of Lumi.
+  never reached Selkies (each ended at the origin check's 403 or Tinyauth's 401), and the
+  route's `SAMEORIGIN` gives way to a rule the app sends, so whether a logged-in desktop
+  page can be framed is unknown (below).
+- No draft was installed before the deploy, so none keeps its old route.
+- #38's copies (`.bak-s34l`, `/root/s34l-backup`) were removed on Dec 7, once Firefox was
+  accepted; Lumi's 2.7 copies (`lumi:before-d27`, `/root/d27-backup`) were already gone
+  then (the removal block found neither). This deploy's copies stay: the programs'
+  (`*.bak-dd32`, `/root/dd32-backup`) until the next deploy of the Store's programs, and
+  Lumi's (`lumi:before-dd32` and its files in `/root/dd32-backup`) until the next deploy
+  of Lumi.
 - The five lows from #46's last runbook review apply only to a deploy that needed a second
   try. This one passed first time, so they close.
 
-**Left open**
+**Left open** (in ClickUp, "Desktop drafts: follow-ups after the 3.2 deploy")
+- The logged-in desktop page's own frame rule (`X-Frame-Options`, `frame-ancestors`).
+- Chrome's command checks, its profile count among them.
 - Whether Selkies' page checks where a `postMessage` comes from, and whether it acts on
   query or fragment parameters beyond the sharing roles. Both stay known gaps, behind
   Tinyauth.
+- The two disks' mount options.
+- Lumi's README still carries the d27 rollback, which can't run now.
 - A desktop's `/config` growth, image sizes and CPU video encoding: left to Ronnie's eye
   on the dashboard.

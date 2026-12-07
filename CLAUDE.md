@@ -9,7 +9,8 @@ code is in the lumi repo, and here it brought
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
 `plans/pending/container-updates.md` (planned Dec 5; Phase 3's tools are in the lumi repo);
 LinuxServer's desktop apps as drafts: `plans/archive/desktop-drafts.md` (done: deployed
-Dec 6, Firefox kept; step 2.1 is in the lumi repo; its follow-ups are in ClickUp); tracker: ClickUp (AuroraPro › Lumi › Server).
+Dec 6, Firefox kept; step 2.1 is in the lumi repo; its follow-ups are in ClickUp);
+tracker: ClickUp (AuroraPro › Lumi › Server).
 
 ## Workflow
 
@@ -403,10 +404,10 @@ Dec 6, Firefox kept; step 2.1 is in the lumi repo; its follow-ups are in ClickUp
   Dec 2, 2026: every step through 3.4 is deployed, and Store drafts' Phase 1 (1.1 to 1.8a:
   the engine and page, `stack` `0d240f31…`, and the proposer's user, group and tmpfiles
   entry). Dec 5: #38's engine and page (S3.4's review lows; `stack` unchanged). Dec 6:
-  desktop drafts 3.2's deploy, from `main` at #46's merge (235fa19): the engine and page
+  desktop drafts 3.2's deploy, from `main` at #46's merge (235fa19), with `stack`, the
+  units, the page's route and tile and the proposer's user unchanged: the engine and page
   with desktop drafts (1.1, 1.2, 3.1) and container updates 1.1, whose nightly check first
-  ran on its own at 03:17 Indianapolis on Dec 7 (`stack`, the units, the page's route and
-  tile and the proposer's user unchanged), and Lumi at #78's merge. The live
+  ran on its own at 03:17 Indianapolis on Dec 7, and Lumi at #78's merge. The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
   the stack's README and `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -507,23 +508,28 @@ Dec 6, Firefox kept; step 2.1 is in the lumi repo; its follow-ups are in ClickUp
     them (it backs up only `stack`), so each deploy's steps copy both first
     (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
     Store drafts' deploys use the same scheme with a `d` and the step's dot dropped
-    (`.bak-d18` for 1.8, named for the deploy that made the copy). Store drafts' copies
-    (`.bak-d18`, `.bak-d18a`, `/root/d18-backup` and install.sh's
+    (`.bak-d18` for 1.8, named for the deploy that made the copy), and desktop drafts'
+    with `dd` (`.bak-dd32` for 3.2). Store drafts' copies (`.bak-d18`, `.bak-d18a`,
+    `/root/d18-backup` and install.sh's
     `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at step 7 of Store
     drafts 2.7's runbook (Lumi's README), once Phase 2 was live:
     `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. #38's deploy
     (Dec 5) copied 1.8a's programs to `.bak-s34l`, with their sha256s and the source and
-    `install.sh` it replaced in `/root/s34l-backup`; those, and Lumi's 2.7 copies
-    (`lumi:before-d27`, `/root/d27-backup`), were removed on Dec 7, once Firefox was
-    accepted, so `docs/store-s34l-deploy.md`'s rollback can't run now. Desktop drafts
-    3.2's deploy (Dec 6) copied #38's programs to `.bak-dd32`, with their sha256s and the
-    source and `install.sh` it replaced in `/root/dd32-backup`, and Lumi's running image
-    to `lumi:before-dd32`, with its source and settings in `/root/dd32-backup`: those are
-    the one rollback to #38's engine and page and Lumi at #76's merge
-    (`docs/desktop-drafts-deploy.md`, "Rollback"), and they stay until the next deploy of
-    the programs and of Lumi, which take their own copies first. (Whether older copies,
-    such as S3's `.bak-s34`, are still on the server isn't recorded; any holds an engine
-    from before Store drafts, 2.3's to 3.3's.)
+    `install.sh` it replaced in `/root/s34l-backup`; those were removed on Dec 7, once
+    Firefox was accepted, so `docs/store-s34l-deploy.md`'s rollback can't run now, and
+    Lumi's 2.7 copies (`lumi:before-d27`, `/root/d27-backup`) were already gone then (the
+    removal block found neither). Desktop drafts 3.2's deploy (Dec 6) copied #38's
+    programs to `.bak-dd32`, with their sha256s and the source and `install.sh` it
+    replaced in `/root/dd32-backup`, and Lumi's running image to `lumi:before-dd32`, with
+    its source and settings in `/root/dd32-backup`: those are the one rollback to #38's
+    engine and page and Lumi at #76's merge (`docs/desktop-drafts-deploy.md`,
+    "Rollback", run in its order: Lumi first, then any op left unfinished and the
+    waiting desktop drafts, which an older engine would install without their shared
+    memory, origin check and frame rule, then the programs). The programs' copies stay
+    until the next deploy of the Store's programs, and Lumi's until the next deploy of
+    Lumi, each of which takes its own first. (Whether older copies, such as S3's
+    `.bak-s34`, are still on the server isn't recorded; any holds an engine from before
+    Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
     can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;

@@ -11,11 +11,12 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
   stays on the server.
 - `plans/`: the plans this work follows; finished ones move to `plans/archive/`
   (`store-plan.md`: the Store, S0 to S3, done by Nov 29; `store-drafts.md`: Store
-  drafts, Lumi finding apps and the Store taking them as drafts, done by Dec 4).
+  drafts, Lumi finding apps and the Store taking them as drafts, done by Dec 4;
+  `desktop-drafts.md`: LinuxServer's desktop apps as Store drafts, done Dec 7).
 - `docs/`: runbooks for deploying on the server (`store-drafts-deploy.md`: Store drafts'
   Phase 1; `store-s34l-deploy.md`: the first-admin check's lows, #38;
   `desktop-drafts-deploy.md`: desktop drafts' step 3.2, with container updates 1.1 and
-  Lumi #78, not run yet).
+  Lumi #78, run Dec 6 and 7).
 - The Store (`store/`, `cmd/`, `deploy/`): a root engine on the server
   (`cmd/aurora-store`) that reviews, installs and removes apps from a built-in catalog
   (Bazarr, Speedtest Tracker and Dozzle), and the Store page (`cmd/aurora-store-page`,
