@@ -32,6 +32,10 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   the proposer's user and group with its tmpfiles entry; never the compose files, the
   Caddyfile or `setup.sh`) runs once, in the later step,
   after that step backs up what it replaces.
+- Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) deploys as one, from
+  `main` at 1.4's merge (the plan's decision log), not one deploy per step: one backup of
+  the programs (`.bak-u<step>`), one runbook, and never an engine that updates without
+  1.3's probes. 1.1 alone went earlier, with desktop drafts' step 3.2 deploy.
 - No deploy of the Store's programs until desktop drafts' step 3.2
   (`plans/pending/desktop-drafts.md`): `main` holds container updates 1.1 (#42), whose first
   deploy needs 3.2's rule-9 pre-checks, and from desktop drafts 1.1 on a deploy would take
@@ -136,6 +140,10 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
     the monitoring one's, which answers every program on the server.
   - The journal's backup copies (`/var/lib/aurora-store/journal/<op>/backup/`, root's
     0600 in 0700 folders) of any of these files an op changed.
+  - An update's database copies (`/var/lib/aurora-store/journal/<op>/copies/`, root's
+    0600 in 0700 folders, from container updates 1.2): its entry's listed files, or a
+    draft's whole settings folder, as they were before the update, with whatever keys
+    and password hashes the app keeps there; removed by rule 7 a week after the op ended.
   Each of these stays when the app is removed (undone); a failed first install puts
   back the new key too, unless the app had made its database with it, when it's kept.
   (The socket also answers `recover` and `abandon`, and the drafts' `propose` (Store
@@ -233,7 +241,19 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   (journal, backups, review scratch, and `drafts/`: each a proposed draft, root's 0600,
   never changed once kept but for a discard mark), its socket in `/run/aurora-store/`, and
   the proposer's socket in `/run/aurora-store-propose/` (the socket only: tmpfiles makes
-  the folder).
+  the folder). From container updates 1.2, an update (below) also: tags images with its
+  own `aurora-store/rollback:<entry>-<op>` (and `-ref`) tags and moves the entry's own
+  tag; stops, starts and recreates that entry's containers in their project (compose for
+  its services alone, behind the dry-run guard), and, in a put-back, removes a stopped
+  container not made from the rollback image before compose makes it afresh (never its
+  volumes, never forced); in the entry's settings folder (the host folder mounted at its
+  row's settings path, under `APPDATA`), restores database files with their recorded
+  owner, group and mode, renames aside each file it replaces
+  (`<name>.aurora-store-<op>`, kept), and makes and removes one empty
+  `.aurora-store-check-<random>-a` file, renamed to `-b` (rule 4.1; an engine that dies
+  between leaves it, and the next check in that folder removes any empty one); and keeps
+  the database copies in the op's journal folder (`copies/`) and scratch overrides in
+  `updates/`.
   Never the main Caddyfile, `docker-compose.yml` or `.env`.
 - Container updates (`plans/pending/container-updates.md`), from step 1.1: the update
   check (nightly at 03:17 in Indianapolis, or `aurora-store updates check`, root's
@@ -287,6 +307,38 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
   goes the same way once it's replaced or the entry is current and nothing else names
   or uses it: removing the Store's tag deletes an image that tag alone named. `GET /v1/updates` is root's until the page's tab (step 2.1).
+- Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
+  only by root (`aurora-store updates apply <name>`, `POST /v1/updates/apply`, with the
+  running image and candidate ids it read from `updates.json`). Caddy, Tinyauth, wg-easy
+  and the monitoring entries are refused until step 1.3 adds their probes. Rule 4.1's
+  checks (the ids still the list's, every container on that image, the candidate tag,
+  rule 9's root's-alone check, settings unchanged, the app answering, the copies' paths,
+  a test rename and room) refuse before anything is journaled or changed. The dry-run
+  guard (`docker compose up -d --no-deps --dry-run`, before anything stops and before
+  each compose a put-back runs) refuses unless every line is one `dryLineRE` pins (the
+  lines of compose 5.7.0 and 5.8.1, the server's, Dec 6; a real-Docker test pins them):
+  any warning refuses, a changed network or orphan containers in the project included,
+  and a compose upgrade refuses every update until a reviewed PR adds its lines. The
+  rename check renames to a name not there (one there gets EEXIST from the kernel
+  before the filesystem is asked, so it can't tell a FUSE or NFS folder that refuses
+  `RENAME_NOREPLACE`). A restore leaves a file alone only when its bytes, owner, group
+  and mode all match its copy. The put-back (one undo, `put_back`) restores, tags the old
+  image back and brings the old containers back, never restoring over what the old
+  version wrote since it came back unless `aurora-store recover --restore-again <op>`
+  asks; it can't close two moments (rule 5.3): between its last check of a stopped
+  container and `docker rm`, and, for one with an anonymous volume, between its last
+  check and compose's own stop. A failed restore leaves the app stopped and the op
+  `rollback_failed`, its tag still on the new image: never start it by hand; run
+  `aurora-store recover` (`POST /v1/recover` answers once it starts; `GET /v1/recover`,
+  root's, gives the last recover's end and problems). The journal's database copies
+  hold what the apps keep there (API keys, password hashes; wg-easy's WireGuard private
+  keys once 1.3 lets it update): root's 0600 in 0700 folders, never logged; rule 7 removes
+  them and the rollback tags a week after the op ended, never for one running,
+  `rollback_failed` or abandoned. Files a put-back set aside stay until someone removes
+  them. `stack update`, `setup.sh` and `stack install` take no Store lock: never run them
+  while a Store op runs or one is `rollback_failed`. CI's `real-docker` job runs the
+  scenarios against real Docker (the runner's daemon on the containerd image store,
+  compose 5.8.1, registry:2, buildx, bindfs).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the
@@ -348,7 +400,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
   step).
 - Every file is backed up before it is changed. A step that fails puts everything back.
-  The Store never deletes app data. One operation at a time.
+  The Store never deletes app data (an update's put-back renames the new version's files
+  aside in the app's own folder and keeps them). One operation at a time.
 - A started app gets up to 10 minutes to answer its health check (Store drafts, step 1.8a;
   D18: a LinuxServer container's start hands its app's files to its user, copying each
   into the new container's layer, and FreshRSS's first start took four minutes on the
@@ -521,7 +574,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
     such as S3's `.bak-s34`, are still on the server isn't recorded; any holds an engine
     from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
-    can't undo those). Then
+    can't undo those), and check no `update` op is running or `rollback_failed` (an
+    engine from before container updates 1.2 can't put one back; check it before every
+    deploy of the programs too). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and

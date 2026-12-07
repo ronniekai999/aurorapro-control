@@ -116,7 +116,10 @@ type Engine struct {
 	// statfs); ownerUID is whom rule 9 wants a project to belong to (0, root;
 	// tests set their own uid).
 	freeSpace func(path string) (uint64, error)
-	ownerUID  int
+	// checkUnlocked is a test's hook, run once a check has released the
+	// engine's lock and before it clears its mark.
+	checkUnlocked func()
+	ownerUID      int
 	// ranSince is when an update's wait first saw each container running
 	// (ranFor), by service and restart count; used with mu held.
 	ranSince map[string]time.Time

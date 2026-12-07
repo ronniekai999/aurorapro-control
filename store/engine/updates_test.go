@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"go.yaml.in/yaml/v3"
 )
 
 // ---- a fake Docker for the check ----
@@ -266,7 +268,10 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		return strings.Join(users, "\n"), nil
 	case args[0] == "info":
-		return "/var/lib/docker\n", nil
+		if d.containerd {
+			return "/var/lib/docker\t[[\"driver-type\",\"io.containerd.snapshotter.v1\"]]\n", nil
+		}
+		return "/var/lib/docker\t[[\"Backing Filesystem\",\"extfs\"],[\"Supports d_type\",\"true\"]]\n", nil
 	case args[0] == "images":
 		var tags []string
 		for ref := range d.images {
@@ -661,8 +666,17 @@ func TestEachStateIsTheFirstThatApplies(t *testing.T) {
 	delete(reg.digests, "example.com/diun:latest")                   // unreadable
 	r4k := d.containers["radarr4k"]
 	r4k.id = iid("9")
-	d.containers["radarr4k"] = r4k                                                                 // split
-	d.hashes["seerr"] = hh("d")                                                                    // settings changed
+	d.containers["radarr4k"] = r4k // split
+	d.hashes["seerr"] = hh("d")    // settings changed
+	// Two at once, the first wins (PR #42's review 10: pinned moved after
+	// split passed every test): sonarr pinned and split, radarr split and
+	// with its settings changed too.
+	d.compose["sonarr"] = "example.com/sonarr:latest@" + dg("9")
+	d.compose["sonarr4k"] = d.compose["sonarr"]
+	s4k := d.containers["sonarr4k"]
+	s4k.id = iid("9")
+	d.containers["sonarr4k"] = s4k
+	d.hashes["radarr"] = hh("d")
 	if err := os.Chmod(filepath.Join(e.StackDir, "tinyauth", "compose.yaml"), 0o666); err != nil { // not root's
 		t.Fatal(err)
 	}
@@ -671,7 +685,7 @@ func TestEachStateIsTheFirstThatApplies(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"prowlarr": StateMissing, "homepage": StateStopped, "autokuma": StatePinned, "diun": StateUnreadable,
-		"radarr": StateSplit, "seerr": StateSettings, "tinyauth": StateNotRoots, "sonarr": StateCurrent,
+		"radarr": StateSplit, "seerr": StateSettings, "tinyauth": StateNotRoots, "sonarr": StatePinned, "emby": StateCurrent,
 	} {
 		if s := stateOf(t, e, name); s.State != want {
 			t.Errorf("%s reads %q (%s), want %q", name, s.State, s.Reason, want)
@@ -1382,24 +1396,32 @@ func TestTheFailedMarkHoldsWhenThatImageIsPulledOntoTheTag(t *testing.T) {
 	}
 }
 
+// containerd's own folder counts for the 10 GiB on the containerd image
+// store, where it keeps the images, and not under the classic store, where
+// it holds none (PR #42's review 8).
 func TestContainerdsOwnStoreCountsForTheTenGiB(t *testing.T) {
-	e, d, reg := updFixture(t)
-	old := containerdRoot
-	containerdRoot = t.TempDir()
-	defer func() { containerdRoot = old }()
-	e.freeSpace = func(p string) (uint64, error) {
-		if p == containerdRoot {
-			return 1 << 30, nil
-		}
-		return 100 << 30, nil
-	}
-	reg.digests["example.com/sonarr:latest"] = dg("b")
-	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
-	if err := e.NightlyCheck(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if d.saw(" pull ") {
-		t.Error("it pulled with containerd's disk short")
+	for _, store := range []bool{true, false} {
+		t.Run(fmt.Sprintf("containerd %v", store), func(t *testing.T) {
+			e, d, reg := updFixture(t)
+			d.containerd = store
+			old := containerdRoot
+			containerdRoot = t.TempDir()
+			defer func() { containerdRoot = old }()
+			e.freeSpace = func(p string) (uint64, error) {
+				if p == containerdRoot {
+					return 1 << 30, nil
+				}
+				return 100 << 30, nil
+			}
+			reg.digests["example.com/sonarr:latest"] = dg("b")
+			d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+			if err := e.NightlyCheck(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if d.saw(" pull ") == store {
+				t.Errorf("pulled %v with containerd's disk short", d.saw(" pull "))
+			}
+		})
 	}
 }
 
@@ -1514,32 +1536,67 @@ func TestAComposeFileOverOneMiBIsntRoots(t *testing.T) {
 }
 
 func TestARemovalRunsOnPastAStop(t *testing.T) {
+	// The stop comes right after the download, before its image is read
+	// (PR #42's review 9: firing it at the tag left the read unpinned), or
+	// while the tag is being moved.
+	for _, at := range []string{"pull", "tag"} {
+		t.Run(at, func(t *testing.T) {
+			e, d, reg := updFixture(t)
+			ref := "example.com/sonarr:latest"
+			reg.digests[ref] = dg("7")
+			d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
+			d.images[candidateTag("sonarr")] = iid("8")
+			d.images["example.com/sonarr@"+dg("8")] = iid("8") // both pulled by digest, so held by it
+			d.images["example.com/sonarr@"+dg("b")] = iid("e")
+			if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+				t.Fatal(err)
+			}
+			stop := make(chan struct{})
+			e.Stopping = stop
+			d.strict = true
+			var once sync.Once
+			hook := func() {
+				once.Do(func() {
+					close(stop)
+					time.Sleep(50 * time.Millisecond) // the check's context is cancelled by now
+				})
+			}
+			if at == "pull" {
+				d.onPull = hook
+			} else {
+				d.onTag = hook
+			}
+			_ = e.NightlyCheck(context.Background())
+			if !d.removed[iid("e")] {
+				t.Error("the recorded old candidate is removed though a stop came while it was being replaced")
+			}
+			if d.images[candidateTag("sonarr")] != iid("7") {
+				t.Error("a pulled image is tagged though a stop came after its download")
+			}
+		})
+	}
+}
+
+// The candidate the last check downloaded, still under the Store's tag but
+// no longer under its digest reference, isn't downloaded again: only the
+// reuse path can tell (PR #42's review 9: "already here under its digest"
+// covered it).
+func TestTheLastCandidateIsReusedByItsTag(t *testing.T) {
 	e, d, reg := updFixture(t)
 	ref := "example.com/sonarr:latest"
 	reg.digests[ref] = dg("7")
-	d.pulls["example.com/sonarr@"+dg("7")] = iid("7")
-	d.images[candidateTag("sonarr")] = iid("8")
-	d.images["example.com/sonarr@"+dg("8")] = iid("8") // both pulled by digest, so held by it
-	d.images["example.com/sonarr@"+dg("b")] = iid("e")
-	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Candidate: iid("e"), Digest: dg("b")}}}); err != nil {
+	d.images[candidateTag("sonarr")] = iid("7")
+	if err := e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", State: StateUpdate, Candidate: iid("7"), Digest: dg("7")}}}); err != nil {
 		t.Fatal(err)
 	}
-	stop := make(chan struct{})
-	e.Stopping = stop
-	d.strict = true
-	var once sync.Once
-	d.onTag = func() {
-		once.Do(func() {
-			close(stop)
-			time.Sleep(50 * time.Millisecond) // the check's context is cancelled by now
-		})
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	_ = e.NightlyCheck(context.Background())
-	if !d.removed[iid("e")] {
-		t.Error("the recorded old candidate is removed though a stop came while it was being replaced")
+	if i := d.callIndex([]string{"pull"}, ""); i >= 0 {
+		t.Errorf("downloaded again: %s", d.calls[i])
 	}
-	if d.images[candidateTag("sonarr")] != iid("7") {
-		t.Error("a pulled image is tagged though a stop came after its download")
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("7") || s.Digest != dg("7") {
+		t.Errorf("sonarr: %+v", s)
 	}
 }
 
@@ -2706,5 +2763,148 @@ func TestACheckClearsOnlyItsOwnMark(t *testing.T) {
 	e.endCheck(b)
 	if !e.checks.started.IsZero() {
 		t.Fatalf("the next check's end left its mark: %v", e.checks.started)
+	}
+}
+
+// Free space is counted in fragments (Frsize), as POSIX and stat -f count
+// Bavail, not in Bsize, the preferred I/O size; Bsize only when a
+// filesystem reports no fragment size (PR #46's review).
+func TestFreeSpaceIsCountedInFragments(t *testing.T) {
+	if got := freeBytes(syscall.Statfs_t{Bavail: 10, Bsize: 4096, Frsize: 1024}); got != 10240 {
+		t.Errorf("Frsize 1024: %d", got)
+	}
+	if got := freeBytes(syscall.Statfs_t{Bavail: 10, Bsize: 4096}); got != 40960 {
+		t.Errorf("no Frsize: %d", got)
+	}
+}
+
+// A check releases the engine's lock before it clears its mark, so a Check
+// now asked as one ends gets the 15 minutes' answer, not busy (PR #45's
+// review: the order was unpinned).
+func TestACheckReleasesTheLockBeforeItsMark(t *testing.T) {
+	e, _, _ := updFixture(t)
+	type seen struct{ lockFree, markSet bool }
+	var got []seen
+	e.checkUnlocked = func() {
+		free := e.mu.TryLock()
+		if free {
+			e.mu.Unlock()
+		}
+		e.checks.mu.Lock()
+		got = append(got, seen{free, !e.checks.started.IsZero()})
+		e.checks.mu.Unlock()
+	}
+	run, _, err := e.CheckNow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(context.Background())
+	if _, _, err := e.CheckNow(); !errors.As(err, new(*ErrCheckSoon)) {
+		t.Errorf("a Check now just after one: %v", err)
+	}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0] != (seen{true, true}) || got[1] != (seen{true, true}) {
+		t.Errorf("between the unlock and the mark's end: %+v", got)
+	}
+}
+
+// Each stack entry matches the live stack's compose files (server/, the
+// server's copies): its services are there, its settings path is a volume
+// mounted from APPDATA, and an HTTP probe's port is one its service
+// publishes (PR #42's review 10: only SABnzbd's path was pinned). Seerr's
+// and Tinyauth's projects aren't in this repo.
+func TestTheStackEntriesMatchTheStacksComposeFiles(t *testing.T) {
+	type service struct {
+		Ports   []string `yaml:"ports"`
+		Volumes []string `yaml:"volumes"`
+	}
+	read := func(file string) map[string]service {
+		b, err := os.ReadFile(filepath.Join("..", "..", "server", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f struct {
+			Services map[string]service `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(b, &f); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+		return f.Services
+	}
+	files := map[string]map[string]service{"": read("docker-compose.yml"), "monitoring": read("monitoring/compose.yaml")}
+	e := New("/opt/mediastack", t.TempDir(), nil, nil)
+	checked := 0
+	for _, ent := range e.stackEntries() {
+		rel, err := filepath.Rel(e.StackDir, ent.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rel == "." {
+			rel = ""
+		}
+		svcs, ok := files[rel]
+		if !ok {
+			continue // seerr/, tinyauth/
+		}
+		for _, name := range ent.Services {
+			svc, ok := svcs[name]
+			if !ok {
+				t.Errorf("%s: no service %s in its compose file", ent.Name, name)
+				continue
+			}
+			checked++
+			if ent.Settings != "" {
+				mounted := false
+				for _, v := range svc.Volumes {
+					parts := strings.Split(v, ":")
+					// The monitoring project has no .env: it names the
+					// server's APPDATA, /srv/appdata, outright.
+					fromAppdata := strings.HasPrefix(parts[0], "${APPDATA}/") || strings.HasPrefix(parts[0], "/srv/appdata/")
+					mounted = mounted || (len(parts) >= 2 && fromAppdata && parts[1] == ent.Settings)
+				}
+				if !mounted {
+					t.Errorf("%s: its settings path %s isn't mounted from APPDATA (%v)", name, ent.Settings, svc.Volumes)
+				}
+			}
+			if p := ent.Probes[name]; p.Kind == "http" {
+				published := false
+				for _, port := range svc.Ports {
+					port, _, _ = strings.Cut(port, "/")
+					parts := strings.Split(port, ":")
+					published = published || parts[len(parts)-1] == strconv.Itoa(p.Port)
+				}
+				if !published {
+					t.Errorf("%s: its probe's port %d isn't one it publishes (%v)", name, p.Port, svc.Ports)
+				}
+			}
+		}
+	}
+	if checked < 12 {
+		t.Errorf("only %d services checked", checked)
+	}
+}
+
+// A nightly check skipped while an op wasn't finished or put back says so in
+// the list, keeping the last check's entries (PR #42's review 10).
+func TestASkippedNightlyCheckIsNotedInTheList(t *testing.T) {
+	e, _, _ := updFixture(t)
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := e.UpdateList()
+	must(t, err)
+	op, err := e.newOp("install", "bazarr", catalog.Settings{}, Root)
+	must(t, err)
+	op.State = "rollback_failed"
+	must(t, e.save(op))
+	if err := e.NightlyCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "skipped") {
+		t.Fatalf("not skipped: %v", err)
+	}
+	u, err := e.UpdateList()
+	must(t, err)
+	if !strings.Contains(u.Note, "was skipped") || len(u.Entries) != len(before.Entries) || !u.Checked.Equal(before.Checked) {
+		t.Errorf("the list after a skipped check: note %q, %d entries (was %d), checked %v (was %v)", u.Note, len(u.Entries), len(before.Entries), u.Checked, before.Checked)
 	}
 }

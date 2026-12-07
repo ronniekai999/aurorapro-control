@@ -856,6 +856,54 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 	}
 }
 
+// An entry that reads current only after a download (its compose files
+// name another reference to the image it runs) isn't downloaded again by
+// the next check: the reference the first pulled stays in the image store
+// (PR #42's review 6 asked).
+func TestARealCurrentEntryIsDownloadedOnce(t *testing.T) {
+	host := scratchHost(t)
+	reg := os.Getenv("STORE_SCRATCH_REGISTRY")
+	if reg == "" {
+		needs(t, "set STORE_SCRATCH_REGISTRY to a registry:2 the scratch daemon reaches (host:port) to run this")
+	}
+	d := realDocker{host: host}
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := d.cmd(context.Background(), "docker", args...).CombinedOutput(); err != nil {
+			t.Fatalf("docker %v: %v\n%s", args, err, out)
+		}
+	}
+	a, b := reg+"/fakeapp:latest", reg+"/fakeapp-other:latest"
+	df := filepath.Join(t.TempDir(), "Dockerfile")
+	must(t, os.WriteFile(df, []byte(dockerfile("APPV=1")), 0o644))
+	run("buildx", "build", "-q", "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", a, fakeAppDir(t))
+	run("buildx", "imagetools", "create", "-t", b, a)
+	run("pull", "-q", a)
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, ref: a})
+	t.Cleanup(func() { d.cmd(context.Background(), "docker", "image", "rm", b).Run() })
+	r.img["v1"] = r.sh("image", "inspect", "--format", "{{.Id}}", a)
+	r.ref = b
+	r.writeCompose()
+	pulls := 0
+	r.run.setBefore(func(args []string) error {
+		if len(args) > 0 && args[0] == "pull" {
+			pulls++
+		}
+		return nil
+	})
+	for i := 1; i <= 2; i++ {
+		if err := r.e.NightlyCheck(r.ctx); err != nil {
+			t.Fatalf("check %d: %v", i, err)
+		}
+		if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent {
+			t.Fatalf("check %d: %+v", i, s)
+		}
+	}
+	if pulls > 1 {
+		t.Errorf("downloaded %d times", pulls)
+	}
+}
+
 // ---- crashes and stops, put back by recover ----
 
 func TestARealCrashAtEachPhaseIsPutBackByRecover(t *testing.T) {
@@ -1430,27 +1478,40 @@ func TestARealPutBackMakesAMissingContainerAgain(t *testing.T) {
 }
 
 // An update to another reference (rule 2's reference change), put back:
-// the old reference names the old image again and the new one nothing.
+// the old reference names the old image again, and the new one what it
+// named before (nothing, or an image already here under it).
 func TestARealReferenceChangeIsPutBackToTheOldReference(t *testing.T) {
-	r := newPair(t, true)
-	next := "localhost/fakeapp:next"
-	old := r.ref
-	r.ref = next
-	r.writeCompose()
-	r.ref = old
-	s := stateOf(t, r.e, "sonarr")
-	s.Ref, s.Reason = next, ReasonRefMoved
-	must(t, r.e.writeUpdates(Updates{Checked: time.Now(), Asked: "person", Entries: []EntryState{s}}))
-	op, err := r.update("sonarr")
-	if err == nil || op.State != "rolled_back" {
-		t.Fatalf("update: %v (%s)", err, op.State)
-	}
-	if op.Update.Ref != next || op.Update.Made != old {
-		t.Fatalf("ref %s, made %s", op.Update.Ref, op.Update.Made)
-	}
-	r.putBackPair(op)
-	if _, ok, _ := r.e.imageID(r.ctx, next); ok {
-		t.Errorf("%s still names an image", next)
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprintf("named %v", named), func(t *testing.T) {
+			r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"},
+				images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "WAL=1"}, "v3": {"APPV=3"}}})
+			r.both("fail-2", "")
+			r.pend("sonarr", "v2")
+			next := "localhost/fakeapp:next"
+			if named {
+				r.sh("tag", r.img["v3"], next)
+			}
+			old := r.ref
+			r.ref = next
+			r.writeCompose()
+			r.ref = old
+			s := stateOf(t, r.e, "sonarr")
+			s.Ref, s.Reason = next, ReasonRefMoved
+			must(t, r.e.writeUpdates(Updates{Checked: time.Now(), Asked: "person", Entries: []EntryState{s}}))
+			op, err := r.update("sonarr")
+			if err == nil || op.State != "rolled_back" {
+				t.Fatalf("update: %v (%s)", err, op.State)
+			}
+			if op.Update.Ref != next || op.Update.Made != old || op.Update.RefNamed != named {
+				t.Fatalf("ref %s, made %s, ref named %v", op.Update.Ref, op.Update.Made, op.Update.RefNamed)
+			}
+			r.putBackPair(op)
+			if named {
+				r.tagNames(next, "v3")
+			} else if _, ok, _ := r.e.imageID(r.ctx, next); ok {
+				t.Errorf("%s still names an image", next)
+			}
+		})
 	}
 }
 

@@ -80,8 +80,7 @@ func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 	return func(ctx context.Context) {
 		// The lock goes first: a Check now asked as it ends then gets the
 		// 15 minutes' answer (or starts the next check), not busy.
-		defer e.endCheck(n)
-		defer e.mu.Unlock()
+		defer e.unlockThenEnd(n)
 		read := func() {
 			e.checks.mu.Lock()
 			e.checks.asked = now
@@ -100,16 +99,12 @@ func (e *Engine) NightlyCheck(ctx context.Context) error {
 	e.mu.Lock()
 	// The lock goes before the check's mark, as in CheckNow.
 	var n uint64 // 0: no check started (they're numbered from 1)
-	defer func() {
-		if n != 0 {
-			e.endCheck(n)
-		}
-	}()
-	defer e.mu.Unlock()
+	defer func() { e.unlockThenEnd(n) }()
 	if e.stopping() {
 		return errNotNow
 	}
 	if err := e.ready(); err != nil {
+		e.noteSkipped()
 		return fmt.Errorf("skipped: %v", err)
 	}
 	e.checks.mu.Lock()
@@ -123,12 +118,41 @@ func (e *Engine) NightlyCheck(ctx context.Context) error {
 	return e.cleanUpdates(ctx)
 }
 
+// noteSkipped says in updates.json that a nightly check was skipped (an op
+// not finished or put back), in fixed words, keeping the last check's list:
+// the log alone said so (PR #42's review 10). The next check writes its own
+// note. A list that can't be read is left as it is.
+func (e *Engine) noteSkipped() {
+	u, err := e.readUpdates()
+	if err != nil {
+		return
+	}
+	u.Note = "The nightly check of " + e.Now().In(nightlyLoc()).Format("Jan 2") + " was skipped: an operation wasn't finished or put back (aurora-store activity)."
+	if err := e.writeUpdates(u); err != nil {
+		e.checkLog("update check: the skipped check couldn't be noted in the list")
+	}
+}
+
 // startCheck marks a check as running from now and gives its number, with
 // e.checks.mu held.
 func (e *Engine) startCheck(now time.Time) uint64 {
 	e.checks.n++
 	e.checks.started = now
 	return e.checks.n
+}
+
+// unlockThenEnd releases the engine's lock, then clears check n's mark (n 0:
+// no check started), in that order (checkUnlocked, a test's hook, runs
+// between).
+func (e *Engine) unlockThenEnd(n uint64) {
+	e.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	if e.checkUnlocked != nil {
+		e.checkUnlocked()
+	}
+	e.endCheck(n)
 }
 
 // endCheck clears check n's mark, unless a later check has marked its own:
@@ -141,12 +165,18 @@ func (e *Engine) endCheck(n uint64) {
 	e.checks.mu.Unlock()
 }
 
-// NextNightly is the next nightly check after now: 03:17 in Indianapolis.
-func NextNightly(now time.Time) time.Time {
+// nightlyLoc is the nightly check's zone.
+func nightlyLoc() *time.Location {
 	loc, err := time.LoadLocation(nightlyZone)
 	if err != nil { // the zone is embedded (time/tzdata): never
-		loc = time.UTC
+		return time.UTC
 	}
+	return loc
+}
+
+// NextNightly is the next nightly check after now: 03:17 in Indianapolis.
+func NextNightly(now time.Time) time.Time {
+	loc := nightlyLoc()
 	l := now.In(loc)
 	t := time.Date(l.Year(), l.Month(), l.Day(), nightlyHour, nightlyMinute, 0, 0, loc)
 	if !t.After(now) {
@@ -207,10 +237,11 @@ func (e *Engine) check(ctx context.Context, asked string, read func()) error {
 // pullRoom checks Docker's disk before each pull, and once it's short
 // skips the rest (rule 1).
 type pullRoom struct {
-	e     *Engine
-	root  string
-	short bool
-	why   string // fixed words: why nothing more is downloaded
+	e          *Engine
+	root       string
+	containerd bool // the daemon keeps its images in containerd's store
+	short      bool
+	why        string // fixed words: why nothing more is downloaded
 }
 
 const (
@@ -223,19 +254,28 @@ func (p *pullRoom) ok(ctx context.Context) bool {
 		return false
 	}
 	if p.root == "" {
-		out, err := p.e.stdout(ctx, "docker", "info", "--format", "{{.DockerRootDir}}")
-		root := strings.TrimSpace(out)
+		out, err := p.e.stdout(ctx, "docker", "info", "--format", "{{.DockerRootDir}}\t{{json .DriverStatus}}")
+		root, status, _ := strings.Cut(strings.TrimSpace(out), "\t")
 		if err != nil || !filepath.IsAbs(root) {
 			p.short, p.why = true, roomUnknown // can't tell: don't fill an unknown disk
 			return false
 		}
 		p.root = root
+		// The containerd image store says so in the driver's status; one
+		// that can't be read counts as it (the safe side: one more disk
+		// checked).
+		p.containerd = !strings.HasPrefix(status, "[") || strings.Contains(status, "io.containerd.snapshotter.v1")
 	}
-	// Docker's own folder, and containerd's (the containerd image store,
-	// Docker 29's default for new installs, keeps images there, maybe on
-	// another disk): the least free of the two.
+	// Docker's own folder, and, on the containerd image store (Docker 29's
+	// default for new installs), containerd's, which keeps the images there,
+	// maybe on another disk: the least free of the two. Under the classic
+	// store containerd's folder holds no images, so a small disk under it
+	// mustn't refuse every download (PR #42's review 8).
 	for _, dir := range []string{p.root, containerdRoot} {
 		if dir == containerdRoot {
+			if !p.containerd {
+				continue
+			}
 			if _, err := os.Stat(dir); err != nil {
 				continue
 			}
@@ -265,7 +305,19 @@ func (e *Engine) free(path string) (uint64, error) {
 	if err := syscall.Statfs(path, &st); err != nil {
 		return 0, err
 	}
-	return st.Bavail * uint64(st.Bsize), nil
+	return freeBytes(st), nil
+}
+
+// freeBytes is a statfs answer's bytes free to an unprivileged user: POSIX
+// counts Bavail in fragments (Frsize), as stat -f's %a and %S do; Bsize is
+// the preferred I/O size, the same on ext4, xfs and btrfs but not
+// everywhere. A filesystem that reports no fragment size is read by Bsize.
+func freeBytes(st syscall.Statfs_t) uint64 {
+	size := uint64(st.Frsize)
+	if size == 0 {
+		size = uint64(st.Bsize)
+	}
+	return st.Bavail * size
 }
 
 // container is what a check reads of one container, and nothing else: no
@@ -1057,9 +1109,9 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	// The candidate recorded last time, if it's neither this one nor the
 	// running image, goes (rule 1, removeIfUnused) if nothing holds it now:
 	// the tag may have moved on without its removal (a stop in between).
-	// One that something holds now (a container, another tag), or that can't
-	// be read, stays in the image store, and the record moves on without it
-	// (a known leak, rare: a container made from it, or a read that fails).
+	// One that something holds now (a container, another tag or name, or
+	// Docker's refusal), or that can't be read, stays in the image store, and
+	// the record moves on without it (a known leak, rare).
 	if prev.Candidate != "" && prev.Candidate != cand && prev.Candidate != cs[0].ID {
 		defer e.removeIfUnused(ctx, prev.Candidate)
 	}

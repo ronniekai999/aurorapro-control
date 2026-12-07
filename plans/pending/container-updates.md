@@ -57,7 +57,8 @@ settings path, each SQLite file with its `-wal`, `-shm` and `-journal` files:
 | seerr | `/app/config` | `db/db.sqlite3`, `settings.json` | everything else |
 | diun | `/data` | `diun.db` (bbolt) | everything else |
 | autokuma | `/data` (`/srv/appdata/autokuma`) | every file under it | files an earlier put-back set aside (`*.aurora-store-*`); its login is under `/config/autokuma`, outside it |
-| tinyauth, wg-easy | read at pickup | their database files, if any (wg-easy's hold its WireGuard private keys) | everything else |
+| tinyauth | `/data` (`APPDATA/tinyauth`; read at pickup, Dec 6) | `tinyauth.db` | everything else |
+| wg-easy | `/etc/wireguard` (`APPDATA/wg-easy`; read at pickup, Dec 6) | `wg-easy.db` (it holds the WireGuard private keys) | everything else, and its read-only `/lib/modules` |
 | homepage, dozzle, caddy, beszel-agent | — | nothing (no database an update migrates) | — |
 | any other Store app or draft (no row of its own) | its catalog settings path | every regular file under it; links, sockets and FIFOs are skipped (never followed or opened) and listed on the op's page; refused above 2 GiB | files an earlier put-back set aside (`*.aurora-store-*`: listed, never copied or counted) |
 
@@ -226,10 +227,12 @@ These rules hold in every step below.
       sets aside); when the two are one filesystem (the same `st_dev`), twice the total
       there; in every case with 5 GiB left over after (those disks also hold Docker's
       images and the other apps' data). Then that each filesystem a listed file is on
-      honours `renameat2` with `RENAME_NOREPLACE` (two empty scratch files of the engine's
-      own, `.aurora-store-check-<random>-a` and `-b` (no op exists yet), the first renamed
-      onto the second with the flag, which must fail with `EEXIST`, not `EINVAL`, then both
-      removed; FUSE or some NFS would refuse here, before anything stops); for Caddy, also
+      honours `renameat2` with `RENAME_NOREPLACE` (an empty scratch file of the engine's
+      own, `.aurora-store-check-<random>-a` (no op exists yet), renamed with the flag to
+      `-b`, a name not there, as a restore's set-asides are, which must succeed, then
+      removed; FUSE or some NFS would refuse here (`EINVAL`), before anything stops. A
+      rename onto a name that is there can't tell: the kernel answers `EEXIST` for it
+      before the filesystem is asked; the real-Docker job found this, Dec 7); for Caddy, also
       that Tinyauth answers on 127.0.0.1:3010 (Tinyauth's own one-try probe is its health
       path alone: a Store page that's off already isn't a refusal, as step 1.3 says);
       for a shared pair, both settings folders' totals are added up wherever they share a
@@ -396,7 +399,8 @@ These rules hold in every step below.
    synced, with its owner, group and mode recorded; room on both filesystems, with rule
    4.1's 5 GiB left over, is checked before the stop (rule 4.1) and again after it (4.6),
    and the update is refused when short. A restore first compares each copy
-   with the file now in its place (size, then a streamed hash) and leaves an identical one
+   with the file now in its place (owner, group, mode and size, then a streamed hash) and
+   leaves an identical one
    alone; for each one that differs, it streams the copy into a
    new file in the same folder (through the folder's descriptor), sets its recorded owner,
    group and mode on that file, and syncs it; the file it's about to replace (the version the
@@ -538,8 +542,7 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     runs for the missing one's service alone, the guard passes, the entry ends running); for
     the Plex stand-in, a dry-run guard refusal at rule 4.4 (`rolled_back`, the Store not
     locked, no compose run) and an engine stop mid-copy (the old container running again,
-    no compose run); `settings_up` in recover with the container made but not started, and
-    already running (the guard passes, the probe runs); a journal and settings folder on one filesystem with room for the copies but not
+    no compose run); a journal and settings folder on one filesystem with room for the copies but not
     for a restore too (refused before anything stops); a container started after the
     put-back's last check (refused removal, restored again); compose failing after the
     put-back removed a container, then recover (the container made, nothing restored
@@ -578,7 +581,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     wg-easy and the monitoring entries are refused until step 1.3, as updates are.
   - The real-Docker job adds: settings changed by hand, applied; a crash mid-recreate (the
     old container gone, the new one not yet made), brought up by recover; a failed probe,
-    ending `done` with the warning and the Store not locked.
+    ending `done` with the warning and the Store not locked; `settings_up` in recover with
+    the container made but not started, and already running (the guard passes, the probe
+    runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them).
 - Verification command: `go vet ./... && go test -count=1 ./...`, and the CI job
 - Files likely touched: `store/engine/updates.go`, `cmd/aurora-store/main.go`, `CLAUDE.md`
 - Test seams: fakes; the real-Docker job.
@@ -845,7 +850,7 @@ the proposer's positive list, now ten routes, and what it can change (3.1); `Who
 the tile's counts (2.2); Activity; "On the server the engine writes only" (it now also pulls
 and tags images, stops and recreates the listed containers in their projects, restores
 database files with their owners and modes in the listed apps' settings folders, makes and
-removes its two empty `.aurora-store-check-<random>-*` files there (rule 4.1; an engine
+removes its one empty `.aurora-store-check-<random>-a` file, renamed to `-b`, there (rule 4.1; an engine
 that dies between leaves them, and the next 4.1 in that folder removes any empty ones), and keeps
 scratch overrides in its own state folder, and a put-back removes a stopped container not
 made from the rollback image before compose makes it afresh, never its volumes, never
@@ -881,6 +886,9 @@ drafts 3.2 (`plans/pending/desktop-drafts.md`).
 | Shared images | sonarr + sonarr4k and radarr + radarr4k as one entry each, so Sonarr 4K can't be updated without Sonarr (a narrowing of "each one on its own"); a pair on two images is refused as `split` (implementer's choice, for Ronnie's sign-off) | One tag: moving it for one moves it for both, and it can't put back two images |
 | What an update copies | A fixed list per entry; nothing for Homepage, Dozzle, Caddy and the Beszel agent (implementer's choice, for Ronnie's sign-off) | Named files can be checked and restored exactly; those four have no database an update migrates |
 | Apps with no copy row | A draft or a later catalog app copies its whole settings folder, link-safe, refused above 2 GiB; every catalog app must have a row (implementer's choice, for Ronnie's sign-off) | A draft still gets copies, as Ronnie asked for every update |
+| A desktop draft's copies | Its home folder but `.cache`, still refused above 2 GiB of what's left, and the Updates tab says up front when a desktop is too big (Ronnie, Dec 6) | A browser's or Steam's cache is most of a desktop's folder and nothing a version migrates |
+| A file with its copy's bytes but another owner, group or mode | Written back like any file that differs (implementer's choice, Dec 7) | The old version may not open a database the new one handed to another user |
+| settings_up's two real-Docker scenarios in step 1.2's list | Moved to step 1.2b, which has `apply-settings` and `settings_up` (implementer's choice, Dec 7) | 1.2 has no op that runs them |
 | Refusals in Update all | Refused before anything changed (images changed since the list, rule 4.1's checks or rule 6's first checks): skipped, and the run goes on. Refused after the tag moved (the dry-run guard, Caddy's validate, rule 6's checks after the stop, a container restarted mid-copy): put back, and the run stops; Caddy's validate refusal reads `failed last time` only when the old image passes the same config (implementer's choice, for Ronnie's sign-off) | Nothing changed in the first cases; in the others something did, and the safe answer is to stop |
 | A put-back run again | It never restores the copies over what the old version has written since it came back (but for Plex while it updates itself), unless `recover --restore-again` asks (implementer's choice, for Ronnie's sign-off) | A second pass after a slow probe would otherwise roll Plex's watch state or the arrs' history back to before the update |
 | A database restore that fails | The put-back stops there and leaves the app stopped, `rollback_failed`, until `aurora-store recover` (implementer's choice, for Ronnie's sign-off) | Starting the old version on a half-restored database could corrupt it; down and intact beats up and damaged |
@@ -898,21 +906,17 @@ drafts 3.2 (`plans/pending/desktop-drafts.md`).
 
 ## Not yet specified
 
-- Step 1.2: the rows marked "read at pickup" in "What each entry copies" (Tinyauth's and
-  wg-easy's settings paths and database files), and the databases' sizes, read on the server
-  at pickup:
-  `find /srv/appdata -maxdepth 8 \( -name '*.db' -o -name '*.sqlite*' \) -printf '%s\t%p\n'`
-  (names and sizes only).
-- Step 1.2: the server's compose version and its `--dry-run` output, captured for the guard's
-  test and CI.
+- Step 1.2's items, answered at pickup (Dec 6, from the server, names and sizes only): the
+  rows above for Tinyauth and wg-easy; the databases' sizes (Plex's library 112 MB and
+  blobs 205 MB, Sonarr 162 MB, Radarr 62 MB, Emby 47 MB, Prowlarr 40 MB, Bazarr 20 MB,
+  everything else under 6 MB); compose 5.8.1 and Docker 29.10.1 on the containerd image
+  store, with dry-run lines ` Container <name> <Verb> ` (a space first and last, no
+  `DRY-RUN MODE` prefix; up to date `Running`, on the candidate `Recreate`, `Recreated`,
+  `Starting`, `Started`), and the lines for making a missing container (`Creating`,
+  `Created`) captured by the real-Docker job on 5.8.1, Dec 7.
 - Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010).
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
-- Step 1.2: desktop drafts (`plans/pending/desktop-drafts.md`). A desktop app's `/config`
-  is its home folder (a browser's cache, Steam's games). The "any other Store app or
-  draft" row copies all of it and refuses above 2 GiB, so many desktops will read as not
-  updatable. 1.2 decides whether a desktop's copy leaves out caches or the update says so
-  up front; it's Ronnie's call at pickup. (The check's downloads of large desktop images
-  start earlier, with desktop drafts' 3.2 deploy, which says so.)
+- Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
 
 ## Always / Never
 
@@ -929,7 +933,7 @@ drafts 3.2 (`plans/pending/desktop-drafts.md`).
 | Step | Status |
 | --- | --- |
 | 1.1 the list and the check | merged (#42, Dec 5); deploys with desktop drafts 3.2 |
-| 1.2 update one | planned |
+| 1.2 update one | in review (#47) |
 | 1.2b apply-settings | planned |
 | 1.2c the deployed page names the new ops | planned |
 | 1.3 plumbing and monitoring | planned |
