@@ -345,7 +345,7 @@ Otherwise wait for your call.
    ls -d "$A/firefox/.config/mozilla" 2>/dev/null | wc -l
    ```
    It prints:
-   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. As run, a count above `0` meant the `/config` risk line gains "and other logins on the server may read them", by a follow-up change. (Added after the run:) send `stat -c '%a %U' "$A/firefox/.config/mozilla"` with it: a profile folder only its owner may enter (`700`) keeps such files from other logins. Dec 6: 435 such files, in `700` folders of `media`'s, and the line stays as it is (Ronnie, Dec 7).
+   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. As run, a count above `0` meant the `/config` risk line gains "and other logins on the server may read them", by a follow-up change. (Added after the run:) send `stat -c '%a %U' "$A/firefox/.config/mozilla"` with it: a profile folder only its owner may enter (`700`) keeps such files from other logins, so the line is added only when the count is above `0` and that folder (or one above the files) lets others in. Dec 6: 435 such files, in `700` folders of `media`'s, and the line stays as it is (Ronnie, Dec 7).
    - `1`: the profile folder is where the count looked. A `0` means it isn't there, even after that use: send me `ls -A "$A/firefox"`, which prints the names in the app's folder (no contents).
 6. **Keep it or undo it** on the Store page.
 

@@ -538,8 +538,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
-    files didn't change in between (neither S3, Store drafts, #38 nor desktop drafts
-    changed any); and
+    files didn't change in between (neither S3, Store drafts, #38 nor desktop drafts 3.2's
+    deploy, with container updates 1.1, changed any); and
     see above: an older engine writes public health routes with `path` alone. And an
     engine older than 3.4 takes Speedtest Tracker's database as holding its first admin
     without the app's word (3.3's on its health check, older ones on the database
