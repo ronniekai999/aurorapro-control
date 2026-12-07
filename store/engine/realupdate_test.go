@@ -739,6 +739,21 @@ func TestARealUpdateThatAnswers(t *testing.T) {
 	if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent || s.Running != r.img["v2"] {
 		t.Errorf("the list: %+v", s)
 	}
+	// Rule 7, a week on: the rollback tag goes, and with it the image it
+	// alone held, and the database copies; the app's own files stay.
+	r.sh("image", "rm", "localhost/fakeapp:v1")
+	r.e.Now = func() time.Time { return op.Ended.Add(8 * 24 * time.Hour) }
+	must(t, r.e.cleanUpdates(r.ctx))
+	if out, err := r.d.Output(r.ctx, "docker", "image", "inspect", r.img["v1"]); err == nil {
+		t.Errorf("the old image stays: %.200s", out)
+	}
+	if _, err := os.Stat(filepath.Join(r.e.opDir(op.ID), "copies")); err == nil {
+		t.Error("the database copies stay")
+	}
+	r.runs("sonarr", "v2")
+	if got := r.read("sonarr", "sonarr.db"); got != "migrated by 2" {
+		t.Errorf("sonarr's database: %q", got)
+	}
 }
 
 func TestARealUpdateThatDoesntAnswerIsPutBack(t *testing.T) {

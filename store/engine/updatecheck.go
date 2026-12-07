@@ -1187,10 +1187,9 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 
 var digestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 
-// cleanUpdates is rule 7 after the nightly check. For now: the candidates of
-// entries gone from the list (an app removed), by tag name, never forced.
-// Update ops' rollback images and database copies come with step 1.2, which
-// adds them here.
+// cleanUpdates is rule 7 after the nightly check: the candidates of entries
+// gone from the list (an app removed), by tag name, never forced, and then
+// what old update ops kept (cleanOldUpdates).
 func (e *Engine) cleanUpdates(ctx context.Context) error {
 	ents, err := e.Entries()
 	if err != nil {
@@ -1209,6 +1208,73 @@ func (e *Engine) cleanUpdates(ctx context.Context) error {
 			e.checkLog("update clean-up: %s is gone from the list, so its candidate goes", tag)
 			e.untagCandidate(ctx, tag)
 		}
+	}
+	return e.cleanOldUpdates(ctx)
+}
+
+// updateKeep is how long an update op's rollback image and database copies
+// are kept (rule 7): a week for a manual rollback.
+const updateKeep = 7 * 24 * time.Hour
+
+// cleanOldUpdates is rule 7 for update ops that ended more than updateKeep
+// ago, done or put back (never one running, rollback_failed or abandoned:
+// its copies may be the only database from before the update): their
+// rollback tags are taken off by name, never forced, each image a tag held
+// goes as removeIfUnused says (no tags left, no container using it, its
+// digest references in one repository, removed by name), and their database
+// copies are removed from the journal. The op records when (Cleaned), so it
+// runs once. Files a put-back set aside in an app's folder stay.
+func (e *Engine) cleanOldUpdates(ctx context.Context) error {
+	ops, err := e.ops()
+	if err != nil {
+		return err
+	}
+	for _, op := range ops {
+		run := op.Update
+		if op.Kind != "update" || run == nil || !run.Cleaned.IsZero() {
+			continue
+		}
+		if op.State != "done" && op.State != "rolled_back" {
+			continue
+		}
+		if op.Ended.IsZero() || e.Now().Sub(op.Ended) < updateKeep {
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil // a stop: the next night goes on
+		}
+		kept := false
+		for _, tag := range []string{run.Rollback, run.RefTag} {
+			if !strings.HasPrefix(tag, rollbackRepo+":") {
+				continue
+			}
+			id, ok, err := e.imageID(ctx, tag)
+			if err != nil {
+				kept = true
+				continue
+			}
+			if !ok {
+				continue
+			}
+			if _, err := e.Run.Run(ctx, "docker", "image", "rm", tag); err != nil {
+				e.checkLog("update clean-up: %s's rollback tag stays (Docker refused to remove it)", op.App)
+				kept = true
+				continue
+			}
+			e.removeIfUnused(ctx, id)
+		}
+		if err := os.RemoveAll(filepath.Join(e.opDir(op.ID), "copies")); err != nil {
+			e.checkLog("update clean-up: %s's database copies couldn't be removed", op.App)
+			kept = true
+		}
+		if kept {
+			continue // tried again the next night
+		}
+		run.Cleaned = e.Now().UTC()
+		if err := e.save(op); err != nil {
+			return err
+		}
+		e.checkLog("update clean-up: %s's rollback image and database copies from %s went, a week on", op.App, op.Ended.Format("Jan 2"))
 	}
 	return nil
 }

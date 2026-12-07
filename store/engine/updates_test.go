@@ -451,7 +451,7 @@ func neverChanged(t *testing.T, d *updDocker) {
 			t.Errorf("the check ran compose on a container: %s", c)
 		case f[1] == "stop" || f[1] == "start" || f[1] == "restart" || f[1] == "rm" || f[1] == "kill":
 			t.Errorf("the check touched a container: %s", c)
-		case f[1] == "image" && f[2] == "rm" && !strings.HasPrefix(f[3], candidateRepo+":") && !strings.Contains(f[3], "@sha256:"):
+		case f[1] == "image" && f[2] == "rm" && !strings.HasPrefix(f[3], candidateRepo+":") && !strings.HasPrefix(f[3], rollbackRepo+":") && !strings.Contains(f[3], "@sha256:"):
 			t.Errorf("the check removed an image by a name not its own: %s", c)
 		case f[1] == "image" && f[2] == "rm" && hasArg(f, "-f"), f[1] == "rmi":
 			t.Errorf("the check forced a removal: %s", c)

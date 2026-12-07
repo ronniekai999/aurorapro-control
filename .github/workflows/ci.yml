@@ -161,7 +161,11 @@ jobs:
           printf 'FROM scratch\nCOPY x /x\n' > /tmp/scratch-image/Dockerfile
           docker buildx build -q --push -t localhost:5000/scratch-test:latest /tmp/scratch-image
           sudo apt-get install -y -q bindfs >/dev/null
-          ln -sf /var/run/docker.sock /tmp/runner-docker.sock
+          # The link is root's, in a folder of root's: root doesn't follow
+          # another user's link in a sticky folder like /tmp
+          # (fs.protected_symlinks).
+          sudo install -d -m 755 /run/scratch-docker
+          sudo ln -sf /var/run/docker.sock /run/scratch-docker/docker.sock
       - name: container updates against real Docker
         run: |
           # As root, every scenario required (STORE_REAL_ALL: one that can't
@@ -171,7 +175,7 @@ jobs:
           # pipefail.
           status=0
           sudo env PATH="/usr/local/go/bin:$PATH" HOME=/root \
-            STORE_SCRATCH_DOCKER=unix:///tmp/runner-docker.sock \
+            STORE_SCRATCH_DOCKER=unix:///run/scratch-docker/docker.sock \
             STORE_SCRATCH_REGISTRY=localhost:5000 \
             STORE_SCRATCH_IMAGE=localhost:5000/scratch-test:latest \
             STORE_REAL_ALL=1 \

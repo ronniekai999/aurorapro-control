@@ -97,6 +97,9 @@ type UpdateRun struct {
 	// SetAside are the files a put-back renamed aside in the app's folder
 	// ("<service>: <path>"), kept until someone removes them.
 	SetAside []string `json:"set_aside,omitempty"`
+	// Cleaned is when rule 7 took off its rollback tags and removed its
+	// database copies, a week after it ended.
+	Cleaned time.Time `json:"cleaned,omitzero"`
 }
 
 // RestoredContainer is a container rule 5.1 restored the copies under.

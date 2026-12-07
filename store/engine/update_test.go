@@ -853,6 +853,50 @@ func TestTheRenameCheckLeavesNoScratchFiles(t *testing.T) {
 	}
 }
 
+// Rule 7: a week after an update ended, done or put back, its rollback tag
+// goes (and the image it alone held), and so do its database copies; never
+// sooner, and never while it's rollback_failed.
+func TestAWeekAfterAnUpdateItsRollbackImageAndCopiesGo(t *testing.T) {
+	e, d, _, appdata, oldID := copyFixture(t)
+	migrate(t, appdata, d)
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err != nil || op.State != "done" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	copies := filepath.Join(e.opDir(op.ID), "copies")
+	for _, c := range []struct {
+		after time.Duration
+		state string
+		gone  bool
+	}{
+		{6 * 24 * time.Hour, "done", false},
+		{8 * 24 * time.Hour, "rollback_failed", false},
+		{8 * 24 * time.Hour, "done", true},
+	} {
+		got, _, _ := e.OpByID(op.ID)
+		got.State = c.state
+		must(t, e.save(&got))
+		e.Now = func() time.Time { return op.Ended.Add(c.after) }
+		must(t, e.cleanUpdates(context.Background()))
+		d.mu.Lock()
+		_, tagged := d.images[op.Update.Rollback]
+		removed := d.removed[oldID]
+		d.mu.Unlock()
+		_, cerr := os.Stat(copies)
+		if tagged == c.gone || removed != c.gone || (cerr == nil) == c.gone {
+			t.Errorf("%s after %s: tagged %v, image removed %v, copies there %v", c.state, c.after, tagged, removed, cerr == nil)
+		}
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.Update.Cleaned.IsZero() {
+		t.Error("the op doesn't record its clean-up")
+	}
+	if _, err := os.Stat(filepath.Join(appdata, "sonarr", "sonarr.db")); err != nil {
+		t.Errorf("the app's own database: %v", err)
+	}
+}
+
 func failNew(p *updProbe, d *updDocker, svc string) {
 	p.answer = func(string, string) error {
 		if d.container(svc).id == iid("e") {
