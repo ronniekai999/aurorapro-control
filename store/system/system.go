@@ -6,8 +6,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -99,8 +101,40 @@ func (h HTTP) HealthAt(ctx context.Context, addr, path string) error {
 	return nil
 }
 
-// The engine asks for HealthAt through this interface.
-var _ engine.AddrProber = HTTP{}
+// The engine asks for HealthAt and PlexVersion through these interfaces.
+var (
+	_ engine.AddrProber    = HTTP{}
+	_ engine.VersionProber = HTTP{}
+)
+
+// PlexVersion asks Plex's /identity on addr which version it runs: the
+// version attribute of its MediaContainer, nothing else of the answer.
+func (h HTTP) PlexVersion(ctx context.Context, addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || net.ParseIP(host) == nil {
+		return "", fmt.Errorf("%q isn't an address and port", addr)
+	}
+	c := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/identity", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("answered %d", resp.StatusCode)
+	}
+	var mc struct {
+		Version string `xml:"version,attr"`
+	}
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&mc); err != nil {
+		return "", errors.New("its answer isn't Plex's identity")
+	}
+	return mc.Version, nil
+}
 
 // FrontPage checks http://127.0.0.1:<port>/ answers as a draft's app's
 // front page may (frontPageOK); a redirect isn't followed.

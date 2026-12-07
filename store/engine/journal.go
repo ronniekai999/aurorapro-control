@@ -542,6 +542,34 @@ func (e *Engine) RecoverNow(ctx context.Context) []error {
 	return e.recoverLocked(ctx)
 }
 
+// RecoverRestoreAgain is aurora-store recover --restore-again <op>: the
+// update op's put-back restores its copies again regardless of what it
+// restored before (rule 5.1; the runbook says when: only if the new image ran
+// on the restored files where the engine couldn't see it), then recover runs.
+func (e *Engine) RecoverRestoreAgain(ctx context.Context, id string) []error {
+	if !e.mu.TryLock() {
+		return []error{ErrBusy}
+	}
+	defer e.mu.Unlock()
+	op, ok, err := e.OpByID(id)
+	switch {
+	case err != nil:
+		return []error{err}
+	case !ok:
+		return []error{fmt.Errorf("no operation %s", clipID(id))}
+	case op.Update == nil || !op.Update.CopiesComplete:
+		return []error{fmt.Errorf("operation %s is no update with copies to restore", op.ID)}
+	case op.State != "running" && op.State != "rollback_failed":
+		return []error{fmt.Errorf("operation %s ended (%s); there's nothing to put back", op.ID, op.State)}
+	}
+	op.Update.Restored = nil
+	if err := e.save(&op); err != nil {
+		return []error{err}
+	}
+	e.logf(op.ID, "→ asked to restore its copies again")
+	return e.recoverLocked(ctx)
+}
+
 func (e *Engine) recoverLocked(ctx context.Context) []error {
 	// First, the ending this engine couldn't save: the engine knows how that
 	// op ended, so it records it rather than putting it back.

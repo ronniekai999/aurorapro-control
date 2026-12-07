@@ -77,7 +77,7 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		if cid == "" {
 			cid = "c-" + last
 		}
-		return fmt.Sprintf("%q %q %q %t %q\n", "/"+last, cid, c.id, c.running, c.finished), nil, true
+		return fmt.Sprintf("%q %q %q %t %q %q\n", "/"+last, cid, c.id, c.running, c.finished, c.hash), nil, true
 	case args[0] == "stop":
 		for _, n := range args[1:] {
 			c, ok := d.containers[n]
@@ -92,6 +92,25 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 			d.onStop(args[1:])
 		}
 		return strings.Join(args[1:], "\n") + "\n", nil, true
+	case args[0] == "inspect" && len(args) > 4 && strings.HasPrefix(args[4], "{{range .Config.Env}}"):
+		c, ok := d.containers[last]
+		if !ok {
+			return noSuch()
+		}
+		if c.version == "" {
+			return "\n", nil, true
+		}
+		return "VERSION=" + c.version + "\n", nil, true
+	case args[0] == "rm":
+		c, ok := d.containers[last]
+		if !ok {
+			return noSuch()
+		}
+		if c.running {
+			return "Error response from daemon: cannot remove container: container is running", errors.New("exit 1"), true
+		}
+		delete(d.containers, last)
+		return last + "\n", nil, true
 	case args[0] == "start":
 		c, ok := d.containers[last]
 		if !ok {
@@ -150,6 +169,9 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 			}
 		}
 	}
+	if !dry && d.preUp != nil {
+		d.preUp(svcs)
+	}
 	var out strings.Builder
 	line := func(s, verb string) { fmt.Fprintf(&out, " Container %s %s \n", s, verb) }
 	for _, s := range svcs {
@@ -186,7 +208,7 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 			return "Error response from daemon: no", errors.New("exit 1"), true
 		}
 		d.seq++
-		d.containers[s] = updContainer{image: ref, id: id, hash: d.hashes[s], running: true, cid: fmt.Sprintf("c-%s-%d", s, d.seq)}
+		d.containers[s] = updContainer{image: ref, id: id, hash: d.hashes[s], running: true, cid: fmt.Sprintf("c-%s-%d", s, d.seq), version: d.versions[s]}
 	}
 	if dry {
 		out.WriteString(d.dryExtra)
@@ -199,9 +221,10 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 // ---- a prober for updates ----
 
 type updProbe struct {
-	mu     sync.Mutex
-	calls  []string
-	answer func(addr, path string) error // nil: every app answers 200
+	mu      sync.Mutex
+	calls   []string
+	answer  func(addr, path string) error // nil: every app answers 200
+	version string                        // what Plex's /identity reports
 }
 
 func (p *updProbe) Health(ctx context.Context, port int, path string) error {
@@ -212,6 +235,12 @@ func (p *updProbe) Key(context.Context, int, string, string) error {
 	return nil
 }
 func (p *updProbe) Address(context.Context, string, string, bool) error { return nil }
+func (p *updProbe) PlexVersion(_ context.Context, addr string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls = append(p.calls, addr+"/identity")
+	return p.version, nil
+}
 func (p *updProbe) HealthAt(_ context.Context, addr, path string) error {
 	p.mu.Lock()
 	p.calls = append(p.calls, addr+path)
@@ -758,6 +787,379 @@ func TestEveryCatalogAppAndStackEntryHasACopyRow(t *testing.T) {
 			if !ok || ent.Copies.empty() {
 				t.Errorf("%s has settings at %s but no row", ent.Name, ent.Settings)
 			}
+		}
+	}
+}
+
+// ---- the put-back in full (rule 5) ----
+
+// logLines collects an engine's op log.
+func logLines(e *Engine) *[]string {
+	var mu sync.Mutex
+	lines := &[]string{}
+	e.Log = func(_, l string) { mu.Lock(); *lines = append(*lines, l); mu.Unlock() }
+	return lines
+}
+
+func hasLine(lines []string, sub string) bool {
+	for _, l := range lines {
+		if strings.Contains(l, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// failNew makes every app on the new image fail its probe.
+func failNew(p *updProbe, d *updDocker, svc string) {
+	p.answer = func(string, string) error {
+		if d.container(svc).id == iid("e") {
+			return errors.New("answered 500")
+		}
+		return nil
+	}
+}
+
+func TestANewVersionStartedBeforeItsCopiesIsPutBackWithoutARestore(t *testing.T) {
+	e, d, _, appdata, oldID := copyFixture(t)
+	lines := logLines(e)
+	d.onStop = func(svcs []string) {
+		if len(svcs) == 2 {
+			// A stack update makes sonarr4k from the moved tag, mid-update.
+			d.seq++
+			d.containers["sonarr4k"] = updContainer{image: "example.com/sonarr:latest", id: iid("e"), hash: d.hashes["sonarr4k"],
+				running: true, cid: fmt.Sprintf("c-sonarr4k-%d", d.seq)}
+			d.onStop = nil
+		}
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if !op.Update.NewRan || !hasLine(*lines, newRanWords) {
+		t.Errorf("new_ran %v; log %v", op.Update.NewRan, *lines)
+	}
+	if len(op.Update.SetAside) != 0 || read(t, filepath.Join(appdata, "sonarr4k", "sonarr.db")) != "v1 sonarr4k" {
+		t.Error("nothing is restored without complete copies")
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
+		}
+	}
+}
+
+func TestARestoreThatFailsLeavesItStoppedAndRecoverFinishesIt(t *testing.T) {
+	e, d, p, appdata, oldID := copyFixture(t)
+	migrate(t, appdata, d)
+	failNew(p, d, "sonarr")
+	noRoom := false
+	up := d.onUp
+	d.onUp = func(svcs []string) { up(svcs); noRoom = true }
+	e.freeSpace = func(path string) (uint64, error) {
+		if noRoom && strings.HasPrefix(path, appdata) {
+			return 0, nil
+		}
+		return 100 << 30, nil
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rollback_failed" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if d.container(svc).running {
+			t.Errorf("%s runs on half-restored files", svc)
+		}
+	}
+	if err := e.ready(); err == nil {
+		t.Error("no new op starts while it's rollback_failed")
+	}
+	noRoom = false
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "rolled_back" {
+		t.Fatalf("recover ends it %s", got.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
+		}
+		if got := read(t, filepath.Join(appdata, svc, "sonarr.db")); got != "v1 "+svc {
+			t.Errorf("%s holds %q", svc, got)
+		}
+	}
+}
+
+func TestWhatTheOldVersionWroteSinceItCameBackIsKept(t *testing.T) {
+	for _, again := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restore-again %v", again), func(t *testing.T) {
+			e, d, p, appdata, oldID := copyFixture(t)
+			migrate(t, appdata, d)
+			late := false // the old version answers late, once the update has begun
+			up := d.onUp
+			d.onUp = func(svcs []string) { up(svcs); late = true }
+			p.answer = func(string, string) error {
+				if d.container("sonarr").id == iid("e") || late {
+					return errors.New("answered 503")
+				}
+				return nil
+			}
+			s := stateOf(t, e, "sonarr")
+			op, _ := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+			if got, _, _ := e.OpByID(op.ID); got.State != "rollback_failed" {
+				t.Fatalf("the put-back's probe failed: %s", got.State)
+			}
+			// The old version, back and running, writes to its database.
+			db := filepath.Join(appdata, "sonarr", "sonarr.db")
+			must(t, os.WriteFile(db, []byte("the old version wrote"), 0o640))
+			d.onUp, late = nil, false
+			var errs []error
+			if again {
+				errs = e.RecoverRestoreAgain(context.Background(), op.ID)
+			} else {
+				errs = e.Recover(context.Background())
+			}
+			if len(errs) != 0 {
+				t.Fatalf("recover: %v", errs)
+			}
+			got, _, _ := e.OpByID(op.ID)
+			want := "the old version wrote"
+			if again {
+				want = "v1 sonarr"
+			}
+			if got.State != "rolled_back" || read(t, db) != want {
+				t.Errorf("%s, holding %q", got.State, read(t, db))
+			}
+			if c := d.container("sonarr"); c.id != oldID || !c.running {
+				t.Errorf("sonarr runs %s", c.id)
+			}
+		})
+	}
+}
+
+func TestAContainerStartedBetweenTheRestoreAndTheRecreateIsRestoredAgain(t *testing.T) {
+	e, d, p, appdata, oldID := copyFixture(t)
+	lines := logLines(e)
+	migrate(t, appdata, d)
+	failNew(p, d, "sonarr")
+	db := filepath.Join(appdata, "sonarr", "sonarr.db")
+	d.onTag = func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		c := d.containers["sonarr"]
+		if c.id == iid("e") && !c.running && read(t, db) == "v1 sonarr" {
+			// Lumi's ops.restart starts the new version on the restored files.
+			c.running, c.finished = true, "restarted"
+			d.containers["sonarr"] = c
+			must(t, os.WriteFile(db, []byte("v3 ran on the restored files"), 0o640))
+			d.onTag = nil
+		}
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if !hasLine(*lines, "restoring it again") || read(t, db) != "v1 sonarr" {
+		t.Errorf("restored again? %q", read(t, db))
+	}
+	if c := d.container("sonarr"); c.id != oldID || !c.running {
+		t.Errorf("sonarr runs %s", c.id)
+	}
+}
+
+func TestComposeFailingAfterARemovalIsFinishedByRecoverWithoutRestoringAgain(t *testing.T) {
+	e, d, p, appdata, oldID := copyFixture(t)
+	migrate(t, appdata, d)
+	failNew(p, d, "sonarr")
+	up := d.onUp
+	d.onUp = func(svcs []string) { up(svcs); d.failUp = true }
+	s := stateOf(t, e, "sonarr")
+	op, _ := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "rollback_failed" {
+		t.Fatalf("%s", got.State)
+	}
+	if _, ok := d.containers["sonarr"]; ok {
+		t.Fatal("the stopped new container was removed before compose")
+	}
+	asideBefore := len(got.Update.SetAside)
+	d.mu.Lock()
+	d.failUp = false
+	d.mu.Unlock()
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ = e.OpByID(op.ID)
+	if got.State != "rolled_back" || len(got.Update.SetAside) != asideBefore {
+		t.Errorf("%s; set aside %d then %d", got.State, asideBefore, len(got.Update.SetAside))
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
+		}
+	}
+}
+
+func TestAPutBacksGuardRefusalLeavesItAndEndsRollbackFailed(t *testing.T) {
+	e, d, p, _ := updateFixture(t)
+	failNew(p, d, "homepage")
+	d.onUp = func([]string) { d.dryExtra = " Network mediastack_default Creating \n" }
+	s := stateOf(t, e, "homepage")
+	op, _ := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "rollback_failed" {
+		t.Fatalf("%s", got.State)
+	}
+	if d.container("homepage").id != iid("e") {
+		t.Error("compose ran after its dry run refused")
+	}
+}
+
+// plexFixture is Plex on VERSION latest, with its databases under APPDATA and
+// an update to iid("e"); /identity reports 1.40.0.
+func plexFixture(t *testing.T) (e *Engine, d *updDocker, p *updProbe, appdata, oldID string) {
+	t.Helper()
+	e, d, reg := updFixture(t)
+	appdata = t.TempDir()
+	env := "APPDATA=" + appdata + "\nDATA_ROOT=/data\nDOMAIN=example.com\nPUID=1000\nPGID=1000\nSTACK_TZ=America/Indiana/Indianapolis\n"
+	must(t, os.WriteFile(filepath.Join(e.StackDir, ".env"), []byte(env), 0o644))
+	p = &updProbe{version: "1.40.0"}
+	e.Probe = p
+	e.Poll, e.HealthTimeout, e.RunningFor = time.Millisecond, 100*time.Millisecond, 10*time.Millisecond
+	dir := filepath.Join(appdata, "plex")
+	for _, f := range stackRows["plex"].Files {
+		must(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(f)), 0o755))
+		must(t, os.WriteFile(filepath.Join(dir, f), []byte("v1"), 0o644))
+	}
+	d.ports = map[string]string{"plex": `{"32400/tcp":[{"HostIp":"127.0.0.1","HostPort":"32400"}]}`}
+	d.mounts = map[string]string{"plex": `[{"Type":"bind","Source":"` + dir + `","Destination":"/config"}]`}
+	d.versions = map[string]string{"plex": "latest"}
+	c := d.containers["plex"]
+	c.version = "latest"
+	d.containers["plex"] = c
+	ref := "example.com/plex:latest"
+	oldID = d.images[ref]
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/plex@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return e, d, p, appdata, oldID
+}
+
+func TestPlexOnLatestIsRestoredAgainAndMadeWithAVersionPinnedForRecover(t *testing.T) {
+	e, d, p, appdata, oldID := plexFixture(t)
+	db := filepath.Join(appdata, "plex", stackRows["plex"].Files[0])
+	// Each start on VERSION latest downloads the version that fails, which
+	// writes its migration; a pinned version doesn't.
+	failed := false // Plex answered before the update; from its first start on, latest is the failing version
+	d.onUp = func(svcs []string) {
+		if d.containers["plex"].version == "latest" {
+			failed = true
+			must(t, os.WriteFile(db, []byte("migrated by the failed version"), 0o644))
+		}
+	}
+	p.answer = func(string, string) error {
+		if failed && d.container("plex").version == "latest" {
+			return errors.New("answered 500")
+		}
+		return nil
+	}
+	s := stateOf(t, e, "plex")
+	op, _ := e.Update(context.Background(), "plex", s.Running, s.Candidate, Root, nil)
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "rollback_failed" || got.Update.SelfVersion != "1.40.0" {
+		t.Fatalf("%s, recorded %q", got.State, got.Update.SelfVersion)
+	}
+	// The runbook's fix: VERSION pinned to the recorded version, then recover.
+	d.mu.Lock()
+	d.versions["plex"], d.hashes["plex"] = "1.40.0", hh("d")
+	d.mu.Unlock()
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ = e.OpByID(op.ID)
+	c := d.container("plex")
+	if got.State != "rolled_back" || c.id != oldID || c.version != "1.40.0" || !c.running {
+		t.Errorf("%s; plex runs %s on VERSION %s", got.State, c.id, c.version)
+	}
+	if read(t, db) != "v1" {
+		t.Errorf("its database holds %q", read(t, db))
+	}
+}
+
+func TestATagMovedBeforeThePutBacksComposeIsTreatedAsRanAndRestoredAgain(t *testing.T) {
+	e, d, p, appdata, oldID := copyFixture(t)
+	lines := logLines(e)
+	migrate(t, appdata, d)
+	failNew(p, d, "sonarr")
+	ref := "example.com/sonarr:latest"
+	d.preUp = func([]string) {
+		if d.images[ref] == oldID && d.containers["sonarr"].id != oldID {
+			d.images[ref] = iid("e") // a stack update's pull moves the tag back
+			d.preUp = nil
+		}
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if !hasLine(*lines, "restoring it again") {
+		t.Error("the containers made from the moved tag count as ones that ran")
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
+		}
+		if got := read(t, filepath.Join(appdata, svc, "sonarr.db")); got != "v1 "+svc {
+			t.Errorf("%s holds %q", svc, got)
+		}
+	}
+}
+
+func TestAPairWithOneOldContainerUpAndOneMissingMakesOnlyTheMissingOne(t *testing.T) {
+	e, d, _, appdata, oldID := copyFixture(t)
+	migrate(t, appdata, d)
+	e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if !errors.Is(err, errCrash) {
+		t.Fatalf("update: %v", err)
+	}
+	e.crash = nil
+	d.mu.Lock()
+	d.seq++
+	d.containers["sonarr"] = updContainer{image: "example.com/sonarr:latest", id: oldID, hash: d.hashes["sonarr"], running: true, cid: "c-sonarr-old"}
+	delete(d.containers, "sonarr4k")
+	n := len(d.calls)
+	d.mu.Unlock()
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "rolled_back" {
+		t.Fatalf("%s", got.State)
+	}
+	d.mu.Lock()
+	var ups []string
+	for _, c := range d.calls[n:] {
+		if strings.Contains(c, " up -d --no-deps ") {
+			ups = append(ups, c[strings.Index(c, " up -d"):])
+		}
+	}
+	d.mu.Unlock()
+	if strings.Join(ups, "|") != " up -d --no-deps --dry-run sonarr4k| up -d --no-deps sonarr4k" {
+		t.Errorf("compose ran %v", ups)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
 		}
 	}
 }

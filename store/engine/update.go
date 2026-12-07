@@ -78,6 +78,11 @@ type UpdateRun struct {
 	// Reason is, for a put-back the entry should read `update` after, the
 	// words it reads with (the guard's refusal, say).
 	Reason string `json:"reason,omitempty"`
+	// SelfVersion is, for an entry that updates itself (Plex on VERSION
+	// latest or public), the version it reported before the update (rule
+	// 4.1): what to pin VERSION to if the put-back fails on the version it
+	// downloads on its own.
+	SelfVersion string `json:"self_version,omitempty"`
 	// Folders are each service's settings folder (rule 6), read at rule
 	// 4.1; Copies what was copied of them, and Skipped what a whole copy
 	// left out (links, sockets, FIFOs), for the op's page.
@@ -243,6 +248,22 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		}
 	}
 	run := &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest}
+	for _, svc := range ent.Services {
+		self, err := e.selfUpdating(ctx, ent, svc)
+		if err != nil {
+			return nil, err
+		}
+		if !self {
+			continue
+		}
+		// Rule 4.1 for an entry that updates itself: the version it runs
+		// now, recorded; refused when it reports none.
+		v, err := e.selfVersion(ctx, ent, svc)
+		if err != nil || v == "" {
+			return nil, fixedErr("it reports no version while it updates itself, so it isn't updated")
+		}
+		run.SelfVersion = v
+	}
 	if !ent.Copies.empty() {
 		// Rule 6's checks, once before anything stops: each settings folder,
 		// what its row names (no link, nothing but plain files), a
@@ -651,6 +672,28 @@ func (e *Engine) ranFor(ctx context.Context, svc string) error {
 		return fixedErr("it hasn't run long enough yet")
 	}
 	return nil
+}
+
+// VersionProber asks Plex's /identity which version it runs (rule 4.1).
+type VersionProber interface {
+	PlexVersion(ctx context.Context, addr string) (string, error)
+}
+
+// selfVersion is the version an entry that updates itself reports now.
+func (e *Engine) selfVersion(ctx context.Context, ent UpdateEntry, svc string) (string, error) {
+	vp, ok := e.Probe.(VersionProber)
+	if !ok {
+		return "", fixedErr("its version can't be asked")
+	}
+	addr, ok, err := e.published(ctx, svc, ent.Probes[svc].Port)
+	if err != nil || !ok {
+		return "", fixedErr("its version can't be asked")
+	}
+	v, err := vp.PlexVersion(ctx, addr)
+	if err != nil || !versionRE.MatchString(v) {
+		return "", fixedErr("its version can't be read")
+	}
+	return v, nil
 }
 
 // ---- the list after an op ----

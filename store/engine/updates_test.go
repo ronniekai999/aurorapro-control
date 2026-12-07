@@ -28,6 +28,7 @@ type updContainer struct {
 	running         bool
 	restarts        int    // Docker's RestartCount (update_test.go's probes read it)
 	cid, finished   string // its own id and State.FinishedAt (update_test.go)
+	version         string // the VERSION it was made with ("" for none)
 }
 
 type updDocker struct {
@@ -74,6 +75,8 @@ type updDocker struct {
 	onUp     func(svcs []string)
 	onStop   func(svcs []string)
 	seq      int
+	versions map[string]string   // service -> the VERSION compose gives it
+	preUp    func(svcs []string) // before a compose up makes containers (lock held)
 }
 
 // Output is stdout alone, as system.Exec's: a failed command prints nothing
