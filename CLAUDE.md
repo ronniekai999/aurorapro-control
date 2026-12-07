@@ -8,8 +8,8 @@ code is in the lumi repo, and here it brought
 `store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
 `plans/pending/container-updates.md` (planned Dec 5; Phase 3's tools are in the lumi repo);
-LinuxServer's desktop apps as drafts: `plans/pending/desktop-drafts.md` (planned Dec 5;
-step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
+LinuxServer's desktop apps as drafts: `plans/archive/desktop-drafts.md` (done: deployed
+Dec 6, Firefox kept; step 2.1 is in the lumi repo; its follow-ups are in ClickUp); tracker: ClickUp (AuroraPro › Lumi › Server).
 
 ## Workflow
 
@@ -32,11 +32,6 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   the proposer's user and group with its tmpfiles entry; never the compose files, the
   Caddyfile or `setup.sh`) runs once, in the later step,
   after that step backs up what it replaces.
-- No deploy of the Store's programs until desktop drafts' step 3.2
-  (`plans/pending/desktop-drafts.md`): `main` holds container updates 1.1 (#42), whose first
-  deploy needs 3.2's rule-9 pre-checks, and from desktop drafts 1.1 on a deploy would take
-  desktop drafts without their route's origin check. 3.2 removes this line; lifting it
-  earlier is Ronnie's call.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -344,7 +339,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   app only on its own pages: an app's own `X-Frame-Options`, or a
   `Content-Security-Policy` `frame-ancestors`, which browsers read first, wins. A
   catalog app's route has neither. A draft installed before keeps its route until it's
-  undone and a new draft of it is installed.
+  undone and a new draft of it is installed; none was installed at desktop drafts 3.2's
+  deploy (Dec 6), so every live draft route has the check and the frame rule.
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
   step).
 - Every file is backed up before it is changed. A step that fails puts everything back.
@@ -406,7 +402,11 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
   Dec 2, 2026: every step through 3.4 is deployed, and Store drafts' Phase 1 (1.1 to 1.8a:
   the engine and page, `stack` `0d240f31…`, and the proposer's user, group and tmpfiles
-  entry). Dec 5: #38's engine and page (S3.4's review lows; `stack` unchanged). The live
+  entry). Dec 5: #38's engine and page (S3.4's review lows; `stack` unchanged). Dec 6:
+  desktop drafts 3.2's deploy, from `main` at #46's merge (235fa19): the engine and page
+  with desktop drafts (1.1, 1.2, 3.1) and container updates 1.1, whose nightly check first
+  ran on its own at 03:17 Indianapolis on Dec 7 (`stack`, the units, the page's route and
+  tile and the proposer's user unchanged), and Lumi at #78's merge. The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
   the stack's README and `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -512,12 +512,16 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
     `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at step 7 of Store
     drafts 2.7's runbook (Lumi's README), once Phase 2 was live:
     `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. #38's deploy
-    (Dec 5) copied 1.8a's programs to `.bak-s34l` (named for S3.4's review lows; the `l`
-    keeps it apart from PR #18's `.bak-s34`), with their sha256s and the source and
-    `install.sh` it replaced in `/root/s34l-backup`: those are the one rollback to 1.8a
-    (`docs/store-s34l-deploy.md`, "Rollback"; it brings back 1.8a's first-admin wording,
-    which names the login whatever made the database), and they stay until the next
-    deploy of the programs, which takes its own copies first. (Whether older copies,
+    (Dec 5) copied 1.8a's programs to `.bak-s34l`, with their sha256s and the source and
+    `install.sh` it replaced in `/root/s34l-backup`; those, and Lumi's 2.7 copies
+    (`lumi:before-d27`, `/root/d27-backup`), were removed on Dec 7, once Firefox was
+    accepted, so `docs/store-s34l-deploy.md`'s rollback can't run now. Desktop drafts
+    3.2's deploy (Dec 6) copied #38's programs to `.bak-dd32`, with their sha256s and the
+    source and `install.sh` it replaced in `/root/dd32-backup`, and Lumi's running image
+    to `lumi:before-dd32`, with its source and settings in `/root/dd32-backup`: those are
+    the one rollback to #38's engine and page and Lumi at #76's merge
+    (`docs/desktop-drafts-deploy.md`, "Rollback"), and they stay until the next deploy of
+    the programs and of Lumi, which take their own copies first. (Whether older copies,
     such as S3's `.bak-s34`, are still on the server isn't recorded; any holds an engine
     from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
@@ -526,7 +530,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
-    files didn't change in between (neither S3, Store drafts nor #38 changed any); and
+    files didn't change in between (neither S3, Store drafts, #38 nor desktop drafts
+    changed any); and
     see above: an older engine writes public health routes with `path` alone. And an
     engine older than 3.4 takes Speedtest Tracker's database as holding its first admin
     without the app's word (3.3's on its health check, older ones on the database

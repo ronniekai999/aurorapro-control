@@ -813,7 +813,7 @@ Store's programs (`.bak-u<step>`, as earlier deploys did). Steps 1.1 to 1.4 (wit
 rule for steps merged together (each of these merges on its own), so there's one backup of
 the programs and one runbook, and no deploy with updates but without 1.3's probes. The one
 exception (Ronnie, Dec 5): step 1.1 alone reaches the server earlier, with
-`plans/pending/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
+`plans/archive/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
 the check and no update op, so that deploy needs no probes, and 1.2 merges only after it. Its
 first real update is a Store app (Bazarr), then one media app. Each plumbing
 entry's first update is run from the server's command line (`aurora-store updates apply`),
@@ -860,7 +860,7 @@ and that a restart during an update (Lumi's `ops.restart`, a `docker restart`) i
 and put back (rule 4.6); the programs' backup names
 (`.bak-u<step>`) and the rollback order above; and, in the Workflow section, that Phase 1
 of this plan deploys as one (the decision log's row), except 1.1, which goes with desktop
-drafts 3.2 (`plans/pending/desktop-drafts.md`).
+drafts 3.2 (`plans/archive/desktop-drafts.md`).
 
 ## Decision log
 

@@ -633,5 +633,63 @@ port 3000.
 | 1.1 desktop and shared-memory fields | merged (#44) |
 | 1.2 the origin check and a desktop's review | merged (#45) |
 | 2.1 Lumi's fit | merged (lumi #78) |
-| 3.1 the fixture, the frame rule and the runbook | in review |
-| 3.2 deploy, Firefox and Chrome | planned |
+| 3.1 the fixture, the frame rule and the runbook | merged (#46) |
+| 3.2 deploy, Firefox and Chrome | deployed Dec 6; Firefox kept, Chrome tried and undone |
+
+## Execution record
+
+Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews.
+
+**What shipped**
+- 1.1 (#44): a draft's `desktop` and `shm_mib` fields, written as compose's `shm_size`.
+- 1.2 (#45): every draft's route refuses other origins before Tinyauth, and a desktop's
+  review.
+- 2.1 (lumi #78): Lumi's fit takes a desktop's shared memory and its HTTP/HTTPS port pair.
+- 3.1 (#46): the fixture of Lumi's desktop drafts, the frame rule (`X-Frame-Options:
+  SAMEORIGIN` on every answer without one of its own) and the deploy runbook.
+- 3.2: deployed Dec 6 by `docs/desktop-drafts-deploy.md`, from `main` at #46's merge
+  (235fa19, source tarball fingerprint `a0c7154a65111466`) and Lumi at #78's merge
+  (3c0e4bc, `0e676153d95d85a7`). It took container updates 1.1 live too; its nightly check
+  first ran on its own on Dec 7 at 03:17 Indianapolis (08:17 UTC).
+
+**Verification (the runbook's checks, on the server)**
+- Firefox from Lumi's draft: `ShmSize` 1073741824. Through the real Caddy and Tinyauth,
+  another subdomain's origin got 403 (plain and websocket) before Tinyauth, and no origin
+  and the app's own got Tinyauth's 401. Every answer carried `SAMEORIGIN`, Tinyauth's 401
+  included.
+- Firefox's desktop opened behind Tinyauth in a private window. Video played, uploads,
+  downloads and the clipboard worked, so Selkies' page and websocket work behind Caddy
+  and Tinyauth (the first "Not yet specified" item).
+- The saved-HTML question: a saved page opened from the side panel's file browser
+  downloads; the desktop's address doesn't serve its files as pages. Inside the desktop's
+  own Firefox it's a `file://` address, which is harmless.
+- The sharing question: the side panel's "View only" link only lets you watch.
+  LinuxServer's docs add that the "Player 2–4" links take gamepad input only, and that
+  the links are the page's address plus a fragment, which Tinyauth guards like the page.
+- The profile is at `.config/mozilla` (current Firefox follows XDG), not the runbook's
+  `.mozilla`; the runbook is fixed. 435 of its files are group- or other-readable by their
+  own modes, but `.config/mozilla` and its profile folders are `700`, owned by `media`.
+  No other login can reach them, so the `/config` risk line stays as it is.
+- Chrome was installed from Lumi's draft, used and undone. Its route is the same template
+  as Firefox's and wasn't checked separately.
+- The morning after (Dec 7): the check read `asked by the schedule` at 08:17 UTC, with
+  1623.4 GiB free and nine candidates (radarr, speedtest-tracker, dozzle, sonarr, sabnzbd,
+  prowlarr, bazarr, homepage, plex), 102 to 652 MB each, about 3.4 GB together.
+
+**Deviations from the plan**
+- No draft was installed before the deploy, so none keeps its old route.
+- The DevTools look at the desktop page's own frame header wasn't done. The curl checks
+  through Caddy cover the route's side.
+- #38's copies (`.bak-s34l`, `/root/s34l-backup`) and Lumi's 2.7 copies
+  (`lumi:before-d27`, `/root/d27-backup`) were removed on Dec 7, once Firefox was
+  accepted. This deploy's copies (`*.bak-dd32`, `/root/dd32-backup`, `lumi:before-dd32`)
+  stay until the next deploy of the programs and of Lumi.
+- The five lows from #46's last runbook review apply only to a deploy that needed a second
+  try. This one passed first time, so they close.
+
+**Left open**
+- Whether Selkies' page checks where a `postMessage` comes from, and whether it acts on
+  query or fragment parameters beyond the sharing roles. Both stay known gaps, behind
+  Tinyauth.
+- A desktop's `/config` growth, image sizes and CPU video encoding: left to Ronnie's eye
+  on the dashboard.
