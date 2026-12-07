@@ -130,6 +130,7 @@ var putBackTitles = map[string]string{
 	"compose_down": "Stopped and removed the container",
 	"compose_up":   "Started the container again",
 	"caddy_reload": "Caddy reloaded",
+	"put_back":     "Put the old image and its databases back",
 }
 
 type stepView struct {

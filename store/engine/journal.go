@@ -530,16 +530,43 @@ func (e *Engine) leftDatabase(op *Op) {
 func (e *Engine) Recover(ctx context.Context) []error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx)
+	return e.recoverLocked(ctx, nil)
 }
 
 // RecoverNow is Recover for a request: it doesn't wait behind a running op.
 func (e *Engine) RecoverNow(ctx context.Context) []error {
+	return e.RecoverWith(ctx, RecoverOpts{})
+}
+
+// RecoverOpts is how a request's recover runs (aurora-store recover).
+type RecoverOpts struct {
+	// RestoreAgain names an update op whose put-back restores its copies
+	// again regardless of what it restored before (--restore-again).
+	RestoreAgain string
+	// Started is called once the engine's lock is held, before anything is
+	// put back: the request answers then rather than when it ends.
+	Started func()
+	// Op is called with true before an op's put-back and false after, so the
+	// API reads it as running meanwhile.
+	Op func(id string, on bool)
+}
+
+// RecoverWith is Recover for a request: it doesn't wait behind a running op,
+// says when it has started, and says which op it's putting back.
+func (e *Engine) RecoverWith(ctx context.Context, o RecoverOpts) []error {
 	if !e.mu.TryLock() {
 		return []error{ErrBusy}
 	}
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx)
+	if o.Started != nil {
+		o.Started()
+	}
+	if o.RestoreAgain != "" {
+		if err := e.markRestoreAgain(o.RestoreAgain); err != nil {
+			return []error{err}
+		}
+	}
+	return e.recoverLocked(ctx, o.Op)
 }
 
 // RecoverRestoreAgain is aurora-store recover --restore-again <op>: the
@@ -547,30 +574,32 @@ func (e *Engine) RecoverNow(ctx context.Context) []error {
 // restored before (rule 5.1; the runbook says when: only if the new image ran
 // on the restored files where the engine couldn't see it), then recover runs.
 func (e *Engine) RecoverRestoreAgain(ctx context.Context, id string) []error {
-	if !e.mu.TryLock() {
-		return []error{ErrBusy}
-	}
-	defer e.mu.Unlock()
+	return e.RecoverWith(ctx, RecoverOpts{RestoreAgain: id})
+}
+
+// markRestoreAgain clears an update op's restored record (called with mu
+// held), so its put-back's next pass restores every container.
+func (e *Engine) markRestoreAgain(id string) error {
 	op, ok, err := e.OpByID(id)
 	switch {
 	case err != nil:
-		return []error{err}
+		return err
 	case !ok:
-		return []error{fmt.Errorf("no operation %s", clipID(id))}
+		return fmt.Errorf("no operation %s", clipID(id))
 	case op.Update == nil || !op.Update.CopiesComplete:
-		return []error{fmt.Errorf("operation %s is no update with copies to restore", op.ID)}
+		return fmt.Errorf("operation %s is no update with copies to restore", op.ID)
 	case op.State != "running" && op.State != "rollback_failed":
-		return []error{fmt.Errorf("operation %s ended (%s); there's nothing to put back", op.ID, op.State)}
+		return fmt.Errorf("operation %s ended (%s); there's nothing to put back", op.ID, op.State)
 	}
 	op.Update.Restored = nil
 	if err := e.save(&op); err != nil {
-		return []error{err}
+		return err
 	}
 	e.logf(op.ID, "→ asked to restore its copies again")
-	return e.recoverLocked(ctx)
+	return nil
 }
 
-func (e *Engine) recoverLocked(ctx context.Context) []error {
+func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool)) []error {
 	// First, the ending this engine couldn't save: the engine knows how that
 	// op ended, so it records it rather than putting it back.
 	if e.unsaved != nil {
@@ -603,7 +632,13 @@ func (e *Engine) recoverLocked(ctx context.Context) []error {
 			cause = fmt.Errorf("putting back %s %s again", op.Kind, op.App)
 		}
 		e.logf(op.ID, "→ %v", cause)
+		if hook != nil {
+			hook(op.ID, true)
+		}
 		err := e.rollback(ctx, op, cause)
+		if hook != nil {
+			hook(op.ID, false)
+		}
 		// Reported unless everything went back and the journal says so: a
 		// put-back that failed, or one that stopped because the journal
 		// couldn't be saved (the op still reads as running).
