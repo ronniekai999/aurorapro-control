@@ -667,14 +667,19 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   setting counts (`allow-direct-routing` or `"iptables": false` in three places,
   `DOCKER_INSECURE_NO_IPTABLES_RAW`, a bridge's `trusted_host_interfaces`) weren't kept
   line by line, nor were the disks' mount options: both were read again on Dec 7 (next).
-- Read again on Dec 7 at 21:04 UTC, after the desktop runs: step 0.3's five setting
-  counts each 0, so Docker's firewall rules were on and nothing opened loopback-published
-  ports to the network. Neither the appdata disk (`/`, which holds `/srv/appdata`) nor the
-  library disk (`/data`) is mounted `nosuid` or `nodev`, so a setuid-root program or a
-  device file a desktop's root leaves in its folder would work on the server. `/srv` and
-  `/srv/appdata` are root's `755`, each desktop's folder `media`'s `755`; the server has
-  no login with a shell but root, `media` has no other members, and appdata held no
-  setuid, setgid or device file. Ronnie keeps the disks as they are (Dec 7).
+- Read again on Dec 7, after Firefox's runs and before Chrome's. At 21:04 UTC: step 0.3's
+  five setting counts each 0 (none of the five settings the runbook checks was set, the
+  three that would open loopback-published ports to the network among them), and neither
+  the appdata disk (`/`, which holds `/srv/appdata`) nor the library disk (`/data`) is
+  mounted `nosuid` or `nodev`. At 21:15: `/srv` and `/srv/appdata` are root's `755`, each
+  desktop's folder `media`'s `755`, and appdata held no setuid, setgid or device file.
+  At 23:22, after Chrome's run: still no such file; `media` has no member but itself (by
+  supplementary or primary group); the accounts with a shell are root and `postgres`
+  (uid 102). So a setuid-root program or device file a desktop's root leaves in its own
+  folder would work on the server for any non-root process there (PostgreSQL's among
+  them), after a second break-in; with no desktop installed, nothing can leave one.
+  Ronnie's call (Dec 7): fine while no desktop is installed; before one is kept installed,
+  appdata gets `nosuid,nodev`.
 - Firefox from Lumi's draft, run twice: Lumi proposed it twice, and the Store installed it
   at 02:57 and 03:09 UTC on Dec 7 (Dec 6 in Indianapolis) and undid each from the Store
   page (03:02, 03:27), on purpose (Ronnie, Dec 7). Which run the checks below came from
@@ -713,7 +718,7 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
 - #38's copies (`.bak-s34l`, `/root/s34l-backup`) were removed on Dec 7, once Firefox was
   accepted, as planned; Lumi's 2.7 copies (`lumi:before-d27`, `/root/d27-backup`) were
   already gone then (the removal block found neither). Lumi's Dec 5 deploy (lumi #75 to
-  #77) kept its running image as `lumi:before-dec5`, with no folder in `/root`; Ronnie
+  #77) kept its running image as `lumi:before-dec5`, with no `/root/*-backup` folder; Ronnie
   removed it on Dec 7, two deploys back. This deploy's copies stay, each
   half until its own next deploy: the programs' (`*.bak-dd32`, and in `/root/dd32-backup`
   the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's
@@ -732,7 +737,7 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   other logins on the server may read them" to the `/config` risk line. Those files sit
   in `700` folders owned by `media`, so no other login can reach them, and the line stays
   as it is (Ronnie, Dec 7), for Chrome's 124 too: the runbook now adds the line only when
-  those files' folders are open to the group or others.
+  some counted file has every folder on its path open to the group or others.
 - Chrome wasn't run during the deploy, though this record first said it had been
   (installed from Lumi's draft, used and undone): the Store's journal and activity show no
   Chrome op before Dec 7 21:22 UTC, and no draft named Chrome before then; that evening's
@@ -755,11 +760,15 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
 **Left open** (in ClickUp, "Desktop drafts: follow-ups after the 3.2 deploy")
 - A direct link to a saved HTML file: the download path's own `Content-Type` and
   `Content-Disposition` (a link from another page carries no `Origin`).
+- Whether a websocket over HTTP/3 (Caddy turns its extended CONNECT into an HTTP/1.1
+  upgrade) passes through `forward_auth` and the origin check as one over HTTP/1.1 does
+  (the "Not yet specified" question). The desktops worked in the browser, but the runs
+  didn't record which protocol their websocket used.
 - Whether Selkies' page checks where a `postMessage` comes from, and whether it acts on
   query or fragment parameters beyond the sharing roles. Both stay known gaps, behind
   Tinyauth.
-- The appdata disk isn't `nosuid,nodev`: kept as it is while the server has no login but
-  root (Ronnie, Dec 7); look again if a login is ever added.
+- The appdata disk isn't `nosuid,nodev`: before a desktop is kept installed, it gets
+  `nosuid,nodev` (Ronnie, Dec 7). None is installed now.
 - Lumi's README still carries the d27 rollback, which can't run now. Its next deploy
   removes exactly `lumi:before-dd32` and `/root/dd32-backup/lumi-*`, never the whole
   folder, whose other half (`programs.sha256`, `src.before`, `install.sh.before`) is the

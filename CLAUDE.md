@@ -36,7 +36,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) deploys as one, from
   `main` at 1.4's merge (the plan's decision log), not one deploy per step: one backup of
   the programs (`.bak-u<step>`), one runbook, and never an engine that updates without
-  1.3's probes. 1.1 alone went earlier, with desktop drafts' step 3.2 deploy.
+  1.3's probes. 1.1 alone went earlier, with desktop drafts' step 3.2 deploy. So no
+  deploy of the Store's programs from `main` until 1.4's merge: `main` holds 1.2's update
+  op since #47 (lifting that is Ronnie's call).
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -452,8 +454,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `Content-Security-Policy` `frame-ancestors`, which browsers read first, wins. A
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed; none was installed at desktop drafts 3.2's
-  deploy (Dec 6), so every live draft route has the check and the frame rule. A logged-in
-  desktop page answers `SAMEORIGIN` with no `Content-Security-Policy` (Chrome's, Dec 7).
+  deploy (Dec 6), so every live draft route has the check and the frame rule. Chrome's
+  logged-in desktop page answered `SAMEORIGIN` with no `Content-Security-Policy` (Dec 7;
+  Firefox's wasn't looked at).
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
   step).
 - Every file is backed up before it is changed. A step that fails puts everything back.
@@ -595,6 +598,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   own or share them (`lumi-ops` had both until Nov 28). Since the 2.0b cleanup (Nov 29)
   a login-less `seerr` user and group (1000:1000, home `/nonexistent`, shell `nologin`,
   password locked) hold both ids (`getent passwd 1000`, `getent group 1000`).
+- Neither the appdata disk (`/`, which holds `/srv/appdata`) nor `/data` is mounted
+  `nosuid,nodev` (Dec 7). A desktop draft runs as root inside, so it can leave a
+  setuid-root program or a device file in its folder (in `/data` too, with library writes
+  on), which any non-root process on the server could then use. Before a desktop is kept
+  installed, appdata gets `nosuid,nodev` (Ronnie, Dec 7); none is installed now.
 - Run `setup.sh` from a root login, never through `sudo` (nor from a shell `sudo`
   started, which keeps `SUDO_USER`): its `create_user` adds `$SUDO_USER` to the `media`
   and `docker` groups. The `docker` group must stay empty, since a member can use the

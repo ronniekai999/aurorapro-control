@@ -120,9 +120,11 @@ Then, on the Store page:
 
 ## Afterwards
 
-Send me what steps 0 to 4 printed. The copies (`*.bak-s34l`, `/root/s34l-backup`) stay until the next deploy of the Store's programs.
+Send me what steps 0 to 4 printed. The copies (`*.bak-s34l`, `/root/s34l-backup`) stay until the next deploy of the Store's programs. (They were removed on Dec 7, after desktop drafts 3.2's deploy.)
 
 ## Rollback
+
+**It can't run since Dec 7**, when its copies were removed: don't run it. Its program copies are gone (they'd print `NOT put back`), and its `rm -rf src` would then delete the Store's source with nothing to copy back. Desktop drafts 3.2's rollback (`docs/desktop-drafts-deploy.md`) is the way back now.
 
 Use this if a step above says to, or later to go back to 1.8a's engine and page while the copies remain. First check that no op is running or waiting to be put back: `grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l` must print `0`. If it doesn't, run `aurora-store recover` with this deploy's engine first (an older engine can't finish or put back an op a newer one started), and check again; if it stays above `0`, stop and send me the count. Then:
 ```
