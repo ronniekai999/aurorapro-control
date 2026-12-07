@@ -341,7 +341,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `Content-Security-Policy` `frame-ancestors`, which browsers read first, wins. A
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed; none was installed at desktop drafts 3.2's
-  deploy (Dec 6), so every live draft route has the check and the frame rule.
+  deploy (Dec 6), so every live draft route has the check and the frame rule (whether a
+  desktop page's own frame rule replaces it is a ClickUp follow-up).
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
   step).
 - Every file is backed up before it is changed. A step that fails puts everything back.
@@ -521,15 +522,16 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     removal block found neither). Desktop drafts 3.2's deploy (Dec 6) copied #38's
     programs to `.bak-dd32`, with their sha256s and the source and `install.sh` it
     replaced in `/root/dd32-backup`, and Lumi's running image to `lumi:before-dd32`, with
-    its source and settings in `/root/dd32-backup`: those are the one rollback to #38's
-    engine and page and Lumi at #76's merge (`docs/desktop-drafts-deploy.md`,
+    its source and settings in `/root/dd32-backup/lumi-*`: those are the one rollback to
+    #38's engine and page and Lumi at #76's merge (`docs/desktop-drafts-deploy.md`,
     "Rollback", run in its order: Lumi first, then any op left unfinished and the
     waiting desktop drafts, which an older engine would install without their shared
     memory, origin check and frame rule, then the programs). The programs' copies stay
-    until the next deploy of the Store's programs, and Lumi's until the next deploy of
-    Lumi, each of which takes its own first. (Whether older copies, such as S3's
-    `.bak-s34`, are still on the server isn't recorded; any holds an engine from before
-    Store drafts, 2.3's to 3.3's.)
+    until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32`,
+    `/root/dd32-backup/lumi-*`, its `.env` among them) until the next deploy of Lumi,
+    each of which takes its own first: never `rm -r` the whole folder for one half.
+    (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
+    recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
     can't undo those). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;

@@ -653,16 +653,20 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   first ran on its own on Dec 7 at 03:17 Indianapolis (08:17 UTC).
 
 **Verification (the runbook's checks, on the server)**
-- Pre-checks (Dec 6). Rule 9 (step 0.2) passed: every folder above each project is
-  root's `drwxr-xr-x`, every compose file root's `-rw-r--r--`, the stack's `.env`
-  `-rw-r-----`; no `include`, `extends` or `label_file`; the one env file a compose file
-  names, `wg-easy-init.env`, is gone and marked `required: false`. Step 0.3: 1630 GiB free
-  on Docker's disk; Docker 29.10.1 (its verdict ok), firewall backend iptables with
-  Docker's firewall rules on, so the desktop installs weren't held; the containerd image
-  store; Caddy v2.11.9; the deploy went on past the `DOMAIN` check. The two disks' mount
-  options (`nosuid`, `nodev`) aren't in this record (a ClickUp follow-up). These, and
-  step 6's hand-run check (17 entries read, nine to update, none `not root's`,
-  `settings changed` or `unreadable`), are on container updates 1.2's ClickUp task.
+- Pre-checks (Dec 6). Step 0.1's gate found no container updates 1.2 commit on `main`
+  at 235fa19. Rule 9 (step 0.2) passed: every folder it names, the project folders
+  (`/opt/mediastack`, `seerr/`, `tinyauth/`, `monitoring/`) and those above them, is
+  root's `drwxr-xr-x`; every compose file root's `-rw-r--r--`; the `.env` files there
+  `-rw-r-----` (Seerr, Tinyauth and monitoring have none); no `include`, `extends` or
+  `label_file`; and no env file named but `.env` and `wg-easy-init.env`, which is gone and
+  marked `required: false`. Step 0.3: 1630 GiB free on Docker's disk; Docker 29.10.1 (its
+  verdict ok), firewall backend iptables with Docker's firewall rules on, so the desktop
+  installs weren't held; the containerd image store; Caddy v2.11.9; the deploy went on
+  past the `DOMAIN` check. These, and step 6's hand-run check (17 entries read, nine to
+  update, none `not root's`, `settings changed` or `unreadable`), are on container
+  updates 1.2's ClickUp task; step 0.3's other setting counts weren't kept separately
+  (their sum is what "firewall rules on" rests on), nor were the disks' mount options
+  (below).
 - Firefox from Lumi's draft: `ShmSize` 1073741824. Through the real Caddy and Tinyauth,
   another subdomain's origin got 403 (plain and websocket) before Tinyauth, and no origin
   and the app's own got Tinyauth's 401. Every answer carried `SAMEORIGIN`, Tinyauth's 401
@@ -672,8 +676,9 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   first "Not yet specified" item).
 - The saved-HTML question: a page saved into `~/Desktop` and opened from the side panel's
   file browser downloads rather than showing as a page. A direct link to such a file
-  wasn't tried. Inside the desktop's own Firefox it's a `file://` address, which is
-  harmless.
+  wasn't tried, and the file browser may ask for a download in a way a link doesn't (a
+  `download` attribute, a script), so the download path's own answer is still open
+  (below). Inside the desktop's own Firefox it's a `file://` address, which is harmless.
 - The sharing question: the side panel's "View only" link only lets you watch.
   LinuxServer's docs add that the "Player 2–4" links take gamepad input only, and that
   the links are the page's address plus a fragment, which Tinyauth guards like the page.
@@ -682,6 +687,16 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   own modes, but `.config/mozilla` and its profile folders are `700`, owned by `media`
   (see the deviations for the risk line).
 - Chrome was installed from Lumi's draft, used and undone (see the deviations).
+- No draft was installed before the deploy, so none keeps its old route.
+- #38's copies (`.bak-s34l`, `/root/s34l-backup`) were removed on Dec 7, once Firefox was
+  accepted, as planned; Lumi's 2.7 copies (`lumi:before-d27`, `/root/d27-backup`) were
+  already gone then (the removal block found neither). This deploy's copies stay, each
+  half until its own next deploy: the programs' (`*.bak-dd32`, and in `/root/dd32-backup`
+  the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's
+  programs, and Lumi's (`lumi:before-dd32`, and `/root/dd32-backup/lumi-*`: its source,
+  `install.sh`, `lumi.yaml`, `compose.yaml` and `.env`) until the next deploy of Lumi.
+- The deploy needed no second try, so the five lows from #46's last runbook review
+  (each about a second try) close, on the 3.2 ClickUp task.
 - The morning after (Dec 7): the check read `asked by the schedule` at 08:17 UTC, with
   1623.4 GiB free and nine candidates (radarr, speedtest-tracker, dozzle, sonarr, sabnzbd,
   prowlarr, bazarr, homepage, plex), 102 to 652 MB each by Docker's listed sizes (3.4 GB
@@ -693,30 +708,29 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   in `700` folders owned by `media`, so no other login can reach them, and the line stays
   as it is (Ronnie, Dec 7). That rests on Firefox's profile alone: Chrome's wasn't counted.
 - Chrome was installed, used and undone with none of the command checks run: its
-  `ShmSize`, the route's curl checks, and its profile count. Its route comes from the same
-  template as Firefox's.
+  `ShmSize`, the route's curl checks, and its profile count. Which of step 7.4's hand
+  checks (video, files, clipboard, the saved HTML, the sharing link) ran for it isn't
+  recorded. Its route comes from the same template as Firefox's.
 - Step 9 ran with Firefox alone kept, not Firefox and Chrome.
+- Step 7.5's profile path was wrong as run (`.mozilla`): its check found nothing, and the
+  count was taken by hand at `.config/mozilla`.
+- The disks' mount options (step 0.3's last lines; the decision log's row says 3.2
+  reports the appdata disk's `nosuid,nodev`) weren't kept.
 - The DevTools look at the desktop page's own frame header wasn't done. The curl checks
   never reached Selkies (each ended at the origin check's 403 or Tinyauth's 401), and the
   route's `SAMEORIGIN` gives way to a rule the app sends, so whether a logged-in desktop
   page can be framed is unknown (below).
-- No draft was installed before the deploy, so none keeps its old route.
-- #38's copies (`.bak-s34l`, `/root/s34l-backup`) were removed on Dec 7, once Firefox was
-  accepted; Lumi's 2.7 copies (`lumi:before-d27`, `/root/d27-backup`) were already gone
-  then (the removal block found neither). This deploy's copies stay: the programs'
-  (`*.bak-dd32`, `/root/dd32-backup`) until the next deploy of the Store's programs, and
-  Lumi's (`lumi:before-dd32` and its files in `/root/dd32-backup`) until the next deploy
-  of Lumi.
-- The five lows from #46's last runbook review apply only to a deploy that needed a second
-  try. This one passed first time, so they close.
 
 **Left open** (in ClickUp, "Desktop drafts: follow-ups after the 3.2 deploy")
 - The logged-in desktop page's own frame rule (`X-Frame-Options`, `frame-ancestors`).
-- Chrome's command checks, its profile count among them.
+- A direct link to a saved HTML file: the download path's own `Content-Type` and
+  `Content-Disposition` (a link from another page carries no `Origin`).
+- Chrome's checks, its profile count among them.
 - Whether Selkies' page checks where a `postMessage` comes from, and whether it acts on
   query or fragment parameters beyond the sharing roles. Both stay known gaps, behind
   Tinyauth.
 - The two disks' mount options.
-- Lumi's README still carries the d27 rollback, which can't run now.
+- Lumi's README still carries the d27 rollback, which can't run now; it should name the
+  dd32 copies the next Lumi deploy removes.
 - A desktop's `/config` growth, image sizes and CPU video encoding: left to Ronnie's eye
   on the dashboard.

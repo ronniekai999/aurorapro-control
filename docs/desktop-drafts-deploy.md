@@ -401,7 +401,7 @@ Once Firefox is accepted, two sets of copies can go, and this deploy's stay:
   if docker image inspect lumi:before-d27 >/dev/null 2>&1; then docker rmi lumi:before-d27; else echo "no lumi:before-d27"; fi
   [ -d /root/d27-backup ] && rm -rf /root/d27-backup && echo "d27-backup removed" || echo "no /root/d27-backup"
   ```
-- **This deploy's copies** (`*.bak-dd32`, `/root/dd32-backup`, `lumi:before-dd32`) stay until the next deploy of the Store's programs and of Lumi. Until then, the rollback below is the way back.
+- **This deploy's copies** stay, each half until its own next deploy: the programs' (`*.bak-dd32`, and in `/root/dd32-backup` the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32` and `/root/dd32-backup/lumi-*`) until the next deploy of Lumi. Until then, the rollback below is the way back.
 
 ## Rollback
 
