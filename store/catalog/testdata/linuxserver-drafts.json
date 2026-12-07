@@ -14,6 +14,19 @@
   ]
  },
  {
+  "image": "altus",
+  "summary": "[Altus] is an Electron-based WhatsApp client with themes and multiple account support.",
+  "category": "Chat",
+  "version": "5.8.2-ls162",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "apprise-api",
   "summary": "apprise-api Takes advantage of Apprise through your network with a user-friendly API.",
   "category": "Monitoring",
@@ -29,6 +42,61 @@
   ]
  },
  {
+  "image": "ardour",
+  "summary": "[Ardour] is an open source, collaborative effort of a worldwide team including musicians, programmers, and professional recording engineers.",
+  "category": "Audio Processing",
+  "version": "2026-11-13-ls120",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "audacity",
+  "summary": "[Audacity] is an easy-to-use, multi-track audio editor and recorder.",
+  "category": "Audio Processing",
+  "version": "4.0.2-ls289",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "azahar",
+  "summary": "[Azahar] is an open-source 3DS emulator based on Citra.",
+  "category": "Games",
+  "version": "12126.2-1-ls50",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "bambustudio",
+  "summary": "[Bambu Studio] is an open-source, cutting-edge, feature-rich slicing software.",
+  "category": "3D Printing",
+  "version": "v02.09.01.70-ls179",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "DARK_MODE (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "beets",
   "summary": "beets is a music library manager and not, for the most part, a music player.",
   "category": "Music",
@@ -40,6 +108,62 @@
    "/music",
    "/downloads"
   ]
+ },
+ {
+  "image": "blade-of-agony",
+  "summary": "[Wolfenstein: Blade of Agony] is a story-driven WWII shooter inspired by Wolfenstein and Doom.",
+  "category": "Games",
+  "version": "v3.1-ls29",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "blender",
+  "summary": "[Blender] is a free and open-source 3D computer graphics software toolset used for creating animated films, visual effects, art, 3D printed models, motion graphics, interactive 3D applications…",
+  "category": "3D Modeling",
+  "version": "5.3.0-ls247",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "boinc",
+  "summary": "[BOINC] is a platform for high-throughput computing on a large scale (thousands or millions of computers).",
+  "category": "Science",
+  "version": "8.2.8dfsg202512070716ubuntu24.04.1-ls142",
+  "built": "2026-11-10",
+  "port": 8080,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "PASSWORD (optional setting)",
+   "/dev/dri (optional device)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "brave",
+  "summary": "[The Brave browser] is a fast, private and secure web browser for PC, Mac and mobile.",
+  "category": "Web Browser",
+  "version": "1.99.57-ls146",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "calibre-web",
@@ -56,6 +180,51 @@
    "DOCKER_MODS (optional setting)",
    "OAUTHLIB_RELAX_TOKEN_SCOPE (optional setting)"
   ]
+ },
+ {
+  "image": "calligra",
+  "summary": "[Calligra] is an office and graphic art suite by KDE.",
+  "category": "Documents",
+  "version": "3.2.1-ls138",
+  "built": "2026-07-30",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "chrome",
+  "summary": "[Chrome] is the official web browser from Google, built to be fast, secure, and customizable.",
+  "category": "Web Browser",
+  "version": "157.0.8103.78-1-ls140",
+  "built": "2026-11-11",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "CHROME_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "chromium",
+  "summary": "[Chromium] is an open-source browser project that aims to build a safer, faster, and more stable way for all users to experience the web.",
+  "category": "Web Browser",
+  "version": "075b0b99-ls64",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "CHROME_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "code-server",
@@ -78,6 +247,71 @@
   ]
  },
  {
+  "image": "craft-apps",
+  "summary": "[ArtCraft] is a suite of open source creative applications written in Rust.",
+  "category": "Image Editor,Video Editor, Media Tools",
+  "version": "v0.23.1-ls19",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "cura",
+  "summary": "[UltiMaker Cura] is free, easy-to-use 3D printing software trusted by millions of users.",
+  "category": "3D Printing",
+  "version": "5.14.0-ls165",
+  "built": "2026-11-09",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "darktable",
+  "summary": "[darktable] is an open source photography workflow application and raw developer.",
+  "category": "Photos",
+  "version": "25.6.2-1-ls233",
+  "built": "2026-10-09",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "digikam",
+  "summary": "[digiKam]: Professional Photo Management with the Power of Open Source",
+  "category": "Photos",
+  "version": "9.1.0-ls335",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "dogwalk",
+  "summary": "[DOGWALK] is Blender Studio's long awaited second game project, focused on creating a bite-sized interactive storytelling playground.",
+  "category": "Games",
+  "version": "2508f138-ls60",
+  "built": "2026-11-08",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "dokuwiki",
   "summary": "dokuwiki is a simple to use and highly versatile Open Source wiki software that doesn't require a database.",
   "category": "Content Management",
@@ -91,6 +325,58 @@
    "port 443 (optional)",
    "APP_URL (optional setting)"
   ]
+ },
+ {
+  "image": "dolphin",
+  "summary": "[Dolphin Emulator] lets you play GameCube and Wii games with various graphical enhancements and other features are available to improve your game experience.",
+  "category": "Games",
+  "version": "2609b-ls90",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "dosbox-staging",
+  "summary": "[DOSBox Staging] is a modern continuation of DOSBox a free and open-source emulator that enables the execution of MS-DOS software, especially video games.",
+  "category": "Games",
+  "version": "v0.83.1-ls51",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "duckstation",
+  "summary": "[DuckStation] is a PS1 Emulator aiming for the best accuracy and game support.",
+  "category": "Games",
+  "version": "latest-ls87",
+  "built": "2026-11-11",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "eden",
+  "summary": "[Eden] is an experimental open-source emulator for the Nintendo Switch, built with performance and stability in mind.",
+  "category": "Games",
+  "version": "v0.2.1-ls36",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "faster-whisper",
@@ -111,6 +397,74 @@
   ]
  },
  {
+  "image": "ferdium",
+  "summary": "[Ferdium] is a desktop app that helps you organize how you use your favourite apps by combining them into one application.",
+  "category": "Chat,Social",
+  "version": "v7.2.3-ls167",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "filezilla",
+  "summary": "[FIleZilla] Client is a fast and reliable cross-platform FTP, FTPS and SFTP client with lots of useful features and an intuitive graphical user interface.",
+  "category": "FTP",
+  "version": "3.69.6-1-ls44",
+  "built": "2026-11-17",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "firefox",
+  "summary": "[Firefox] Browser, also known as Mozilla Firefox or simply Firefox, is a free and open-source web browser developed by the Mozilla Foundation and its subsidiary, the Mozilla Corporation.",
+  "category": "Web Browser",
+  "version": "1160.0build1-1xtradeb1.2404.1-ls137",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "FIREFOX_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "flycast",
+  "summary": "[Flycast] is a multi-platform Sega Dreamcast, Naomi, Naomi 2, and Atomiswave emulator derived from reicast.",
+  "category": "Games",
+  "version": "v2.7-ls84",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "freecad",
+  "summary": "[FreeCAD] is a general-purpose parametric 3D computer-aided design (CAD) modeler and a building information modeling (BIM) software application with finite element method (FEM) support.",
+  "category": "3D Modeling",
+  "version": "1.1.4-ls159",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "freshrss",
   "summary": "freshrss is a free, self-hostable aggregator for rss feeds.",
   "category": "RSS",
@@ -120,6 +474,32 @@
   "volumes": [
    "/config"
   ]
+ },
+ {
+  "image": "gimp",
+  "summary": "[GIMP] is a free and open-source raster graphics editor used for image manipulation (retouching) and image editing, free-form drawing, transcoding between different image file formats, and more…",
+  "category": "Image Editor",
+  "version": "cfec26e3-ls156",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "gitqlient",
+  "summary": "[GitQlient] is a multi-platform Git client originally forked from QGit.",
+  "category": "Programming",
+  "version": "v1.6.3-ls157",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "grav",
@@ -142,6 +522,48 @@
   "volumes": [
    "/config"
   ]
+ },
+ {
+  "image": "gzdoom",
+  "summary": "[GZDoom] is a feature centric port for all Doom engine games, based on ZDoom, adding an OpenGL renderer and powerful scripting capabilities.",
+  "category": "Games",
+  "version": "g4.14.2-ls84",
+  "built": "2026-11-17",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "handbrake",
+  "summary": "[HandBrake] is an open-source tool, built by volunteers, for converting video from nearly any format to a selection of modern, widely supported codecs.",
+  "category": "Media Management",
+  "version": "1.11.2-ls52",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "helium",
+  "summary": "[Helium] is a Chromium-based web browser made for people, with love.",
+  "category": "Web Browser",
+  "version": "0.21.3.1-ls61",
+  "built": "2026-11-13",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "HELIUM_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "hishtory-server",
@@ -168,6 +590,32 @@
   "volumes": [
    "/config"
   ]
+ },
+ {
+  "image": "inkscape",
+  "summary": "[Inkscape] is professional quality vector graphics software which runs on Linux, Mac OS X and Windows desktop computers.",
+  "category": "3D Modeling",
+  "version": "1.4.2-r8-ls109",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "intellij-idea",
+  "summary": "[IntelliJ IDEA] helps you write code faster with tools that eliminate tedious tasks and let you focus on what matters – building great software.",
+  "category": "Programming",
+  "version": "2026.3-ls43",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "jackett",
@@ -205,6 +653,32 @@
   ]
  },
  {
+  "image": "joplin",
+  "summary": "[Joplin] is a free, open source note taking and to-do application, which can handle a large number of notes organised into notebooks.",
+  "category": "Content Management",
+  "version": "v3.7.22-ls76",
+  "built": "2026-11-11",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "kali-linux",
+  "summary": "kali-linux - is an Advanced Penetration Testing Linux distribution used for Penetration Testing, Ethical Hacking and network security assessments.",
+  "category": "Remote Desktop,Security",
+  "version": "e9bd8cdf-ls139",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "kavita",
   "summary": "kavita is a fast, feature rich, cross platform reading server.",
   "category": "Books",
@@ -217,6 +691,58 @@
   "left_out": [
    "/data (optional)"
   ]
+ },
+ {
+  "image": "kdenlive",
+  "summary": "[Kdenlive] is a powerful free and open source cross-platform video editing program made by the KDE community.",
+  "category": "Video Editor",
+  "version": "26.08.3-1-ls233",
+  "built": "2026-11-17",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "keepassxc",
+  "summary": "[KeePassXC] is a free and open-source password manager.",
+  "category": "Password Manager",
+  "version": "2.7.12-r1-ls136",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "kicad",
+  "summary": "[KiCad] - A Cross Platform and Open Source Electronics Design Automation Suite.",
+  "category": "3D Modeling",
+  "version": "10.0.3-r0-ls156",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "krita",
+  "summary": "[Krita] is a professional FREE and open source painting program.",
+  "category": "Image Editor",
+  "version": "5.3.4.1-ls157",
+  "built": "2026-11-13",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "lazylibrarian",
@@ -233,6 +759,35 @@
   "left_out": [
    "DOCKER_MODS (optional setting)"
   ]
+ },
+ {
+  "image": "libreoffice",
+  "summary": "[LibreOffice] is a free and powerful office suite, and a successor to OpenOffice.org (commonly known as OpenOffice).",
+  "category": "Documents",
+  "version": "25.8.7.3-r0-ls11",
+  "built": "2026-11-17",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "librewolf",
+  "summary": "[LibreWolf] is a custom and independent version of Firefox, with the primary goals of privacy, security and user freedom.",
+  "category": "Web Browser",
+  "version": "160.0-1-ls206",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "LIBREWOLF_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "lidarr",
@@ -259,6 +814,45 @@
   ]
  },
  {
+  "image": "lm-studio",
+  "summary": "[LM Studio] can run local AI models like gpt-oss, Llama, Gemma, Qwen, and DeepSeek privately on your computer.",
+  "category": "Remote Desktop,AI",
+  "version": "2026-11-13-ls52",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "lollypop",
+  "summary": "[Lollypop] is a lightweight modern music player designed to work excellently on the GNOME desktop environment.",
+  "category": "Music",
+  "version": "1.4.45-r1-ls88",
+  "built": "2026-11-13",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "mediaelch",
+  "summary": "[MediaElch] is a MediaManager for Kodi.",
+  "category": "Media Management",
+  "version": "v2.12.0-ls156",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "medusa",
   "summary": "medusa is an automatic Video Library Manager for TV Shows.",
   "category": "Media Management",
@@ -270,6 +864,48 @@
    "/downloads",
    "/tv"
   ]
+ },
+ {
+  "image": "melonds",
+  "summary": "[melonDS] aims at providing fast and accurate Nintendo DS emulation.",
+  "category": "Games",
+  "version": "1.1-ls44",
+  "built": "2026-11-17",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "modrinth",
+  "summary": "[Modrinth App] is a unique, open source launcher that allows you to play your favorite mods, and keep them up to date, all in one neat little package.",
+  "category": "Games",
+  "version": "v0.23.3-ls125",
+  "built": "2026-11-13",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "msedge",
+  "summary": "[Microsoft Edge] is a cross-platform web browser developed by Microsoft and based on Chromium.",
+  "category": "Web Browser",
+  "version": "157.0.4341.60-1-ls217",
+  "built": "2026-11-13",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "EDGE_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "mstream",
@@ -308,6 +944,19 @@
   ]
  },
  {
+  "image": "nomacs",
+  "summary": "nomacs is a free, open source image viewer, which supports multiple platforms.",
+  "category": "Image Editor",
+  "version": "3.22.4-ls7",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "nzbget",
   "summary": "nzbget is a usenet downloader, written in C++ and designed with performance in mind to achieve maximum download speed by using very little system resources.",
   "category": "Downloaders",
@@ -336,6 +985,19 @@
   ]
  },
  {
+  "image": "obsidian",
+  "summary": "[Obsidian] is a note-taking app that lets you create, link, and organize your notes on your device, with hundreds of plugins and themes to customize your workflow.",
+  "category": "Content Management",
+  "version": "v1.15.1-ls153",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "ombi",
   "summary": "ombi allows you to host your own Plex Request and user management system.",
   "category": "Media Requesters",
@@ -348,6 +1010,61 @@
   "left_out": [
    "BASE_URL (optional setting)"
   ]
+ },
+ {
+  "image": "onlyoffice",
+  "summary": "[ONLYOFFICE] provides a full range of tools to create, edit and collaborate on text documents, spreadsheets, presentations, PDF forms and regular PDF files on web, desktop and mobile platforms.",
+  "category": "Documents",
+  "version": "v10.0.0-ls72",
+  "built": "2026-11-13",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "openshot",
+  "summary": "[OpenShot] Video Editor is an award-winning free and open-source video editor for Linux, Mac, and Windows, and is dedicated to delivering high quality video editing and animation solutions to the…",
+  "category": "Video Editor",
+  "version": "4.1.1dfsg21883202611021623ubuntu26.04.1-ls98",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "opera",
+  "summary": "[Opera] is a multi-platform web browser developed by its namesake company Opera.",
+  "category": "Web Browser",
+  "version": "140.0.6074.18-ls304",
+  "built": "2026-11-11",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "OPERA_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "orcaslicer",
+  "summary": "[Orca Slicer] is an open source slicer for FDM printers.",
+  "category": "3D Printing",
+  "version": "v2.5.1-ls51",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "pairdrop",
@@ -367,6 +1084,19 @@
   ]
  },
  {
+  "image": "pcsx2",
+  "summary": "[PCSX2] is an open source PS2 Emulator.",
+  "category": "Games",
+  "version": "2.8.2-ls90",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "phpmyadmin",
   "summary": "phpmyadmin is a free software tool written in PHP, intended to handle the administration of MySQL over the Web.",
   "category": "Databases",
@@ -382,6 +1112,32 @@
   ]
  },
  {
+  "image": "pidgin",
+  "summary": "[Pidgin] is a chat program which lets you log into accounts on multiple chat networks simultaneously.",
+  "category": "IRC,Chat",
+  "version": "2.14.14-r0-ls277",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "ppsspp",
+  "summary": "[PPSSPP] is a free and open-source PSP emulator for Windows, macOS, Linux, iOS, Android, Nintendo Wii U, Nintendo Switch, BlackBerry 10, MeeGo, Pandora, Xbox Series and Symbian with a focus on speed…",
+  "category": "Games",
+  "version": "1.20.4-4-ls46",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "pwndrop",
   "summary": "pwndrop is a self-deployable file hosting service for sending out red teaming payloads or securely sharing your private files over HTTP and WebDAV.",
   "category": "File Sharing,Security",
@@ -394,6 +1150,19 @@
   "left_out": [
    "SECRET_PATH (optional setting)"
   ]
+ },
+ {
+  "image": "pycharm",
+  "summary": "[PyCharm] offers out-of-the-box support for Python, databases, Jupyter, Git, Conda, PyTorch, TensorFlow, Hugging Face, Django, Flask, FastAPI, and more.",
+  "category": "Programming",
+  "version": "2026.3-ls62",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "pyload-ng",
@@ -422,6 +1191,99 @@
   ]
  },
  {
+  "image": "rawtherapee",
+  "summary": "[RawTherapee] is a free, cross-platform raw image processing program!",
+  "category": "Image Editor",
+  "version": "5.13-ls112",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "remmina",
+  "summary": "[Remmina] is a remote desktop client written in GTK, aiming to be useful for system administrators and travellers, who need to work with lots of remote computers in front of either large or tiny…",
+  "category": "Remote Desktop",
+  "version": "1.4.43dfsg-0ubuntu0.26.04.2-ls233",
+  "built": "2026-11-11",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "retroarch",
+  "summary": "[RetroArch] is a frontend for emulators, game engines and media players.",
+  "category": "Games",
+  "version": "1.22.2ppa1.1-1ubuntu24.04.1-ls98",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "rpcs3",
+  "summary": "[RPCS3] is a multi-platform open-source Sony PlayStation 3 emulator and debugger written in C++ for Windows, Linux, macOS and FreeBSD.",
+  "category": "Games",
+  "version": "build-fb6737b1c8306ceeccb53b7fa051acfc9e641cd7-ls13",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "rustdesk",
+  "summary": "[RustDesk] is a full-featured open source remote control alternative for self-hosting and security with minimal configuration.",
+  "category": "Remote Desktop",
+  "version": "1.5.3-ls134",
+  "built": "2026-11-11",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "scummvm",
+  "summary": "[ScummVM] is a program which allows you to run certain classic graphical adventure and role-playing games, provided you already have their data files.",
+  "category": "Games",
+  "version": "v2026.4.0-ls41",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "seccomp:unconfined (optional security option)"
+  ],
+  "desktop": true
+ },
+ {
+  "image": "shotcut",
+  "summary": "shotcut is a free, open source, cross-platform video editor.",
+  "category": "Video Editor",
+  "version": "v26.11.15-ls151",
+  "built": "2026-11-17",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "sickgear",
   "summary": "[SickGear] provides management of TV shows and/or Anime, it detects new episodes, links downloader apps, and more..",
   "category": "Media Management",
@@ -433,6 +1295,62 @@
    "/tv",
    "/downloads"
   ]
+ },
+ {
+  "image": "signal",
+  "summary": "[Signal] is a messaging app with privacy at its core.",
+  "category": "Chat",
+  "version": "8.35.0-ls105",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "spotube",
+  "summary": "[Spotube] is an open source, cross-platform Spotify client compatible across multiple platforms utilizing Spotify's data API and YouTube, Piped.video or JioSaavn as an audio source, eliminating the…",
+  "category": "Music",
+  "version": "v6.0.0-ls29",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "sqlitebrowser",
+  "summary": "[DB Browser for SQLite] is a high quality, visual, open source tool to create, design, and edit database files compatible with SQLite.",
+  "category": "Databases",
+  "version": "3.13.1-r1-ls232",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "steam",
+  "summary": "[Steam] is the ultimate destination for playing, discussing, and creating games.",
+  "category": "Games",
+  "version": "0007b177-ls48",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "seccomp:unconfined (optional security option)",
+   "apparmor:unconfined (optional security option)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "synclounge",
@@ -460,6 +1378,19 @@
   ]
  },
  {
+  "image": "telegram",
+  "summary": "[Telegram] is a cloud-based mobile and desktop messaging app.",
+  "category": "Chat",
+  "version": "7.4.4-ls92",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "thelounge",
   "summary": "thelounge (a fork of shoutIRC) is a web IRC client that you host on your own server.",
   "category": "IRC,Chat",
@@ -469,6 +1400,67 @@
   "volumes": [
    "/config"
   ]
+ },
+ {
+  "image": "thunderbird",
+  "summary": "[Thunderbird] is a free and open-source personal information manager primarily used as an e-mail client with a calendar and contactbook, as well as an RSS feed reader, chat client, and news client.",
+  "category": "Email",
+  "version": "1140.17.0build3-0ubuntu0.24.04.1mt1-ls60",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "ungoogled-chromium",
+  "summary": "[Ungoogled Chromium] is Google Chromium, sans dependency on Google web services.",
+  "category": "Web Browser",
+  "version": "156.0.8078.79-1-ls200",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "CHROME_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "vivaldi",
+  "summary": "[Vivaldi] is a Norwegian freeware, cross-platform web browser with a built-in email client developed by Vivaldi Technologies.",
+  "category": "Web Browser",
+  "version": "8.3.4191.30-1-ls83",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "VIVALDI_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "vlc",
+  "summary": "[VLC Media Player] is a free and open source cross-platform multimedia player and framework that delivers dependable performance across multiple devices.",
+  "category": "Media Management",
+  "version": "3.0.24-ls50",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "left_out": [
+   "VLC_CLI (optional setting)"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  },
  {
   "image": "vscodium-web",
@@ -489,6 +1481,123 @@
   ]
  },
  {
+  "image": "webcord",
+  "summary": "[WebCord] can be summarized as a pack of security and privacy hardenings, Discord features reimplementations, Electron / Chromium / Discord bugs workarounds, stylesheets, internal pages and wrapped…",
+  "category": "Chat",
+  "version": "v4.14.0-ls210",
+  "built": "2026-11-12",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "webstation",
+  "summary": "[Webstation] is a web native emulation focused LXQt desktop based on Ubuntu.",
+  "category": "Games",
+  "version": "dbdfe410-ls47",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "webtop",
+  "summary": "webtop - Alpine, Ubuntu, Fedora, and Arch based containers containing full desktop environments in officially supported flavors accessible via any modern web browser.",
+  "category": "Remote Desktop",
+  "version": "2dc8aec0-ls326",
+  "built": "2026-11-17",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "weixin",
+  "summary": "[Weixin] (WeChat) is an instant messaging, social media, and mobile payment app developed by Tencent.",
+  "category": "Chat",
+  "version": "80cf79b7-ls53",
+  "built": "2026-11-15",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "winegui",
+  "summary": "[WineGUI] is a user-interface friendly Wine manager that provides a graphical frontend for creating and managing Wine bottles.",
+  "category": "Games,Business",
+  "version": "v4.5.2-ls40",
+  "built": "2026-11-11",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "wps-office",
+  "summary": "[WPS Office] is a lightweight, feature-rich comprehensive office suite with high compatibility.",
+  "category": "Documents",
+  "version": "12.1.2.29183-1-ls197",
+  "built": "2026-11-16",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "xemu",
+  "summary": "[xemu] is a free and open-source application that emulates the original Microsoft Xbox game console, enabling people to play their original Xbox games on Windows, macOS, and Linux systems.",
+  "category": "Games",
+  "version": "v0.8.134-ls95",
+  "built": "2026-11-17",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "yaak",
+  "summary": "yaak is a desktop API client for organizing and executing REST, GraphQL, and gRPC requests.",
+  "category": "Programming",
+  "version": "v2026.9.1-ls30",
+  "built": "2026-11-10",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
+  "image": "zen",
+  "summary": "[Zen Browser] is a free and open-source fork of Mozilla Firefox with a focus on privacy, customizability and design.",
+  "category": "Web Browser",
+  "version": "1.24.2b-ls90",
+  "built": "2026-11-14",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
+ },
+ {
   "image": "znc",
   "summary": "znc is an IRC network bouncer or BNC.",
   "category": "IRC",
@@ -498,5 +1607,18 @@
   "volumes": [
    "/config"
   ]
+ },
+ {
+  "image": "zotero",
+  "summary": "[Zotero] is a free, easy-to-use tool to help you collect, organize, annotate, cite, and share research.",
+  "category": "Documents",
+  "version": "10.0.8-ls159",
+  "built": "2026-11-13",
+  "port": 3000,
+  "volumes": [
+   "/config"
+  ],
+  "desktop": true,
+  "shm_mib": 1024
  }
 ]
