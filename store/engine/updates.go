@@ -273,6 +273,13 @@ type EntryState struct {
 	// unpinned entry finds another candidate, or none (it runs that one, or
 	// what the registry names).
 	Failed string `json:"failed,omitempty"`
+	// Version is, for an entry that updates itself inside its container
+	// (Plex), the VERSION its container was made with when it isn't
+	// "docker": "latest" or "public" (it downloads a version at every
+	// start, which the Store neither updates nor puts back), or a version
+	// pinned to recover it (the plan's Plex paragraph). Read alone, by
+	// Docker's own template.
+	Version string `json:"version,omitempty"`
 }
 
 // candidateKey is how a candidate is named in the failed-last-time mark: its

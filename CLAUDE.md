@@ -250,8 +250,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   row's settings path, under `APPDATA`), restores database files with their recorded
   owner, group and mode, renames aside each file it replaces
   (`<name>.aurora-store-<op>`, kept), and makes and removes one empty
-  `.aurora-store-check-<random>-a` file, renamed to `-b` (rule 4.1; an engine that dies
-  between leaves it, and the next check in that folder removes any empty one); and keeps
+  `.aurora-store-check-<random>-a` file, renamed to `-b`, in that folder and in a listed
+  file's folder on another filesystem (rule 4.1; an engine that dies between leaves it,
+  and the next check in that folder removes any empty one); and keeps
   the database copies in the op's journal folder (`copies/`) and scratch overrides in
   `updates/`.
   Never the main Caddyfile, `docker-compose.yml` or `.env`.
@@ -263,7 +264,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   an op), and it doesn't
   run while an op wasn't finished or put back (`ready()`). It reads each listed container
   (`docker inspect` of its name, its image reference, its image id, whether it runs, and
-  compose's config-hash label alone, never its environment or other labels), and runs compose's
+  compose's config-hash label alone, never its environment or other labels; from step
+  1.2, of Plex's environment its `VERSION` alone, picked out by Docker's own template, for
+  the list's note when it isn't `docker`), and runs compose's
   `config --format json <service>` (read in memory for that service's image only: the
   JSON holds `.env` values, never logged, kept or shown) and `config --hash` (with a
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
@@ -274,7 +277,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   env file its compose files name is `.env` or one the list knows. The engine reads that from the compose files itself, decoding them as compose
   does (`go.yaml.in/yaml/v3`: tags, anchors, aliases, merges and escapes resolved) and
   looking at every key of the result (a key a merge overrides is dropped first, as
-  compose drops it, so this rests on the two agreeing; compose v5.7.0 did): a project whose compose files name another env file, use
+  compose drops it, so this rests on the two agreeing; compose v5.7.0 did, and from step
+  1.2 a real test runs every form the env-file test has through compose 5.8.1, which
+  reads no env file the engine's reading misses): a project whose compose files name another env file, use
   `include`, `extends` or `label_file` anywhere, hold several documents, or are over
   1 MiB gets no compose run at all: the entry reads `not root's`. It fails closed, so a
   harmless form there (`develop.watch`'s `include`, say) needs the list or the file
@@ -319,9 +324,10 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   lines of compose 5.7.0 and 5.8.1, the server's, Dec 6; a real-Docker test pins them):
   any warning refuses, a changed network or orphan containers in the project included,
   and a compose upgrade refuses every update until a reviewed PR adds its lines. The
-  rename check renames to a name not there (one there gets EEXIST from the kernel
-  before the filesystem is asked, so it can't tell a FUSE or NFS folder that refuses
-  `RENAME_NOREPLACE`). A restore leaves a file alone only when its bytes, owner, group
+  rename check runs once on each filesystem a listed file is on (a mount inside a
+  settings folder included), and renames to a name not there (one there gets EEXIST
+  from the kernel before the filesystem is asked, so it can't tell a FUSE or NFS folder
+  that refuses `RENAME_NOREPLACE`). A restore leaves a file alone only when its bytes, owner, group
   and mode all match its copy. The put-back (one undo, `put_back`) restores, tags the old
   image back and brings the old containers back, never restoring over what the old
   version wrote since it came back unless `aurora-store recover --restore-again <op>`

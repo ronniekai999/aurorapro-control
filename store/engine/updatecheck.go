@@ -990,6 +990,12 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 			return s
 		}
 	}
+	if ent.SelfUpdating {
+		// Its VERSION alone (rule 9), for the list's note; unread, no note.
+		if v, err := e.containerVersion(ctx, ent.Services[0]); err == nil && v != "docker" {
+			s.Version = v
+		}
+	}
 	if !ent.Own {
 		if err := e.rootOnly(ent); err != nil {
 			e.checkLog("update check: %s: %v", ent.Name, err)

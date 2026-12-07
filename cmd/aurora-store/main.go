@@ -992,7 +992,15 @@ func printUpdates(ctx context.Context) error {
 		if len(s.Services) > 1 {
 			name += " (" + strings.Join(s.Services, " + ") + ")"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, s.Group, s.State, s.Reason)
+		why := s.Reason
+		switch s.Version {
+		case "":
+		case "latest", "public":
+			why = strings.TrimPrefix(why+"; ", "; ") + "it updates itself at every start (VERSION " + s.Version + "), which the Store doesn't put back"
+		default:
+			why = strings.TrimPrefix(why+"; ", "; ") + "its VERSION is pinned to " + s.Version
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, s.Group, s.State, why)
 	}
 	tw.Flush()
 	fmt.Printf("%d to update\n", u.UpdateCount())

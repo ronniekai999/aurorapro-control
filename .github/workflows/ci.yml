@@ -178,6 +178,7 @@ jobs:
             STORE_SCRATCH_DOCKER=unix:///run/scratch-docker/docker.sock \
             STORE_SCRATCH_REGISTRY=localhost:5000 \
             STORE_SCRATCH_IMAGE=localhost:5000/scratch-test:latest \
+            STORE_COMPOSE="$(command -v docker)" \
             STORE_REAL_ALL=1 \
             go test -count=1 -timeout 25m -v -run 'TestAReal|TestOldCandidatesGoOnARealDaemon' ./store/engine/ > /tmp/real-test.log 2>&1 || status=$?
           cat /tmp/real-test.log

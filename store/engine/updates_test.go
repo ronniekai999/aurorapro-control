@@ -1172,19 +1172,64 @@ func TestDozzleCopiesNothingAndReferencesHaveNoDotParts(t *testing.T) {
 
 // ---- the second review's cases ----
 
+// envFileForms are compose texts and the env files the engine reads them as
+// naming; envFileOtherForms are every other form compose takes, which the
+// engine refuses or reads as an env file the list doesn't know.
+var envFileForms = map[string]string{
+	"services:\n  a:\n    env_file: ./a.env\n":                                                                "a.env",
+	"services:\n  a:\n    env_file: [\"x.env\", 'y.env']\n":                                                   "x.env y.env",
+	"services:\n  a:\n    env_file:\n      - x.env\n      - ./y.env\n    image: z\n":                          "x.env y.env",
+	"services:\n  a:\n    env_file:\n      # note\n      - path: ./w.env\n        required: false\n":          "w.env",
+	"services:\n  a:\n    image: z # env_file in a comment\n":                                                 "",
+	"services:\n  a:\n    env_file: .env\n":                                                                   ".env",
+	"services:\n  a:\n    env_file:\n    - ./i.env\n    - path: j.env\n      required: false\n    image: z\n": "i.env j.env",
+	"services:\r\n  a:\r\n    env_file: ./c.env\r\n":                                                          "c.env",
+	"x-app: &app\n  restart: always\nservices:\n  a:\n    <<: *app\n    command: [\"a\\\\.b\", \"it's\"]\n":   "",
+	"services:\n  a:\n    command: \"over\n      two lines\"\n":                                               "",
+}
+
+var envFileOtherForms = []string{
+	"include:\n  - other.yaml\n",
+	"services:\n  a:\n    extends:\n      file: base.yaml\n      service: b\n",
+	"services:\n  a:\n    env_file: ${HOME}/x.env\n",
+	"services:\n  a:\n    env_file: /etc/x.env\n",
+	"services:\n  a:\n    env_file: {path: x.env}\n",
+	"services:\n  a:\n    env_file:\n      - path: x.env\n        other: y\n",
+	"services:\n  a:\n    \"env_file\": ./s.env\n",
+	"services:\n  a:\n    'env_file': ./s.env\n",
+	"services:\n  a: {image: x, env_file: ./s.env}\n",
+	"x-e: &e {env_file: ./s.env}\nservices:\n  a:\n    <<: *e\n",
+	"{\"services\": {\"a\": {\"env_file\": \"./s.env\"}}}\n",
+	"{include: [other.yaml]}\n",
+	"\"include\":\n  - other.yaml\n",
+	"services:\n  a:\n    env_file:\n    - ./i.env\n    - {path: k.env}\n",
+	"services:\n  a:\n    \"env\\x5ffile\": ./evil.env\n",
+	"\"incl\\x75de\": [./o.yml]\n",
+	"services:\n  a:\n    \"ext\\x65nds\": {file: ./o.yml, service: o}\n",
+	"services:\n  a:\n    ? env_file\n    : ./evil.env\n",
+	"services:\n  a:\n    ? |-\n      env_file\n    : ./evil.env\n",
+	"x-k: &k env_file\nservices:\n  a:\n    *k : ./evil.env\n",
+	"services:\n  a:\n    <<: [env_file: ./evil.env]\n",
+	"x-l: &l [env_file: ./e.env]\nservices:\n  a:\n    <<: *l\n",
+	"services:\n  svc: {labels: {a: \"b #\"}, image: x, env_file: ./evil.env}\n",
+	"services:\n  a:\n    label_file: ./labels\n",
+	"services:\n  a:\n    image: x\n---\nservices:\n  b:\n    env_file: ./evil.env\n",
+	"services:\n  a:\n    env_file: \".env #x\"\n",
+	// From the fifth review: tags, anchors before quoted keys, aliases in
+	// flow mappings, false comments, lone line breaks, a quoted comma.
+	"services:\n  a:\n    !!binary ZW52X2ZpbGU=: x.env\n",
+	"services:\n  a:\n    !!str \"env\\x5ffile\": evil.env\n",
+	"services:\n  a:\n    &k \"env_file\": evil.env\n",
+	"!!str \"incl\\x75de\": [o.yaml]\n",
+	"services:\n  app: {image: alpine, x-n: &n \" # \", env_file: evil.env}\n",
+	"x-k: &a env_file\nservices:\n  app: {image: alpine, *a : evil.env}\n",
+	"services:\n  a:\n    image: alpine #\r    env_file: evil.env\n",
+	"services:\n  a:\n    image: alpine #\u0085    env_file: evil.env\n",
+	"services:\n  a:\n    env_file: [\"wg-easy-init.env,.env\"]\n",
+}
+
 func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
-	for text, want := range map[string]string{
-		"services:\n  a:\n    env_file: ./a.env\n":                                                                "a.env",
-		"services:\n  a:\n    env_file: [\"x.env\", 'y.env']\n":                                                   "x.env y.env",
-		"services:\n  a:\n    env_file:\n      - x.env\n      - ./y.env\n    image: z\n":                          "x.env y.env",
-		"services:\n  a:\n    env_file:\n      # note\n      - path: ./w.env\n        required: false\n":          "w.env",
-		"services:\n  a:\n    image: z # env_file in a comment\n":                                                 "",
-		"services:\n  a:\n    env_file: .env\n":                                                                   ".env",
-		"services:\n  a:\n    env_file:\n    - ./i.env\n    - path: j.env\n      required: false\n    image: z\n": "i.env j.env",
-		"services:\r\n  a:\r\n    env_file: ./c.env\r\n":                                                          "c.env",
-		"x-app: &app\n  restart: always\nservices:\n  a:\n    <<: *app\n    command: [\"a\\\\.b\", \"it's\"]\n":   "",
-		"services:\n  a:\n    command: \"over\n      two lines\"\n":                                               "",
-	} {
+	for text, want := range envFileForms {
 		got, err := composeEnvFiles(text)
 		if err != nil || strings.Join(got, " ") != want {
 			t.Errorf("%q: %v %v, want %q", text, got, err, want)
@@ -1205,45 +1250,7 @@ func TestEnvFilesAreReadOrRefusedInEveryForm(t *testing.T) {
 		}
 		return false
 	}
-	for _, text := range []string{
-		"include:\n  - other.yaml\n",
-		"services:\n  a:\n    extends:\n      file: base.yaml\n      service: b\n",
-		"services:\n  a:\n    env_file: ${HOME}/x.env\n",
-		"services:\n  a:\n    env_file: /etc/x.env\n",
-		"services:\n  a:\n    env_file: {path: x.env}\n",
-		"services:\n  a:\n    env_file:\n      - path: x.env\n        other: y\n",
-		"services:\n  a:\n    \"env_file\": ./s.env\n",
-		"services:\n  a:\n    'env_file': ./s.env\n",
-		"services:\n  a: {image: x, env_file: ./s.env}\n",
-		"x-e: &e {env_file: ./s.env}\nservices:\n  a:\n    <<: *e\n",
-		"{\"services\": {\"a\": {\"env_file\": \"./s.env\"}}}\n",
-		"{include: [other.yaml]}\n",
-		"\"include\":\n  - other.yaml\n",
-		"services:\n  a:\n    env_file:\n    - ./i.env\n    - {path: k.env}\n",
-		"services:\n  a:\n    \"env\\x5ffile\": ./evil.env\n",
-		"\"incl\\x75de\": [./o.yml]\n",
-		"services:\n  a:\n    \"ext\\x65nds\": {file: ./o.yml, service: o}\n",
-		"services:\n  a:\n    ? env_file\n    : ./evil.env\n",
-		"services:\n  a:\n    ? |-\n      env_file\n    : ./evil.env\n",
-		"x-k: &k env_file\nservices:\n  a:\n    *k : ./evil.env\n",
-		"services:\n  a:\n    <<: [env_file: ./evil.env]\n",
-		"x-l: &l [env_file: ./e.env]\nservices:\n  a:\n    <<: *l\n",
-		"services:\n  svc: {labels: {a: \"b #\"}, image: x, env_file: ./evil.env}\n",
-		"services:\n  a:\n    label_file: ./labels\n",
-		"services:\n  a:\n    image: x\n---\nservices:\n  b:\n    env_file: ./evil.env\n",
-		"services:\n  a:\n    env_file: \".env #x\"\n",
-		// From the fifth review: tags, anchors before quoted keys, aliases in
-		// flow mappings, false comments, lone line breaks, a quoted comma.
-		"services:\n  a:\n    !!binary ZW52X2ZpbGU=: x.env\n",
-		"services:\n  a:\n    !!str \"env\\x5ffile\": evil.env\n",
-		"services:\n  a:\n    &k \"env_file\": evil.env\n",
-		"!!str \"incl\\x75de\": [o.yaml]\n",
-		"services:\n  app: {image: alpine, x-n: &n \" # \", env_file: evil.env}\n",
-		"x-k: &a env_file\nservices:\n  app: {image: alpine, *a : evil.env}\n",
-		"services:\n  a:\n    image: alpine #\r    env_file: evil.env\n",
-		"services:\n  a:\n    image: alpine #\u0085    env_file: evil.env\n",
-		"services:\n  a:\n    env_file: [\"wg-easy-init.env,.env\"]\n",
-	} {
+	for _, text := range envFileOtherForms {
 		if !caught(text) {
 			got, err := composeEnvFiles(text)
 			t.Errorf("%q slipped past: %v %v", text, got, err)

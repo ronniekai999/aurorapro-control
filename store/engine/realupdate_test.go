@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -366,7 +367,7 @@ type realOpts struct {
 	ref      string              // the reference compose names (default localhost/fakeapp:latest)
 	appdata  string              // where APPDATA is (default a temp dir)
 	state    string              // the engine's StateDir (default a temp dir)
-	fuse     string              // a service whose settings folder is a bindfs mount
+	fuse     string              // a service's settings folder, or a folder in it ("plex/Library"), made a bindfs mount
 }
 
 func scratchHost(t *testing.T) string {
@@ -426,17 +427,18 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	must(t, os.WriteFile(filepath.Join(r.stackDir, ".env"), []byte(env), 0o640))
 	for _, svc := range r.services {
 		dir := filepath.Join(r.appdata, svc)
-		if svc == o.fuse {
+		if o.fuse == svc || strings.HasPrefix(o.fuse, svc+"/") {
+			at := filepath.Join(r.appdata, o.fuse)
 			src := filepath.Join(t.TempDir(), "fuse-src")
 			must(t, os.MkdirAll(src, 0o755))
-			must(t, os.MkdirAll(dir, 0o755))
+			must(t, os.MkdirAll(at, 0o755))
 			if _, err := exec.LookPath("bindfs"); err != nil {
 				needs(t, "bindfs isn't installed")
 			}
-			if out, err := exec.Command("bindfs", "-o", "allow_other", src, dir).CombinedOutput(); err != nil {
+			if out, err := exec.Command("bindfs", "-o", "allow_other", src, at).CombinedOutput(); err != nil {
 				needs(t, "bindfs couldn't mount: %v %s", err, out)
 			}
-			t.Cleanup(func() { exec.Command("fusermount", "-u", dir).Run() })
+			t.Cleanup(func() { exec.Command("fusermount", "-u", at).Run() })
 		}
 		must(t, os.MkdirAll(dir, 0o755))
 		if strings.HasPrefix(svc, "sonarr") {
@@ -1102,6 +1104,20 @@ func TestARealFilesystemWithoutNoReplaceIsRefused(t *testing.T) {
 	r.unchanged(op, err, before)
 }
 
+// The same, with the filesystem mounted inside the settings folder, where
+// Plex keeps its databases: every filesystem a listed file is on is checked.
+func TestARealListedFileOnAMountWithoutNoReplaceIsRefused(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"plex"}, fuse: "plex/Library",
+		images: map[string][]string{"v1": {"APPV=1.40.0"}, "v2": {"APPV=1.41.0"}}})
+	r.pend("plex", "v2")
+	before := r.snapshot()
+	op, err := r.update("plex")
+	r.unchanged(op, err, before)
+	if !errors.Is(err, errRename) {
+		t.Errorf("refused for %v", err)
+	}
+}
+
 // The journal and the settings folders on one filesystem with room for the
 // copies but not for a restore too: refused before anything stops.
 func TestARealFilesystemWithRoomForTheCopiesButNotARestoreIsRefused(t *testing.T) {
@@ -1681,4 +1697,69 @@ func TestARealPlexStopMidCopyStartsItsOldContainer(t *testing.T) {
 	if n := r.run.upCount(); n != 0 {
 		t.Errorf("compose ran %d times", n)
 	}
+}
+
+// ---- the engine's reading of compose files, against compose's own ----
+
+// The engine reads a project's compose files itself (rule 9) and must never
+// miss an env file compose reads (PR #42's review 6: parser parity). Every
+// form the env-file test has is given to the real compose (config needs no
+// daemon: STORE_COMPOSE names the docker CLI with its compose plugin), with
+// a marker env file for every name the forms use: each marker compose
+// reads must come from a file the engine named, or the engine refuses the
+// form. A form compose refuses too is skipped, but at least a dozen must be
+// read.
+func TestARealComposeReadsNoEnvFileTheEngineMisses(t *testing.T) {
+	compose := os.Getenv("STORE_COMPOSE")
+	if compose == "" {
+		needs(t, "set STORE_COMPOSE to the docker CLI with its compose plugin to run this")
+	}
+	names := []string{"a.env", "x.env", "y.env", "w.env", "c.env", "i.env", "j.env", "k.env", "s.env", "evil.env", "e.env", ".env", "wg-easy-init.env"}
+	marker := func(name string) string {
+		return "MARK_" + strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' {
+				return r - 'a' + 'A'
+			}
+			return '_'
+		}, name)
+	}
+	forms := slices.Collect(maps.Keys(envFileForms))
+	slices.Sort(forms)
+	forms = append(forms, envFileOtherForms...)
+	read := 0
+	for _, text := range forms {
+		dir := t.TempDir()
+		for _, n := range names {
+			must(t, os.WriteFile(filepath.Join(dir, n), []byte(marker(n)+"=1\n"), 0o644))
+		}
+		file := filepath.Join(dir, "compose.yaml")
+		must(t, os.WriteFile(file, []byte(text), 0o644))
+		// Compose wants an image for each service; a second file gives one,
+		// which touches no env file.
+		images := filepath.Join(dir, "images.yaml")
+		must(t, os.WriteFile(images, []byte("services:\n  a: {image: x}\n  b: {image: x}\n  app: {image: x}\n  svc: {image: x}\n"), 0o644))
+		c := exec.Command(compose, "compose", "--project-directory", dir, "-f", file, "-f", images, "config", "--format", "json")
+		c.Env = append(os.Environ(), "HOME="+dir)
+		out, err := c.Output()
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok && os.Getenv("STORE_PARITY_DEBUG") != "" {
+				t.Logf("%q refused: %.160s", text, ee.Stderr)
+			}
+			continue // compose refuses it too
+		}
+		read++
+		got, eerr := composeEnvFiles(text)
+		if eerr != nil {
+			continue // the engine refuses it
+		}
+		for _, n := range names {
+			if strings.Contains(string(out), marker(n)) && !slices.Contains(got, n) {
+				t.Errorf("%q: compose reads %s, which the engine's reading (%v) misses", text, n, got)
+			}
+		}
+	}
+	if read < 12 {
+		t.Errorf("compose read only %d of the %d forms", read, len(forms))
+	}
+	t.Logf("compose read %d of the %d forms", read, len(forms))
 }

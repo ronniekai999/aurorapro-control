@@ -1176,6 +1176,40 @@ func plexFixture(t *testing.T) (e *Engine, d *updDocker, p *updProbe, appdata, o
 	return e, d, p, appdata, oldID
 }
 
+// The list says when Plex's VERSION isn't docker: latest (it updates itself
+// at every start) or a pinned version (the plan's Plex paragraph; PR #42's
+// review 7 left reading it to this step).
+func TestTheListSaysPlexsVersion(t *testing.T) {
+	e, d, _, _, _ := plexFixture(t)
+	if s := stateOf(t, e, "plex"); s.Version != "latest" {
+		t.Errorf("on latest: %q", s.Version)
+	}
+	for _, c := range []struct{ version, want string }{{"docker", ""}, {"1.40.0", "1.40.0"}} {
+		d.mu.Lock()
+		p := d.containers["plex"]
+		p.version = c.version
+		d.containers["plex"] = p
+		d.versions["plex"] = c.version
+		d.mu.Unlock()
+		must(t, e.NightlyCheck(context.Background()))
+		if s := stateOf(t, e, "plex"); s.Version != c.want {
+			t.Errorf("on %s: %q", c.version, s.Version)
+		}
+	}
+	if s := stateOf(t, e, "emby"); s.Version != "" {
+		t.Errorf("emby, which doesn't update itself: %q", s.Version)
+	}
+	// Of any container's environment the check reads Plex's VERSION alone,
+	// picked out by Docker's own template (rule 9).
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range d.calls {
+		if strings.Contains(c, ".Config.Env") && (!strings.Contains(c, `"VERSION="`) || !strings.HasSuffix(c, " plex")) {
+			t.Errorf("an environment read: %s", c)
+		}
+	}
+}
+
 func TestPlexOnLatestIsRestoredAgainAndMadeWithAVersionPinnedForRecover(t *testing.T) {
 	e, d, p, appdata, oldID := plexFixture(t)
 	db := filepath.Join(appdata, "plex", stackRows["plex"].Files[0])

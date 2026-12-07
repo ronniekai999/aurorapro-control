@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -296,7 +298,9 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 
 // checkFolder is rule 4.1's look at one settings folder: what its row lists
 // (refused at a link or anything but a plain file) and its total, and that
-// its filesystem renames without replacing.
+// each filesystem a listed file is on renames without replacing: the folder
+// itself, and any other a listed file's folder is on (a mount inside it),
+// checked in that folder, where a restore renames.
 func checkFolder(folder string, row CopyRow) (int64, error) {
 	fd, err := openDirNoLinks(folder)
 	if err != nil {
@@ -310,8 +314,28 @@ func checkFolder(folder string, row CopyRow) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := renameCheck(fd); err != nil {
-		return 0, err
+	dirs := []string{"."}
+	for _, f := range files {
+		if d := path.Dir(f.rel); !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	checked := map[uint64]bool{}
+	for _, d := range dirs {
+		dfd, ok, err := openRelDir(fd, d)
+		if err != nil || !ok {
+			return 0, errNotPlain // listed a moment ago: replaced in between
+		}
+		var st syscall.Stat_t
+		err = syscall.Fstat(dfd, &st)
+		if err == nil && !checked[uint64(st.Dev)] {
+			checked[uint64(st.Dev)] = true
+			err = renameCheck(dfd)
+		}
+		syscall.Close(dfd)
+		if err != nil {
+			return 0, err
+		}
 	}
 	return totalOf(files), nil
 }

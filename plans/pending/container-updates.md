@@ -572,6 +572,32 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   `plans/pending/desktop-drafts.md`'s step 3.2 is deployed (1.1 reaches the server with that
   deploy, which must carry no update op; Ronnie, Dec 5).
 
+- Measured for the checks earlier reviews carried to this step (Dec 7; compose 5.8.1,
+  Docker 29.9.3 on the containerd image store, the scratch daemon and CI's runner):
+  - The live check (Dec 7) read no entry `settings changed`: compose's hash run by the
+    engine under systemd matched every label of containers made from a root shell, with
+    Plex's, Caddy's and wg-easy's profiles active (`COMPOSE_PROFILES`).
+  - In a project's `.env`, compose ignores `COMPOSE_ENV_FILES`; `-f`, which the engine
+    always passes, overrides `COMPOSE_FILE`; `COMPOSE_PROJECT_NAME` is honoured (`.env` is
+    root's alone, rule 9). `configs` and `secrets` with `file:` are read neither by
+    `config` nor by `config --hash` (the hash ignores their content and their absence).
+  - Every env-file form the engine's test has, run through compose: compose reads none
+    the engine's reading misses (`TestARealComposeReadsNoEnvFileTheEngineMisses`).
+  - On the containerd store a candidate known only by its tag goes with that tag (no
+    dangling image), and removal by digest reference frees an image
+    (`TestOldCandidatesGoOnARealDaemon`).
+  - The daemon's `/distribution` call sends the registry a HEAD for the tag and a GET of
+    the index (for its platforms); Docker Hub counts the GET as a pull (100 per 6 hours
+    per IPv4 address, anonymous; docs.docker.com/docker-hub/usage/pulls). Three entries
+    are on Docker Hub (Caddy, the Beszel agent, Diun): a nightly check costs 3, and Check
+    now at its 15-minute floor at most 12 an hour.
+  - An entry that reads current only after a download (another reference to its image)
+    isn't downloaded again: the pulled reference stays
+    (`TestARealCurrentEntryIsDownloadedOnce`).
+  - Not measured: whether the daemon cancels a pull when its client is killed; a
+    re-pushed index with the same platform images reads `update` on the containerd store
+    (its id is the index's digest), so it would be offered and change nothing.
+
 #### Step 1.2b: apply-settings (Size: S)
 - Acceptance criteria:
   - `aurora-store updates apply-settings <name>` as rule 3 says: its `settings_up`, its end
