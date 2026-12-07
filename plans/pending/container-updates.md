@@ -308,7 +308,8 @@ These rules hold in every step below.
    too, since compose would make the service afresh with an empty one. Then, in a put-back
    that recover runs for an update whose `phase` got past `tagged`, every container of the
    entry still running is stopped (`docker stop`, waiting out its grace period) before
-   anything else, and started again below: a
+   anything is restored, retagged or made (after only the reads of what a cut-short
+   recreate left and of `new_ran`), and started again below: a
    stop the engine before had under way when it was killed or stopped (its own, or
    compose's in a recreate) goes on in the daemon after the client is gone and kills the
    container at its grace period's end, so a recover that found the old version running

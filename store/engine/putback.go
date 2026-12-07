@@ -423,7 +423,11 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 					p.started = true
 				}
 				if noCompose != nil {
-					w := fmt.Sprintf("%s was started as it was: compose couldn't be asked whether its settings changed (%v)", svc, noCompose)
+					how := "started"
+					if c.Running {
+						how = "left running"
+					}
+					w := fmt.Sprintf("%s was %s as it was: compose couldn't be asked whether its settings changed (%v)", svc, how, noCompose)
 					op.Warnings = append(op.Warnings, w)
 					e.logf(op.ID, "! %s", w)
 				} else {

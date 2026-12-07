@@ -3090,6 +3090,80 @@ func TestARecoverThatCantAskComposeStartsTheOldVersionAgain(t *testing.T) {
 	}
 }
 
+// Rule 6: the engine reads and writes a settings folder only through no
+// link at all, and only one under APPDATA. A link as the folder, or as a
+// folder above a listed file, or a folder elsewhere, is refused before
+// anything stops (PR #47's review: nothing pinned either).
+func TestASettingsFolderThroughALinkOrOutsideAppdataIsRefused(t *testing.T) {
+	refused := func(t *testing.T, e *Engine, d *updDocker, name, oldID, want string) {
+		t.Helper()
+		s := stateOf(t, e, name)
+		d.mu.Lock()
+		before := len(d.calls)
+		d.mu.Unlock()
+		op, err := e.Update(context.Background(), name, s.Running, s.Candidate, Root, nil)
+		if err == nil || op.ID != "" || !strings.Contains(err.Error(), want) {
+			t.Fatalf("update: %v (op %q)", err, op.ID)
+		}
+		d.mu.Lock()
+		for _, c := range d.calls[before:] {
+			if strings.HasPrefix(c, "docker stop") || strings.HasPrefix(c, "docker tag") {
+				t.Errorf("ran: %s", c)
+			}
+		}
+		d.mu.Unlock()
+		for svc, c := range d.containers {
+			if c.id != oldID && strings.HasPrefix(svc, name) {
+				t.Errorf("%s runs %s", svc, c.id)
+			}
+		}
+	}
+	t.Run("the folder a link", func(t *testing.T) {
+		e, d, _, appdata, oldID := copyFixture(t)
+		real := filepath.Join(t.TempDir(), "sonarr4k")
+		must(t, os.Rename(filepath.Join(appdata, "sonarr4k"), real))
+		must(t, os.Symlink(real, filepath.Join(appdata, "sonarr4k")))
+		refused(t, e, d, "sonarr", oldID, string(errNotPlain))
+	})
+	t.Run("a folder above a listed file a link", func(t *testing.T) {
+		e, d, _, appdata, oldID := plexFixture(t)
+		lib := filepath.Join(appdata, "plex", "Library")
+		real := filepath.Join(t.TempDir(), "Library")
+		must(t, os.Rename(lib, real))
+		must(t, os.Symlink(real, lib))
+		refused(t, e, d, "plex", oldID, string(errNotPlain))
+	})
+	t.Run("a folder outside APPDATA", func(t *testing.T) {
+		e, d, _, appdata, oldID := copyFixture(t)
+		out := filepath.Join(t.TempDir(), "sonarr")
+		must(t, os.Rename(filepath.Join(appdata, "sonarr"), out))
+		d.mounts["sonarr"] = `[{"Type":"bind","Source":"` + out + `","Destination":"/config"}]`
+		refused(t, e, d, "sonarr", oldID, "its settings aren't a folder under APPDATA")
+	})
+}
+
+// An update never starts while an op wasn't finished or put back, whatever
+// its kind or app (ready(): PR #47's review).
+func TestAnUpdateWaitsForAnOpNotFinishedOrPutBack(t *testing.T) {
+	for _, state := range []string{"rollback_failed", "running"} {
+		t.Run(state, func(t *testing.T) {
+			e, d, _, oldID := updateFixture(t)
+			op, err := e.newOp("install", "bazarr", catalog.Settings{}, Root)
+			must(t, err)
+			op.State = state
+			must(t, e.save(op))
+			s := stateOf(t, e, "homepage")
+			got, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+			if err == nil || got.ID != "" || !strings.Contains(err.Error(), "wasn't finished or put back fully") {
+				t.Fatalf("update: %v (op %q)", err, got.ID)
+			}
+			if c := d.container("homepage"); c.id != oldID || !c.running {
+				t.Errorf("homepage: %+v", c)
+			}
+		})
+	}
+}
+
 // The guard refuses a dry run that names one of the entry's services and
 // says nothing of the other: compose would do something else with it.
 func TestTheGuardWantsEveryServiceNamed(t *testing.T) {
