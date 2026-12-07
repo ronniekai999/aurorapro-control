@@ -61,7 +61,8 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		d.images[args[2]] = src
 		return "", nil, true
 	case args[0] == "inspect" && len(args) > 4 && args[4] == "{{json .Mounts}}":
-		if _, ok := d.containers[last]; !ok {
+		_, ok := d.containers[last]
+		if _, temp := d.temps[last]; !ok && !temp {
 			return noSuch()
 		}
 		m := d.mounts[last]
@@ -1792,6 +1793,22 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 			t.Error("another project's container was removed")
 		}
 	})
+	t.Run("holding an anonymous volume, its old container gone", func(t *testing.T) {
+		e, d, op, dir := crashed(t)
+		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir}}
+		d.mu.Lock()
+		delete(d.containers, "sonarr")
+		d.mounts[temp] = `[{"Type":"volume","Name":"` + strings.Repeat("cd", 32) + `","Destination":"/cache"}]`
+		d.mu.Unlock()
+		errs := e.Recover(context.Background())
+		got, _, _ := e.OpByID(op.ID)
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") {
+			t.Fatalf("%s: %v", got.State, errs)
+		}
+		if _, ok := d.temps[temp]; !ok {
+			t.Error("the only holder of an anonymous volume was removed")
+		}
+	})
 	t.Run("started", func(t *testing.T) {
 		e, d, op, dir := crashed(t)
 		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir, started: true}}
@@ -1941,5 +1958,147 @@ func TestANewContainerFromAnotherImageIsPutBack(t *testing.T) {
 	}
 	if after := stateOf(t, e, "homepage"); after.State != StateUpdate || after.Failed != "" {
 		t.Errorf("the candidate was blamed: %+v", after)
+	}
+}
+
+// Recover's put-back stops the entry's running containers first (settle):
+// a stop the engine before had under way would otherwise land once the app
+// is back. Starting the old version again isn't the Store changing it, so a
+// probe that then fails, on an op the guard left untouched, is a warning,
+// not rollback_failed. A live put-back stops nothing first.
+func TestRecoversPutBackStopsRunningContainersFirst(t *testing.T) {
+	t.Run("recover", func(t *testing.T) {
+		e, d, _, oldID := updateFixture(t)
+		lines := logLines(e)
+		e.crash = func(step string) bool { return step == "phase "+phaseTagged }
+		s := stateOf(t, e, "homepage")
+		op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+		if !errors.Is(err, errCrash) {
+			t.Fatalf("update: %v", err)
+		}
+		e.crash = nil
+		d.mu.Lock()
+		before := len(d.calls)
+		d.mu.Unlock()
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+		if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+			t.Fatalf("%s", got.State)
+		}
+		stop := d.callIndex([]string{"docker stop homepage"}, "")
+		start := d.callIndex([]string{"docker start homepage"}, "")
+		if stop < before || start < stop {
+			t.Errorf("stopped at %d, started at %d (recover began at %d)", stop, start, before)
+		}
+		if c := d.container("homepage"); c.id != oldID || !c.running {
+			t.Errorf("homepage: %+v", c)
+		}
+		if !hasLine(*lines, "stopped homepage first") {
+			t.Errorf("the op's log: %q", *lines)
+		}
+	})
+	t.Run("an untouched op stays untouched", func(t *testing.T) {
+		e, _, p, _ := updateFixture(t)
+		e.crash = func(step string) bool { return step == "phase "+phaseTagged }
+		s := stateOf(t, e, "homepage")
+		op, _ := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+		e.crash = nil
+		p.answer = func(string, string) error { return errors.New("answered 500") }
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+		got, _, _ := e.OpByID(op.ID)
+		if got.State != "rolled_back" || len(got.Warnings) != 1 {
+			t.Fatalf("%s, warnings %q", got.State, got.Warnings)
+		}
+	})
+	t.Run("a live put-back", func(t *testing.T) {
+		e, d, _, _ := updateFixture(t)
+		d.dryExtra = " Container socket-proxy Recreate \n"
+		s := stateOf(t, e, "homepage")
+		if op, _ := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil); op.State != "rolled_back" {
+			t.Fatalf("%s", op.State)
+		}
+		if d.callIndex([]string{"docker stop homepage"}, "") >= 0 {
+			t.Error("a live put-back stopped the running app")
+		}
+	})
+}
+
+// A side file the new version left beside a main file it removed is set
+// aside too, for a pattern row (Sonarr's *.db) and a named one (Speedtest
+// Tracker's database.sqlite): left, SQLite would play it onto the restored
+// database.
+func TestASideFileWithoutItsMainFileIsSetAside(t *testing.T) {
+	check := func(t *testing.T, e *Engine, op Op, dir, main string) {
+		t.Helper()
+		if op.State != "rolled_back" {
+			t.Fatalf("%s: %s", op.State, op.Error)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, main+"-journal")); err == nil {
+			t.Errorf("%s-journal, which the new version left, is still in place", main)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, main+"-journal"+setAsideMark+op.ID)); err != nil {
+			t.Errorf("%s-journal wasn't set aside: %v", main, err)
+		}
+	}
+	t.Run("a pattern row", func(t *testing.T) {
+		e, d, p, appdata, _ := copyFixture(t)
+		failNew(p, d, "sonarr")
+		dir := filepath.Join(appdata, "sonarr")
+		d.onUp = func(svcs []string) {
+			if d.containers["sonarr"].id == iid("e") {
+				must(t, os.Remove(filepath.Join(dir, "sonarr.db")))
+				must(t, os.WriteFile(filepath.Join(dir, "sonarr.db-journal"), []byte("hot"), 0o640))
+			}
+		}
+		s := stateOf(t, e, "sonarr")
+		op, _ := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+		check(t, e, op, dir, "sonarr.db")
+		if got := read(t, filepath.Join(dir, "sonarr.db")); got != "v1 sonarr" {
+			t.Errorf("sonarr.db holds %q", got)
+		}
+	})
+	t.Run("a named row", func(t *testing.T) {
+		e, d, _, dir := speedtestFixture(t)
+		d.onUp = func(svcs []string) {
+			if d.containers["speedtest-tracker"].id == iid("e") {
+				must(t, os.Remove(filepath.Join(dir, "database.sqlite")))
+				must(t, os.WriteFile(filepath.Join(dir, "database.sqlite-journal"), []byte("hot"), 0o640))
+			}
+		}
+		s := stateOf(t, e, "speedtest-tracker")
+		op, _ := e.Update(context.Background(), "speedtest-tracker", s.Running, s.Candidate, Root, nil)
+		check(t, e, op, dir, "database.sqlite")
+		if got := read(t, filepath.Join(dir, "database.sqlite")); got != "v1" {
+			t.Errorf("database.sqlite holds %q", got)
+		}
+	})
+}
+
+// A stopped new container with an anonymous volume isn't removed by the
+// put-back (compose's own recreate carries the volume over); its pair's,
+// with none, is.
+func TestAPutBackLeavesAContainerWithAnAnonymousVolumeToCompose(t *testing.T) {
+	e, d, p, appdata, oldID := copyFixture(t)
+	failNew(p, d, "sonarr")
+	d.mounts["sonarr"] = `[{"Type":"bind","Source":"` + filepath.Join(appdata, "sonarr") + `","Destination":"/config"},` +
+		`{"Type":"volume","Name":"` + strings.Repeat("ab", 32) + `","Destination":"/cache"}]`
+	s := stateOf(t, e, "sonarr")
+	op, _ := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if op.State != "rolled_back" {
+		t.Fatalf("%s: %s", op.State, op.Error)
+	}
+	if d.callIndex([]string{"docker rm sonarr"}, "sonarr4k") >= 0 {
+		t.Error("the container with an anonymous volume was removed")
+	}
+	if d.callIndex([]string{"docker rm sonarr4k"}, "") < 0 {
+		t.Error("its pair's container, with none, wasn't removed")
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s: %+v", svc, c)
+		}
 	}
 }

@@ -809,3 +809,42 @@ func TestRecoverFollowsTheEnginesRecoverToItsEnd(t *testing.T) {
 		})
 	}
 }
+
+// updates apply sends the running image and candidate ids it read from the
+// list, each in its place, and a refusal comes back as the command's error.
+func TestApplySendsTheListsIdsInTheirPlaces(t *testing.T) {
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	var sent api.ApplyRequest
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/v1/updates":
+			w.Write([]byte(`{"entries":[{"name":"sonarr","state":"update","reason":"a newer image on its tag","running":"` + a + `","candidate":"` + b + `"}]}`))
+		case r.Method == "POST" && r.URL.Path == "/v1/updates/apply":
+			json.NewDecoder(r.Body).Decode(&sent)
+			w.WriteHeader(409)
+			w.Write([]byte(`{"error":"another Store operation is running"}`))
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: mux}
+	go hs.Serve(ln)
+	defer hs.Close()
+	t.Setenv("AURORA_STORE_SOCKET", sock)
+	stdout := os.Stdout
+	os.Stdout, _ = os.Open(os.DevNull)
+	defer func() { os.Stdout = stdout }()
+	err = applyCmd("sonarr", true)
+	if err == nil || !strings.Contains(err.Error(), "another Store operation") {
+		t.Errorf("the refusal: %v", err)
+	}
+	if sent.Name != "sonarr" || sent.Running != a || sent.Candidate != b {
+		t.Errorf("sent %+v", sent)
+	}
+}

@@ -35,7 +35,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) deploys as one, from
   `main` at 1.4's merge (the plan's decision log), not one deploy per step: one backup of
   the programs (`.bak-u<step>`), one runbook, and never an engine that updates without
-  1.3's probes. 1.1 alone went earlier, with desktop drafts' step 3.2 deploy.
+  1.3's probes. 1.1 alone went earlier, with desktop drafts' step 3.2 deploy (that step's
+  record PR lifts the next line).
 - No deploy of the Store's programs until desktop drafts' step 3.2
   (`plans/pending/desktop-drafts.md`): `main` holds container updates 1.1 (#42), whose first
   deploy needs 3.2's rule-9 pre-checks, and from desktop drafts 1.1 on a deploy would take
@@ -142,7 +143,7 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
     0600 in 0700 folders) of any of these files an op changed.
   - An update's database copies (`/var/lib/aurora-store/journal/<op>/copies/`, root's
     0600 in 0700 folders, from container updates 1.2): its entry's listed files, or a
-    draft's whole settings folder, as they were before the update, with whatever keys
+    draft's whole settings folder (a desktop's without `.cache`), as they were before the update, with whatever keys
     and password hashes the app keeps there; removed by rule 7 a week after the op ended.
   Each of these stays when the app is removed (undone); a failed first install puts
   back the new key too, unless the app had made its database with it, when it's kept.
@@ -245,13 +246,17 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   own `aurora-store/rollback:<entry>-<op>` (and `-ref`) tags and moves the entry's own
   tag; stops, starts and recreates that entry's containers in their project (compose for
   its services alone, behind the dry-run guard), and, in a put-back, removes a stopped
-  container not made from the rollback image before compose makes it afresh, and a
+  container not made from the rollback image (or a stopped self-updating one, Plex's,
+  that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
   name in the entry's project that never started (never its volumes, never forced); a
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
-  owner, group and mode, renames aside each file it replaces
+  owner, group and mode (each written first as `.aurora-store-restore-<random>` beside its
+  place, then renamed over it: an engine killed in between leaves that file, a full copy,
+  for a person to remove), makes again a folder the new version removed (with its
+  recorded owner, group and mode), renames aside each file it replaces
   (`<name>.aurora-store-<op>`, kept), and makes and removes one empty
   `.aurora-store-check-<random>-a` file, renamed to `-b`, in that folder and in a listed
   file's folder on another filesystem (rule 4.1; an engine that dies between leaves it,
@@ -324,7 +329,7 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   a test rename and room) refuse before anything is journaled or changed. The dry-run
   guard (`docker compose up -d --no-deps --dry-run`, before anything stops and before
   each compose a put-back runs) refuses unless every line is one `dryLineRE` pins (the
-  lines of compose 5.8.1, the server's version on Dec 6; a real-Docker test pins them):
+  lines of compose 5.8.1, the server's version on Dec 6; a real-Docker test sees each):
   any warning refuses, a changed network or an orphan container in the project (stopped
   or running) included, and a compose upgrade refuses every update until a reviewed PR
   adds its lines. Every compose up of an update or a put-back, and its dry run, ends
@@ -339,7 +344,10 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   entry's project that never started; one that has run stops the put-back,
   `rollback_failed`, for a person. A put-back for something other than the image (the
   guard, a crash, a stop) leaves the list's reason unless it has its own, and a
-  candidate that failed before reads `failed last time` again. `aurora-store status
+  candidate that failed before reads `failed last time` again. A put-back that recover
+  runs first stops the entry's running containers (and starts them again after): a stop
+  a killed or stopped engine, or its compose, had under way goes on in the daemon and
+  would otherwise kill the app once the op reads `rolled_back`. `aurora-store status
   <op>` shows the version a self-updating entry ran before its update (Plex's, to pin
   `VERSION` to) and what a whole copy left out (not a plain file); the op's log says
   the version, and only how many were left out. The

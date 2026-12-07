@@ -52,6 +52,10 @@ type pass struct {
 	extra     int             // restores beyond the first (one is allowed, rule 5.1)
 	started   bool
 	recreated bool
+	// settled are the services a recover's settle stopped while they ran:
+	// starting one again is no change of the Store's to its old version
+	// (rule 5.4's untouched case stands).
+	settled map[string]bool
 }
 
 func (e *Engine) putBack(ctx context.Context, op *Op) error {
@@ -84,7 +88,12 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 			}
 		}
 	}
-	p := &pass{restored: map[string]bool{}}
+	p := &pass{restored: map[string]bool{}, settled: map[string]bool{}}
+	if e.recovering {
+		if err := e.settle(ctx, op, ent, p); err != nil {
+			return err
+		}
+	}
 	force := map[string]bool{}
 	for {
 		// 5.1: the copies, restored only once copies_complete is recorded.
@@ -330,7 +339,7 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 					if _, err := e.Run.Run(ctx, "docker", "start", svc); err != nil {
 						return nil, fixedErr(svc + "'s old container couldn't be started")
 					}
-					p.started = true
+					p.started = p.started || !p.settled[svc]
 					e.logf(op.ID, "✓ started %s's old container", svc)
 				}
 				continue
@@ -362,7 +371,7 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 						left = true
 						continue
 					}
-					p.started = true
+					p.started = p.started || !p.settled[svc]
 				}
 				e.logf(op.ID, "! %s was started as it was: the changed settings weren't applied", svc)
 				continue
@@ -615,11 +624,59 @@ func (e *Engine) halfMade(ctx context.Context, op *Op, ent UpdateEntry) error {
 			if running || !strings.HasPrefix(started, "0001-01-01") {
 				return fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, and it has run, so it's left for you (docker rm it once you know what it ran on, then aurora-store recover)", svc, name))
 			}
+			// Compose's recreate mounts the old container's anonymous volumes
+			// in the new one: with the old one gone, this one alone holds
+			// them, and compose would make it afresh with new, empty ones.
+			if _, there, err := e.live(ctx, svc); err != nil {
+				return err
+			} else if !there {
+				anon, err := e.anonVolume(ctx, name)
+				if err != nil {
+					return err
+				}
+				if anon {
+					return fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, holding an anonymous volume its old container had, so it's left for you (rename it %s, then aurora-store recover)", svc, name, svc))
+				}
+			}
 			if _, err := e.Run.Run(ctx, "docker", "rm", name); err != nil {
 				return fixedErr(fmt.Sprintf("%s's container %s, which compose made and never started, couldn't be removed", svc, name))
 			}
 			e.logf(op.ID, "✓ removed %s, which compose made for %s and never started (its recreate was cut short)", name, svc)
 		}
 	}
+	return nil
+}
+
+// settle is a recover's first step in an update's put-back: each of the
+// entry's containers still running is stopped (docker stop, waiting out its
+// grace period). An engine killed or stopped during a docker stop, or
+// during compose's recreate (which stops the old container), leaves that
+// stop under way in the daemon, which goes on after the client is gone and
+// kills the container when its grace period ends: had recover found the
+// old version running and left it, it would go down once the op read
+// rolled_back. Stopped here, it's started again below, and no stop from
+// before can land after. A live put-back has no such stop under way (its
+// own commands finish before the next), so it skips this.
+func (e *Engine) settle(ctx context.Context, op *Op, ent UpdateEntry, p *pass) error {
+	var running []string
+	for _, svc := range ent.Services {
+		c, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if ok && c.Running {
+			running = append(running, svc)
+		}
+	}
+	if len(running) == 0 {
+		return nil
+	}
+	if _, err := e.Run.Run(ctx, "docker", append([]string{"stop"}, running...)...); err != nil {
+		return fixedErr("its running containers couldn't be stopped first, so it isn't put back yet")
+	}
+	for _, svc := range running {
+		p.settled[svc] = true
+	}
+	e.logf(op.ID, "✓ stopped %s first: a stop under way when the engine went down could otherwise land once it's back", strings.Join(running, " and "))
 	return nil
 }

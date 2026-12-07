@@ -603,6 +603,8 @@ func (e *Engine) markRestoreAgain(id string) error {
 }
 
 func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool)) []error {
+	e.recovering = true
+	defer func() { e.recovering = false }()
 	// First, the ending this engine couldn't save: the engine knows how that
 	// op ended, so it records it rather than putting it back.
 	if e.unsaved != nil {
@@ -778,5 +780,17 @@ func writeAtomic(path string, b []byte, mode os.FileMode) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	// The folder too, so the rename survives a power cut: an update's
+	// phase is saved before the command it names runs (rule 4.3), and a
+	// journal that went back a step after one would put it back wrongly
+	// (PR #47's review).
+	d, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }

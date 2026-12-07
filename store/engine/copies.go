@@ -314,17 +314,19 @@ func listFiles(dirfd int, row CopyRow, limit int64) (files []listed, skipped []s
 		if err != nil {
 			return err
 		}
-		if !ok {
-			return nil
-		}
-		if !isReg(st) {
+		if ok && !isReg(st) {
 			return errNotPlain
 		}
-		seen[rel] = true
-		files = append(files, listed{rel, st.Size})
+		if ok {
+			seen[rel] = true
+			files = append(files, listed{rel, st.Size})
+		}
 		if side {
 			return nil
 		}
+		// Its side files whether or not it's there: a -wal or -journal left
+		// beside a main file the new version removed must be set aside too,
+		// or SQLite replays it onto the restored file (PR #47's review).
 		for _, sfx := range sideSuffixes {
 			if err := addSide(dfd, dir, name+sfx, &files, seen); err != nil {
 				return err
@@ -358,8 +360,15 @@ func listFiles(dirfd int, row CopyRow, limit int64) (files []listed, skipped []s
 				if strings.Contains(n, setAsideMark) {
 					continue
 				}
-				if ok, _ := path.Match(pat, n); ok {
-					if err := add(dfd, dir, n, false); err != nil {
+				// A side file names its main file, which may be gone.
+				base := n
+				for _, sfx := range sideSuffixes {
+					if b, cut := strings.CutSuffix(n, sfx); cut {
+						base = b
+					}
+				}
+				if ok, _ := path.Match(pat, base); ok {
+					if err := add(dfd, dir, base, false); err != nil {
 						return err
 					}
 				}

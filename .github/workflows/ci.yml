@@ -187,7 +187,10 @@ jobs:
             go test -count=1 -timeout 25m -v -run 'TestAReal|TestOldCandidatesGoOnARealDaemon' ./store/engine/ > /tmp/real-test.log 2>&1 || status=$?
           cat /tmp/real-test.log
           [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
+          set -o pipefail
           tests="$(grep -ho '^func Test[A-Za-z0-9_]*' store/engine/realupdate_test.go | sed 's/^func //') TestOldCandidatesGoOnARealDaemon"
+          # The file renamed or split would shrink the list to one name.
+          [ "$(echo $tests | wc -w)" -ge 40 ] || { echo "only $(echo $tests | wc -w) real-Docker tests listed"; exit 1; }
           for t in $tests; do
             grep -q -- "^--- PASS: $t " /tmp/real-test.log || { echo "$t didn't run and pass"; exit 1; }
           done

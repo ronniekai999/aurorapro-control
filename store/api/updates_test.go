@@ -169,8 +169,13 @@ func TestTheApplyRouteIsRootsAndPassesItsImagesToTheEngine(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(e.StateDir, "updates.json"), []byte(list), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "sonarr", Running: a, Candidate: a}, nil); !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "changed since the list was shown") {
-		t.Fatalf("a candidate other than the list's: %v", err)
+	if err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "sonarr", Running: b, Candidate: a}, nil); !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "changed since the list was shown") {
+		t.Fatalf("the ids swapped: %v", err)
+	}
+	// In their places, they're the list's: the engine goes on to read the
+	// containers (which this fake has none of).
+	if err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "sonarr", Running: a, Candidate: b}, nil); !errors.As(err, &ae) || !strings.Contains(ae.Message, "its container couldn't be read") {
+		t.Fatalf("the list's ids didn't get past the id check: %v", err)
 	}
 	// An install holding the engine's lock (its probe waits): 409.
 	var rv engine.Review

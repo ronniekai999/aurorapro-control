@@ -42,7 +42,7 @@ import (
 // start it migrates each file DBFILES lists ("|" between them) to its own
 // version, writing a new file (root's 0644, as a migration's rename leaves
 // it) with its -shm, and its -wal when the image sets WAL, and EXTRA when
-// the image names one; a file already at its version is left alone. It
+// the image names one; a file already at its version (one starting "migrated by <it>") is left alone. It
 // answers 500 while /config/fail-<version> exists, waits /config/delay-<version>
 // (a duration) before it listens, answers Plex's /identity, and ignores a
 // TERM while /config/slowstop exists.
@@ -95,7 +95,7 @@ func main() {
 			continue
 		}
 		db = cfg + db
-		if read(db) != "migrated by "+v {
+		if !strings.HasPrefix(read(db), "migrated by "+v) {
 			replace(db, "migrated by "+v)
 			replace(db+"-shm", "shm of "+v)
 			if os.Getenv("WAL") != "" {
@@ -373,6 +373,7 @@ type realStack struct {
 	env      map[string]map[string]string // extra compose environment per service
 	top      string                       // extra top-level compose text
 	more     map[string]string            // extra compose lines per service ("    key: value\n")
+	grace    string                       // each service's stop_grace_period (default 120s)
 	img      map[string]string            // "v1", "v2", ... → image id
 	state    string                       // the engine's state folder
 	host     string                       // the scratch daemon's socket
@@ -457,6 +458,7 @@ type realOpts struct {
 	images   map[string][]string // "v1", "v2", ... → their env
 	ref      string              // the reference compose names (default localhost/fakeapp:latest)
 	appdata  string              // where APPDATA is (default a temp dir)
+	grace    string              // each service's stop_grace_period (default 120s)
 	state    string              // the engine's StateDir (default a temp dir)
 	fuse     string              // a service's settings folder, or a folder in it ("plex/Library"), made a bindfs mount
 }
@@ -491,9 +493,12 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	if o.state == "" {
 		o.state = t.TempDir()
 	}
+	if o.grace == "" {
+		o.grace = "120s"
+	}
 	r := &realStack{t: t, ctx: context.Background(), d: realDocker{host: host}, stackDir: t.TempDir(),
 		appdata: o.appdata, ref: o.ref, services: o.services, ports: map[string]int{},
-		env: map[string]map[string]string{}, img: map[string]string{}}
+		env: map[string]map[string]string{}, img: map[string]string{}, grace: o.grace}
 	r.run = &hookRunner{realDocker: r.d}
 	r.freeNames(r.services...)
 	t.Cleanup(r.cleanup)
@@ -606,7 +611,7 @@ func (r *realStack) writeCompose() {
 			fmt.Fprintf(&b, "      %s: %q\n", k, env[k])
 		}
 		fmt.Fprintf(&b, "    ports: [\"127.0.0.1:%d:%d\"]\n    volumes: [%q]\n", r.ports[svc], s.port, filepath.Join(r.appdata, svc)+":/config")
-		b.WriteString("    stop_grace_period: 120s\n") // the fake app stops at once, unless slowstop holds it
+		fmt.Fprintf(&b, "    stop_grace_period: %s\n", r.grace) // the fake app stops at once, unless slowstop holds it
 		b.WriteString(r.more[svc])
 	}
 	b.WriteString(r.top)
@@ -1025,9 +1030,33 @@ func TestARealCurrentEntryIsDownloadedOnce(t *testing.T) {
 	must(t, os.WriteFile(df, []byte(dockerfile("APPV=1")), 0o644))
 	run("buildx", "build", "-q", "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", a, fakeAppDir(t))
 	run("buildx", "imagetools", "create", "-t", b, a)
+	// Registered before newReal's, so it runs after the containers go: every
+	// image of these two repositories, by tag or (a check's pull by digest)
+	// by digest reference.
+	t.Cleanup(func() {
+		// Listed again after each removal: an image both names hold is
+		// listed under its tag alone until that goes.
+		for range 4 {
+			out, _ := d.Output(context.Background(), "docker", "image", "ls", "--digests", "--format", "{{.Repository}} {{.Tag}} {{.Digest}}")
+			removed := false
+			for _, l := range strings.Split(out, "\n") {
+				f := strings.Fields(l)
+				if len(f) != 3 || (f[0] != repoOf(a) && f[0] != repoOf(b)) {
+					continue
+				}
+				ref := f[0] + ":" + f[1]
+				if f[1] == "<none>" {
+					ref = f[0] + "@" + f[2]
+				}
+				removed = d.cmd(context.Background(), "docker", "image", "rm", ref).Run() == nil || removed
+			}
+			if !removed {
+				return
+			}
+		}
+	})
 	run("pull", "-q", a)
 	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, ref: a})
-	t.Cleanup(func() { d.cmd(context.Background(), "docker", "image", "rm", b).Run() })
 	r.img["v1"] = r.sh("image", "inspect", "--format", "{{.Id}}", a)
 	r.ref = b
 	r.writeCompose()
@@ -1158,7 +1187,7 @@ func TestARealOldImageThatFailsIsFinishedByRecoverOnceFixed(t *testing.T) {
 	for _, svc := range []string{"sonarr", "sonarr4k"} {
 		r.runs(svc, "v1")
 		r.restored(svc, "sonarr.db", "migrated by 1")
-		r.put(svc, "sonarr.db", "written by 1 since")
+		r.put(svc, "sonarr.db", "migrated by 1, then written since") // at its version: a restart keeps it
 	}
 	r.unboth("fail-1")
 	r.recover()
@@ -1167,7 +1196,7 @@ func TestARealOldImageThatFailsIsFinishedByRecoverOnceFixed(t *testing.T) {
 	}
 	for _, svc := range []string{"sonarr", "sonarr4k"} {
 		r.runs(svc, "v1")
-		r.restored(svc, "sonarr.db", "written by 1 since")
+		r.restored(svc, "sonarr.db", "migrated by 1, then written since")
 	}
 }
 
@@ -1995,10 +2024,28 @@ func TestARealComposeReadsNoEnvFileTheEngineMisses(t *testing.T) {
 // start's recover starts it again, restores nothing (no copy was made) and
 // leaves the other running.
 func TestARealEngineKilledMidStop(t *testing.T) {
-	r := newPair(t, false)
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, grace: "8s",
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "WAL=1"}}})
+	r.pend("sonarr", "v2")
+	r.put("sonarr4k", "slowstop", "") // its stop waits out the grace period
+	killed := time.Now()
 	op := r.killedAt("sonarr", func(args []string) bool {
 		return args[0] == "stop" && slices.Contains(args, "sonarr4k")
-	}, func([]string) { r.sh("stop", "sonarr") })
+	}, func(args []string) {
+		// The engine's own docker stop, killed once sonarr has stopped: the
+		// daemon carries sonarr4k's stop on.
+		c := r.d.cmd(r.ctx, "docker", args...)
+		must(t, c.Start())
+		for range 100 {
+			if l, ok := r.live("sonarr"); ok && !l.Running {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		c.Process.Kill()
+		c.Wait()
+		killed = time.Now()
+	})
 	if op.State != "running" {
 		t.Fatalf("%s", op.State)
 	}
@@ -2006,6 +2053,7 @@ func TestARealEngineKilledMidStop(t *testing.T) {
 	if got := r.op(op.ID); got.State != "rolled_back" || got.Update.Restored != nil {
 		t.Fatalf("%s, restored %v", got.State, got.Update.Restored)
 	}
+	time.Sleep(time.Until(killed.Add(10 * time.Second))) // past sonarr4k's grace period
 	for _, svc := range []string{"sonarr", "sonarr4k"} {
 		r.runs(svc, "v1")
 		if got := r.read(svc, "sonarr.db"); got != "migrated by 1" {
@@ -2046,27 +2094,36 @@ func TestARealEngineKilledMidRecreate(t *testing.T) {
 // and the guard refuses every put-back: recover's put-back removes it (it
 // never started) and the old container runs on.
 func TestARealEngineKilledMidComposesRecreate(t *testing.T) {
-	r := newReal(t, realOpts{services: []string{"homepage"},
+	r := newReal(t, realOpts{services: []string{"homepage"}, grace: "8s",
 		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
 	r.pend("homepage", "v2")
 	r.put("homepage", "slowstop", "")
 	var temp string
+	killed := time.Now()
 	op := r.killedAt("homepage", isUp, func(args []string) {
 		c := r.d.cmd(r.ctx, "docker", args...)
 		must(t, c.Start())
 		temp = r.waitTemp("homepage")
+		time.Sleep(time.Second) // compose's stop of the old one sent: the daemon carries it on
 		c.Process.Kill()
 		c.Wait()
+		killed = time.Now()
 	})
 	if op.State != "running" || op.Update.Phase != phaseRecreating {
 		t.Fatalf("%s at %s", op.State, op.Update.Phase)
 	}
-	must(t, os.Remove(r.path("homepage", "slowstop")))
 	r.recover()
 	if got := r.op(op.ID); got.State != "rolled_back" {
 		t.Fatalf("%s: %s", got.State, got.Error)
 	}
+	// Past the old container's grace period, when the stop compose had
+	// under way would kill it: recover stopped it first and started it
+	// again, so it still runs.
+	time.Sleep(time.Until(killed.Add(10 * time.Second)))
 	r.runs("homepage", "v1")
+	if !r.logged("stopped homepage first") {
+		t.Error("the op's log doesn't say recover stopped it first")
+	}
 	r.tagNames(r.ref, "v1")
 	if _, err := r.d.Output(r.ctx, "docker", "inspect", "--type", "container", temp); err == nil {
 		t.Errorf("%s is still there", temp)
@@ -2149,5 +2206,33 @@ func TestARealServiceThatAlwaysPullsIsUpdatedWithoutAPull(t *testing.T) {
 			}
 			r.runs("homepage", runs)
 		})
+	}
+}
+
+// Compose 5.8.1's dry-run lines for an up-to-date container: Running while
+// it runs, Starting and Started once stopped. A put-back's guard takes them;
+// an update's refuses Running (an update must recreate its containers).
+func TestARealGuardSeesComposesLinesForAnUpToDateContainer(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, images: map[string][]string{"v1": {"APPV=1"}}})
+	ent, ok, err := r.e.Entry("homepage")
+	if err != nil || !ok {
+		t.Fatalf("its entry: %v %v", ok, err)
+	}
+	last := func() string {
+		r.run.mu.Lock()
+		defer r.run.mu.Unlock()
+		return r.run.dry[len(r.run.dry)-1]
+	}
+	must(t, r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardPutBack))
+	if out := last(); out != " Container homepage Running \n" {
+		t.Errorf("running: %q", out)
+	}
+	if err := r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardUpdate); err == nil {
+		t.Error("an update's guard took an up-to-date container")
+	}
+	r.sh("stop", "homepage")
+	must(t, r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardPutBack))
+	if out := last(); out != " Container homepage Starting \n Container homepage Started \n" {
+		t.Errorf("stopped: %q", out)
 	}
 }

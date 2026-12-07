@@ -60,7 +60,7 @@ settings path, each SQLite file with its `-wal`, `-shm` and `-journal` files:
 | tinyauth | `/data` (`APPDATA/tinyauth`; read at pickup, Dec 6) | `tinyauth.db` | everything else |
 | wg-easy | `/etc/wireguard` (`APPDATA/wg-easy`; read at pickup, Dec 6) | `wg-easy.db` (it holds the WireGuard private keys) | everything else, and its read-only `/lib/modules` |
 | homepage, dozzle, caddy, beszel-agent | — | nothing (no database an update migrates) | — |
-| any other Store app or draft (no row of its own) | its catalog settings path | every regular file under it; links, sockets and FIFOs are skipped (never followed or opened) and listed on the op's page; refused above 2 GiB | files an earlier put-back set aside (`*.aurora-store-*`: listed, never copied or counted) |
+| any other Store app or draft (no row of its own) | its catalog settings path | every regular file under it (a desktop's but its top-level `.cache`); links, sockets and FIFOs are skipped (never followed or opened) and listed on the op's page; refused above 2 GiB | files an earlier put-back set aside (`*.aurora-store-*`: listed, never copied or counted) |
 
 A test fails for any entry on the list, and any catalog app, without a row here (a draft
 falls under the last row).
@@ -291,7 +291,19 @@ These rules hold in every step below.
    the entry's project that never started holds nothing the app wrote, and is removed
    (`docker rm`, never forced, never its volumes; the op's log says so); one that has run
    stops the put-back, `rollback_failed`, naming it, for a person (what it ran on isn't
-   known). A real test kills the engine mid-recreate (its old version slow to stop).
+   known); one that alone holds an anonymous volume (its old container gone: compose's
+   recreate mounts the old one's anonymous volumes in the new one) is left for a person
+   too, since compose would make the service afresh with an empty one. Then, in a put-back
+   that recover runs, every container of the entry still running is stopped (`docker
+   stop`, waiting out its grace period) before anything else, and started again below: a
+   stop the engine before had under way when it was killed or stopped (its own, or
+   compose's in a recreate) goes on in the daemon after the client is gone and kills the
+   container at its grace period's end, so a recover that found the old version running
+   and left it would end `rolled_back` with the app going down moments later (found by
+   the review, Dec 7). That start doesn't count as the Store changing the old version, so
+   5.4's untouched case stands. A live put-back skips it: its own commands finish before
+   the next. Real tests kill the engine mid-stop and mid-recreate, each with an old
+   version slow to stop, and check it still runs past its grace period.
    1. When the op's record says `copies_complete`: stop each container whose restore isn't
       skipped (below; a skipped old version keeps running), then restore the copies (rule
       6: compare, set aside what differs or is new, side files
@@ -346,8 +358,11 @@ These rules hold in every step below.
       restart` between 5.1 and here) may have run the new image on the restored files: the
       put-back goes back to 5.1 and restores it again, which counts as 5.1's one more
       restore, so a second time ends `rollback_failed` as 5.1 says. Then, for each service
-      of the entry (a pair has two), judged on its own (a container that updates itself is
-      judged here like any other; the exception is in the refusal and removal below):
+      of the entry (a pair has two), judged on its own (a container that updates itself and
+      that this pass restored never takes the first branch: its start could download the
+      failed version onto the restored files, so compose makes it afresh, with the
+      settings compose names, a `VERSION` pinned for recover included; otherwise it's
+      judged like any other):
       - A service whose container exists, is made from the rollback image, and whose
         `com.docker.compose.config-hash` label still equals rule 3's hash (taken with the
         reference it was made from) is started if stopped, and no compose command names it
@@ -601,8 +616,10 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 
 - Measured for the checks earlier reviews carried to this step (Dec 7; compose 5.8.1,
   Docker 29.9.3 on the containerd image store, the scratch daemon and CI's runner):
-  - The live check (Dec 7) read no entry `settings changed`: compose's hash run by the
-    engine under systemd matched every label of containers made from a root shell, with
+  - The Check now that desktop drafts 3.2's deploy ran on the server (step 1.1's engine,
+    Dec 7; its output, names and states only) read no entry `settings changed`: compose's
+    hash run by the engine under systemd matched every label of containers made from a
+    root shell, with
     Plex's, Caddy's and wg-easy's profiles active (`COMPOSE_PROFILES`).
   - In a project's `.env`, compose ignores `COMPOSE_ENV_FILES`; `-f`, which the engine
     always passes, overrides `COMPOSE_FILE`; `COMPOSE_PROJECT_NAME` is honoured (`.env` is

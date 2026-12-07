@@ -101,8 +101,12 @@ type Engine struct {
 	// the engine restarts (and Recover reads the journal again), no new op
 	// starts, so nothing is built on a record that's wrong.
 	broken  error
-	unsaved *Op        // the op whose ending couldn't be saved, tried again by Recover
-	umu     sync.Mutex // guards unsaved for OpByID, which runs without mu
+	unsaved *Op // the op whose ending couldn't be saved, tried again by Recover
+	// recovering is set while recover puts ops back (with mu held): an
+	// update's put-back then stops the entry's running containers first
+	// (settle).
+	recovering bool
+	umu        sync.Mutex // guards unsaved for OpByID, which runs without mu
 
 	// Reg asks the registry, through the Docker daemon, for a reference's
 	// current digest (container updates, rule 1); nil: every entry reads
