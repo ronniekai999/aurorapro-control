@@ -1687,6 +1687,87 @@ func TestAContainerStartedBetweenTheRestoreAndTheRecreateIsRestoredAgain(t *test
 	if c := d.container("sonarr"); c.id != oldID || !c.running {
 		t.Errorf("sonarr runs %s", c.id)
 	}
+	// Both runs' files are set aside, the second never over the first: a
+	// set-aside never replaces another (renameAside, RENAME_NOREPLACE).
+	ents, err := os.ReadDir(filepath.Dir(db))
+	must(t, err)
+	kept := map[string]bool{}
+	for _, de := range ents {
+		if strings.HasPrefix(de.Name(), "sonarr.db.aurora-store-") {
+			kept[read(t, filepath.Join(filepath.Dir(db), de.Name()))] = true
+		}
+	}
+	if !kept["v2 sonarr"] || !kept["v3 ran on the restored files"] {
+		t.Errorf("set aside: %v", kept)
+	}
+}
+
+// A stop that arrives once the last file is copied (here, during the room
+// check after the copies) never recreates from the new image: the old
+// containers are started again, and recover finishes the put-back.
+func TestAStopAfterTheCopiesNeverRecreates(t *testing.T) {
+	e, d, _, _, oldID := copyFixture(t)
+	stop := make(chan struct{})
+	e.Stopping = stop
+	copied, once := false, sync.Once{}
+	e.crash = func(step string) bool {
+		copied = copied || strings.HasPrefix(step, "copied ")
+		return false
+	}
+	free := e.freeSpace
+	e.freeSpace = func(path string) (uint64, error) {
+		if copied {
+			once.Do(func() { close(stop) })
+		}
+		if free != nil {
+			return free(path)
+		}
+		return 1 << 40, nil
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil {
+		t.Fatal("the update didn't answer")
+	}
+	if !copied {
+		t.Fatal("nothing was copied: this test no longer covers the case")
+	}
+	if d.callIndex([]string{"up -d --no-deps"}, "--dry-run") >= 0 {
+		t.Error("compose recreated it after the stop")
+	}
+	e.Stopping, e.crash = nil, nil
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+		t.Errorf("recover ends it %s", got.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
+		}
+	}
+}
+
+// An engine killed after the list read current and before the op was saved
+// done is put back at its next start: the list then shows the candidate
+// again, so the entry is an update that can be applied (PR #47's review).
+func TestAPutBackAfterTheListReadCurrentShowsTheCandidateAgain(t *testing.T) {
+	e, _, _, oldID := updateFixture(t)
+	s := stateOf(t, e, "homepage")
+	op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if now := stateOf(t, e, "homepage"); now.State != StateCurrent || now.Candidate != "" {
+		t.Fatalf("after the update: %+v", now)
+	}
+	op.Update.Running = oldID // as the put-back has it
+	must(t, e.setEntryAfter(&op, StateUpdate))
+	after := stateOf(t, e, "homepage")
+	if after.State != StateUpdate || after.Candidate != s.Candidate || after.Digest != s.Digest || after.Running != oldID {
+		t.Errorf("after the put-back: %+v (before the update: %+v)", after, s)
+	}
 }
 
 func TestComposeFailingAfterARemovalIsFinishedByRecoverWithoutRestoringAgain(t *testing.T) {
@@ -2941,6 +3022,72 @@ func TestAProjectNotRootsAloneGetsNoComposeRun(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A recover's settle stops the entry's running containers first; when
+// compose then can't be asked (the project isn't root's alone, or its
+// settings' hash can't be read), the old version it stopped is started
+// again as it was, never left down (PR #47's review).
+func TestARecoverThatCantAskComposeStartsTheOldVersionAgain(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(e *Engine, d *updDocker)
+	}{
+		{"not root's alone", func(e *Engine, d *updDocker) { e.ownerUID = os.Getuid() + 1 }},
+		{"no settings hash", func(e *Engine, d *updDocker) { d.failHash = true }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, d, p, oldID := updateFixture(t)
+			// The new version fails, and the old one answers late: the
+			// put-back's probe fails too.
+			late := false
+			p.answer = func(string, string) error {
+				if d.container("homepage").id == iid("e") {
+					late = true
+				}
+				if late {
+					return errors.New("answered 500")
+				}
+				return nil
+			}
+			s := stateOf(t, e, "homepage")
+			op, _ := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+			if got, _, _ := e.OpByID(op.ID); got.State != "rollback_failed" {
+				t.Fatalf("%s", got.State)
+			}
+			if c := d.container("homepage"); c.id != oldID || !c.running {
+				t.Fatalf("homepage before recover: %+v", c)
+			}
+			late = false
+			c.set(e, d)
+			d.mu.Lock()
+			before := len(d.calls)
+			d.mu.Unlock()
+			errs := e.RecoverNow(context.Background())
+			if len(errs) != 0 {
+				t.Fatalf("recover: %v", errs)
+			}
+			got, _, _ := e.OpByID(op.ID)
+			if got.State != "rolled_back" || len(got.Warnings) == 0 || !strings.Contains(strings.Join(got.Warnings, "\n"), "compose couldn't be asked") {
+				t.Errorf("%s, warnings %q", got.State, got.Warnings)
+			}
+			if c := d.container("homepage"); c.id != oldID || !c.running {
+				t.Errorf("homepage after recover: %+v", c)
+			}
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			stopped := false
+			for _, call := range d.calls[before:] {
+				stopped = stopped || strings.HasPrefix(call, "docker stop")
+				if strings.Contains(call, " compose ") && strings.Contains(call, " up ") {
+					t.Errorf("compose ran: %s", call)
+				}
+			}
+			if !stopped {
+				t.Error("recover's settle didn't stop it first: this test no longer covers the case")
+			}
+		})
+	}
 }
 
 // The guard refuses a dry run that names one of the entry's services and

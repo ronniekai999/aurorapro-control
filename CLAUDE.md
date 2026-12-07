@@ -382,7 +382,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   old version is still stopped and the update's own recreate: what an outside start of
   the old version writes then, a put-back's first pass restores over (it's in the
   set-aside file). A failed restore leaves the app stopped and the op
-  `rollback_failed`, its tag still on the new image (stopped across a daemon restart only
+  `rollback_failed`, its tag where the passes left it (on the new image until a pass has
+  retagged it, on the old one after) (stopped across a daemon restart only
   under `restart: unless-stopped`, as every service in `server/` and every Store app has;
   one with `restart: always` would start again then): never start it by hand; run
   `aurora-store recover` (`POST /v1/recover` answers once it starts; `GET /v1/recover`,

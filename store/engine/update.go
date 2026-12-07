@@ -448,7 +448,11 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 			return err
 		}
 	}
-	// 4.7: recreate.
+	// 4.7: recreate, never once the engine is stopping (a stop during the
+	// last copy or the checks after it).
+	if e.stopping() {
+		return errStopping
+	}
 	if err := e.setPhase(op, phaseRecreating); err != nil {
 		return err
 	}
@@ -829,7 +833,11 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 			// has its own, and a candidate that failed before still reads
 			// failed last time (a Try again refused by the guard, say), as
 			// the next check would read it.
+			// The candidate as the op had it: an engine killed after the
+			// list read current, before the op was saved done, is put back
+			// at the next start (PR #47's review).
 			s.State, s.Running = StateUpdate, run.Running
+			s.Candidate, s.Digest = run.Candidate, run.Digest
 			if run.Reason != "" {
 				s.Reason = run.Reason
 			}

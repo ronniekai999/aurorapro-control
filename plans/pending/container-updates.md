@@ -403,7 +403,11 @@ These rules hold in every step below.
         settings weren't applied), but never one that updates itself and that this pass
         restored (it could start the failed version on the restored files: it's left
         stopped), and ends the op `rollback_failed` when any container wasn't started,
-        changing nothing more. Each stopped container not made from the rollback image,
+        changing nothing more. When compose can't be asked at all (rule 9's check refuses
+        the project, or the settings' hash can't be read), every service is judged as on a
+        refusal, its started containers named in the op's warnings: a recover's stop of
+        running containers first never leaves a working old version down for it (PR
+        #47's review). Each stopped container not made from the rollback image,
         and each stopped self-updating one this pass restored, that has no anonymous
         volume is removed (`docker rm`, never forced: Docker refuses one that's running,
         which sends the put-back back to 5.1 the same way), its `State.FinishedAt` checked
@@ -947,8 +951,9 @@ apply-settings, then update), and that an engine
 start with an update to put back runs that put-back's probes (up to 10 minutes) before it
 serves, so meanwhile the page and Lumi read the engine as not answering. It also says:
 never run `stack update`, `setup.sh` or `stack install` while a Store op runs or one is
-`rollback_failed`; while an update is `rollback_failed` after a failed restore, its tag
-still names the new image and its files are half restored, so never start it by hand (run
+`rollback_failed`; while an update is `rollback_failed` after a failed restore, its files
+are half restored and its tag is where the passes left it (the new image until a pass has
+retagged it, the old one after), so never start it by hand (run
 `aurora-store recover`); when a put-back's probe failed but the old version is up, `recover`
 probes it again and keeps what it wrote (use `--restore-again` only if the new image ran on
 the restored files where the engine couldn't see it); and an `abandon` leaves the app's tag

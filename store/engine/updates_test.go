@@ -92,6 +92,7 @@ type updDocker struct {
 	// composeVersion is what compose version --short prints ("" is 5.8.1,
 	// the version the guard pins).
 	composeVersion string
+	failHash       bool // compose config --hash fails
 }
 
 type tempContainer struct {
@@ -310,6 +311,8 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		b, _ := json.Marshal(map[string]any{"name": "project", "services": svcs})
 		return "WARN[0000] a warning compose prints on stderr {with braces}\n" + string(b) + "\n", nil
+	case args[0] == "compose" && hasArg(args, "--hash") && d.failHash:
+		return "service \"x\" refers to undefined volume", errors.New("exit 1")
 	case args[0] == "compose" && hasArg(args, "--hash"):
 		for i, a := range args {
 			if a == "-f" && strings.Contains(args[i+1], "override-") {

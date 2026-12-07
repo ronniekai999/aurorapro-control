@@ -319,10 +319,15 @@ func (e *Engine) restoreCopies(ctx context.Context, op *Op, p *pass, force map[s
 func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]bool, error) {
 	run := op.Update
 	ent := run.Entry
+	// noCompose is why compose can't be asked (rule 9, or its settings' hash
+	// can't be read): each old container is then started as it is, as after
+	// the guard's refusal below, so a recover's settle never leaves a
+	// working old version down (PR #47's review).
+	var noCompose error
 	if !ent.Own {
 		if err := e.rootOnly(ent); err != nil {
 			e.logf(op.ID, "✗ %v", err)
-			return nil, fixedErr("its project isn't root's alone now, so compose isn't run there")
+			noCompose = fixedErr("its project isn't root's alone now, so compose isn't run there")
 		}
 	}
 	// With restored recorded, first each container as 5.1's skip judges it:
@@ -358,15 +363,19 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 			if err != nil {
 				return nil, err
 			}
-			h, err := e.settingsHash(ctx, ent, svc, run.Made)
-			if err != nil {
-				return nil, err
+			var h string
+			if noCompose == nil {
+				if h, err = e.settingsHash(ctx, ent, svc, run.Made); err != nil {
+					noCompose = err
+				}
 			}
 			switch {
 			case self && p.restored[svc]:
 				// Its start could download the failed version onto the
 				// restored files: made afresh by compose, with the settings
 				// compose names (a VERSION pinned for recover).
+			case noCompose != nil:
+				// Judged with the guard's refusal below.
 			case h == c.Hash:
 				if !c.Running {
 					if _, err := e.Run.Run(ctx, "docker", "start", svc); err != nil {
@@ -392,7 +401,11 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 	// an image no copy was taken for (PR #47's review). The settings hash
 	// above is taken with the same reference.
 	image := run.Made
-	if gerr := e.dryRunGuard(ctx, ent, viaCompose, image, guardPutBack); gerr != nil {
+	gerr := noCompose
+	if gerr == nil {
+		gerr = e.dryRunGuard(ctx, ent, viaCompose, image, guardPutBack)
+	}
+	if gerr != nil {
 		// Nothing compose would do is run: a container made from the old
 		// image is started as it is, but never one that updates itself and
 		// that this pass restored; any other is left, and the op ends
@@ -409,7 +422,13 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 					}
 					p.started = true
 				}
-				e.logf(op.ID, "! %s was started as it was: the changed settings weren't applied", svc)
+				if noCompose != nil {
+					w := fmt.Sprintf("%s was started as it was: compose couldn't be asked whether its settings changed (%v)", svc, noCompose)
+					op.Warnings = append(op.Warnings, w)
+					e.logf(op.ID, "! %s", w)
+				} else {
+					e.logf(op.ID, "! %s was started as it was: the changed settings weren't applied", svc)
+				}
 				continue
 			}
 			left = true
