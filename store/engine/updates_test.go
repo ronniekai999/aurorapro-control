@@ -85,6 +85,10 @@ type updDocker struct {
 	// temps: containers compose's recreate left under a temporary name
 	// (<12 hex>_<service>), by name.
 	temps map[string]tempContainer
+	// onLive and onMounts run (lock held) before the answer to the put-back's
+	// read of a container (live) and of its mounts (anonVolume).
+	onLive, onMounts func(name string)
+	dryOmit          map[string]bool // services a dry run prints nothing for
 }
 
 type tempContainer struct {

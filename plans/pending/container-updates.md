@@ -169,7 +169,9 @@ These rules hold in every step below.
    offer `failed last time` ("Try again"). Every op that touches an entry rewrites that
    entry in `updates.json` when it ends, however it ends (an update done: `current`, with
    its new image; put back: as rule 5 says; an apply-settings, a recover or an abandon: read
-   again from the containers as they are), so the tab, the tile and Lumi never offer an
+   again from the containers as they are; in 1.2 a put-back that ends `rollback_failed`, and
+   an abandon, leave the entry as it was until the next check, and the next update of it is
+   refused by its ids, rule 4), so the tab, the tile and Lumi never offer an
    update that's already applied. `failed last time` is a mark on the candidate's digest:
    every rewrite (a check's, a recover's, an abandon's) keeps it while that digest is still
    the candidate and the entry doesn't run it, and while the entry is pinned, whatever it
@@ -309,8 +311,10 @@ These rules hold in every step below.
       6: compare, set aside what differs or is new, side files
       before their main file; room checked first on the settings folder's own filesystem
       for the copies it will actually write plus a 1 GiB floor, so a short disk ends
-      `rollback_failed` before anything is written rather than with a full disk: rules 4.1 and 4.6 kept the
-      5 GiB for this),
+      `rollback_failed` before that folder is written rather than with a full disk (each
+      folder is checked as its turn comes: a pair's second folder on the same filesystem
+      is checked once the first's files are written, and ends the same way): rules 4.1 and
+      4.6 kept the 5 GiB for this),
       then check each container is still stopped with the same `State.FinishedAt` as after
       this pass's stop. One found started is stopped and restored once more; started again,
       or a restore that fails (no room, a read or write error), and the put-back stops
@@ -346,7 +350,9 @@ These rules hold in every step below.
       `recreating` (during the guard, the stop or the copies), it's put back the same way and
       the op's record says `new_ran` (kept for
       every later pass); for an entry with a copy row, the op's log also says in fixed words
-      that the new version ran without copies, so its files weren't restored.
+      that the new version ran without copies, so its files weren't restored, or, when
+      `copies_complete` was saved before the phase moved on (the end of 4.6), that it ran
+      before the update's own recreate and its copies are restored.
    2. Tag the rollback image back onto the app's reference; for an `update` whose compose
       files name another reference (Emby's `:beta`), tag it onto the reference the
       container was made from, and put the new reference back where it was before the
@@ -389,8 +395,10 @@ These rules hold in every step below.
         for compose's own recreate, which carries the volume over, and keeps the moment
         between the check and compose's stop of it (CLAUDE.md names that, and the instant
         between the last check and `docker rm`). Then `docker compose up -d --no-deps
-        <those services>` (with the scratch override naming the old reference, for a
-        reference change), which recreates or makes each of their containers from the
+        <those services>`, always with the scratch override naming the reference the
+        containers were made from (the guard's dry run with it too: the compose files may
+        name another since the update began, an image no copy was taken for), which
+        recreates or makes each of their containers from the
         rollback image; after it, each container's image id must be the rollback
         image's (a tag moved meanwhile by a pull outside the Store would put the new image
         on the restored files: that container is treated as one that ran, back to 5.1 as
@@ -614,8 +622,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   `plans/pending/desktop-drafts.md`'s step 3.2 is deployed (1.1 reaches the server with that
   deploy, which must carry no update op; Ronnie, Dec 5).
 
-- Measured for the checks earlier reviews carried to this step (Dec 7; compose 5.8.1,
-  Docker 29.9.3 on the containerd image store, the scratch daemon and CI's runner):
+- Measured for the checks earlier reviews carried to this step (Dec 7; compose 5.8.1 on
+  the containerd image store: the scratch daemon's Docker 29.9.3, and CI's runner, whose
+  image brings Docker 28.0.4; the server runs 29.10.1, which neither is):
   - The Check now that desktop drafts 3.2's deploy ran on the server (step 1.1's engine,
     Dec 7; its output, names and states only) read no entry `settings changed`: compose's
     hash run by the engine under systemd matched every label of containers made from a
@@ -767,7 +776,7 @@ work on the server, and the dashboard's Store tile shows the count.
     check's time and whether it was the nightly one. Checks aren't in Activity; update ops
     are, as any op.
   - The page sends only entry names with the image ids it showed. The routes (`GET
-    /v1/updates`, `POST /v1/updates/check` (202), `POST /v1/update`, `POST /v1/update-all`)
+    /v1/updates`, `POST /v1/updates/check` (202), `POST /v1/updates/apply`, `POST /v1/update-all`)
     are marked for the page, with install's guards: the Tinyauth local-users check before
     each write, the page's Origin and token, the signed-in name for the record only.
     CLAUDE.md's "it never sends an image" gains that the page now sends image ids, used
@@ -800,12 +809,12 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
 #### Step 3.1: the proposer socket's routes (Size: S)
 - Acceptance criteria:
   - The proposer's socket answers `GET /v1/updates`, `POST /v1/updates/check` (202),
-    `POST /v1/update`, `POST /v1/update-all`, `GET /v1/requests/{id}` (read-only: the op or
+    `POST /v1/updates/apply`, `POST /v1/update-all`, `GET /v1/requests/{id}` (read-only: the op or
     run started for that request id, if any), and `GET /v1/ops/{id}` for ops and runs it
     started (state and each entry's outcome in fixed fields: no person's name, Discord id or engine
     words), on its positive list, to the proposer's uid alone. Every entry the page may
     update, plumbing included (Ronnie, Dec 5). Its 30 s write timeout holds: every write
-    answers once the engine has accepted it. `POST /v1/update` and `POST /v1/update-all`
+    answers once the engine has accepted it. `POST /v1/updates/apply` and `POST /v1/update-all`
     take a request id (Lumi's approval id, `^[A-Za-z0-9_-]{1,64}$`, else refused) that the
     engine records in memory before it takes the lock (the newest 256 kept), and keeps with
     the op or run once journaled: a
@@ -1004,7 +1013,7 @@ drafts 3.2 (`plans/pending/desktop-drafts.md`).
 
 | Step | Status |
 | --- | --- |
-| 1.1 the list and the check | merged (#42, Dec 5); deploys with desktop drafts 3.2 |
+| 1.1 the list and the check | merged (#42, Dec 5); deployed with desktop drafts 3.2 |
 | 1.2 update one | in review (#47) |
 | 1.2b apply-settings | planned |
 | 1.2c the deployed page names the new ops | planned |

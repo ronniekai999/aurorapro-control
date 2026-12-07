@@ -371,7 +371,10 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   them. `stack update`, `setup.sh` and `stack install` take no Store lock: never run them
   while a Store op runs or one is `rollback_failed`. CI's `real-docker` job runs the
   scenarios against real Docker (the runner's daemon on the containerd image store,
-  compose 5.8.1, registry:2, buildx, bindfs).
+  compose 5.8.1, registry:2, buildx, bindfs). That daemon is whatever the runner image
+  brings (28.0.4 on Dec 7), not the server's 29.10.1: run the suite on a scratch
+  daemon of the server's major version too before a deploy (its test file's header
+  says how).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

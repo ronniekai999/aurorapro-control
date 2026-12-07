@@ -79,7 +79,13 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 			}
 			if ok && c.Image != run.Running && !run.NewRan {
 				run.NewRan = true
-				if !ent.Copies.empty() {
+				switch {
+				case ent.Copies.empty():
+				case run.CopiesComplete:
+					// Saved complete while the phase still read copying: the
+					// copies are restored as for any other run of the new image.
+					e.logf(op.ID, "! the new version ran before the update's own recreate; its copies are restored")
+				default:
 					e.logf(op.ID, "! %s", newRanWords)
 				}
 				if err := e.save(op); err != nil {
@@ -352,10 +358,13 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 	if len(viaCompose) == 0 {
 		return nil, nil
 	}
-	image := ""
-	if run.Ref != run.Made {
-		image = run.Made
-	}
+	// Always the reference the containers were made from (the scratch
+	// override naming it): the compose files may name another since the
+	// update began (an override moved to :beta while the op was
+	// rollback_failed), and compose would make the container from that,
+	// an image no copy was taken for (PR #47's review). The settings hash
+	// above is taken with the same reference.
+	image := run.Made
 	if gerr := e.dryRunGuard(ctx, ent, viaCompose, image, guardPutBack); gerr != nil {
 		// Nothing compose would do is run: a container made from the old
 		// image is started as it is, but never one that updates itself and

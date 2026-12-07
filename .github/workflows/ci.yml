@@ -110,8 +110,10 @@ jobs:
           grep -q -- '--- PASS: TestADraftsTextStaysInItsBoxes' /tmp/browser-test.log || { echo "TestADraftsTextStaysInItsBoxes didn't run and pass"; exit 1; }
   real-docker:
     # Container updates against real Docker (store/engine/realupdate_test.go,
-    # and 1.1's TestOldCandidatesGoOnARealDaemon): the runner's own daemon on
-    # the containerd image store, as the server's Docker 29 is, compose 5.8.1
+    # and 1.1's TestOldCandidatesGoOnARealDaemon): the runner's own daemon
+    # (whatever Docker its image has: 28.0.4 on ubuntu24/20261129, where the
+    # server runs 29.10.1; the scratch daemon a developer runs it on is
+    # 29.9.3) switched to the containerd image store, as the server's is, compose 5.8.1
     # (the server's, Dec 6), a registry:2 the update check asks, buildx for a
     # multi-platform index, bindfs for a filesystem without rename flags, and
     # root (rule 9 wants the stack's project root's). The runner is a

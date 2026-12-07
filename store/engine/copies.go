@@ -728,7 +728,7 @@ func (e *Engine) restoreDir(op *Op, svc string) error {
 			return err
 		}
 	}
-	return nil
+	return e.save(op) // what this folder set aside, for the op's page
 }
 
 func isSide(rel string) bool {
@@ -901,10 +901,12 @@ func (e *Engine) setAside(op *Op, svc string, dirfd int, rel string) error {
 		}
 		op.Update.SetAside = append(op.Update.SetAside, svc+": "+path.Join(strings.TrimSuffix(dir, "/"), to))
 		e.logf(op.ID, "✓ set aside %s's %s as %s", svc, rel, to)
-		if err := syscall.Fsync(dfd); err != nil {
-			return err
-		}
-		return e.save(op)
+		// The list is saved once per folder (restoreDir), not per file: the
+		// op's record carries every copied file, and a whole folder's
+		// put-back rewrote it once per file (PR #47's review). A crash in
+		// between loses only the list's line: the file itself, under its
+		// set-aside name, is never read again as the app's.
+		return syscall.Fsync(dfd)
 	}
 }
 

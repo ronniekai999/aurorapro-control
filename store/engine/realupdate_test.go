@@ -1256,9 +1256,17 @@ func TestARealPairSplitAcrossTwoImagesIsRefused(t *testing.T) {
 	r.sh("tag", r.img["v1"], r.ref)
 	r.answers("sonarr4k")
 	before := r.snapshot()
-	op, err := r.update("sonarr")
-	if err == nil || op.ID != "" {
-		t.Fatalf("not refused: %v", err)
+	// Asked with the list as it was: its ids are no longer both containers'.
+	if op, err := r.update("sonarr"); err == nil || op.ID != "" || !strings.Contains(err.Error(), "changed since the list was shown") {
+		t.Fatalf("not refused by its ids: %v", err)
+	}
+	// A check reads the pair split, and an update of it is refused.
+	must(t, r.e.NightlyCheck(r.ctx))
+	if s := stateOf(t, r.e, "sonarr"); s.State != StateSplit {
+		t.Fatalf("the check read %+v", s)
+	}
+	if op, err := r.update("sonarr"); err == nil || op.ID != "" || !strings.Contains(err.Error(), "found no update") {
+		t.Fatalf("a split pair wasn't refused: %v", err)
 	}
 	for svc, c := range before {
 		if now, _ := r.live(svc); now.ID != c.ID {
