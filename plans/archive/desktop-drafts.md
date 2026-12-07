@@ -667,7 +667,7 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   setting counts (`allow-direct-routing` or `"iptables": false` in three places,
   `DOCKER_INSECURE_NO_IPTABLES_RAW`, a bridge's `trusted_host_interfaces`) weren't kept
   line by line, nor were the disks' mount options: both were read again on Dec 7 (next).
-- Read again on Dec 7, after Firefox's runs and before Chrome's. At 21:04 UTC: step 0.3's
+- Read again on Dec 7, before and after Chrome's run. At 21:04 UTC: step 0.3's
   five counts each 0, so none of the four settings they look for is set
   (`allow-direct-routing` or `"iptables": false` in `daemon.json`, dockerd's arguments or
   its unit; `DOCKER_INSECURE_NO_IPTABLES_RAW`; a bridge's `trusted_host_interfaces`), and
@@ -680,14 +680,19 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
 - So a setuid-root program or device file a container's root left in its folder would
   have worked on the server for any non-root process there (PostgreSQL's among them),
   after a second break-in: a desktop's (it gives root inside), and already, with no desktop
-  installed, Caddy's (the one public listener), wg-easy's or Dozzle's, which run as root
-  with folders in appdata. Ronnie had both disks remounted `nosuid,nodev` (Dec 7, 23:38
-  UTC): `/data`'s fstab line gained `nosuid,nodev` and was remounted in place, and
-  `/srv/appdata` became a bind mount of itself (`bind,nosuid,nodev,nofail,
-  x-systemd.before=docker.service`; never `/` itself, which would switch off sudo and
-  su), with `findmnt --verify` clean (but for the swap file's usual warning) and the old
-  fstab kept as `/root/fstab.before-nosuid`. All 33 running containers were restarted
-  (23:42), since a running one keeps the mounts it started with. Then `findmnt` showed
+  installed, containers that run as root with folders in appdata, such as Caddy, wg-easy
+  and Dozzle (the monitoring apps and Tinyauth keep folders there too). Ronnie had `/data`
+  and `/srv/appdata` mounted `nosuid,nodev` (Dec 7, about 23:38 UTC): `/data`'s fstab
+  line went from `defaults` to `defaults,nosuid,nodev` and was remounted in place, and
+  `/srv/appdata` became a bind mount of itself, never `/` itself (which would switch off
+  sudo and su), by this fstab line:
+  ```
+  /srv/appdata /srv/appdata none bind,nosuid,nodev,nofail,x-systemd.before=docker.service 0 0
+  ```
+  `findmnt --verify` was clean (but for the swap file's usual warning) and the old fstab
+  is kept as `/root/fstab.before-nosuid`. All 33 running containers were restarted (about
+  23:42, with no Store op running), since a running one keeps the mounts it started
+  with. Then `findmnt` showed
   `nosuid,nodev` on both, `srv-appdata.mount` was active, none of the 33 had an appdata or
   `/data` mount without both (a check over each container's `/proc/<pid>/mountinfo`,
   which had listed 21 of them before the restart), and none was left stopped. A reboot
@@ -703,6 +708,13 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
     awk -v dd="$dd" -v rd="$rd" -v c="$c" '($3==dd || ($3==rd && $4 ~ /^\/srv\/appdata(\/|$)/)) && ($6 !~ /(^|,)nosuid(,|$)/ || $6 !~ /(^|,)nodev(,|$)/) {n++} END {if (n) print c": "n" without nosuid,nodev"}' /proc/$p/mountinfo
   done; echo "checked $(docker ps -q | wc -l) containers"
   ```
+  If it lists any: when `findmnt` shows no `/srv/appdata`, `systemctl start
+  srv-appdata.mount` first; then, with no Store op running (`grep -lE '"state":
+  "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc
+  -l` prints `0`), `docker restart` the containers it lists, and check again. To undo
+  the change: `cp -p /root/fstab.before-nosuid /etc/fstab && systemctl daemon-reload &&
+  umount /srv/appdata && mount -o remount,suid,dev /data`, then restart every container
+  the same way.
 - Firefox from Lumi's draft, run twice: Lumi proposed it twice, and the Store installed it
   at 02:57 and 03:09 UTC on Dec 7 (Dec 6 in Indianapolis) and undid each from the Store
   page (03:02, 03:27), on purpose (Ronnie, Dec 7). Which run the checks below came from
@@ -748,7 +760,9 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   programs, and Lumi's (`lumi:before-dd32`, and `/root/dd32-backup/lumi-*`: its source,
   `install.sh`, `lumi.yaml`, `compose.yaml` and `.env`) until the next deploy of Lumi.
 - The deploy needed no second try, so the five lows from #46's last runbook review
-  (each about a second try) close, on the 3.2 ClickUp task.
+  (each about a second try) close, on the 3.2 ClickUp task, unless a rollback is ever run
+  from this runbook: one of them is that its copies of `install.sh` (`install.sh.before`,
+  `lumi-install.sh.before`) were taken with a plain `cp -p` and never compared.
 - The morning after (Dec 7, with no desktop installed): the check read `asked by the
   schedule` at 08:17 UTC, with
   1623.4 GiB free and nine candidates (radarr, speedtest-tracker, dozzle, sonarr, sabnzbd,
@@ -793,6 +807,11 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   Tinyauth.
 - After the next reboot: the appdata bind mount and every container's `nosuid,nodev`
   checked again (above).
+- The two desktops' folders (`/srv/appdata/firefox` and `/srv/appdata/chrome`, with
+  their browser profiles and the test sessions' cookies) stay after the undos, as the
+  Store never deletes app data, and a later install of either draft reuses them; whether
+  their images also stay in Docker's store wasn't checked. Removing them is Ronnie's
+  call.
 - Step 9's free space with a desktop kept: it ran with none installed, so the first
   desktop kept gets the morning-after look again (a desktop's candidate is 1 to 5 GB).
 - Lumi's README still carries the d27 rollback, which can't run now. Its next deploy

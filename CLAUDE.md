@@ -454,7 +454,7 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `Content-Security-Policy` `frame-ancestors`, which browsers read first, wins. A
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed; none was installed at desktop drafts 3.2's
-  deploy (Dec 6), none is installed now (Dec 7), and every draft this engine installs
+  deploy (Dec 6) or on Dec 7, and every draft the live engine (3.2's deploy) installs
   gets the check and the frame rule. Chrome's
   logged-in desktop page answered `SAMEORIGIN` with no `Content-Security-Policy` (Dec 7;
   Firefox's wasn't looked at).
@@ -603,11 +603,13 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `nosuid,nodev` (fstab, since Dec 7; the old one is `/root/fstab.before-nosuid`). Never
   put them on `/` itself, which holds appdata: that would switch off sudo and su. They
   stop a setuid-root program or a device file that a container's root leaves there (a
-  desktop draft gives root inside; Caddy, wg-easy and Dozzle run as root) from working
-  for a non-root process on the server. A running container keeps the mounts it started
+  desktop draft gives root inside; Caddy, wg-easy and Dozzle, among others, run as
+  root) from working for a non-root process on the server. A running container keeps the mounts it started
   with, so a change to these mounts needs every container restarted, and the bind's
   `nofail` lets Docker start without it if it fails at boot: after a reboot, run the
-  per-container check in `plans/archive/desktop-drafts.md`'s execution record.
+  per-container check in `plans/archive/desktop-drafts.md`'s execution record, which
+  also says what to do if it lists any, and how to undo the change. Restart containers
+  only with no Store op running.
 - Run `setup.sh` from a root login, never through `sudo` (nor from a shell `sudo`
   started, which keeps `SUDO_USER`): its `create_user` adds `$SUDO_USER` to the `media`
   and `docker` groups. The `docker` group must stay empty, since a member can use the
