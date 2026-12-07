@@ -38,28 +38,37 @@ import (
 // CI sets it: then it fails.
 //
 // On a scratch daemon of the server's major version (before a deploy, since
-// CI's runner brings its own; root, in a throwaway VM or container):
+// CI's runner brings its own; as root, in a throwaway VM or container, with
+// Go, the docker CLI, and compose 5.8.1 and buildx as CLI plugins in
+// /tmp/dk/cfg/cli-plugins):
 //
+//	mkdir -p /tmp/dk/cfg/cli-plugins
 //	dockerd --data-root /tmp/dk/root --exec-root /tmp/dk/exec \
 //	  -H unix:///tmp/dk/docker.sock --pidfile /tmp/dk/docker.pid \
 //	  --iptables=false --bridge=none --label aurora-store-scratch=yes &
-//	DOCKER_HOST=unix:///tmp/dk/docker.sock docker run -d --name scratch-registry \
-//	  -p 127.0.0.1:5000:5000 registry:2
-//	DOCKER_CONFIG=/tmp/dk/cfg STORE_SCRATCH_DOCKER=unix:///tmp/dk/docker.sock \
-//	  STORE_SCRATCH_REGISTRY=localhost:5000 STORE_COMPOSE=docker STORE_REAL_ALL=1 \
+//	export DOCKER_HOST=unix:///tmp/dk/docker.sock DOCKER_CONFIG=/tmp/dk/cfg
+//	docker run -d --name scratch-registry --network host registry:2
+//	docker pull hello-world && docker tag hello-world localhost:5000/scratch-test:latest &&
+//	  docker push localhost:5000/scratch-test:latest
+//	STORE_SCRATCH_DOCKER=$DOCKER_HOST STORE_SCRATCH_REGISTRY=localhost:5000 \
+//	  STORE_COMPOSE=docker STORE_REAL_ALL=1 \
 //	  STORE_SCRATCH_IMAGE=localhost:5000/scratch-test:latest \
-//	  go test -count=1 -timeout 25m -run 'TestAReal|TestOldCandidatesGoOnARealDaemon' ./store/engine/
+//	  go test -count=1 -timeout 25m -v -run 'TestAReal|TestOldCandidatesGoOnARealDaemon' \
+//	  ./store/engine/ > /tmp/real-test.log 2>&1; echo "exit $?"
+//	for t in $(grep -ho '^func TestAReal[A-Za-z0-9_]*' store/engine/realupdate_test.go |
+//	  sed 's/^func //') TestOldCandidatesGoOnARealDaemon; do
+//	  grep -q -- "^--- PASS: $t " /tmp/real-test.log || echo "$t didn't run and pass"; done
 //
-// DOCKER_CONFIG names a folder of its own holding compose 5.8.1 and buildx
-// as CLI plugins (cli-plugins/): buildx's selected builder isn't moved by
-// DOCKER_HOST, so a shared config could build on another daemon. Without
-// STORE_COMPOSE, TestARealComposeReadsNoEnvFileTheEngineMisses fails under
-// STORE_REAL_ALL; without STORE_SCRATCH_IMAGE (a hello-world pushed to that
-// registry), TestOldCandidatesGoOnARealDaemon pulls from Docker Hub. Never
-// run two suites on one daemon at once: they share the fake app's
-// localhost/fakeapp tags, and each one's clean-up removes every
-// aurora-store/ tag. The check refuses to download with under 10 GiB free on
-// the daemon's disk.
+// It needs `exit 0` and the loop silent, as CI's job does: a test that skips
+// prints no PASS line. With --bridge=none a published port gets no network,
+// so the registry runs on the host's (port 5000). DOCKER_CONFIG keeps
+// buildx's selected builder, which DOCKER_HOST doesn't move, off any other
+// daemon. Without STORE_COMPOSE, TestARealComposeReadsNoEnvFileTheEngineMisses
+// fails under STORE_REAL_ALL; without STORE_SCRATCH_IMAGE,
+// TestOldCandidatesGoOnARealDaemon pulls from Docker Hub. Never run two suites
+// on one daemon at once: they share the fake app's localhost/fakeapp tags,
+// and each one's clean-up removes every aurora-store/ tag. The check refuses
+// to download with under 10 GiB free on the daemon's disk.
 
 // The fake app. Its version is the image's APPV, or, on VERSION latest, the
 // one /config/newest names (Plex downloads the newest version at start). At
@@ -489,10 +498,13 @@ type realOpts struct {
 
 func scratchHost(t *testing.T) string {
 	t.Helper()
+	host := scratchDaemon(t) // skips with no scratch daemon named
 	if os.Getuid() != 0 {
-		t.Skip("rule 9 wants the project root's: run as root")
+		// Under STORE_REAL_ALL a run that isn't root fails rather than
+		// passing with every scenario skipped (PR #47's review).
+		needs(t, "rule 9 wants the project root's: run as root")
 	}
-	return scratchDaemon(t)
+	return host
 }
 
 // needs skips a scenario its environment can't give (a mount), unless
@@ -972,6 +984,7 @@ func TestARealTryAgainThatSucceeds(t *testing.T) {
 	}
 	r.runs("sonarr", "v2")
 	r.runs("sonarr4k", "v2")
+	r.tagNames(r.ref, "v2")
 	if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent || s.Failed != "" {
 		t.Errorf("the list: %+v", s)
 	}
@@ -1119,7 +1132,10 @@ func TestARealCrashAtEachPhaseIsPutBackByRecover(t *testing.T) {
 	}
 	for _, c := range cases {
 		for _, phase := range c.phases {
-			t.Run(c.entry+"/"+phase, func(t *testing.T) {
+			// The crash comes as the phase is entered, before it's saved
+			// (setPhase): "before stopping" leaves the record at tagged. The
+			// mid-command kills are the TestARealEngineKilled* tests.
+			t.Run(c.entry+"/before "+phase, func(t *testing.T) {
 				var r *realStack
 				if c.entry == "sonarr" {
 					r = newPair(t, false)
@@ -1225,6 +1241,7 @@ func TestARealOldImageThatFailsIsFinishedByRecoverOnceFixed(t *testing.T) {
 		r.runs(svc, "v1")
 		r.restored(svc, "sonarr.db", "migrated by 1, then written since")
 	}
+	r.tagNames(r.ref, "v1")
 }
 
 // ---- refusals before anything changes ----
@@ -1257,6 +1274,9 @@ func TestARealAppNotAnsweringIsRefused(t *testing.T) {
 	before := r.snapshot()
 	op, err := r.update("sonarr")
 	r.unchanged(op, err, before)
+	if err == nil || !strings.Contains(err.Error(), "isn't answering now") {
+		t.Errorf("refused for %v", err)
+	}
 }
 
 func TestARealLinkWhereADatabaseShouldBeIsRefused(t *testing.T) {
@@ -1268,6 +1288,9 @@ func TestARealLinkWhereADatabaseShouldBeIsRefused(t *testing.T) {
 	before := r.snapshot()
 	op, err := r.update("sonarr")
 	r.unchanged(op, err, before)
+	if !errors.Is(err, errNotPlain) {
+		t.Errorf("refused for %v", err)
+	}
 	if got := read(t, secret); got != "not the app's" {
 		t.Errorf("written through the link: %q", got)
 	}
@@ -1311,6 +1334,9 @@ func TestARealFilesystemWithoutNoReplaceIsRefused(t *testing.T) {
 	before := r.snapshot()
 	op, err := r.update("sonarr")
 	r.unchanged(op, err, before)
+	if !errors.Is(err, errRename) {
+		t.Errorf("refused for %v", err)
+	}
 }
 
 // The same, with the filesystem mounted inside the settings folder, where
@@ -1770,6 +1796,7 @@ func TestARealSettingChangedWhileTheOldContainerIsThere(t *testing.T) {
 	if !r.logged("sonarr's compose settings changed since its container was made") {
 		t.Error("the op's log doesn't say so")
 	}
+	r.tagNames(r.ref, "v1")
 }
 
 // A shared pair with one container back on the old image and running and
@@ -1919,6 +1946,7 @@ func TestARealDraftCopiesItsWholeFolder(t *testing.T) {
 	if l, err := os.Readlink(filepath.Join(dir, "link")); err != nil || l != "/etc/hostname" {
 		t.Errorf("the link: %q %v", l, err)
 	}
+	r.tagNames(r.ref, "v1")
 }
 
 // ---- Plex: an entry that updates itself ----
@@ -1959,6 +1987,7 @@ func TestARealPlexOnLatestIsRestoredAgainWithItsVersionPinned(t *testing.T) {
 		t.Fatalf("recover ends it %s", got.State)
 	}
 	r.runs("plex", "v1")
+	r.tagNames(r.ref, "v1")
 	if v, err := r.e.containerVersion(r.ctx, "plex"); err != nil || v != "1.40.0" {
 		t.Errorf("plex runs on VERSION %q (%v)", v, err)
 	}
@@ -2026,6 +2055,7 @@ func TestARealPlexStopMidCopyStartsItsOldContainer(t *testing.T) {
 		t.Fatalf("%s", got.State)
 	}
 	r.runs("plex", "v1")
+	r.tagNames(r.ref, "v1")
 	r.restored("plex", r.plexDB(), "migrated by 1.40.0")
 	if n := r.run.upCount(); n != 0 {
 		t.Errorf("compose ran %d times", n)
@@ -2111,8 +2141,10 @@ func TestARealEngineKilledMidStop(t *testing.T) {
 	op := r.killedAt("sonarr", func(args []string) bool {
 		return args[0] == "stop" && slices.Contains(args, "sonarr4k")
 	}, func(args []string) {
-		// The engine's own docker stop, killed once sonarr has stopped: the
-		// daemon carries sonarr4k's stop on.
+		// The engine's own docker stop, killed once sonarr has stopped and
+		// the daemon has sent sonarr4k its TERM: the daemon carries that
+		// stop on.
+		since := time.Now()
 		c := r.d.cmd(r.ctx, "docker", args...)
 		must(t, c.Start())
 		for range 100 {
@@ -2121,6 +2153,7 @@ func TestARealEngineKilledMidStop(t *testing.T) {
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
+		r.waitTerm("sonarr4k", since)
 		c.Process.Kill()
 		c.Wait()
 		killed = time.Now()
@@ -2180,10 +2213,11 @@ func TestARealEngineKilledMidComposesRecreate(t *testing.T) {
 	var temp string
 	killed := time.Now()
 	op := r.killedAt("homepage", isUp, func(args []string) {
+		since := time.Now()
 		c := r.d.cmd(r.ctx, "docker", args...)
 		must(t, c.Start())
 		temp = r.waitTemp("homepage")
-		time.Sleep(time.Second) // compose's stop of the old one sent: the daemon carries it on
+		r.waitTerm("homepage", since) // compose's stop of the old one sent: the daemon carries it on
 		c.Process.Kill()
 		c.Wait()
 		killed = time.Now()
@@ -2210,6 +2244,26 @@ func TestARealEngineKilledMidComposesRecreate(t *testing.T) {
 	if !r.logged("removed " + temp + ", which compose made for homepage and never started") {
 		t.Error("the op's log doesn't say so")
 	}
+}
+
+// waitTerm waits for the daemon to have sent the container named svc its
+// TERM since since (a stop under way): a killed-engine test that killed its
+// command before then would prove nothing about a stop the daemon carries on
+// (PR #47's review).
+func (r *realStack) waitTerm(svc string, since time.Time) {
+	r.t.Helper()
+	for range 200 {
+		out, _ := r.d.Output(r.ctx, "docker", "events", "--since", since.Format(time.RFC3339Nano),
+			"--until", time.Now().Format(time.RFC3339Nano), "--filter", "type=container",
+			"--filter", "container="+svc, "--filter", "event=kill", "--format", "{{.Actor.Attributes.name}} {{.Actor.Attributes.signal}}")
+		for _, l := range strings.Split(out, "\n") {
+			if l == svc+" 15" {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	r.t.Fatalf("the daemon never sent %s its TERM", svc)
 }
 
 // waitTemp waits for compose's temporary container for svc to appear.
@@ -2284,6 +2338,7 @@ func TestARealServiceThatAlwaysPullsIsUpdatedWithoutAPull(t *testing.T) {
 				t.Fatalf("update: %v (%s)", err, op.State)
 			}
 			r.runs("homepage", runs)
+			r.tagNames(r.ref, runs)
 		})
 	}
 }

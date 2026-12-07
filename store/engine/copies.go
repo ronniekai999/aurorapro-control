@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -126,6 +127,38 @@ const errNotPlain = fixedErr("a link, or something besides a plain file or folde
 
 // errTooBig refuses a whole-folder copy above wholeLimit.
 const errTooBig = fixedErr("its settings folder holds more than 2 GiB to copy, so the Store doesn't update it")
+
+// errBadName refuses a copy of a file or folder whose name the op's record
+// can't hold as it is: JSON writes a name that isn't UTF-8 with U+FFFD in
+// place of its odd bytes, so a restore read back from the journal (recover,
+// --restore-again) would look for a copy under another name, set the real
+// file aside and fail at every pass (PR #47's review). A control character
+// would break the op's log lines. A restore sets such a file aside (it can't
+// be in a copy), shown quoted.
+const errBadName = fixedErr("a file or folder in its settings folder has a name the Store can't record (not UTF-8, or a control character), so nothing was read; rename it, then try again")
+
+// nameOK says whether the op's record and log can hold name as it is.
+func nameOK(name string) bool {
+	if !utf8.ValidString(name) {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// shown is a name as the op's record and log write it: as it is when they
+// can hold it, else Go-quoted (a restore setting aside a file the new
+// version made under such a name).
+func shown(name string) string {
+	if nameOK(name) {
+		return name
+	}
+	return strconv.Quote(name)
+}
 
 // errNoRoom refuses an update that couldn't keep its copies and a restore
 // with copyMargin left over (rule 4.1).
@@ -298,13 +331,14 @@ type listed struct {
 // A link or anything but a regular file where the row names a file (or a
 // folder it goes through) refuses (errNotPlain).
 func listCopies(dirfd int, row CopyRow) (files []listed, skipped []string, err error) {
-	return listFiles(dirfd, row, wholeLimit)
+	return listFiles(dirfd, row, wholeLimit, true)
 }
 
 // listFiles is listCopies with a whole row's size limit (0: none). A restore
 // lists with none: a folder that grew past the limit since its copy is still
-// restored (PR #47's review).
-func listFiles(dirfd int, row CopyRow, limit int64) (files []listed, skipped []string, err error) {
+// restored (PR #47's review). strict refuses a name the record can't hold
+// (errBadName), as a copy must; a restore lists it, to set it aside.
+func listFiles(dirfd int, row CopyRow, limit int64, strict bool) (files []listed, skipped []string, err error) {
 	seen := map[string]bool{}
 	add := func(dfd int, dir, name string, side bool) error {
 		rel := path.Join(dir, name)
@@ -369,6 +403,9 @@ func listFiles(dirfd int, row CopyRow, limit int64) (files []listed, skipped []s
 					}
 				}
 				if ok, _ := path.Match(pat, base); ok {
+					if strict && !nameOK(n) {
+						return errBadName
+					}
 					if err := add(dfd, dir, base, false); err != nil {
 						return err
 					}
@@ -392,6 +429,9 @@ func listFiles(dirfd int, row CopyRow, limit int64) (files []listed, skipped []s
 				rel := path.Join(dir, n)
 				if strings.Contains(n, setAsideMark) || strings.HasPrefix(n, checkPrefix) || (dir == "" && slices.Contains(row.Skip, n)) {
 					continue
+				}
+				if strict && !nameOK(n) {
+					return errBadName
 				}
 				st, ok, err := lstatAt(dfd, n)
 				if err != nil {
@@ -747,7 +787,7 @@ func isSide(rel string) bool {
 // listCopiesTo is listCopies for a restore: a link or other odd entry where
 // the row names a file is put in odd (to be set aside) rather than refused.
 func listCopiesTo(dirfd int, row CopyRow, odd *[]string) ([]listed, []string, error) {
-	files, skipped, err := listFiles(dirfd, row, 0)
+	files, skipped, err := listFiles(dirfd, row, 0, false)
 	if !errors.Is(err, errNotPlain) {
 		return files, skipped, err
 	}
@@ -910,8 +950,8 @@ func (e *Engine) setAside(op *Op, svc string, dirfd int, rel string) error {
 		if err != nil {
 			return fmt.Errorf("%s couldn't be set aside: %w", rel, err)
 		}
-		op.Update.SetAside = append(op.Update.SetAside, svc+": "+path.Join(strings.TrimSuffix(dir, "/"), to))
-		e.logf(op.ID, "✓ set aside %s's %s as %s", svc, rel, to)
+		op.Update.SetAside = append(op.Update.SetAside, svc+": "+shown(path.Join(strings.TrimSuffix(dir, "/"), to)))
+		e.logf(op.ID, "✓ set aside %s's %s as %s", svc, shown(rel), shown(to))
 		// The list is saved once per folder (restoreDir), not per file: the
 		// op's record carries every copied file, and a whole folder's
 		// put-back rewrote it once per file (PR #47's review). A crash in

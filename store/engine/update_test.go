@@ -962,6 +962,78 @@ func TestRule46sChecksAfterTheStopRefuse(t *testing.T) {
 	}
 }
 
+// A name the op's record can't hold as it is (not UTF-8, or a control
+// character): JSON would write it with U+FFFD, and a restore read back from
+// the journal would look for its copy under another name, set the real file
+// aside and fail at every pass (PR #47's review). A copy refuses it before
+// anything stops; a file the new version made under such a name is set
+// aside, shown quoted, also by a recover reading the op from the journal.
+func TestANameTheRecordCantHoldIsRefusedOrSetAside(t *testing.T) {
+	for _, bad := range []string{"caf\xe9.db", "a\nb.db"} {
+		t.Run(strconv.Quote(bad)+" refused", func(t *testing.T) {
+			e, d, _, appdata, _ := copyFixture(t)
+			must(t, os.WriteFile(filepath.Join(appdata, "sonarr4k", bad), []byte("old"), 0o640))
+			s := stateOf(t, e, "sonarr")
+			_, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+			if err == nil || err.Error() != string(errBadName) || len(updateOps(t, e)) != 0 || d.callIndex([]string{"docker stop"}, "") >= 0 {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	t.Run("a whole folder", func(t *testing.T) {
+		dir := t.TempDir()
+		must(t, os.MkdirAll(filepath.Join(dir, "Desktop", "caf\xe9"), 0o755))
+		fd, err := openDirNoLinks(dir)
+		must(t, err)
+		defer syscall.Close(fd)
+		if _, _, err := listCopies(fd, CopyRow{Whole: true}); err == nil || err.Error() != string(errBadName) {
+			t.Errorf("got %v", err)
+		}
+	})
+	t.Run("made by the new version, put back by recover", func(t *testing.T) {
+		e, d, p, appdata, oldID := copyFixture(t)
+		lines := logLines(e)
+		bad := "new\xff.db"
+		d.onUp = func(svcs []string) {
+			for _, svc := range svcs {
+				if d.containers[svc].id == iid("e") {
+					must(t, os.WriteFile(filepath.Join(appdata, svc, bad), []byte("made by v2"), 0o640))
+				}
+			}
+		}
+		failNew(p, d, "sonarr")
+		e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+		s := stateOf(t, e, "sonarr")
+		op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+		if !errors.Is(err, errCrash) {
+			t.Fatalf("update: %v", err)
+		}
+		e.crash = nil
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+		got, _, _ := e.OpByID(op.ID)
+		if got.State != "rolled_back" {
+			t.Fatalf("%s: %s", got.State, got.Error)
+		}
+		for _, svc := range []string{"sonarr", "sonarr4k"} {
+			if c := d.container(svc); c.id != oldID || !c.running {
+				t.Errorf("%s runs %s", svc, c.id)
+			}
+			if _, err := os.Lstat(filepath.Join(appdata, svc, bad)); err == nil {
+				t.Errorf("%s: v2's oddly named file is still in place", svc)
+			}
+			if got := read(t, filepath.Join(appdata, svc, bad+setAsideMark+op.ID)); got != "made by v2" {
+				t.Errorf("%s: set aside as %q", svc, got)
+			}
+		}
+		quoted := strconv.Quote(bad + setAsideMark + op.ID)
+		if !hasLine(*lines, quoted) || !strings.Contains(strings.Join(got.Update.SetAside, "\n"), quoted) {
+			t.Errorf("the log and record don't show it quoted: %q, %q", *lines, got.Update.SetAside)
+		}
+	})
+}
+
 func TestALinkWhereADatabaseShouldBeRefusesBeforeAnythingStops(t *testing.T) {
 	e, d, _, appdata, oldID := copyFixture(t)
 	outside := filepath.Join(t.TempDir(), "elsewhere.db")
@@ -2986,5 +3058,128 @@ func TestAPutBackThatStartedOrMadeTheAppIsntUntouched(t *testing.T) {
 				t.Errorf("%s (phase %s), warnings %q", op.State, op.Update.Phase, op.Warnings)
 			}
 		})
+	}
+}
+
+// A put-back's restore that sees a container started while it restored stops
+// and restores it once more; started again, the put-back stops there and
+// leaves both stopped (rule 5.1's "left stopped", inside the restore; PR
+// #47's review: only 5.3's limit was pinned).
+func TestAContainerStartedTwiceDuringItsRestoreIsLeftStopped(t *testing.T) {
+	e, d, p, appdata, _ := copyFixture(t)
+	migrate(t, appdata, d)
+	failNew(p, d, "sonarr")
+	var mu sync.Mutex
+	restores := 0
+	e.freeSpace = func(path string) (uint64, error) {
+		// The restore's own room check, in each folder: the containers are
+		// on the new image then (rule 4.1's and 4.6's are on the old).
+		if d.container("sonarr").id == iid("e") && strings.HasSuffix(path, string(filepath.Separator)+"sonarr") {
+			mu.Lock()
+			restores++
+			mu.Unlock()
+			d.mu.Lock()
+			c := d.containers["sonarr"]
+			c.running = true // Lumi's ops.restart, say, as the restore writes
+			d.containers["sonarr"] = c
+			d.mu.Unlock()
+		}
+		return 1 << 40, nil
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rollback_failed" || !strings.Contains(err.Error(), string(errRestoredTwice)) {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if restores != 2 {
+		t.Errorf("restored %d times, want the first and one more", restores)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.running {
+			t.Errorf("%s was left running", svc)
+		}
+	}
+}
+
+// A restore's room check counts only the copies it will write (those that
+// differ from the file in place) plus restoreFloor, in each settings folder:
+// exactly that much free restores, a byte less refuses before anything is
+// written (rule 5.1; PR #47's review: neither half was pinned).
+func TestARestoreNeedsRoomForWhatItWritesAndItsFloor(t *testing.T) {
+	for _, short := range []bool{false, true} {
+		t.Run(fmt.Sprintf("short %v", short), func(t *testing.T) {
+			e, d, p, appdata, _ := copyFixture(t)
+			migrate(t, appdata, d)
+			failNew(p, d, "sonarr")
+			e.freeSpace = func(path string) (uint64, error) {
+				if d.container("sonarr").id != iid("e") {
+					return 1 << 40, nil // rules 4.1 and 4.6
+				}
+				// Only sonarr.db differs ("v1 <svc>" in its copy, v2 in place).
+				need := uint64(len("v1 ") + len(filepath.Base(path)))
+				if short {
+					need--
+				}
+				return need + restoreFloor, nil
+			}
+			s := stateOf(t, e, "sonarr")
+			op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+			db := read(t, filepath.Join(appdata, "sonarr", "sonarr.db"))
+			if short {
+				if err == nil || op.State != "rollback_failed" || !strings.Contains(err.Error(), "couldn't be restored") || db != "v2 sonarr" {
+					t.Errorf("update: %v (%s), sonarr.db holds %q", err, op.State, db)
+				}
+				return
+			}
+			if err == nil || op.State != "rolled_back" || db != "v1 sonarr" {
+				t.Errorf("update: %v (%s), sonarr.db holds %q", err, op.State, db)
+			}
+		})
+	}
+}
+
+// Rule 5.4's untouched case needs the op's record to have no new_ran: an
+// entry with nothing to copy whose container was made from the new image
+// during the guard, put back (made again from the old) and then not
+// answering, is still rollback_failed at the next recover, though that pass
+// starts and makes nothing.
+func TestANewRanOpIsNeverUntouched(t *testing.T) {
+	e, d, p, _ := updateFixture(t)
+	var mu sync.Mutex
+	failing := false
+	p.answer = func(string, string) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if failing {
+			return errors.New("answered 500")
+		}
+		return nil
+	}
+	d.dryExtra = " Network mediastack_default Creating \n" // the update's guard refuses
+	d.onLive = func(string) {
+		if d.images["example.com/homepage:latest"] != iid("e") {
+			return
+		}
+		// A stack update made it from the moved tag during the guard.
+		d.seq++
+		d.containers["homepage"] = updContainer{image: "example.com/homepage:latest", id: iid("e"), hash: d.hashes["homepage"],
+			running: true, cid: fmt.Sprintf("c-homepage-%d", d.seq)}
+		d.dryExtra, d.onLive = "", nil
+		mu.Lock()
+		failing = true
+		mu.Unlock()
+	}
+	s := stateOf(t, e, "homepage")
+	op, _ := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+	if op.State != "rollback_failed" || !op.Update.NewRan || op.Update.Phase != phaseTagged {
+		t.Fatalf("%s, new_ran %v, phase %s", op.State, op.Update.NewRan, op.Update.Phase)
+	}
+	if errs := e.RecoverNow(context.Background()); len(errs) != 1 {
+		t.Errorf("recover: %v", errs)
+	}
+	if got, _, _ := e.OpByID(op.ID); got.State != "rollback_failed" || len(got.Warnings) != 0 {
+		t.Errorf("after recover: %s, warnings %q", got.State, got.Warnings)
 	}
 }

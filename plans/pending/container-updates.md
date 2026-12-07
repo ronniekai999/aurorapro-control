@@ -640,7 +640,7 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 - Test seams: fakes for each branch; the real-Docker job for the mechanism; the dry-run
   guard's test against the pinned compose version's output.
 - Blocked by: 1.1. Its work can start any time, but it merges only once
-  `plans/pending/desktop-drafts.md`'s step 3.2 is deployed (1.1 reaches the server with that
+  `plans/archive/desktop-drafts.md`'s step 3.2 is deployed (1.1 reaches the server with that
   deploy, which must carry no update op; Ronnie, Dec 5).
 
 - Measured for the checks earlier reviews carried to this step (Dec 7; compose 5.8.1 on
@@ -658,8 +658,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   - Every env-file form the engine's test has, run through compose: compose reads none
     the engine's reading misses (`TestARealComposeReadsNoEnvFileTheEngineMisses`).
   - On the containerd store a candidate known only by its tag goes with that tag (no
-    dangling image), and removal by digest reference frees an image
-    (`TestOldCandidatesGoOnARealDaemon`).
+    dangling image; measured by hand on the scratch daemon, Dec 7, not by a test), and
+    removal by digest reference frees an image (`TestOldCandidatesGoOnARealDaemon`, which
+    pulls by digest).
   - The daemon's `/distribution` call sends the registry a HEAD for the tag and a GET of
     the index (for its platforms); Docker Hub counts the GET as a pull (100 per 6 hours
     per IPv4 address, anonymous; docs.docker.com/docker-hub/usage/pulls). Three entries
@@ -926,7 +927,7 @@ Store's programs (`.bak-u<step>`, as earlier deploys did). Steps 1.1 to 1.4 (wit
 rule for steps merged together (each of these merges on its own), so there's one backup of
 the programs and one runbook, and no deploy with updates but without 1.3's probes. The one
 exception (Ronnie, Dec 5): step 1.1 alone reaches the server earlier, with
-`plans/pending/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
+`plans/archive/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
 the check and no update op, so that deploy needs no probes, and 1.2 merges only after it. Its
 first real update is a Store app (Bazarr), then one media app. Each plumbing
 entry's first update is run from the server's command line (`aurora-store updates apply`),
@@ -965,7 +966,9 @@ made from the rollback image before compose makes it afresh, never its volumes, 
 forced); the moments a put-back can't close (rule 5.3: the instant between its last
 `State.FinishedAt` check and `docker rm`; and for a container with an anonymous volume, between
 its last check that it's still stopped and compose's own stop of it, a restart from outside
-could still run the new image on restored files); "The Store never deletes app data" (the new
+could still run the new image on restored files; and the instant between rule 4.6's last
+still-stopped check and 4.7's recreate, where what an outside start of the old version
+writes is restored over by a put-back's first pass and kept only in the set-aside file); "The Store never deletes app data" (the new
 version's files a put-back replaces are renamed aside in the app's own folder and kept, not
 deleted); the secrets list (the
 journal's database copies); `stack update` and the other pulls (the decision log's row),
@@ -973,7 +976,7 @@ and that a restart during an update (Lumi's `ops.restart`, a `docker restart`) i
 and put back (rule 4.6); the programs' backup names
 (`.bak-u<step>`) and the rollback order above; and, in the Workflow section, that Phase 1
 of this plan deploys as one (the decision log's row), except 1.1, which goes with desktop
-drafts 3.2 (`plans/pending/desktop-drafts.md`).
+drafts 3.2 (`plans/archive/desktop-drafts.md`).
 
 ## Decision log
 

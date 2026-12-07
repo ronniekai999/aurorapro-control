@@ -375,9 +375,12 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   and mode all match its copy. The put-back (one undo, `put_back`) restores, tags the old
   image back and brings the old containers back, never restoring over what the old
   version wrote since it came back unless `aurora-store recover --restore-again <op>`
-  asks; it can't close two moments (rule 5.3): between its last check of a stopped
-  container and `docker rm`, and, for one with an anonymous volume, between its last
-  check and compose's own stop. A failed restore leaves the app stopped and the op
+  asks; it can't close three moments: between its last check of a stopped container and
+  `docker rm`, and, for one with an anonymous volume, between its last check and
+  compose's own stop (rule 5.3), and the instant between rule 4.6's last check that the
+  old version is still stopped and the update's own recreate: what an outside start of
+  the old version writes then, a put-back's first pass restores over (it's in the
+  set-aside file). A failed restore leaves the app stopped and the op
   `rollback_failed`, its tag still on the new image: never start it by hand; run
   `aurora-store recover` (`POST /v1/recover` answers once it starts; `GET /v1/recover`,
   root's, gives the last recover's end and problems). The journal's database copies
