@@ -9,8 +9,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // ---- the fake Docker's update commands (called with its lock held) ----
@@ -50,6 +53,45 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		}
 		d.images[args[2]] = src
 		return "", nil, true
+	case args[0] == "inspect" && len(args) > 4 && args[4] == "{{json .Mounts}}":
+		if _, ok := d.containers[last]; !ok {
+			return noSuch()
+		}
+		m := d.mounts[last]
+		if m == "" {
+			m = "[]"
+		}
+		return m + "\n", nil, true
+	case args[0] == "inspect" && len(args) > 4 && args[4] == "{{json .State.Running}} {{json .State.FinishedAt}}":
+		c, ok := d.containers[last]
+		if !ok {
+			return noSuch()
+		}
+		return fmt.Sprintf("%t %q\n", c.running, c.finished), nil, true
+	case args[0] == "inspect" && len(args) > 4 && strings.HasPrefix(args[4], "{{json .Name}} {{json .Id}}"):
+		c, ok := d.containers[last]
+		if !ok {
+			return noSuch()
+		}
+		cid := c.cid
+		if cid == "" {
+			cid = "c-" + last
+		}
+		return fmt.Sprintf("%q %q %q %t %q\n", "/"+last, cid, c.id, c.running, c.finished), nil, true
+	case args[0] == "stop":
+		for _, n := range args[1:] {
+			c, ok := d.containers[n]
+			if !ok {
+				return noSuch()
+			}
+			d.seq++
+			c.running, c.finished = false, fmt.Sprintf("2026-12-07T00:00:%02dZ", d.seq)
+			d.containers[n] = c
+		}
+		if d.onStop != nil {
+			d.onStop(args[1:])
+		}
+		return strings.Join(args[1:], "\n") + "\n", nil, true
 	case args[0] == "start":
 		c, ok := d.containers[last]
 		if !ok {
@@ -143,7 +185,8 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 		if d.failUp {
 			return "Error response from daemon: no", errors.New("exit 1"), true
 		}
-		d.containers[s] = updContainer{image: ref, id: id, hash: d.hashes[s], running: true}
+		d.seq++
+		d.containers[s] = updContainer{image: ref, id: id, hash: d.hashes[s], running: true, cid: fmt.Sprintf("c-%s-%d", s, d.seq)}
 	}
 	if dry {
 		out.WriteString(d.dryExtra)
@@ -458,21 +501,263 @@ func TestAStopDuringThePutBacksWaitLeavesItToRecover(t *testing.T) {
 	}
 }
 
-func TestAnEntryWithDatabasesWaitsForItsCopies(t *testing.T) {
+// ---- copies (rule 6) ----
+
+// copyFixture is updateFixture for the Sonarr pair, with a real APPDATA: each
+// container's settings folder holds a database with its -wal, a logs
+// database, config.xml and a MediaCover folder (never copied). The pair has
+// an update to iid("e").
+func copyFixture(t *testing.T) (e *Engine, d *updDocker, p *updProbe, appdata, oldID string) {
+	t.Helper()
 	e, d, reg := updFixture(t)
-	e.Probe = &updProbe{}
-	d.ports = map[string]string{}
+	appdata = t.TempDir()
+	env := "APPDATA=" + appdata + "\nDATA_ROOT=/data\nDOMAIN=example.com\nPUID=1000\nPGID=1000\nSTACK_TZ=America/Indiana/Indianapolis\n"
+	must(t, os.WriteFile(filepath.Join(e.StackDir, ".env"), []byte(env), 0o644))
+	p = &updProbe{}
+	e.Probe = p
+	e.Poll, e.HealthTimeout, e.RunningFor = time.Millisecond, 100*time.Millisecond, 10*time.Millisecond
+	d.ports, d.mounts = map[string]string{}, map[string]string{}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		dir := filepath.Join(appdata, svc)
+		must(t, os.MkdirAll(filepath.Join(dir, "MediaCover"), 0o755))
+		for name, body := range map[string]string{"sonarr.db": "v1 " + svc, "sonarr.db-wal": "wal " + svc,
+			"logs.db": "logs", "config.xml": "<Config/>", "MediaCover/1.jpg": "jpeg"} {
+			must(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o640))
+		}
+		d.ports[svc] = `{"8989/tcp":[{"HostIp":"127.0.0.1","HostPort":"8989"}]}`
+		d.mounts[svc] = `[{"Type":"bind","Source":"` + dir + `","Destination":"/config"}]`
+	}
 	ref := "example.com/sonarr:latest"
+	oldID = d.images[ref]
 	reg.digests[ref] = dg("b")
 	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("e") {
+		t.Fatalf("sonarr: %+v", s)
+	}
+	return e, d, p, appdata, oldID
+}
+
+func read(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// migrate is what the new version does to its folder when it starts: it
+// rewrites its database, leaves a -shm and makes a database of its own.
+func migrate(t *testing.T, appdata string, d *updDocker) {
+	d.onUp = func(svcs []string) {
+		for _, svc := range svcs {
+			if d.containers[svc].id != iid("e") {
+				continue
+			}
+			dir := filepath.Join(appdata, svc)
+			for name, body := range map[string]string{"sonarr.db": "v2 " + svc, "sonarr.db-shm": "shm", "new.db": "new"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+	}
+}
+
+func TestAnUpdateCopiesEachDatabaseOfAPairBeforeItsNewVersionStarts(t *testing.T) {
+	e, d, _, appdata, _ := copyFixture(t)
+	migrate(t, appdata, d)
 	s := stateOf(t, e, "sonarr")
-	if _, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil); err == nil || err.Error() != string(errCopiesNotYet) {
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err != nil || op.State != "done" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if !op.Update.CopiesComplete || len(op.Update.Copies) != 8 {
+		t.Fatalf("copies: %+v", op.Update.Copies)
+	}
+	for _, c := range op.Update.Copies {
+		if strings.HasPrefix(c.Rel, "MediaCover") {
+			t.Errorf("%s was copied", c.Rel)
+		}
+		fi, err := os.Stat(e.copyPath(&op, c.Service, c.Rel))
+		if err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s's copy: %v %v", c.Rel, fi, err)
+		}
+	}
+	if got := read(t, e.copyPath(&op, "sonarr4k", "sonarr.db")); got != "v1 sonarr4k" {
+		t.Errorf("the copy holds %q", got)
+	}
+	if got := read(t, filepath.Join(appdata, "sonarr", "sonarr.db")); got != "v2 sonarr" {
+		t.Errorf("a done update keeps what the new version wrote, not %q", got)
+	}
+	stop := d.callIndex([]string{"docker stop sonarr sonarr4k"}, "")
+	up := d.callIndex([]string{"up -d --no-deps sonarr sonarr4k"}, "--dry-run")
+	if stop < 0 || stop > up {
+		t.Errorf("stopped (%d) before the recreate (%d)", stop, up)
+	}
+	ents, _ := os.ReadDir(filepath.Join(appdata, "sonarr"))
+	for _, en := range ents {
+		if strings.HasPrefix(en.Name(), checkPrefix) {
+			t.Errorf("rule 4.1's scratch file %s was left", en.Name())
+		}
+	}
+}
+
+func TestAFailedUpdatesDatabasesAreRestoredAndWhatItWroteSetAside(t *testing.T) {
+	e, d, p, appdata, oldID := copyFixture(t)
+	migrate(t, appdata, d)
+	p.answer = func(string, string) error {
+		if d.container("sonarr").id == iid("e") {
+			return errors.New("answered 500")
+		}
+		return nil
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		dir := filepath.Join(appdata, svc)
+		if got := read(t, filepath.Join(dir, "sonarr.db")); got != "v1 "+svc {
+			t.Errorf("%s's database holds %q", svc, got)
+		}
+		fi, _ := os.Stat(filepath.Join(dir, "sonarr.db"))
+		if fi.Mode().Perm() != 0o640 {
+			t.Errorf("its mode is back: %v", fi.Mode())
+		}
+		for _, name := range []string{"sonarr.db", "sonarr.db-shm", "new.db"} {
+			aside := filepath.Join(dir, name+setAsideMark+op.ID)
+			if _, err := os.Stat(aside); err != nil {
+				t.Errorf("%s's %s wasn't set aside: %v", svc, name, err)
+			}
+			if name != "sonarr.db" {
+				if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+					t.Errorf("%s's %s is still in place", svc, name)
+				}
+			}
+		}
+		if got := read(t, filepath.Join(dir, "sonarr.db-wal")); got != "wal "+svc {
+			t.Errorf("an identical -wal is left alone, got %q", got)
+		}
+		if got := read(t, filepath.Join(dir, "MediaCover", "1.jpg")); got != "jpeg" {
+			t.Error("a file off the row was touched")
+		}
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
+		}
+	}
+	if len(op.Update.Restored) != 2 || len(op.Update.SetAside) != 6 {
+		t.Errorf("restored %v, set aside %v", op.Update.Restored, op.Update.SetAside)
+	}
+	if after := stateOf(t, e, "sonarr"); after.State != StateFailed {
+		t.Errorf("the list: %+v", after)
+	}
+}
+
+func TestALinkWhereADatabaseShouldBeRefusesBeforeAnythingStops(t *testing.T) {
+	e, d, _, appdata, oldID := copyFixture(t)
+	outside := filepath.Join(t.TempDir(), "elsewhere.db")
+	must(t, os.WriteFile(outside, []byte("not sonarr's"), 0o600))
+	db := filepath.Join(appdata, "sonarr4k", "sonarr.db")
+	must(t, os.Remove(db))
+	must(t, os.Symlink(outside, db))
+	s := stateOf(t, e, "sonarr")
+	_, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || err.Error() != string(errNotPlain) {
 		t.Fatalf("got %v", err)
 	}
-	if len(updateOps(t, e)) != 0 {
-		t.Error("journaled")
+	if len(updateOps(t, e)) != 0 || d.callIndex([]string{"docker stop"}, "") >= 0 {
+		t.Error("a refusal stopped something or journaled an op")
+	}
+	if got := read(t, outside); got != "not sonarr's" || d.container("sonarr").id != oldID {
+		t.Error("the link was followed")
+	}
+}
+
+func TestAContainerStartedMidCopyIsPutBackAndRestoresNothing(t *testing.T) {
+	e, d, _, appdata, oldID := copyFixture(t)
+	d.onStop = func(svcs []string) {
+		if len(svcs) == 2 && d.containers["sonarr4k"].id == oldID {
+			c := d.containers["sonarr4k"] // Lumi's ops.restart, say
+			c.running, c.finished = true, "later"
+			d.containers["sonarr4k"] = c
+			d.onStop = nil
+		}
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if op.Update.CopiesComplete || len(op.Update.SetAside) != 0 {
+		t.Errorf("nothing is restored without complete copies: %+v", op.Update)
+	}
+	if got := read(t, filepath.Join(appdata, "sonarr", "sonarr.db")); got != "v1 sonarr" {
+		t.Errorf("the database holds %q", got)
+	}
+	if after := stateOf(t, e, "sonarr"); after.State != StateUpdate {
+		t.Errorf("nothing was wrong with the image: %+v", after)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s (%v)", svc, c.id, c.running)
+		}
+	}
+}
+
+func TestAWholeCopyLeavesOutADesktopsCacheAndSkipsWhatIsntAFile(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{".config/mozilla/places.sqlite": "places", ".cache/mozilla/big": "cache",
+		"Desktop/note.txt": "note", "a.db.aurora-store-old": "set aside before"} {
+		must(t, os.MkdirAll(filepath.Join(dir, filepath.Dir(name)), 0o755))
+		must(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600))
+	}
+	must(t, os.Symlink("/etc/passwd", filepath.Join(dir, "link")))
+	must(t, syscall.Mkfifo(filepath.Join(dir, "fifo"), 0o600))
+	fd, err := openDirNoLinks(dir)
+	must(t, err)
+	defer syscall.Close(fd)
+	files, skipped, err := listCopies(fd, CopyRow{Whole: true, Skip: []string{".cache"}})
+	must(t, err)
+	var got []string
+	for _, f := range files {
+		got = append(got, f.rel)
+	}
+	if strings.Join(got, ",") != ".config/mozilla/places.sqlite,Desktop/note.txt" {
+		t.Errorf("copied %v", got)
+	}
+	if strings.Join(skipped, ",") != "fifo,link" {
+		t.Errorf("skipped %v", skipped)
+	}
+}
+
+func TestEveryCatalogAppAndStackEntryHasACopyRow(t *testing.T) {
+	for _, id := range catalog.IDs() {
+		if _, ok := storeRows[id]; !ok {
+			t.Errorf("catalog app %s has no row in storeRows", id)
+		}
+	}
+	e, _, _ := updFixture(t)
+	ents, err := e.Entries()
+	must(t, err)
+	for _, ent := range ents {
+		if ent.Own {
+			continue
+		}
+		_, ok := stackRows[ent.Name]
+		switch ent.Settings {
+		case "":
+			if ok {
+				t.Errorf("%s copies nothing but has a row", ent.Name)
+			}
+		default:
+			if !ok || ent.Copies.empty() {
+				t.Errorf("%s has settings at %s but no row", ent.Name, ent.Settings)
+			}
+		}
 	}
 }

@@ -26,7 +26,8 @@ import (
 type updContainer struct {
 	image, id, hash string
 	running         bool
-	restarts        int // Docker's RestartCount (update_test.go's probes read it)
+	restarts        int    // Docker's RestartCount (update_test.go's probes read it)
+	cid, finished   string // its own id and State.FinishedAt (update_test.go)
 }
 
 type updDocker struct {
@@ -67,9 +68,12 @@ type updDocker struct {
 	// (inspect's JSON), extra lines a dry run prints, a compose up that
 	// fails, and a hook after each compose up (with the lock held).
 	ports    map[string]string
+	mounts   map[string]string // service -> inspect's {{json .Mounts}}
 	dryExtra string
 	failUp   bool
 	onUp     func(svcs []string)
+	onStop   func(svcs []string)
+	seq      int
 }
 
 // Output is stdout alone, as system.Exec's: a failed command prints nothing

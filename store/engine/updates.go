@@ -97,6 +97,9 @@ type UpdateEntry struct {
 	// known yet (the plan's "read at pickup", or a catalog entry that couldn't
 	// be read), which an update refuses.
 	Settings string `json:"settings,omitempty"`
+	// Copies is what an update copies of its settings folder (rule 6); empty
+	// for an entry with nothing to copy (Settings "").
+	Copies CopyRow `json:"copies,omitzero"`
 	// Probes, by service.
 	Probes map[string]UpdateProbe `json:"probes"`
 	// SelfUpdating marks an entry whose container may update itself at start
@@ -125,7 +128,7 @@ func (e *Engine) stackEntries() []UpdateEntry {
 		// any of its services: every entry here checks it (rule 9).
 		return UpdateEntry{Name: name, Group: GroupMedia, Services: services, Dir: ms,
 			Files: []string{"docker-compose.yml", "docker-compose.override.yml"}, Optional: []string{"docker-compose.override.yml"},
-			EnvFiles: []string{"wg-easy-init.env"}, Settings: settings, Probes: probes}
+			EnvFiles: []string{"wg-easy-init.env"}, Settings: settings, Copies: stackRows[name], Probes: probes}
 	}
 	one := func(svc string, p UpdateProbe) map[string]UpdateProbe { return map[string]UpdateProbe{svc: p} }
 	plex := media("plex", []string{"plex"}, "/config", one("plex", probeHTTP(32400, "/identity")))
@@ -133,11 +136,11 @@ func (e *Engine) stackEntries() []UpdateEntry {
 	monitoring := func(name, settings string) UpdateEntry {
 		return UpdateEntry{Name: name, Group: GroupMonitoring, Services: []string{name},
 			Dir: filepath.Join(ms, "monitoring"), Files: []string{"compose.yaml"},
-			Settings: settings, Probes: one(name, probeRunning)}
+			Settings: settings, Copies: stackRows[name], Probes: one(name, probeRunning)}
 	}
 	caddy := media("caddy", []string{"caddy"}, "", one("caddy", probeLater))
 	caddy.Group = GroupPlumbing
-	wg := media("wg-easy", []string{"wg-easy"}, SettingsUnknown, one("wg-easy", probeLater))
+	wg := media("wg-easy", []string{"wg-easy"}, "/etc/wireguard", one("wg-easy", probeLater))
 	wg.Group = GroupPlumbing
 	return []UpdateEntry{
 		media("sabnzbd", []string{"sabnzbd"}, "/config", one("sabnzbd", probeHTTP(8080, "/sabnzbd/api?mode=version"))),
@@ -150,24 +153,53 @@ func (e *Engine) stackEntries() []UpdateEntry {
 		plex,
 		media("homepage", []string{"homepage"}, "", one("homepage", probeHTTP(3000, "/api/healthcheck"))),
 		{Name: "seerr", Group: GroupMedia, Services: []string{"seerr"}, Dir: filepath.Join(ms, "seerr"),
-			Files: []string{"compose.yaml"}, Settings: "/app/config", Probes: one("seerr", probeHTTP(5055, "/api/v1/status"))},
+			Files: []string{"compose.yaml"}, Settings: "/app/config", Copies: stackRows["seerr"], Probes: one("seerr", probeHTTP(5055, "/api/v1/status"))},
 		monitoring("autokuma", "/data"),
 		monitoring("beszel-agent", ""),
 		monitoring("diun", "/data"),
 		caddy,
 		{Name: "tinyauth", Group: GroupPlumbing, Services: []string{"tinyauth"}, Dir: filepath.Join(ms, "tinyauth"),
-			Files: []string{"compose.yaml"}, Settings: SettingsUnknown, Probes: one("tinyauth", probeLater)},
+			Files: []string{"compose.yaml"}, Settings: "/data", Copies: stackRows["tinyauth"], Probes: one("tinyauth", probeLater)},
 		wg,
 	}
 }
 
-// SettingsUnknown is an entry whose copies aren't known yet: step 1.2's
-// update refuses it rather than copy nothing.
+// SettingsUnknown is an entry whose copies aren't known: an update refuses
+// it rather than copy nothing (an installed draft whose draft is gone).
 const SettingsUnknown = "?"
 
-// copiesNothing are the Store apps whose updates copy nothing (the plan's
-// table: no database an update migrates).
-var copiesNothing = map[string]bool{"dozzle": true}
+// plexDB is where Plex keeps its databases and settings under /config.
+const plexDB = "Library/Application Support/Plex Media Server"
+
+// stackRows are what each stack entry's update copies (the plan's "What
+// each entry copies", with Tinyauth's and wg-easy's read on the server at
+// 1.2's pickup, Dec 6). Homepage, Caddy and the Beszel agent copy nothing.
+var stackRows = map[string]CopyRow{
+	"sabnzbd":  {Files: []string{"sabnzbd.ini"}, Globs: []string{"admin/*.db"}},
+	"prowlarr": {Files: []string{"config.xml"}, Globs: []string{"*.db"}},
+	"sonarr":   {Files: []string{"config.xml"}, Globs: []string{"*.db"}},
+	"radarr":   {Files: []string{"config.xml"}, Globs: []string{"*.db"}},
+	"emby":     {Files: []string{"config/system.xml"}, Globs: []string{"data/*.db"}},
+	"plex": {Files: []string{
+		plexDB + "/Plug-in Support/Databases/com.plexapp.plugins.library.db",
+		plexDB + "/Plug-in Support/Databases/com.plexapp.plugins.library.blobs.db",
+		plexDB + "/Preferences.xml"}},
+	"seerr":    {Files: []string{"db/db.sqlite3", "settings.json"}},
+	"diun":     {Files: []string{"diun.db"}},
+	"autokuma": {Whole: true},
+	"tinyauth": {Files: []string{"tinyauth.db"}},
+	"wg-easy":  {Files: []string{"wg-easy.db"}},
+}
+
+// storeRows are what a catalog app's update copies; every catalog app has
+// one (a test holds it to that). An empty row copies nothing (Dozzle's: no
+// database an update migrates). A draft, or an app with no row, copies its
+// whole settings folder (a desktop's without .cache).
+var storeRows = map[string]CopyRow{
+	"bazarr":            {Files: []string{"db/bazarr.db", "config/config.yaml"}},
+	"speedtest-tracker": {Files: []string{"database.sqlite"}},
+	"dozzle":            {},
+}
 
 // Entries is the list of what the Store can update, in Update all's order:
 // the Store's own apps (from its records, by App ID), then the stack's.
@@ -181,8 +213,9 @@ func (e *Engine) Entries() ([]UpdateEntry, error) {
 	for _, r := range recs {
 		ent := UpdateEntry{Name: r.App, Group: GroupStore, Services: []string{r.App}, Dir: e.appDir(r.App),
 			Files: []string{"compose.yaml"}, Probes: map[string]UpdateProbe{r.App: {Kind: "store"}}, Own: true}
+		row, known := storeRows[r.App]
 		switch f, ok, err := e.Lookup(r.App); {
-		case copiesNothing[r.App]:
+		case known && row.empty():
 		case err != nil || !ok || f.App.ID == "": // an installed draft whose draft file is gone, say
 			ent.Settings = SettingsUnknown
 		default:
@@ -192,6 +225,13 @@ func (e *Engine) Entries() ([]UpdateEntry, error) {
 					break
 				}
 			}
+			if !known {
+				row = CopyRow{Whole: true}
+				if f.App.Desktop {
+					row.Skip = []string{".cache"}
+				}
+			}
+			ent.Copies = row
 		}
 		out = append(out, ent)
 	}

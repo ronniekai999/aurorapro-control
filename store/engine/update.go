@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
@@ -77,6 +78,26 @@ type UpdateRun struct {
 	// Reason is, for a put-back the entry should read `update` after, the
 	// words it reads with (the guard's refusal, say).
 	Reason string `json:"reason,omitempty"`
+	// Folders are each service's settings folder (rule 6), read at rule
+	// 4.1; Copies what was copied of them, and Skipped what a whole copy
+	// left out (links, sockets, FIFOs), for the op's page.
+	Folders map[string]string `json:"folders,omitempty"`
+	Copies  []CopiedFile      `json:"copies,omitempty"`
+	Skipped []string          `json:"skipped,omitempty"`
+	// Stopped is each container's State.FinishedAt once rule 4.6 stopped it.
+	Stopped map[string]string `json:"stopped,omitempty"`
+	// Restored is rule 5.1's: each container a restore was made for, by
+	// service, with its id and State.FinishedAt after the restore.
+	Restored map[string]RestoredContainer `json:"restored,omitempty"`
+	// SetAside are the files a put-back renamed aside in the app's folder
+	// ("<service>: <path>"), kept until someone removes them.
+	SetAside []string `json:"set_aside,omitempty"`
+}
+
+// RestoredContainer is a container rule 5.1 restored the copies under.
+type RestoredContainer struct {
+	ID       string `json:"id"`
+	Finished string `json:"finished"`
 }
 
 func rollbackTag(entry, op string) string { return rollbackRepo + ":" + entry + "-" + op }
@@ -221,16 +242,55 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 			return nil, fmt.Errorf("it isn't answering now, so it isn't updated (%v)", err)
 		}
 	}
-	if ent.Settings != "" {
-		// Rule 6's copies come with this step's next part; until then an
-		// entry with something to copy is refused before anything changes.
-		return nil, errCopiesNotYet
+	run := &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest}
+	if !ent.Copies.empty() {
+		// Rule 6's checks, once before anything stops: each settings folder,
+		// what its row names (no link, nothing but plain files), a
+		// filesystem that renames without replacing, and room.
+		totals := map[string]int64{}
+		run.Folders = map[string]string{}
+		for _, svc := range ent.Services {
+			folder, err := e.settingsFolder(ctx, ent, svc)
+			if err != nil {
+				return nil, err
+			}
+			if _, twice := totals[folder]; twice {
+				return nil, fixedErr("its containers share one settings folder")
+			}
+			n, err := checkFolder(folder, ent.Copies)
+			if err != nil {
+				return nil, err
+			}
+			totals[folder], run.Folders[svc] = n, folder
+		}
+		if err := e.room(totals); err != nil {
+			return nil, err
+		}
 	}
-	return &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest}, nil
+	return run, nil
 }
 
-// errCopiesNotYet refuses, for now, an entry whose update copies databases.
-const errCopiesNotYet = fixedErr("its databases' copies aren't built yet, so the Store doesn't update it")
+// checkFolder is rule 4.1's look at one settings folder: what its row lists
+// (refused at a link or anything but a plain file) and its total, and that
+// its filesystem renames without replacing.
+func checkFolder(folder string, row CopyRow) (int64, error) {
+	fd, err := openDirNoLinks(folder)
+	if err != nil {
+		if errors.Is(err, errNotPlain) {
+			return 0, errNotPlain
+		}
+		return 0, fixedErr("its settings folder can't be opened")
+	}
+	defer syscall.Close(fd)
+	files, _, err := listCopies(fd, row)
+	if err != nil {
+		return 0, err
+	}
+	if err := renameCheck(fd); err != nil {
+		return 0, err
+	}
+	return totalOf(files), nil
+}
 
 // sameSettings is rule 3: each service's settings hash, with its image set to
 // made, equals its container's label.
@@ -299,7 +359,12 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	if err := e.step(op, "compose's dry run shows only this entry's containers recreated"); err != nil {
 		return err
 	}
-	// 4.6 (rule 6's copies) comes with this step's next part.
+	// 4.6: stop, copy, and check nothing started it meanwhile.
+	if !ent.Copies.empty() {
+		if err := e.copyDatabases(ctx, op); err != nil {
+			return err
+		}
+	}
 	// 4.7: recreate.
 	if err := e.setPhase(op, phaseRecreating); err != nil {
 		return err
@@ -618,4 +683,142 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 		return e.writeUpdates(u)
 	}
 	return nil
+}
+
+// copyDatabases is rule 4.6: stop the containers, check the folders and
+// room again, stream and sync every copy, check each container is still
+// stopped with the FinishedAt it stopped with (nothing started it mid-copy),
+// check a restore would fit, and only then record copies_complete. A
+// refusal here is put back, which restores nothing, and the entry reads
+// update (nothing was wrong with the image).
+func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
+	run := op.Update
+	ent := run.Entry
+	if err := e.setPhase(op, phaseStopping); err != nil {
+		return err
+	}
+	if _, err := e.Run.Run(ctx, "docker", append([]string{"stop"}, ent.Services...)...); err != nil {
+		return fixedErr("its containers couldn't be stopped")
+	}
+	run.Stopped = map[string]string{}
+	for _, svc := range ent.Services {
+		running, fin, err := e.finishedAt(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if running {
+			return fixedErr("its container was started again as it was stopped")
+		}
+		run.Stopped[svc] = fin
+	}
+	if err := e.setPhase(op, phaseCopying); err != nil {
+		return err
+	}
+	totals := map[string]int64{}
+	lists := map[string][]listed{}
+	for _, svc := range ent.Services {
+		folder, err := e.settingsFolder(ctx, ent, svc)
+		if err != nil {
+			return err
+		}
+		if folder != run.Folders[svc] {
+			return fixedErr("its settings folder isn't the one it had when the update began")
+		}
+		fd, err := openDirNoLinks(folder)
+		if err != nil {
+			return err
+		}
+		files, skipped, err := listCopies(fd, ent.Copies)
+		syscall.Close(fd)
+		if err != nil {
+			return err
+		}
+		lists[svc], totals[folder] = files, totalOf(files)
+		for _, s := range skipped {
+			run.Skipped = append(run.Skipped, svc+": "+s)
+		}
+	}
+	if err := e.room(totals); err != nil {
+		return err
+	}
+	run.Copies = nil
+	for _, svc := range ent.Services {
+		fd, err := openDirNoLinks(run.Folders[svc])
+		if err != nil {
+			return err
+		}
+		for _, f := range lists[svc] {
+			if e.stopping() {
+				syscall.Close(fd)
+				return errStopping
+			}
+			c, err := e.copyOut(op, svc, fd, f.rel)
+			if err != nil {
+				syscall.Close(fd)
+				if errors.Is(err, errNotPlain) {
+					return errNotPlain
+				}
+				return fmt.Errorf("%s couldn't be copied: %v", f.rel, err)
+			}
+			run.Copies = append(run.Copies, c)
+		}
+		syscall.Close(fd)
+		e.logf(op.ID, "✓ copied %d of %s's files", len(lists[svc]), svc)
+	}
+	if err := syncDirs(filepath.Join(e.opDir(op.ID), "copies")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, svc := range ent.Services {
+		running, fin, err := e.finishedAt(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if running || fin != run.Stopped[svc] {
+			return fixedErr("its container was started while its databases were copied")
+		}
+	}
+	// A restore would fit, now that the copies are written.
+	need := map[uint64]int64{}
+	where := map[uint64]string{}
+	for folder, n := range totals {
+		dev, err := devOf(folder)
+		if err != nil {
+			return err
+		}
+		need[dev] += n
+		where[dev] = folder
+	}
+	for dev, n := range need {
+		free, err := e.free(where[dev])
+		if err != nil {
+			return err
+		}
+		if uint64(n)+copyMargin > free {
+			return errNoRoom
+		}
+	}
+	run.CopiesComplete = true
+	return e.step(op, "copied its databases")
+}
+
+// finishedAt reads whether a container runs and its State.FinishedAt.
+func (e *Engine) finishedAt(ctx context.Context, svc string) (bool, string, error) {
+	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format", "{{json .State.Running}} {{json .State.FinishedAt}}", svc)
+	if err != nil {
+		if strings.Contains(out, "No such") {
+			return false, "", fixedErr("its container isn't there")
+		}
+		return false, "", fixedErr("its container couldn't be read")
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	f := strings.Fields(lines[len(lines)-1])
+	if len(f) != 2 {
+		return false, "", fixedErr("its container couldn't be read")
+	}
+	var running bool
+	var fin string
+	if json.Unmarshal([]byte(f[0]), &running) != nil || json.Unmarshal([]byte(f[1]), &fin) != nil {
+		return false, "", fixedErr("its container couldn't be read")
+	}
+	return running, fin, nil
 }

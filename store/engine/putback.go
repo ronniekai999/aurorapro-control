@@ -8,6 +8,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -25,8 +26,12 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 		return errors.New("the operation has no update record")
 	}
 	ent := run.Entry
-	// 5.1: the copies are restored only once copies_complete is recorded
-	// (rule 6's copies come with this step's next part).
+	// 5.1: the copies, restored only once copies_complete is recorded.
+	if run.CopiesComplete {
+		if err := e.restoreCopies(ctx, op); err != nil {
+			return err
+		}
+	}
 
 	// 5.2: the old image back onto the reference its containers were made
 	// from, and for a reference change, the new reference back as it was.
@@ -163,4 +168,126 @@ func (e *Engine) composeUp(ctx context.Context, ent UpdateEntry, svcs []string, 
 	}
 	_, err := e.Run.Run(ctx, "docker", append(append(args, "up", "-d", "--no-deps"), svcs...)...)
 	return err
+}
+
+// liveContainer is what rule 5 reads of a container now: its own id, the
+// image it was made from, whether it runs and when it last stopped.
+type liveContainer struct {
+	ID, Image, Finished string
+	Running             bool
+}
+
+func (e *Engine) live(ctx context.Context, svc string) (liveContainer, bool, error) {
+	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format",
+		`{{json .Name}} {{json .Id}} {{json .Image}} {{json .State.Running}} {{json .State.FinishedAt}}`, svc)
+	if err != nil {
+		if strings.Contains(out, "No such") {
+			return liveContainer{}, false, nil
+		}
+		return liveContainer{}, false, fixedErr("its container couldn't be read")
+	}
+	line := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, `"/`) {
+			line = l
+		}
+	}
+	var name string
+	var c liveContainer
+	dec := json.NewDecoder(strings.NewReader(line))
+	for _, v := range []any{&name, &c.ID, &c.Image, &c.Running, &c.Finished} {
+		if err := dec.Decode(v); err != nil {
+			return liveContainer{}, false, fixedErr("its container couldn't be read")
+		}
+	}
+	if name != "/"+svc {
+		return liveContainer{}, false, nil
+	}
+	return c, true, nil
+}
+
+// restoreCopies is rule 5.1 once copies_complete is recorded: stop each
+// container whose restore isn't skipped, restore its copies, and check each
+// is still stopped with the FinishedAt it stopped with. One found started is
+// stopped and restored once more; started again, or a restore that fails,
+// and the put-back stops here with the containers left stopped (down and
+// intact beats up on a half-restored database). Once it passes, restored is
+// saved with each container's id and FinishedAt.
+//
+// A later pass (restored already recorded) skips a container's restore when
+// it's the one restored, still stopped with the same FinishedAt (nothing has
+// run since), or one made from the rollback image (the old version, back on
+// the restored files: what it wrote since stays), but never for an entry
+// that updates itself (Plex), or when it's missing (nothing ran through it).
+func (e *Engine) restoreCopies(ctx context.Context, op *Op) error {
+	run := op.Update
+	ent := run.Entry
+	var todo []string
+	for _, svc := range ent.Services {
+		if run.Restored != nil {
+			c, ok, err := e.live(ctx, svc)
+			if err != nil {
+				return err
+			}
+			r, was := run.Restored[svc]
+			switch {
+			case !ok:
+				continue
+			case c.Image == run.Running && !ent.SelfUpdating:
+				continue
+			case was && c.ID == r.ID && !c.Running && c.Finished == r.Finished:
+				continue
+			}
+		}
+		todo = append(todo, svc)
+	}
+	if len(todo) == 0 {
+		return nil
+	}
+	for tries := 0; ; tries++ {
+		if _, err := e.Run.Run(ctx, "docker", append([]string{"stop"}, todo...)...); err != nil {
+			return fixedErr("its containers couldn't be stopped to restore its databases")
+		}
+		stopped := map[string]liveContainer{}
+		for _, svc := range todo {
+			c, ok, err := e.live(ctx, svc)
+			if err != nil {
+				return err
+			}
+			if ok {
+				stopped[svc] = c
+			}
+		}
+		for _, svc := range todo {
+			if err := e.restoreDir(op, svc); err != nil {
+				e.logf(op.ID, "✗ %s's copies couldn't be restored: %v", svc, err)
+				return fixedErr("its databases couldn't be restored, so it's left stopped; aurora-store recover tries again")
+			}
+		}
+		started := false
+		for _, svc := range todo {
+			c, ok, err := e.live(ctx, svc)
+			if err != nil {
+				return err
+			}
+			if was, had := stopped[svc]; ok && (c.Running || !had || c.ID != was.ID || c.Finished != was.Finished) {
+				started = true
+			}
+		}
+		if !started {
+			if run.Restored == nil {
+				run.Restored = map[string]RestoredContainer{}
+			}
+			for _, svc := range todo {
+				c := stopped[svc]
+				run.Restored[svc] = RestoredContainer{ID: c.ID, Finished: c.Finished}
+			}
+			e.logf(op.ID, "✓ its databases are restored")
+			return e.save(op)
+		}
+		if tries > 0 {
+			return fixedErr("its container was started while its databases were restored, twice, so it's left stopped; aurora-store recover tries again")
+		}
+		e.logf(op.ID, "! a container was started while its databases were restored: stopped and restored once more")
+	}
 }
