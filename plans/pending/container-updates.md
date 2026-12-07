@@ -198,7 +198,7 @@ These rules hold in every step below.
    warning, never `rolled_back`. It refuses while the container's own reference no longer names the
    image it runs (that would bring a new image in with no copies). The page and Lumi don't
    offer it.
-   **The dry-run guard**: `docker compose up -d --no-deps --dry-run <service>` (with the
+   **The dry-run guard**: `docker compose up -d --no-deps --dry-run <service> --pull=never` (with the
    scratch override for apply-settings), run once the tag has moved (rule 4.3) and before
    anything is stopped, refusing unless every line of its output is one the step's test pins,
    for the compose version CI and the server both run, as recreating only that service's
@@ -267,7 +267,14 @@ These rules hold in every step below.
       `copies_complete` in the op (saved). A refusal or a restarted container here runs the
       put-back (which restores nothing: `copies_complete` isn't recorded) and stops an Update all run, and the entry reads `update` (nothing
       was wrong with the image);
-   7. `docker compose up -d --no-deps <service>`;
+   7. `docker compose up -d --no-deps <service> --pull=never` (every compose up of an
+      update or a put-back, and the guard's dry run, ends so: compose then never pulls,
+      whatever a service's `pull_policy` says; with `always` it would pull over the
+      candidate, or over the old image a put-back tags back, and the dry run's `Pulling`
+      line refused every update: measured on compose 5.8.1, Dec 7); then each new
+      container must be made from the candidate: one made from another image (a pull or
+      tag outside the Store moved the reference between rule 4.3 and here) is put back,
+      and the entry reads `update` (the candidate wasn't what ran);
    8. wait for the probe (rule 8), up to a started app's 10 minutes, ending early when it
       exits, dies or restarts three times.
 5. **Put back**: the op's one undo, `put_back`, run live on any failure or refusal after rule
@@ -275,7 +282,16 @@ These rules hold in every step below.
    everything from the op's record and the containers' live state, never from which steps
    the journal marked done, so running it again (after a crash, an engine stop, or a failed
    pass and `aurora-store recover`) always starts from the top, redoes only what isn't
-   already so, and never throws away what the old version has written since it was back:
+   already so, and never throws away what the old version has written since it was back.
+   First, what a compose recreate cut short left: compose 5.8.1 recreates a container by
+   making the new one as `<old id's first 12>_<name>`, then stopping and removing the old
+   and renaming the new (measured Dec 7), so an engine killed in between (the update's
+   recreate or a put-back's) leaves a container of that name, and compose's dry run names
+   it, which the guard refuses at every pass. One with the service's compose labels in
+   the entry's project that never started holds nothing the app wrote, and is removed
+   (`docker rm`, never forced, never its volumes; the op's log says so); one that has run
+   stops the put-back, `rollback_failed`, naming it, for a person (what it ran on isn't
+   known). A real test kills the engine mid-recreate (its old version slow to stop).
    1. When the op's record says `copies_complete`: stop each container whose restore isn't
       skipped (below; a skipped old version keeps running), then restore the copies (rule
       6: compare, set aside what differs or is new, side files
@@ -382,7 +398,10 @@ These rules hold in every step below.
    Afterwards the entry reads `failed last time` when the put-back followed a failed probe or
    start (except step 1.3's "can't tell" cases), and `update` when it followed an engine
    stop, a crash, a refusal before any container changed, or rule 4.6's refusal after the
-   stop (but for a Caddy validate refusal that the old image passes, rule 4.5). While an op is `rollback_failed`, the Store refuses new ops, as today,
+   stop (but for a Caddy validate refusal that the old image passes, rule 4.5). Put back for
+   something other than the image, the entry keeps the check's reason unless the put-back has
+   its own (the guard's), and a candidate that failed before (a Try again the guard
+   refused) reads `failed last time` again, as the next check would read it. While an op is `rollback_failed`, the Store refuses new ops, as today,
    and the page, Lumi and the op's log say so plainly.
 6. **Databases**: what each entry copies is its row of "What each entry copies" above; an
    entry whose row says nothing skips this rule. The path and link checks below run once
@@ -548,7 +567,15 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     put-back removed a container, then recover (the container made, nothing restored
     again); a crash between that removal and compose, then recover (the same); a tag
     moved by a pull between the retag and compose (treated as ran, restored again); a
-    "Try again" that succeeds (the `failed last time` mark dropped); each asserting the running
+    "Try again" that succeeds (the `failed last time` mark dropped); an engine killed
+    mid-command, recovered by a new engine on the same folders (mid-stop with one of a
+    pair stopped, between two files of the copy, mid-recreate with one of a pair made,
+    and inside compose's own recreate, its temporary `<12 hex>_<name>` container left);
+    a setting changed while the old container is still there (made again with it, the
+    other of the pair started as it was); an orphan container in the project (the
+    update refused); a service with `pull_policy: always` (updated, and put back,
+    without a pull); recover's restore-once rule shown by a file the old version wrote
+    after the first restore, kept; each asserting the running
     image id, the tags, and a restored database file's content, owner, group and mode.
   - `aurora-store updates apply <name>` as root, passing the running image and candidate ids
     it reads from `updates.json` at that moment. It, and `aurora-store recover` for an update
@@ -914,6 +941,8 @@ drafts 3.2 (`plans/pending/desktop-drafts.md`).
 | Apps with no copy row | A draft or a later catalog app copies its whole settings folder, link-safe, refused above 2 GiB; every catalog app must have a row (implementer's choice, for Ronnie's sign-off) | A draft still gets copies, as Ronnie asked for every update |
 | A desktop draft's copies | Its home folder but `.cache`, still refused above 2 GiB of what's left, and the Updates tab says up front when a desktop is too big (Ronnie, Dec 6) | A browser's or Steam's cache is most of a desktop's folder and nothing a version migrates |
 | A file with its copy's bytes but another owner, group or mode | Written back like any file that differs (implementer's choice, Dec 7) | The old version may not open a database the new one handed to another user |
+| What a cut-short compose recreate leaves | A put-back removes the `<12 hex>_<name>` container compose left in the entry's project when it never started; one that has run stops the put-back for a person (implementer's choice, Dec 7, for Ronnie's sign-off) | Left, its name is in every dry run and the guard refuses every put-back; a container that never started holds nothing the app wrote |
+| Compose's pulls during an update | Never: every compose up of an update or a put-back, and its dry run, runs with `--pull=never` (implementer's choice, Dec 7) | A service's `pull_policy: always` would replace the candidate or the old image just tagged back with whatever the registry has |
 | settings_up's two real-Docker scenarios in step 1.2's list | Moved to step 1.2b, which has `apply-settings` and `settings_up` (implementer's choice, Dec 7) | 1.2 has no op that runs them |
 | Refusals in Update all | Refused before anything changed (images changed since the list, rule 4.1's checks or rule 6's first checks): skipped, and the run goes on. Refused after the tag moved (the dry-run guard, Caddy's validate, rule 6's checks after the stop, a container restarted mid-copy): put back, and the run stops; Caddy's validate refusal reads `failed last time` only when the old image passes the same config (implementer's choice, for Ronnie's sign-off) | Nothing changed in the first cases; in the others something did, and the safe answer is to stop |
 | A put-back run again | It never restores the copies over what the old version has written since it came back (but for Plex while it updates itself), unless `recover --restore-again` asks (implementer's choice, for Ronnie's sign-off) | A second pass after a slow probe would otherwise roll Plex's watch state or the arrs' history back to before the update |

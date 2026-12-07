@@ -245,8 +245,11 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   own `aurora-store/rollback:<entry>-<op>` (and `-ref`) tags and moves the entry's own
   tag; stops, starts and recreates that entry's containers in their project (compose for
   its services alone, behind the dry-run guard), and, in a put-back, removes a stopped
-  container not made from the rollback image before compose makes it afresh (never its
-  volumes, never forced); in the entry's settings folder (the host folder mounted at its
+  container not made from the rollback image before compose makes it afresh, and a
+  container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
+  name in the entry's project that never started (never its volumes, never forced); a
+  week after the op ended (rule 7), removes its rollback tags by name and an image they
+  alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
   owner, group and mode, renames aside each file it replaces
   (`<name>.aurora-store-<op>`, kept), and makes and removes one empty
@@ -321,9 +324,25 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   a test rename and room) refuse before anything is journaled or changed. The dry-run
   guard (`docker compose up -d --no-deps --dry-run`, before anything stops and before
   each compose a put-back runs) refuses unless every line is one `dryLineRE` pins (the
-  lines of compose 5.7.0 and 5.8.1, the server's, Dec 6; a real-Docker test pins them):
-  any warning refuses, a changed network or orphan containers in the project included,
-  and a compose upgrade refuses every update until a reviewed PR adds its lines. The
+  lines of compose 5.8.1, the server's version on Dec 6; a real-Docker test pins them):
+  any warning refuses, a changed network or an orphan container in the project (stopped
+  or running) included, and a compose upgrade refuses every update until a reviewed PR
+  adds its lines. Every compose up of an update or a put-back, and its dry run, ends
+  `--pull=never`: compose never pulls then, whatever a service's `pull_policy` says.
+  After the recreate each new container must be made from the candidate (a tag moved
+  meanwhile is put back, the candidate not blamed). A Store app whose catalog has
+  `FirstLogin.Made` (Speedtest Tracker) answers its update's probe only with its
+  database there and that check passing, as an install's first start must. A put-back
+  first removes what a cut-short compose recreate left (compose 5.8.1 makes the new
+  container as `<old id's first 12>_<name>`, then removes the old and renames it; its
+  dry run names that container, so the guard would refuse every put-back): one in the
+  entry's project that never started; one that has run stops the put-back,
+  `rollback_failed`, for a person. A put-back for something other than the image (the
+  guard, a crash, a stop) leaves the list's reason unless it has its own, and a
+  candidate that failed before reads `failed last time` again. `aurora-store status
+  <op>` shows the version a self-updating entry ran before its update (Plex's, to pin
+  `VERSION` to) and what a whole copy left out (not a plain file); the op's log says
+  the version, and only how many were left out. The
   rename check runs once on each filesystem a listed file is on (a mount inside a
   settings folder included), and renames to a name not there (one there gets EEXIST
   from the kernel before the filesystem is asked, so it can't tell a FUSE or NFS folder

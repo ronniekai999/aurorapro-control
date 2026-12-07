@@ -210,3 +210,82 @@ func TestKey(t *testing.T) {
 		t.Errorf("no answer: %v", err)
 	}
 }
+
+// HealthAt asks an address an update read from Docker (rule 4.8): only a
+// 200 answers, a redirect isn't followed, and anything but an IP address
+// and port, or a path, is refused before a request is made.
+func TestHealthAt(t *testing.T) {
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked++
+		switch r.URL.Path {
+		case "/ok":
+			w.WriteHeader(200)
+		case "/moved":
+			http.Redirect(w, r, "/ok", http.StatusFound)
+		default:
+			w.WriteHeader(500)
+		}
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	ctx := context.Background()
+	if err := (HTTP{}).HealthAt(ctx, addr, "/ok"); err != nil {
+		t.Errorf("a 200: %v", err)
+	}
+	for path, want := range map[string]string{"/broken": "answered 500", "/moved": "answered 302"} {
+		if err := (HTTP{}).HealthAt(ctx, addr, path); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", path, err, want)
+		}
+	}
+	n := asked
+	for _, c := range [][2]string{{"localhost:" + strconv.Itoa(port(t, srv.URL)), "/ok"}, {"127.0.0.1:0", "/ok"}, {"127.0.0.1", "/ok"}, {addr, "ok"}} {
+		if err := (HTTP{}).HealthAt(ctx, c[0], c[1]); err == nil {
+			t.Errorf("%q %q was asked", c[0], c[1])
+		}
+	}
+	if asked != n {
+		t.Errorf("a refused address or path made %d requests", asked-n)
+	}
+}
+
+// PlexVersion reads the version attribute of Plex's /identity answer, and
+// nothing else: another answer, a redirect, or another element is no version.
+func TestPlexVersion(t *testing.T) {
+	body := map[string]string{
+		"plex":  `<?xml version="1.0" encoding="UTF-8"?><MediaContainer size="0" claimed="1" version="1.41.3.9314-a0bfb8370"></MediaContainer>`,
+		"other": `<?xml version="1.0"?><Response version="9.9"/>`,
+		"text":  `not xml`,
+	}
+	var serve string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/identity" {
+			w.WriteHeader(404)
+			return
+		}
+		switch serve {
+		case "moved":
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		case "500":
+			w.WriteHeader(500)
+		default:
+			w.Write([]byte(body[serve]))
+		}
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	ctx := context.Background()
+	serve = "plex"
+	if v, err := (HTTP{}).PlexVersion(ctx, addr); err != nil || v != "1.41.3.9314-a0bfb8370" {
+		t.Errorf("Plex's answer: %q %v", v, err)
+	}
+	for _, s := range []string{"other", "text", "moved", "500"} {
+		serve = s
+		if v, err := (HTTP{}).PlexVersion(ctx, addr); err == nil {
+			t.Errorf("%s read as version %q", s, v)
+		}
+	}
+	if _, err := (HTTP{}).PlexVersion(ctx, "localhost:32400"); err == nil {
+		t.Error("a name, not an address, was asked")
+	}
+}

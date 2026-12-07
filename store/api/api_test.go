@@ -85,6 +85,12 @@ func setupServer(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *S
 // setupAs is setupServer with the caller's uid as a knob (0 to start).
 func setupAs(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Server, *atomic.Int64) {
 	t.Helper()
+	return setupRun(t, probe, nil)
+}
+
+// setupRun is setupAs with the engine's runner given (nil: fakeRun).
+func setupRun(t *testing.T, probe engine.Prober, run engine.Runner) (*Client, *engine.Engine, *Server, *atomic.Int64) {
+	t.Helper()
 	root := t.TempDir()
 	stack := filepath.Join(root, "stack")
 	for _, d := range []string{"caddy-apps", "../appdata", "../proc"} {
@@ -105,7 +111,10 @@ func setupAs(t *testing.T, probe engine.Prober) (*Client, *engine.Engine, *Serve
 			t.Fatal(err)
 		}
 	}
-	e := engine.New(stack, filepath.Join(root, "state"), fakeRun{appdata: filepath.Join(root, "appdata")}, probe)
+	if run == nil {
+		run = fakeRun{appdata: filepath.Join(root, "appdata")}
+	}
+	e := engine.New(stack, filepath.Join(root, "state"), run, probe)
 	e.ProcNet = filepath.Join(root, "proc")
 	e.Chown = func(string, int, int) error { return nil }
 	e.HealthTimeout, e.AddressTimeout, e.KeyTimeout, e.Poll = 5*time.Second, time.Second, 20*time.Millisecond, 5*time.Millisecond

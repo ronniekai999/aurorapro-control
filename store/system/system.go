@@ -128,9 +128,10 @@ func (h HTTP) PlexVersion(ctx context.Context, addr string) (string, error) {
 		return "", fmt.Errorf("answered %d", resp.StatusCode)
 	}
 	var mc struct {
+		XMLName xml.Name
 		Version string `xml:"version,attr"`
 	}
-	if err := xml.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&mc); err != nil {
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&mc); err != nil || mc.XMLName.Local != "MediaContainer" {
 		return "", errors.New("its answer isn't Plex's identity")
 	}
 	return mc.Version, nil

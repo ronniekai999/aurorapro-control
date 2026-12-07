@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -136,5 +137,118 @@ func TestCheckNowIsRefusedWhileAnOpWasntPutBack(t *testing.T) {
 	var ae *Error
 	if err := c.Do(context.Background(), "POST", "/v1/updates/check", struct{}{}, nil); !errors.As(err, &ae) || ae.Status != 409 || !strings.Contains(ae.Message, "put back") {
 		t.Fatalf("Check now with an op not put back: %v", err)
+	}
+}
+
+// An update through the API: root's (the page's tab comes with step 2.1),
+// its body checked, the image ids it names passed to the engine (which
+// refuses ones that changed since the list was shown), and 409 while an
+// op holds the engine's lock.
+func TestTheApplyRouteIsRootsAndPassesItsImagesToTheEngine(t *testing.T) {
+	release := make(chan struct{})
+	c, e, srv, uid := setupAs(t, slowProbe{release: release})
+	ctx := context.Background()
+	var ae *Error
+	uid.Store(pageUID)
+	if err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "sonarr"}, nil); !errors.As(err, &ae) || ae.Status != 403 {
+		t.Fatalf("the page can't apply before step 2.1: %v", err)
+	}
+	uid.Store(0)
+	if err := c.Do(ctx, "POST", "/v1/updates/apply", struct{ Name int }{1}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("a bad body: %v", err)
+	}
+	if err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "nothing-like-it"}, nil); !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "isn't on the Store's update list") {
+		t.Fatalf("an entry not on the list: %v", err)
+	}
+	// The list as a check left it: sonarr has an update from a to b.
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	list := `{"checked":"2026-12-07T08:17:00Z","entries":[{"name":"sonarr","state":"update","running":"` + a + `","candidate":"` + b + `"}]}`
+	if err := os.MkdirAll(e.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.StateDir, "updates.json"), []byte(list), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "sonarr", Running: a, Candidate: a}, nil); !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "changed since the list was shown") {
+		t.Fatalf("a candidate other than the list's: %v", err)
+	}
+	// An install holding the engine's lock (its probe waits): 409.
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	var started Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash}, &started); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "sonarr", Running: a, Candidate: b}, nil)
+	close(release)
+	srv.Wait()
+	if !errors.As(err, &ae) || ae.Status != 409 {
+		t.Fatalf("while an install runs: %v", err)
+	}
+}
+
+// heldRmRun is fakeRun whose docker rm -f waits for release (reached closed
+// once it does): a put-back held mid-way.
+type heldRmRun struct {
+	fakeRun
+	reached, release chan struct{}
+	once             *sync.Once
+}
+
+func (r heldRmRun) Run(ctx context.Context, name string, args ...string) (string, error) {
+	if len(args) > 1 && args[0] == "rm" && args[1] == "-f" {
+		r.once.Do(func() { close(r.reached) })
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return r.fakeRun.Run(ctx, name, args...)
+}
+
+// An op recover is putting back reads as running while it does (an op left
+// running by a crash reads interrupted before), then as it ended.
+func TestAnOpRecoverPutsBackReadsAsRunningMeanwhile(t *testing.T) {
+	run := heldRmRun{reached: make(chan struct{}), release: make(chan struct{}), once: &sync.Once{}}
+	c, e, srv, _ := setupRun(t, slowProbe{}, run)
+	var let sync.Once
+	letGo := func() { let.Do(func() { close(run.release) }) }
+	t.Cleanup(letGo) // before setupRun's srv.Wait, so a failed check doesn't hang it
+	ctx := context.Background()
+	const id = "20261207-000000-abcd"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	op := `{"id":"` + id + `","kind":"install","app":"bazarr","state":"running","undo":[{"kind":"compose_down","app":"bazarr"}]}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var st OpStatus
+	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &st); err != nil || st.State != "interrupted" {
+		t.Fatalf("before recover: %s %v", st.State, err)
+	}
+	if err := c.Do(ctx, "POST", "/v1/recover", RecoverRequest{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-run.reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("recover never reached the op's undo")
+	}
+	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &st); err != nil || st.State != "running" {
+		t.Fatalf("while recover puts it back: %s %v", st.State, err)
+	}
+	var ae *Error
+	if err := c.Do(ctx, "POST", "/v1/recover", RecoverRequest{}, nil); !errors.As(err, &ae) || ae.Status != 409 {
+		t.Fatalf("a second recover meanwhile: %v", err)
+	}
+	letGo()
+	srv.Wait()
+	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &st); err != nil || st.State != "rolled_back" {
+		t.Fatalf("after recover: %s %v", st.State, err)
 	}
 }

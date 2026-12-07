@@ -746,3 +746,66 @@ func TestServeHandsTheEngineItsStop(t *testing.T) {
 		t.Error("serve doesn't set eng.Stopping from the signal's context")
 	}
 }
+
+// recover follows the engine's recover to its end, and stops (never loops)
+// when the engine no longer has it; an engine from before container updates
+// answers with the outcome at once.
+func TestRecoverFollowsTheEnginesRecoverToItsEnd(t *testing.T) {
+	recoverPoll = time.Millisecond
+	defer func() { recoverPoll = 2 * time.Second }()
+	cases := []struct {
+		name, post, get string
+		want            string // "" for a clean end
+	}{
+		{"ends", `{"started":"2026-12-07T08:00:00Z","running":true,"problems":[]}`,
+			`{"started":"2026-12-07T08:00:00Z","ended":"2026-12-07T08:01:00Z","running":false,"problems":[]}`, ""},
+		{"problems", `{"started":"2026-12-07T08:00:00Z","running":true,"problems":[]}`,
+			`{"started":"2026-12-07T08:00:00Z","running":false,"problems":["put_back sonarr: no"]}`, "couldn't be put back"},
+		{"lost", `{"started":"2026-12-07T08:00:00Z","running":true,"problems":[]}`,
+			`{"running":false,"problems":[]}`, "no longer has this recover"},
+		{"an older engine", `{"problems":["put_back x: no"]}`, "", "couldn't be put back"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			gets := 0
+			mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == "POST" && r.URL.Path == "/v1/recover":
+					w.WriteHeader(202)
+					w.Write([]byte(c.post))
+				case r.Method == "GET" && r.URL.Path == "/v1/recover" && c.get != "":
+					if gets++; gets == 1 {
+						w.Write([]byte(`{"started":"2026-12-07T08:00:00Z","running":true,"problems":[]}`))
+						return
+					}
+					w.Write([]byte(c.get))
+				default:
+					w.WriteHeader(405)
+				}
+			})
+			sock := filepath.Join(t.TempDir(), "s.sock")
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hs := &http.Server{Handler: mux}
+			go hs.Serve(ln)
+			defer hs.Close()
+			t.Setenv("AURORA_STORE_SOCKET", sock)
+			stdout := os.Stdout
+			os.Stdout, _ = os.Open(os.DevNull)
+			defer func() { os.Stdout = stdout }()
+			done := make(chan error, 1)
+			go func() { done <- recoverCmd(nil) }()
+			select {
+			case err := <-done:
+				if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+					t.Errorf("%v, want %q", err, c.want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("recover never ended")
+			}
+		})
+	}
+}

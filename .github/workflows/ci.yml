@@ -134,15 +134,18 @@ jobs:
         run: |
           set -eu
           # The containerd image store: image ids are index digests, and an
-          # old candidate's removal follows that store's rules.
+          # old candidate's removal follows that store's rules. The label is
+          # what the tests' guard asks of a scratch daemon (this runner's own
+          # daemon, thrown away with it).
           if [ -s /etc/docker/daemon.json ]; then
-            sudo jq '.features["containerd-snapshotter"] = true' /etc/docker/daemon.json > /tmp/daemon.json
+            sudo jq '.features["containerd-snapshotter"] = true | .labels = ((.labels // []) + ["aurora-store-scratch=yes"])' /etc/docker/daemon.json > /tmp/daemon.json
           else
-            echo '{"features":{"containerd-snapshotter":true}}' > /tmp/daemon.json
+            echo '{"features":{"containerd-snapshotter":true},"labels":["aurora-store-scratch=yes"]}' > /tmp/daemon.json
           fi
           sudo install -D -m 644 /tmp/daemon.json /etc/docker/daemon.json
           sudo systemctl restart docker
           docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1 || { docker info; echo "the daemon isn't on the containerd image store"; exit 1; }
+          docker info --format '{{json .Labels}}' | grep -q '"aurora-store-scratch=yes"' || { docker info; echo "the daemon doesn't carry the scratch label"; exit 1; }
           docker version
           # Compose 5.8.1, checked against its release's published sha256; the
           # dry-run guard's pinned lines are this version's.
@@ -160,6 +163,7 @@ jobs:
           mkdir -p /tmp/scratch-image && echo x > /tmp/scratch-image/x
           printf 'FROM scratch\nCOPY x /x\n' > /tmp/scratch-image/Dockerfile
           docker buildx build -q --push -t localhost:5000/scratch-test:latest /tmp/scratch-image
+          sudo apt-get update -q >/dev/null
           sudo apt-get install -y -q bindfs >/dev/null
           # The link is root's, in a folder of root's: root doesn't follow
           # another user's link in a sticky folder like /tmp

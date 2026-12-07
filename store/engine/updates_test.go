@@ -79,6 +79,17 @@ type updDocker struct {
 	seq      int
 	versions map[string]string   // service -> the VERSION compose gives it
 	preUp    func(svcs []string) // before a compose up makes containers (lock held)
+	// pending: image ids whose app, asked by docker exec (an app's
+	// FirstLogin.Made), says a migration is still to run (exit 1).
+	pending map[string]bool
+	// temps: containers compose's recreate left under a temporary name
+	// (<12 hex>_<service>), by name.
+	temps map[string]tempContainer
+}
+
+type tempContainer struct {
+	service, dir     string // its compose labels: service, and project working dir
+	started, running bool
 }
 
 // Output is stdout alone, as system.Exec's: a failed command prints nothing

@@ -660,9 +660,10 @@ func storeDomain(address string) string {
 // follow prints an op's log as it runs, until it ends.
 func follow(op string) error {
 	seen := 0
+	c := client() // one connection for the whole follow, not one a second
 	for {
 		var s api.OpStatus
-		if err := client().Do(context.Background(), "GET", "/v1/ops/"+op, nil, &s); err != nil {
+		if err := c.Do(context.Background(), "GET", "/v1/ops/"+op, nil, &s); err != nil {
 			return err
 		}
 		for ; seen < len(s.Log); seen++ {
@@ -721,21 +722,42 @@ func recoverCmd(args []string) error {
 		usage(2)
 	}
 	ctx := context.Background()
+	c := client()
 	var started api.RecoverStatus
-	if err := client().Do(ctx, "POST", "/v1/recover", req, &started); err != nil {
+	if err := c.Do(ctx, "POST", "/v1/recover", req, &started); err != nil {
 		return err
 	}
+	r := started
+	if started.Started.IsZero() {
+		// An engine from before container updates (the one running until a
+		// deploy restarts it) answers once it has put everything back, with
+		// its problems and no start: that answer is the outcome.
+		return recovered(r)
+	}
 	fmt.Println("putting back what didn't end cleanly (aurora-store activity shows each one)...")
-	var r api.RecoverStatus
 	for {
-		time.Sleep(2 * time.Second)
-		if err := client().Do(ctx, "GET", "/v1/recover", nil, &r); err != nil {
+		time.Sleep(recoverPoll)
+		r = api.RecoverStatus{} // each answer read whole: a field it leaves out is zero
+		if err := c.Do(ctx, "GET", "/v1/recover", nil, &r); err != nil {
 			return err
 		}
-		if !r.Running && !r.Started.Before(started.Started) {
+		if !r.Started.Equal(started.Started) {
+			// The engine keeps the last recover in memory: it restarted
+			// meanwhile (or another recover began after this one ended).
+			return errors.New("the Store's engine no longer has this recover (it restarted meanwhile?); aurora-store activity shows what's left, and aurora-store recover runs it again")
+		}
+		if !r.Running {
 			break
 		}
 	}
+	return recovered(r)
+}
+
+// recoverPoll is how often recoverCmd reads the recover's state again.
+var recoverPoll = 2 * time.Second
+
+// recovered says how a recover ended.
+func recovered(r api.RecoverStatus) error {
 	if len(r.Problems) == 0 {
 		fmt.Println("Nothing left to put back.")
 		return nil
@@ -876,6 +898,17 @@ func status(args []string) error {
 	for _, l := range s.Left {
 		fmt.Println("not put back yet:", l)
 	}
+	if u := s.Update; u != nil {
+		if u.SelfVersion != "" {
+			// The plan's Plex paragraph: the version to set VERSION to in its
+			// compose override before aurora-store recover, when the put-back
+			// failed on the version it downloads on its own.
+			fmt.Println("it updates itself; the version it ran before the update:", u.SelfVersion)
+		}
+		for _, k := range u.Skipped {
+			fmt.Println("left out of its copy (not a plain file):", k)
+		}
+	}
 	return nil
 }
 
@@ -924,7 +957,7 @@ func applyCmd(name string, yes bool) error {
 		what = "try " + name + "'s update again (it failed last time)"
 	}
 	fmt.Printf("%s: %s, from %s to %s.\n", what, st.Reason, short(st.Running), short(st.Candidate))
-	fmt.Println("It's stopped while its databases are copied, then made again from the new image; if it doesn't answer, the old image and its databases are put back.")
+	fmt.Println("Its databases, if it has any, are copied first with its containers stopped; then it's made again from the new image, and if it doesn't answer, its old image (and those copies) are put back.")
 	if !yes && !confirm("Go ahead?") {
 		return errors.New("nothing was changed")
 	}

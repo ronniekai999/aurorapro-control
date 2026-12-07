@@ -93,6 +93,13 @@ type UpdateRun struct {
 	Skipped []string          `json:"skipped,omitempty"`
 	// Stopped is each container's State.FinishedAt once rule 4.6 stopped it.
 	Stopped map[string]string `json:"stopped,omitempty"`
+	// Containers is each service's container as rule 4.1 saw it: one made
+	// again since (a stack update, or compose up from the moved tag, during
+	// the guard) may have run the new version on its files, which are then
+	// never copied as the old version's (rule 4.6).
+	Containers map[string]string `json:"containers,omitempty"`
+	// Dirs are the folders the copied files are in, as they were.
+	Dirs []CopiedDir `json:"dirs,omitempty"`
 	// Restored is rule 5.1's: each container a restore was made for, by
 	// service, with its id and State.FinishedAt after the restore.
 	Restored map[string]RestoredContainer `json:"restored,omitempty"`
@@ -205,6 +212,7 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		return nil, fixedErr("its images changed since the list was shown; check again")
 	}
 	var made string
+	containers := map[string]string{}
 	for i, svc := range ent.Services {
 		c, ok, err := e.inspectContainer(ctx, svc)
 		switch {
@@ -220,6 +228,15 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 			return nil, fixedErr("its containers were made from different image references")
 		}
 		made = c.Image
+		// The container itself, so rule 4.6 can tell one made again since.
+		lc, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return nil, err
+		}
+		if !ok || lc.Image != running {
+			return nil, fixedErr("its images changed since the list was shown; check again")
+		}
+		containers[svc] = lc.ID
 	}
 	if e.candidateID(ctx, name) != candidate {
 		return nil, fixedErr("its images changed since the list was shown; check again")
@@ -244,6 +261,11 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 	if pinned(ref) {
 		return nil, fixedErr("its compose files pin it to a digest")
 	}
+	if pinned(made) {
+		// A put-back tags the old image back onto the reference its
+		// containers were made from, and Docker refuses a digest there.
+		return nil, fixedErr("its containers were made from a digest-pinned reference; make them again from its compose files first")
+	}
 	if err := e.sameSettings(ctx, ent, made); err != nil {
 		return nil, err
 	}
@@ -252,7 +274,7 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 			return nil, fmt.Errorf("it isn't answering now, so it isn't updated (%v)", err)
 		}
 	}
-	run := &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest}
+	run := &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest, Containers: containers}
 	for _, svc := range ent.Services {
 		self, err := e.selfUpdating(ctx, ent, svc)
 		if err != nil {
@@ -386,6 +408,14 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	if err := e.step(op, "kept the running image"); err != nil {
 		return err
 	}
+	if run.SelfVersion != "" {
+		// The plan's Plex paragraph: what to pin VERSION to if the version it
+		// downloads on its own is what fails, shown on the op's page and by
+		// aurora-store status <op>.
+		if err := e.step(op, "it updates itself at every start; before the update it ran version "+run.SelfVersion); err != nil {
+			return err
+		}
+	}
 	// 4.3: the one undo, then the candidate onto the app's own reference.
 	if err := e.push(op, Undo{Kind: "put_back", App: op.App}); err != nil {
 		return err
@@ -420,6 +450,17 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	if err := e.composeUp(ctx, ent, ent.Services, ""); err != nil {
 		run.Failed = true
 		return fixedErr("its new containers couldn't be made")
+	}
+	// Each made from the candidate: a pull or tag outside the Store between
+	// 4.3 and the recreate could have moved the reference compose read.
+	for _, svc := range ent.Services {
+		c, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if !ok || c.Image != run.Candidate {
+			return fixedErr(svc + "'s new container wasn't made from the update's image (its reference moved meanwhile)")
+		}
 	}
 	if err := e.step(op, "made the new containers"); err != nil {
 		return err
@@ -488,7 +529,7 @@ func (e *Engine) dryRunGuard(ctx context.Context, ent UpdateEntry, svcs []string
 		defer os.Remove(scratch)
 		args = append(args, "-f", scratch)
 	}
-	args = append(append(args, "up", "-d", "--no-deps", "--dry-run"), svcs...)
+	args = append(append(append(args, "up", "-d", "--no-deps", "--dry-run"), svcs...), pullNever)
 	out, err := e.Run.Run(ctx, "docker", args...)
 	if err != nil {
 		return errGuard
@@ -672,6 +713,16 @@ func (e *Engine) waitEntry(ctx context.Context, ent UpdateEntry, svc string) err
 		return err
 	}
 	if app.FirstLogin != nil && app.FirstLogin.Made != nil {
+		// Rule 8: LinuxServer's start answers its health path even after a
+		// failed migration, so its database must be there and the app's own
+		// check must pass, as an install's first start must.
+		st, err := e.stack()
+		if err != nil {
+			return err
+		}
+		if !e.hasDatabase(app, st) {
+			return e.noDatabase(app, st)
+		}
 		return e.adminMade(ctx, app)
 	}
 	return nil
@@ -682,7 +733,13 @@ func (e *Engine) waitEntry(ctx context.Context, ent UpdateEntry, svc string) err
 func (e *Engine) ranFor(ctx context.Context, svc string) error {
 	restarts, status, _, ok := e.containerState(ctx, svc)
 	if !ok || status != "running" {
-		delete(e.ranSince, svc)
+		// Every run it was seen in: a container started again (a docker
+		// start leaves RestartCount as it was) runs from now.
+		for k := range e.ranSince {
+			if strings.HasPrefix(k, svc+"#") {
+				delete(e.ranSince, k)
+			}
+		}
 		return fixedErr("its container isn't running")
 	}
 	key := svc + "#" + strconv.Itoa(restarts)
@@ -744,11 +801,24 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 			s.State, s.Reason, s.Running = StateCurrent, "", run.Candidate
 			s.Candidate, s.Digest, s.Failed = "", "", ""
 		case StateFailed:
-			s.State, s.Reason, s.Running = StateFailed, "", run.Running
+			// The check's reason stays (what the candidate is), as the check
+			// leaves it on an entry that failed last time.
+			s.State, s.Running = StateFailed, run.Running
 			s.Candidate, s.Digest = run.Candidate, run.Digest
 			s.Failed = s.candidateKey()
 		default:
-			s.State, s.Reason, s.Running = StateUpdate, run.Reason, run.Running
+			// Put back for something other than the image (the guard, a
+			// crash, a stop): the check's reason stays unless the put-back
+			// has its own, and a candidate that failed before still reads
+			// failed last time (a Try again refused by the guard, say), as
+			// the next check would read it.
+			s.State, s.Running = StateUpdate, run.Running
+			if run.Reason != "" {
+				s.Reason = run.Reason
+			}
+			if s.Failed != "" && s.Failed == s.candidateKey() {
+				s.State = StateFailed
+			}
 		}
 		return e.writeUpdates(u)
 	}
@@ -772,14 +842,19 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 	}
 	run.Stopped = map[string]string{}
 	for _, svc := range ent.Services {
-		running, fin, err := e.finishedAt(ctx, svc)
+		c, ok, err := e.live(ctx, svc)
 		if err != nil {
 			return err
 		}
-		if running {
+		switch {
+		case !ok || c.ID != run.Containers[svc] || c.Image != run.Running:
+			// Made again since rule 4.1: its files may be the new version's
+			// by now, so nothing is copied, and the put-back sees new_ran.
+			return fixedErr("its container was made again since the update began, so nothing was copied")
+		case c.Running:
 			return fixedErr("its container was started again as it was stopped")
 		}
-		run.Stopped[svc] = fin
+		run.Stopped[svc] = c.Finished
 	}
 	if err := e.setPhase(op, phaseCopying); err != nil {
 		return err
@@ -799,10 +874,17 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 			return err
 		}
 		files, skipped, err := listCopies(fd, ent.Copies)
-		syscall.Close(fd)
 		if err != nil {
+			syscall.Close(fd)
 			return err
 		}
+		dirs, err := dirsOf(fd, svc, files)
+		if err != nil {
+			syscall.Close(fd)
+			return err
+		}
+		syscall.Close(fd)
+		run.Dirs = append(run.Dirs, dirs...)
 		lists[svc], totals[folder] = files, totalOf(files)
 		for _, s := range skipped {
 			run.Skipped = append(run.Skipped, svc+": "+s)
@@ -831,6 +913,10 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 				return fmt.Errorf("%s couldn't be copied: %v", f.rel, err)
 			}
 			run.Copies = append(run.Copies, c)
+			if e.crash != nil && e.crash("copied "+svc+"/"+f.rel) {
+				syscall.Close(fd)
+				return errCrash
+			}
 		}
 		syscall.Close(fd)
 		e.logf(op.ID, "✓ copied %d of %s's files", len(lists[svc]), svc)
@@ -839,11 +925,11 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 		return err
 	}
 	for _, svc := range ent.Services {
-		running, fin, err := e.finishedAt(ctx, svc)
+		c, ok, err := e.live(ctx, svc)
 		if err != nil {
 			return err
 		}
-		if running || fin != run.Stopped[svc] {
+		if !ok || c.ID != run.Containers[svc] || c.Running || c.Finished != run.Stopped[svc] {
 			return fixedErr("its container was started while its databases were copied")
 		}
 	}
@@ -868,27 +954,19 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 		}
 	}
 	run.CopiesComplete = true
-	return e.step(op, "copied its databases")
+	msg := fmt.Sprintf("copied its databases (%d %s)", len(run.Copies), plural(len(run.Copies), "file", "files"))
+	if n := len(run.Skipped); n > 0 {
+		// Their names are in the op's record (aurora-store status <op>), not
+		// in its log.
+		msg += fmt.Sprintf("; %d %s that isn't a plain file (a link, a socket, a FIFO) left out", n, plural(n, "thing", "things"))
+	}
+	return e.step(op, msg)
 }
 
-// finishedAt reads whether a container runs and its State.FinishedAt.
-func (e *Engine) finishedAt(ctx context.Context, svc string) (bool, string, error) {
-	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format", "{{json .State.Running}} {{json .State.FinishedAt}}", svc)
-	if err != nil {
-		if strings.Contains(out, "No such") {
-			return false, "", fixedErr("its container isn't there")
-		}
-		return false, "", fixedErr("its container couldn't be read")
+// plural is one or many, by n.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
 	}
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	f := strings.Fields(lines[len(lines)-1])
-	if len(f) != 2 {
-		return false, "", fixedErr("its container couldn't be read")
-	}
-	var running bool
-	var fin string
-	if json.Unmarshal([]byte(f[0]), &running) != nil || json.Unmarshal([]byte(f[1]), &fin) != nil {
-		return false, "", fixedErr("its container couldn't be read")
-	}
-	return running, fin, nil
+	return many
 }

@@ -23,6 +23,13 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 	noSuch := func() (string, error, bool) {
 		return "Error: No such container: " + last, errors.New("exit 1"), true
 	}
+	if _, ok := d.temps[last]; ok && args[0] == "rm" {
+		if d.temps[last].running {
+			return "Error response from daemon: cannot remove container: container is running", errors.New("exit 1"), true
+		}
+		delete(d.temps, last)
+		return last + "\n", nil, true
+	}
 	switch {
 	case args[0] == "inspect" && len(args) > 4 && args[4] == "{{.RestartCount}} {{.State.Status}} {{.State.ExitCode}}":
 		c, ok := d.containers[last]
@@ -121,6 +128,34 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return last + "\n", nil, true
 	case args[0] == "compose" && hasArg(args, "up"):
 		return d.composeUp(args)
+	case args[0] == "ps" && len(args) > 3 && strings.HasPrefix(args[3], "name=_"):
+		svc := strings.TrimSuffix(strings.TrimPrefix(args[3], "name=_"), "$")
+		var names []string
+		for n := range d.temps {
+			if strings.HasSuffix(n, "_"+svc) {
+				names = append(names, n)
+			}
+		}
+		return strings.Join(names, "\n"), nil, true
+	case args[0] == "inspect" && len(args) > 4 && strings.HasPrefix(args[4], `{{json (index .Config.Labels "com.docker.compose.service")}}`):
+		tc, ok := d.temps[last]
+		if !ok {
+			return noSuch()
+		}
+		at := "0001-01-01T00:00:00Z"
+		if tc.started {
+			at = "2026-12-07T00:00:00Z"
+		}
+		return fmt.Sprintf("%q %q %t %q\n", tc.service, tc.dir, tc.running, at), nil, true
+	case args[0] == "exec":
+		c, ok := d.containers[args[1]]
+		if !ok || !c.running {
+			return "Error response from daemon: container " + args[1] + " is not running", errors.New("exit 1"), true
+		}
+		if d.pending[c.id] {
+			return "  2026_12_01_000000_add_admin ........ Pending\n", errors.New("exit 1"), true
+		}
+		return "", nil, true
 	}
 	return "", nil, false
 }
@@ -137,10 +172,12 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 		}
 	}
 	var svcs []string
-	dry := false
+	dry, never := false, false
 	for _, a := range args[up+1:] {
 		switch a {
 		case "-d", "--no-deps":
+		case "--pull=never":
+			never = true
 		case "--dry-run":
 			dry = true
 		default:
@@ -168,6 +205,9 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 				}
 			}
 		}
+	}
+	if !never {
+		return "compose up without --pull=never: it may pull", errors.New("exit 1"), true
 	}
 	if !dry && d.preUp != nil {
 		d.preUp(svcs)
@@ -598,6 +638,7 @@ func migrate(t *testing.T, appdata string, d *updDocker) {
 
 func TestAnUpdateCopiesEachDatabaseOfAPairBeforeItsNewVersionStarts(t *testing.T) {
 	e, d, _, appdata, _ := copyFixture(t)
+	lines := logLines(e)
 	migrate(t, appdata, d)
 	s := stateOf(t, e, "sonarr")
 	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
@@ -606,6 +647,9 @@ func TestAnUpdateCopiesEachDatabaseOfAPairBeforeItsNewVersionStarts(t *testing.T
 	}
 	if !op.Update.CopiesComplete || len(op.Update.Copies) != 8 {
 		t.Fatalf("copies: %+v", op.Update.Copies)
+	}
+	if !hasLine(*lines, "copied its databases (8 files)") || hasLine(*lines, "left out") {
+		t.Errorf("the op's log: %q", *lines)
 	}
 	for _, c := range op.Update.Copies {
 		if strings.HasPrefix(c.Rel, "MediaCover") {
@@ -897,6 +941,172 @@ func TestAWeekAfterAnUpdateItsRollbackImageAndCopiesGo(t *testing.T) {
 	}
 }
 
+// A container made again from the candidate between rule 4.1 and the
+// update's own stop (a stack update during the dry-run guard), whose new
+// version migrates its database: nothing is copied as the old version's,
+// and the put-back sees new_ran (PR #47's review: its migrated files were
+// copied and then restored under the old image).
+func TestAContainerMadeAgainBeforeTheStopIsntCopied(t *testing.T) {
+	e, d, p, appdata, oldID := copyFixture(t)
+	lines := logLines(e)
+	failNew(p, d, "sonarr")
+	e.crash = func(step string) bool {
+		if step == "phase "+phaseStopping {
+			d.mu.Lock()
+			c := d.containers["sonarr"]
+			c.id, c.cid, c.running = iid("e"), "made-again", true
+			d.containers["sonarr"] = c
+			d.mu.Unlock()
+			must(t, os.WriteFile(filepath.Join(appdata, "sonarr", "sonarr.db"), []byte("migrated by the new version"), 0o640))
+		}
+		return false
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	e.crash = nil
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if !op.Update.NewRan || op.Update.CopiesComplete || len(op.Update.Copies) != 0 {
+		t.Errorf("new ran %v, copies complete %v, %d copies", op.Update.NewRan, op.Update.CopiesComplete, len(op.Update.Copies))
+	}
+	if _, err := os.Stat(filepath.Join(e.opDir(op.ID), "copies")); err == nil {
+		t.Error("the new version's files were copied")
+	}
+	if !hasLine(*lines, newRanWords) {
+		t.Error("the log doesn't say the new version ran before its copies")
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s runs %s", svc, c.id)
+		}
+	}
+}
+
+// A whole folder that grew past the copy's 2 GiB limit since its copy is
+// still listed for its restore (PR #47's review: the restore refused it,
+// leaving the app stopped for good).
+func TestARestoreListsAWholeFolderPastTheCopysLimit(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "big"))
+	must(t, err)
+	must(t, f.Truncate(wholeLimit+1)) // sparse
+	f.Close()
+	fd, err := openDirNoLinks(dir)
+	must(t, err)
+	defer syscall.Close(fd)
+	if _, _, err := listCopies(fd, CopyRow{Whole: true}); !errors.Is(err, errTooBig) {
+		t.Errorf("a copy: %v", err)
+	}
+	var odd []string
+	files, _, err := listCopiesTo(fd, CopyRow{Whole: true}, &odd)
+	if err != nil || len(files) != 1 {
+		t.Errorf("a restore: %v %v", files, err)
+	}
+}
+
+// A new version that removed a copied file's folder, and left a file where
+// another folder was: the put-back sets that file aside, makes the folders
+// again with their recorded modes, and restores every file (PR #47's
+// review: it was left rollback_failed for good).
+func TestARestoreMakesTheFoldersTheNewVersionRemoved(t *testing.T) {
+	e, d, p, appdata, oldID := plexFixture(t)
+	dir := filepath.Join(appdata, "plex")
+	dbDir := filepath.Join(dir, plexDB, "Plug-in Support", "Databases")
+	must(t, os.Chmod(dbDir, 0o750))
+	d.onUp = func(svcs []string) {
+		if d.containers["plex"].id == oldID {
+			return
+		}
+		must(t, os.RemoveAll(filepath.Join(dir, plexDB, "Plug-in Support")))
+		must(t, os.WriteFile(filepath.Join(dir, plexDB, "Plug-in Support"), []byte("not a folder"), 0o644))
+	}
+	failNew(p, d, "plex")
+	s := stateOf(t, e, "plex")
+	lines := logLines(e)
+	op, err := e.Update(context.Background(), "plex", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)\n%s", err, op.State, strings.Join(*lines, "\n"))
+	}
+	for _, f := range stackRows["plex"].Files {
+		if got := read(t, filepath.Join(dir, f)); got != "v1" {
+			t.Errorf("%s holds %q", f, got)
+		}
+	}
+	st, err := os.Stat(dbDir)
+	must(t, err)
+	if !st.IsDir() || st.Mode().Perm() != 0o750 {
+		t.Errorf("the databases' folder: %v", st.Mode())
+	}
+	if got := read(t, filepath.Join(dir, plexDB, "Plug-in Support"+setAsideMark+op.ID)); got != "not a folder" {
+		t.Errorf("what stood in the folder's place, set aside: %q", got)
+	}
+}
+
+// Containers made from a digest-pinned reference (its compose files since
+// unpinned): refused before anything changes, since a put-back couldn't tag
+// the old image back onto a digest (PR #47's review).
+func TestAContainerMadeFromAPinnedReferenceIsRefused(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	d.mu.Lock()
+	c := d.containers["homepage"]
+	c.image = "example.com/homepage@" + dg("a")
+	d.containers["homepage"] = c
+	d.mu.Unlock()
+	s := stateOf(t, e, "homepage")
+	d.mu.Lock()
+	before := len(d.calls)
+	d.mu.Unlock()
+	op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+	if err == nil || !strings.Contains(err.Error(), "digest-pinned") || op.ID != "" {
+		t.Fatalf("update: %v (op %q)", err, op.ID)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range d.calls[before:] {
+		if f := strings.Fields(c); len(f) > 1 && (f[1] == "tag" || f[1] == "stop" || f[1] == "compose" && strings.Contains(c, " up ")) {
+			t.Errorf("changed something: %s", c)
+		}
+	}
+}
+
+// A container started on its restored files after each of the put-back's
+// retags, once more than a put-back allows: the op ends rollback_failed with
+// every container stopped, as its words say (PR #47's review: the last one
+// was left running the new image on the restored database).
+func TestASecondStartDuringAPutBackLeavesItStopped(t *testing.T) {
+	e, d, p, appdata, _ := copyFixture(t)
+	migrate(t, appdata, d)
+	failNew(p, d, "sonarr")
+	// The update tags twice (the rollback tag, then the candidate onto the
+	// reference); every tag after is a put-back's retag, each followed by a
+	// start from outside of the stopped new sonarr.
+	tags := 0
+	d.onTag = func() {
+		if tags++; tags < 3 {
+			return
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if c, ok := d.containers["sonarr"]; ok && c.id == iid("e") && !c.running {
+			c.running = true
+			d.containers["sonarr"] = c
+		}
+	}
+	s := stateOf(t, e, "sonarr")
+	op, _ := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	d.onTag = nil
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "rollback_failed" || !strings.Contains(got.Error, "left stopped") && !strings.Contains(strings.Join(got.Left, " "), "left stopped") {
+		t.Fatalf("%s: %q %v", got.State, got.Error, got.Left)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.running {
+			t.Errorf("%s is left running %s", svc, c.id)
+		}
+	}
+}
+
 func failNew(p *updProbe, d *updDocker, svc string) {
 	p.answer = func(string, string) error {
 		if d.container(svc).id == iid("e") {
@@ -1077,6 +1287,7 @@ func TestComposeFailingAfterARemovalIsFinishedByRecoverWithoutRestoringAgain(t *
 	d.mu.Lock()
 	d.failUp = false
 	d.mu.Unlock()
+	writeSince(t, appdata)
 	if errs := e.Recover(context.Background()); len(errs) != 0 {
 		t.Fatalf("recover: %v", errs)
 	}
@@ -1084,9 +1295,32 @@ func TestComposeFailingAfterARemovalIsFinishedByRecoverWithoutRestoringAgain(t *
 	if got.State != "rolled_back" || len(got.Update.SetAside) != asideBefore {
 		t.Errorf("%s; set aside %d then %d", got.State, asideBefore, len(got.Update.SetAside))
 	}
+	sinceKept(t, appdata)
 	for _, svc := range []string{"sonarr", "sonarr4k"} {
 		if c := d.container(svc); c.id != oldID || !c.running {
 			t.Errorf("%s runs %s", svc, c.id)
+		}
+	}
+}
+
+// writtenSince is what the old version writes to a copied file after the
+// put-back's first restore (config.xml, which the fake never touches
+// itself): a second restore would put the copy back over it and set it
+// aside, so sinceKept proves there was none.
+const writtenSince = "<Config written since the restore/>"
+
+func writeSince(t *testing.T, appdata string) {
+	t.Helper()
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		must(t, os.WriteFile(filepath.Join(appdata, svc, "config.xml"), []byte(writtenSince), 0o640))
+	}
+}
+
+func sinceKept(t *testing.T, appdata string) {
+	t.Helper()
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if got := read(t, filepath.Join(appdata, svc, "config.xml")); got != writtenSince {
+			t.Errorf("%s's config.xml holds %q: it was restored again", svc, got)
 		}
 	}
 }
@@ -1112,6 +1346,7 @@ func TestACrashBetweenARemovalAndComposeIsFinishedByRecover(t *testing.T) {
 		t.Fatal("the stopped new container was removed before compose")
 	}
 	asideBefore := len(got.Update.SetAside)
+	writeSince(t, appdata)
 	if errs := e.Recover(context.Background()); len(errs) != 0 {
 		t.Fatalf("recover: %v", errs)
 	}
@@ -1119,6 +1354,7 @@ func TestACrashBetweenARemovalAndComposeIsFinishedByRecover(t *testing.T) {
 	if got.State != "rolled_back" || len(got.Update.SetAside) != asideBefore {
 		t.Errorf("%s; set aside %d then %d", got.State, asideBefore, len(got.Update.SetAside))
 	}
+	sinceKept(t, appdata)
 	for _, svc := range []string{"sonarr", "sonarr4k"} {
 		if c := d.container(svc); c.id != oldID || !c.running {
 			t.Errorf("%s runs %s", svc, c.id)
@@ -1212,6 +1448,7 @@ func TestTheListSaysPlexsVersion(t *testing.T) {
 
 func TestPlexOnLatestIsRestoredAgainAndMadeWithAVersionPinnedForRecover(t *testing.T) {
 	e, d, p, appdata, oldID := plexFixture(t)
+	lines := logLines(e)
 	db := filepath.Join(appdata, "plex", stackRows["plex"].Files[0])
 	// Each start on VERSION latest downloads the version that fails, which
 	// writes its migration; a pinned version doesn't.
@@ -1233,6 +1470,9 @@ func TestPlexOnLatestIsRestoredAgainAndMadeWithAVersionPinnedForRecover(t *testi
 	got, _, _ := e.OpByID(op.ID)
 	if got.State != "rollback_failed" || got.Update.SelfVersion != "1.40.0" {
 		t.Fatalf("%s, recorded %q", got.State, got.Update.SelfVersion)
+	}
+	if !hasLine(*lines, "before the update it ran version 1.40.0") {
+		t.Errorf("the op's log doesn't say the version to pin: %q", *lines)
 	}
 	// The runbook's fix: VERSION pinned to the recorded version, then recover.
 	d.mu.Lock()
@@ -1312,12 +1552,394 @@ func TestAPairWithOneOldContainerUpAndOneMissingMakesOnlyTheMissingOne(t *testin
 		}
 	}
 	d.mu.Unlock()
-	if strings.Join(ups, "|") != " up -d --no-deps --dry-run sonarr4k| up -d --no-deps sonarr4k" {
+	if strings.Join(ups, "|") != " up -d --no-deps --dry-run sonarr4k --pull=never| up -d --no-deps sonarr4k --pull=never" {
 		t.Errorf("compose ran %v", ups)
 	}
 	for _, svc := range []string{"sonarr", "sonarr4k"} {
 		if c := d.container(svc); c.id != oldID || !c.running {
 			t.Errorf("%s runs %s", svc, c.id)
 		}
+	}
+}
+
+// speedtestFixture is updateFixture for Speedtest Tracker, a Store app whose
+// catalog entry has FirstLogin.Made: installed, its settings folder holding
+// its database, with an update to iid("e").
+func speedtestFixture(t *testing.T) (e *Engine, d *updDocker, p *updProbe, dir string) {
+	t.Helper()
+	e, d, reg := updFixture(t)
+	appdata := t.TempDir()
+	env := "APPDATA=" + appdata + "\nDATA_ROOT=/data\nDOMAIN=example.com\nPUID=1000\nPGID=1000\nSTACK_TZ=America/Indiana/Indianapolis\n"
+	must(t, os.WriteFile(filepath.Join(e.StackDir, ".env"), []byte(env), 0o644))
+	const app = "speedtest-tracker"
+	must(t, os.MkdirAll(e.appDir(app), 0o755))
+	must(t, os.WriteFile(e.recordPath(app), []byte(`{"app":"speedtest-tracker"}`), 0o600))
+	dir = filepath.Join(appdata, app)
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "database.sqlite"), []byte("v1"), 0o640))
+	p = &updProbe{}
+	e.Probe = p
+	e.Poll, e.HealthTimeout, e.RunningFor = time.Millisecond, 100*time.Millisecond, 10*time.Millisecond
+	ref := "example.com/speedtest-tracker:latest"
+	id := fmt.Sprintf("sha256:%064x", 0x2000)
+	d.images[ref] = id
+	d.digests[id] = []string{"example.com/speedtest-tracker@" + dg("a")}
+	d.containers[app] = updContainer{image: ref, id: id, hash: hh("c"), running: true}
+	d.compose[app], d.hashes[app] = ref, hh("c")
+	d.ports = map[string]string{app: `{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8765"}]}`}
+	d.mounts = map[string]string{app: `[{"Type":"bind","Source":"` + dir + `","Destination":"/config"}]`}
+	d.pending = map[string]bool{}
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/speedtest-tracker@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, app); s.State != StateUpdate || s.Candidate != iid("e") {
+		t.Fatalf("%s: %+v", app, s)
+	}
+	return e, d, p, dir
+}
+
+// Rule 8: a Store app with FirstLogin.Made answers only when its database is
+// there and its own check passes, after the new version answers its health
+// path (LinuxServer's start answers it even after a failed migration).
+func TestAStoreAppsUpdateAsksTheAppsOwnCheck(t *testing.T) {
+	update := func(t *testing.T, e *Engine) Op {
+		t.Helper()
+		s := stateOf(t, e, "speedtest-tracker")
+		op, _ := e.Update(context.Background(), "speedtest-tracker", s.Running, s.Candidate, Root, nil)
+		return op
+	}
+	exec := func(d *updDocker) []int {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		var at []int
+		for i, c := range d.calls {
+			if strings.HasPrefix(c, "docker exec speedtest-tracker ") && strings.Contains(c, "migrate:status --pending=1") {
+				at = append(at, i)
+			}
+		}
+		return at
+	}
+	t.Run("passes", func(t *testing.T) {
+		e, d, _, _ := speedtestFixture(t)
+		op := update(t, e)
+		if op.State != "done" {
+			t.Fatalf("update: %s %s", op.State, op.Error)
+		}
+		up := d.callIndex([]string{"up -d --no-deps speedtest-tracker"}, "--dry-run")
+		if at := exec(d); len(at) != 1 || at[0] < up {
+			t.Errorf("the app's check ran at %v, the recreate at %d", at, up)
+		}
+	})
+	t.Run("a migration still to run", func(t *testing.T) {
+		e, d, _, dir := speedtestFixture(t)
+		d.pending[iid("e")] = true
+		d.onUp = func(svcs []string) {
+			if d.containers["speedtest-tracker"].id == iid("e") {
+				if err := os.WriteFile(filepath.Join(dir, "database.sqlite"), []byte("v2 half"), 0o640); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		op := update(t, e)
+		if op.State != "rolled_back" || !strings.Contains(op.Error, "Pending") {
+			t.Fatalf("update: %s %q", op.State, op.Error)
+		}
+		if got := read(t, filepath.Join(dir, "database.sqlite")); got != "v1" {
+			t.Errorf("the database holds %q, not the copy", got)
+		}
+		if c := d.container("speedtest-tracker"); c.id == iid("e") {
+			t.Errorf("the new version still runs")
+		}
+		if s := stateOf(t, e, "speedtest-tracker"); s.State != StateFailed {
+			t.Errorf("not marked failed last time: %+v", s)
+		}
+		// Once for the new version, once for the old one it put back.
+		if at := exec(d); len(at) != 2 {
+			t.Errorf("the app's check ran %d times", len(at))
+		}
+	})
+	t.Run("no database", func(t *testing.T) {
+		e, d, _, dir := speedtestFixture(t)
+		d.onUp = func(svcs []string) {
+			if d.containers["speedtest-tracker"].id == iid("e") {
+				if err := os.Truncate(filepath.Join(dir, "database.sqlite"), 0); err != nil {
+					t.Error(err)
+				}
+			}
+		}
+		op := update(t, e)
+		if op.State != "rolled_back" || !strings.Contains(op.Error, "database") {
+			t.Fatalf("update: %s %q", op.State, op.Error)
+		}
+		if got := read(t, filepath.Join(dir, "database.sqlite")); got != "v1" {
+			t.Errorf("the database holds %q, not the copy", got)
+		}
+		if at := exec(d); len(at) != 1 {
+			t.Errorf("the app's check ran %d times (only for the old version put back)", len(at))
+		}
+	})
+}
+
+// A crash before the recreate leaves the old containers (stopped, copied).
+// A setting changed in one's compose files before recover (Plex's VERSION
+// pinned, say): the put-back makes that one again with it, behind the
+// dry-run guard, and starts the other as it is.
+func TestASettingChangedWhileTheOldContainerIsThereIsMadeWithItByRecover(t *testing.T) {
+	e, d, _, _, oldID := copyFixture(t)
+	lines := logLines(e)
+	e.crash = func(step string) bool { return step == "phase "+phaseRecreating }
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if !errors.Is(err, errCrash) {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || c.running {
+			t.Fatalf("%s before recover: %+v", svc, c)
+		}
+	}
+	e.crash = nil
+	d.mu.Lock()
+	d.hashes["sonarr"] = hh("d")
+	before := len(d.calls)
+	d.mu.Unlock()
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "rolled_back" {
+		t.Fatalf("the op ends %s", got.State)
+	}
+	c := d.container("sonarr")
+	if c.id != oldID || !c.running || c.hash != hh("d") || c.cid == "" {
+		t.Errorf("sonarr wasn't made again with its changed settings: %+v", c)
+	}
+	if c := d.container("sonarr4k"); c.id != oldID || !c.running || c.cid != "" {
+		t.Errorf("sonarr4k should be started as it was: %+v", c)
+	}
+	if !hasLine(*lines, "sonarr's compose settings changed since its container was made") {
+		t.Errorf("the op's log: %q", *lines)
+	}
+	d.mu.Lock()
+	calls := d.calls[before:]
+	d.mu.Unlock()
+	var ups []string
+	for _, call := range calls {
+		if strings.Contains(call, " up -d --no-deps ") {
+			ups = append(ups, call[strings.Index(call, " up -d --no-deps "):])
+		}
+	}
+	if len(ups) != 2 || ups[0] != " up -d --no-deps --dry-run sonarr --pull=never" || ups[1] != " up -d --no-deps sonarr --pull=never" {
+		t.Errorf("compose ran %q; want a dry run and an up of sonarr alone", ups)
+	}
+	if after := stateOf(t, e, "sonarr"); after.State != StateUpdate || after.Failed != "" {
+		t.Errorf("a crash isn't the image's fault: %+v", after)
+	}
+}
+
+// A recreate cut short (compose 5.8.1 makes the new container under a
+// temporary name first) leaves <12 hex>_<service>: the put-back removes one
+// of this entry's project that never started, leaves another project's, and
+// stops at one that has started.
+func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
+	crashed := func(t *testing.T) (*Engine, *updDocker, Op, string) {
+		e, d, _, _, _ := copyFixture(t)
+		e.crash = func(step string) bool { return step == "phase "+phaseRecreating }
+		s := stateOf(t, e, "sonarr")
+		op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+		if !errors.Is(err, errCrash) {
+			t.Fatalf("update: %v", err)
+		}
+		e.crash = nil
+		return e, d, op, e.StackDir
+	}
+	const temp = "0123456789ab_sonarr"
+	t.Run("never started", func(t *testing.T) {
+		e, d, op, dir := crashed(t)
+		lines := logLines(e)
+		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir}, "0123456789ab_sonarr4kx": {service: "sonarr4kx", dir: dir}}
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+		if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+			t.Fatalf("%s", got.State)
+		}
+		if _, ok := d.temps[temp]; ok {
+			t.Error("it wasn't removed")
+		}
+		if _, ok := d.temps["0123456789ab_sonarr4kx"]; !ok {
+			t.Error("another service's was removed")
+		}
+		if d.callIndex([]string{"docker rm " + temp}, "-f") < 0 || d.callIndex([]string{"rm", "-v", temp}, "") >= 0 {
+			t.Error("it wasn't removed plainly (never forced, never its volumes)")
+		}
+		if !hasLine(*lines, "removed "+temp+", which compose made for sonarr and never started") {
+			t.Errorf("the op's log: %q", *lines)
+		}
+	})
+	t.Run("another project's", func(t *testing.T) {
+		e, d, op, _ := crashed(t)
+		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: "/elsewhere"}}
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+		if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+			t.Fatalf("%s", got.State)
+		}
+		if _, ok := d.temps[temp]; !ok {
+			t.Error("another project's container was removed")
+		}
+	})
+	t.Run("started", func(t *testing.T) {
+		e, d, op, dir := crashed(t)
+		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir, started: true}}
+		errs := e.Recover(context.Background())
+		got, _, _ := e.OpByID(op.ID)
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) || !strings.Contains(errs[0].Error(), "it has run") {
+			t.Fatalf("%s: %v", got.State, errs)
+		}
+		if _, ok := d.temps[temp]; !ok {
+			t.Error("a container that has run was removed")
+		}
+	})
+}
+
+// A crash between two files of the copy (the engine killed mid-copy): the
+// copies aren't complete, so recover restores nothing and starts the old
+// containers as they are.
+func TestACrashMidCopyIsPutBackWithoutARestore(t *testing.T) {
+	e, d, _, appdata, oldID := copyFixture(t)
+	n := 0
+	e.crash = func(step string) bool {
+		if strings.HasPrefix(step, "copied sonarr4k/") {
+			n++
+		}
+		return n == 1
+	}
+	s := stateOf(t, e, "sonarr")
+	op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if !errors.Is(err, errCrash) || op.Update.CopiesComplete {
+		t.Fatalf("update: %v, complete %v", err, op.Update.CopiesComplete)
+	}
+	e.crash = nil
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "rolled_back" || got.Update.Restored != nil {
+		t.Fatalf("%s, restored %v", got.State, got.Update.Restored)
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running || c.cid != "" {
+			t.Errorf("%s: %+v (its old container, started)", svc, c)
+		}
+		if got := read(t, filepath.Join(appdata, svc, "sonarr.db")); got != "v1 "+svc {
+			t.Errorf("%s holds %q", svc, got)
+		}
+	}
+}
+
+// A container seen running, then stopped, then started again (docker start
+// leaves RestartCount as it was) has run only since it was started again.
+func TestRanForCountsFromTheLastStart(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	now := time.Unix(0, 0)
+	e.Now = func() time.Time { return now }
+	e.RunningFor = 10 * time.Second
+	e.ranSince = map[string]time.Time{}
+	ctx := context.Background()
+	if err := e.ranFor(ctx, "homepage"); err == nil {
+		t.Fatal("it ran long enough at once")
+	}
+	now = now.Add(20 * time.Second)
+	set := func(running bool) {
+		d.mu.Lock()
+		c := d.containers["homepage"]
+		c.running = running
+		d.containers["homepage"] = c
+		d.mu.Unlock()
+	}
+	set(false)
+	if err := e.ranFor(ctx, "homepage"); err == nil {
+		t.Fatal("a stopped container ran long enough")
+	}
+	set(true)
+	if err := e.ranFor(ctx, "homepage"); err == nil {
+		t.Fatal("started again, it counted the run before its stop")
+	}
+	now = now.Add(11 * time.Second)
+	if err := e.ranFor(ctx, "homepage"); err != nil {
+		t.Fatalf("after its own 10 seconds: %v", err)
+	}
+}
+
+// The list after a put-back for something other than the image: the check's
+// reason stays (a crash has none of its own), and a candidate that failed
+// before reads failed last time again (a Try again the guard refused).
+func TestAPutBackForSomethingElseKeepsWhatTheListSaid(t *testing.T) {
+	t.Run("a crash", func(t *testing.T) {
+		e, _, _, _ := updateFixture(t)
+		before := stateOf(t, e, "homepage")
+		if before.Reason == "" {
+			t.Fatal("the check gave no reason")
+		}
+		e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+		op, _ := e.Update(context.Background(), "homepage", before.Running, before.Candidate, Root, nil)
+		e.crash = nil
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+		if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+			t.Fatalf("%s", got.State)
+		}
+		if after := stateOf(t, e, "homepage"); after.State != StateUpdate || after.Reason != before.Reason {
+			t.Errorf("before %+v, after %+v", before, after)
+		}
+	})
+	t.Run("a Try again refused by the guard", func(t *testing.T) {
+		e, d, p, _ := updateFixture(t)
+		failNew(p, d, "homepage")
+		s := stateOf(t, e, "homepage")
+		e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+		failed := stateOf(t, e, "homepage")
+		if failed.State != StateFailed || failed.Reason != s.Reason {
+			t.Fatalf("after the failed update: %+v (the check's reason was %q)", failed, s.Reason)
+		}
+		d.mu.Lock()
+		d.dryExtra = " Container socket-proxy Recreate \n"
+		d.mu.Unlock()
+		op, _ := e.Update(context.Background(), "homepage", failed.Running, failed.Candidate, Root, nil)
+		if op.State != "rolled_back" {
+			t.Fatalf("%s", op.State)
+		}
+		after := stateOf(t, e, "homepage")
+		if after.State != StateFailed || after.Reason != string(errGuard) || after.Failed != failed.Failed {
+			t.Errorf("after the refused Try again: %+v", after)
+		}
+	})
+}
+
+// The reference moved between the guard and the recreate (a pull outside
+// the Store): compose makes the containers from that image, which isn't the
+// update's, so the update is put back, and the candidate isn't blamed.
+func TestANewContainerFromAnotherImageIsPutBack(t *testing.T) {
+	e, d, _, oldID := updateFixture(t)
+	d.preUp = func(svcs []string) {
+		if d.images["example.com/homepage:latest"] == iid("e") {
+			d.images["example.com/homepage:latest"] = iid("f")
+		}
+	}
+	s := stateOf(t, e, "homepage")
+	op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" || !strings.Contains(err.Error(), "wasn't made from the update's image") {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	if c := d.container("homepage"); c.id != oldID || !c.running {
+		t.Errorf("homepage runs %s", c.id)
+	}
+	if after := stateOf(t, e, "homepage"); after.State != StateUpdate || after.Failed != "" {
+		t.Errorf("the candidate was blamed: %+v", after)
 	}
 }

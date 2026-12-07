@@ -79,6 +79,46 @@ type CopiedFile struct {
 	SHA256  string `json:"sha256"`
 }
 
+// CopiedDir is a folder a copied file is in (under the settings folder),
+// with its owner, group and mode, so a restore can make it again when the
+// new version removed it or put something else in its place (PR #47's
+// review).
+type CopiedDir struct {
+	Service string `json:"service"`
+	Rel     string `json:"rel"`
+	UID     int    `json:"uid"`
+	GID     int    `json:"gid"`
+	Mode    uint32 `json:"mode"`
+}
+
+// dirsOf reads the folders the listed files are in, each once, outermost
+// first.
+func dirsOf(dirfd int, svc string, files []listed) ([]CopiedDir, error) {
+	var out []CopiedDir
+	seen := map[string]bool{}
+	for _, f := range files {
+		var chain []string
+		for d := path.Dir(f.rel); d != "." && !seen[d]; d = path.Dir(d) {
+			seen[d] = true
+			chain = append([]string{d}, chain...)
+		}
+		for _, d := range chain {
+			dfd, ok, err := openRelDir(dirfd, d)
+			if err != nil || !ok {
+				return nil, errNotPlain // listed a moment ago: replaced in between
+			}
+			var st syscall.Stat_t
+			err = syscall.Fstat(dfd, &st)
+			syscall.Close(dfd)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, CopiedDir{Service: svc, Rel: d, UID: int(st.Uid), GID: int(st.Gid), Mode: uint32(st.Mode) & 0o7777})
+		}
+	}
+	return out, nil
+}
+
 // errNotPlain refuses an update that finds a link, or anything but a regular
 // file or folder, where its row names one.
 const errNotPlain = fixedErr("a link, or something besides a plain file or folder, is where its settings should be, so nothing was read")
@@ -257,6 +297,13 @@ type listed struct {
 // A link or anything but a regular file where the row names a file (or a
 // folder it goes through) refuses (errNotPlain).
 func listCopies(dirfd int, row CopyRow) (files []listed, skipped []string, err error) {
+	return listFiles(dirfd, row, wholeLimit)
+}
+
+// listFiles is listCopies with a whole row's size limit (0: none). A restore
+// lists with none: a folder that grew past the limit since its copy is still
+// restored (PR #47's review).
+func listFiles(dirfd int, row CopyRow, limit int64) (files []listed, skipped []string, err error) {
 	seen := map[string]bool{}
 	add := func(dfd int, dir, name string, side bool) error {
 		rel := path.Join(dir, name)
@@ -344,7 +391,7 @@ func listCopies(dirfd int, row CopyRow) (files []listed, skipped []string, err e
 				case !ok:
 				case isReg(st):
 					files = append(files, listed{rel, st.Size})
-					if total += st.Size; total > wholeLimit {
+					if total += st.Size; limit > 0 && total > limit {
 						return errTooBig
 					}
 				case isDir(st):
@@ -665,6 +712,9 @@ func (e *Engine) restoreDir(op *Op, svc string) error {
 		return write[i].Rel < write[j].Rel
 	})
 	for _, c := range write {
+		if err := e.ensureDir(op, svc, fd, path.Dir(c.Rel)); err != nil {
+			return err
+		}
 		if err := e.writeBack(op, fd, c); err != nil {
 			return err
 		}
@@ -684,7 +734,7 @@ func isSide(rel string) bool {
 // listCopiesTo is listCopies for a restore: a link or other odd entry where
 // the row names a file is put in odd (to be set aside) rather than refused.
 func listCopiesTo(dirfd int, row CopyRow, odd *[]string) ([]listed, []string, error) {
-	files, skipped, err := listCopies(dirfd, row)
+	files, skipped, err := listFiles(dirfd, row, 0)
 	if !errors.Is(err, errNotPlain) {
 		return files, skipped, err
 	}
@@ -706,6 +756,30 @@ func listCopiesTo(dirfd int, row CopyRow, odd *[]string) ([]listed, []string, er
 	}
 	names := func(dir string, match func(string) bool) error {
 		dfd, ok, err := openRelDir(dirfd, dir)
+		if errors.Is(err, errNotPlain) {
+			// Something else where a folder should be: the first such
+			// part is set aside (and the folder made again if a copy
+			// needs it).
+			cur := ""
+			for _, part := range strings.Split(dir, "/") {
+				parent := cur
+				cur = path.Join(cur, part)
+				pfd, pok, perr := openRelDir(dirfd, parent)
+				if perr != nil || !pok {
+					return perr
+				}
+				st, there, serr := lstatAt(pfd, part)
+				syscall.Close(pfd)
+				if serr != nil || !there {
+					return serr
+				}
+				if !isDir(st) {
+					*odd = append(*odd, cur)
+					return nil
+				}
+			}
+			return err
+		}
 		if err != nil || !ok {
 			return err
 		}
@@ -753,6 +827,9 @@ func listCopiesTo(dirfd int, row CopyRow, odd *[]string) ([]listed, []string, er
 func sameAs(dirfd int, c CopiedFile) (bool, error) {
 	dir, name := path.Split(c.Rel)
 	dfd, ok, err := openRelDir(dirfd, strings.TrimSuffix(dir, "/"))
+	if errors.Is(err, errNotPlain) {
+		return false, nil // something else where its folder was: it differs
+	}
 	if err != nil {
 		return false, err
 	}
@@ -820,6 +897,75 @@ func (e *Engine) setAside(op *Op, svc string, dirfd int, rel string) error {
 		}
 		return e.save(op)
 	}
+}
+
+// ensureDir makes rel (a folder under dirfd) and each folder above it that
+// isn't there, with the owner, group and mode the copy recorded (the
+// folder above's when it recorded none), through folder descriptors;
+// something else standing where a folder should be is set aside first.
+func (e *Engine) ensureDir(op *Op, svc string, dirfd int, rel string) error {
+	if rel == "." || rel == "" {
+		return nil
+	}
+	cur := ""
+	for _, part := range strings.Split(rel, "/") {
+		parent := cur
+		cur = path.Join(cur, part)
+		pfd, ok, err := openRelDir(dirfd, parent)
+		if err != nil || !ok {
+			return fmt.Errorf("%s's folder couldn't be opened to make %s", svc, cur)
+		}
+		st, there, err := lstatAt(pfd, part)
+		if err == nil && there && !isDir(st) {
+			syscall.Close(pfd)
+			if err := e.setAside(op, svc, dirfd, cur); err != nil {
+				return err
+			}
+			if pfd, ok, err = openRelDir(dirfd, parent); err != nil || !ok {
+				return fmt.Errorf("%s's folder couldn't be opened to make %s", svc, cur)
+			}
+			there = false
+		}
+		if err != nil {
+			syscall.Close(pfd)
+			return err
+		}
+		if !there {
+			var pst syscall.Stat_t
+			if err := syscall.Fstat(pfd, &pst); err != nil {
+				syscall.Close(pfd)
+				return err
+			}
+			rec := CopiedDir{UID: int(pst.Uid), GID: int(pst.Gid), Mode: uint32(pst.Mode) & 0o7777}
+			for _, d := range op.Update.Dirs {
+				if d.Service == svc && d.Rel == cur {
+					rec = d
+				}
+			}
+			err := syscall.Mkdirat(pfd, part, 0o700)
+			if err == nil {
+				var nfd int
+				nfd, err = syscall.Openat(pfd, part, dirFlags, 0)
+				if err == nil {
+					err = syscall.Fchown(nfd, rec.UID, rec.GID)
+					if err == nil {
+						err = syscall.Fchmod(nfd, rec.Mode)
+					}
+					syscall.Close(nfd)
+				}
+			}
+			if err == nil {
+				err = syscall.Fsync(pfd)
+			}
+			if err != nil {
+				syscall.Close(pfd)
+				return fmt.Errorf("%s's folder %s couldn't be made again: %w", svc, cur, err)
+			}
+			e.logf(op.ID, "✓ made %s's folder %s again", svc, cur)
+		}
+		syscall.Close(pfd)
+	}
+	return nil
 }
 
 // writeBack streams the copy into a new file beside its place, with the
