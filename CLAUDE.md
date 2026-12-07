@@ -244,7 +244,10 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   the proposer's socket in `/run/aurora-store-propose/` (the socket only: tmpfiles makes
   the folder). From container updates 1.2, an update (below) also: tags images with its
   own `aurora-store/rollback:<entry>-<op>` (and `-ref`) tags and moves the entry's own
-  tag; stops, starts and recreates that entry's containers in their project (compose for
+  tag (a put-back moves it back, and for an update to another reference that named no
+  image before, untags that reference: on the containerd store that also takes the
+  candidate's digest reference in the same repository, the image staying under its
+  candidate tag); stops, starts and recreates that entry's containers in their project (compose for
   its services alone, behind the dry-run guard), and, in a put-back, removes a stopped
   container not made from the rollback image (or a stopped self-updating one, Plex's,
   that the pass restored) before compose makes it afresh, and a
@@ -257,7 +260,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   place, then renamed over it: an engine killed in between leaves that file, a full copy,
   for a person to remove), makes again a folder the new version removed (with its
   recorded owner, group and mode), renames aside each file it replaces
-  (`<name>.aurora-store-<op>`, kept), and makes and removes one empty
+  (`<name>.aurora-store-<op>`, kept; a name too long for that keeps what fits of its start,
+  then `~` and 8 hex of its hash, and on a filesystem with shorter names, 8 hex of the
+  name's hash, the mark and 8 hex of the op's), and makes and removes one empty
   `.aurora-store-check-<random>-a` file, renamed to `-b`, in that folder and in a listed
   file's folder on another filesystem (rule 4.1; an engine that dies between leaves it,
   and the next check in that folder removes any empty one); and keeps
@@ -345,9 +350,21 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   `rollback_failed`, for a person. A put-back for something other than the image (the
   guard, a crash, a stop) leaves the list's reason unless it has its own, and a
   candidate that failed before reads `failed last time` again. A put-back that recover
-  runs first stops the entry's running containers (and starts them again after): a stop
-  a killed or stopped engine, or its compose, had under way goes on in the daemon and
-  would otherwise kill the app once the op reads `rolled_back`. `aurora-store status
+  runs, for an update that got past `tagged`, first stops the entry's running containers
+  (and starts them again after): a stop a killed or stopped engine, or its compose, had
+  under way goes on in the daemon and would otherwise kill the app once the op reads
+  `rolled_back`. When a container was made from another image before the update's copies
+  were complete (someone's `stack update` or `compose up` mid-update), the put-back
+  starts nothing (Ronnie, Dec 7): the old version never opens files the new one may have
+  migrated, so it stops the entry's containers, leaves the tags as they are (the
+  reference still names the new image, the rollback tag the old) and ends
+  `rollback_failed` for a person, who abandons the op and keeps the new version or puts
+  back their own backup. The engine's own start puts back an update it went down
+  during, but leaves one that already ended `rollback_failed` as it is, for `aurora-store
+  recover`: its pass would stop the app and, for Plex, restore its copies over whatever
+  it wrote since. The update list must never hold a locally built image (Ronnie, Dec 7):
+  on the containerd store it reads as the registry's, so the check would offer the
+  registry's image over it (no listed entry runs one; Lumi's aren't listed). `aurora-store status
   <op>` shows the version a self-updating entry ran before its update (Plex's, to pin
   `VERSION` to) and what a whole copy left out (not a plain file); the op's log says
   the version, and only how many were left out. The
@@ -373,8 +390,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   scenarios against real Docker (the runner's daemon on the containerd image store,
   compose 5.8.1, registry:2, buildx, bindfs). That daemon is whatever the runner image
   brings (28.0.4 on Dec 7), not the server's 29.10.1: run the suite on a scratch
-  daemon of the server's major version too before a deploy (its test file's header
-  says how).
+  daemon of the server's major version too before a deploy (the header of
+  `store/engine/realupdate_test.go` says how).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

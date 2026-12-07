@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 	"unsafe"
 )
 
@@ -409,6 +410,9 @@ func listFiles(dirfd int, row CopyRow, limit int64) (files []listed, skipped []s
 						if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
 							skipped = append(skipped, rel) // swapped for a link since the read
 							continue
+						}
+						if errors.Is(err, syscall.ENOENT) {
+							continue // removed since the read (a running app, at rule 4.1): nothing there to copy
 						}
 						return err
 					}
@@ -874,8 +878,8 @@ func sameAs(dirfd int, c CopiedFile) (bool, error) {
 }
 
 // setAside renames rel (whatever it is: a rename moves a link itself, never
-// what it points at) to <name>.aurora-store-<op> in its own folder, numbered
-// on a clash, and records it.
+// what it points at) to <name>.aurora-store-<op> in its own folder (asideName:
+// a long name cut to fit), numbered on a clash, and records it.
 func (e *Engine) setAside(op *Op, svc string, dirfd int, rel string) error {
 	dir, name := path.Split(rel)
 	dfd, ok, err := openRelDir(dirfd, strings.TrimSuffix(dir, "/"))
@@ -886,14 +890,21 @@ func (e *Engine) setAside(op *Op, svc string, dirfd int, rel string) error {
 	if _, ok, err := lstatAt(dfd, name); err != nil || !ok {
 		return err
 	}
-	base := name + setAsideMark + op.ID
+	base := asideName(name, op.ID)
+	short := false
 	for i := 1; ; i++ {
 		to := base
 		if i > 1 {
 			to = fmt.Sprintf("%s-%d", base, i)
 		}
-		err := renameNoReplace(dfd, name, dfd, to)
+		err := renameAside(dfd, name, dfd, to)
 		if errors.Is(err, syscall.EEXIST) && i < 1000 {
+			continue
+		}
+		if errors.Is(err, syscall.ENAMETOOLONG) && !short {
+			// A filesystem whose names are shorter than NAME_MAX: the
+			// shortest form, and its numbering, from the start.
+			base, short, i = asideShort(name, op.ID), true, 0
 			continue
 		}
 		if err != nil {
@@ -908,6 +919,48 @@ func (e *Engine) setAside(op *Op, svc string, dirfd int, rel string) error {
 		// set-aside name, is never read again as the app's.
 		return syscall.Fsync(dfd)
 	}
+}
+
+// nameMax is the longest file name Linux's own filesystems take (NAME_MAX).
+const nameMax = 255
+
+// renameAside is setAside's rename (a variable for the tests: a filesystem
+// whose names are shorter than nameMax, eCryptfs's 143, say).
+var renameAside = renameNoReplace
+
+// asideName is the name a put-back sets name aside under in its own folder:
+// <name>.aurora-store-<op>. A name too long for that, with room for the
+// numbering on a clash (a desktop draft's whole folder holds whatever names
+// its app chose), keeps as much of its start as fits, cut on a whole
+// character, then ~ and 8 hex of its hash, so two such names never meet
+// (PR #47's review: ENAMETOOLONG left a put-back that could never finish).
+func asideName(name, opID string) string {
+	mark := setAsideMark + opID
+	room := nameMax - len("-1000")
+	if len(name)+len(mark) <= room {
+		return name + mark
+	}
+	tail := "~" + hash8(name)
+	n := room - len(mark) - len(tail)
+	if n < 0 {
+		n = 0
+	}
+	for n > 0 && !utf8.RuneStart(name[n]) {
+		n--
+	}
+	return name[:n] + tail + mark
+}
+
+// asideShort is the shortest set-aside name, for a filesystem whose names are
+// shorter than nameMax: 8 hex of the name's hash, the mark, 8 hex of the
+// op's id (the op's record and log name the file it was).
+func asideShort(name, opID string) string {
+	return hash8(name) + setAsideMark + hash8(opID)
+}
+
+func hash8(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:4])
 }
 
 // ensureDir makes rel (a folder under dirfd) and each folder above it that

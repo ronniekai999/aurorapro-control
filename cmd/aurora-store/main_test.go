@@ -848,3 +848,17 @@ func TestApplySendsTheListsIdsInTheirPlaces(t *testing.T) {
 		t.Errorf("sent %+v", sent)
 	}
 }
+
+// The engine's start recovers with RecoverAtStart, which leaves an update
+// that already ended rollback_failed for a person (PR #47's review): Recover
+// would stop the app and restore its copies again at every reboot.
+func TestTheEnginesStartRecoversWithRecoverAtStart(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	if strings.Count(src, "eng.RecoverAtStart(opCtx)") != 1 || strings.Contains(src, "eng.Recover(") {
+		t.Error("main.go's start doesn't recover with RecoverAtStart alone")
+	}
+}

@@ -345,8 +345,13 @@ func checkFolder(folder string, row CopyRow) (int64, error) {
 	checked := map[uint64]bool{}
 	for _, d := range dirs {
 		dfd, ok, err := openRelDir(fd, d)
-		if err != nil || !ok {
+		if errors.Is(err, errNotPlain) {
 			return 0, errNotPlain // listed a moment ago: replaced in between
+		}
+		if err != nil || !ok {
+			// Listed a moment ago and gone now: the app (running at rule
+			// 4.1) moved it. A retry reads it as it is then.
+			return 0, fixedErr("its settings folder changed while it was read; try again")
 		}
 		var st syscall.Stat_t
 		err = syscall.Fstat(dfd, &st)

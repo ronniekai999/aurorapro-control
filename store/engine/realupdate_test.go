@@ -36,6 +36,30 @@ import (
 // buildx. A scenario that needs a mount (a FUSE filesystem through bindfs, a
 // sized tmpfs) skips when it can't make one, unless STORE_REAL_ALL is set, as
 // CI sets it: then it fails.
+//
+// On a scratch daemon of the server's major version (before a deploy, since
+// CI's runner brings its own; root, in a throwaway VM or container):
+//
+//	dockerd --data-root /tmp/dk/root --exec-root /tmp/dk/exec \
+//	  -H unix:///tmp/dk/docker.sock --pidfile /tmp/dk/docker.pid \
+//	  --iptables=false --bridge=none --label aurora-store-scratch=yes &
+//	DOCKER_HOST=unix:///tmp/dk/docker.sock docker run -d --name scratch-registry \
+//	  -p 127.0.0.1:5000:5000 registry:2
+//	DOCKER_CONFIG=/tmp/dk/cfg STORE_SCRATCH_DOCKER=unix:///tmp/dk/docker.sock \
+//	  STORE_SCRATCH_REGISTRY=localhost:5000 STORE_COMPOSE=docker STORE_REAL_ALL=1 \
+//	  STORE_SCRATCH_IMAGE=localhost:5000/scratch-test:latest \
+//	  go test -count=1 -timeout 25m -run 'TestAReal|TestOldCandidatesGoOnARealDaemon' ./store/engine/
+//
+// DOCKER_CONFIG names a folder of its own holding compose 5.8.1 and buildx
+// as CLI plugins (cli-plugins/): buildx's selected builder isn't moved by
+// DOCKER_HOST, so a shared config could build on another daemon. Without
+// STORE_COMPOSE, TestARealComposeReadsNoEnvFileTheEngineMisses fails under
+// STORE_REAL_ALL; without STORE_SCRATCH_IMAGE (a hello-world pushed to that
+// registry), TestOldCandidatesGoOnARealDaemon pulls from Docker Hub. Never
+// run two suites on one daemon at once: they share the fake app's
+// localhost/fakeapp tags, and each one's clean-up removes every
+// aurora-store/ tag. The check refuses to download with under 10 GiB free on
+// the daemon's disk.
 
 // The fake app. Its version is the image's APPV, or, on VERSION latest, the
 // one /config/newest names (Plex downloads the newest version at start). At
@@ -773,13 +797,16 @@ func (r *realStack) restored(svc, rel, body string) {
 	}
 }
 
-// putBackPair says the pair is back on v1 with its databases restored and
-// what v2 wrote set aside (the -wal file it made among them).
+// putBackPair says the pair is back on v1 with its databases restored (the
+// -shm v2 rewrote among them: a side file judged on its own, whatever its
+// main file's comparison said) and what v2 wrote set aside (the -wal file it
+// made among them).
 func (r *realStack) putBackPair(op Op) {
 	r.t.Helper()
 	for _, svc := range []string{"sonarr", "sonarr4k"} {
 		r.runs(svc, "v1")
 		r.restored(svc, "sonarr.db", "migrated by 1")
+		r.restored(svc, "sonarr.db-shm", "shm of 1")
 		if _, err := os.Lstat(r.path(svc, "sonarr.db-wal")); err == nil {
 			r.t.Errorf("%s: the -wal file v2 made is still in place", svc)
 		}
@@ -1455,6 +1482,50 @@ func TestARealContainerStartedMidCopyIsPutBack(t *testing.T) {
 	if s := stateOf(t, r.e, "sonarr"); s.State != StateUpdate {
 		t.Errorf("the list: %+v", s)
 	}
+}
+
+// Someone's compose up during the copies makes sonarr4k from the moved tag,
+// and v2 migrates its database before its copy is complete: the put-back
+// starts nothing (Ronnie, Dec 7). Both containers are left stopped, nothing
+// is restored, the reference still names v2 and the rollback tag v1, and a
+// recover after does the same.
+func TestARealNewVersionMadeMidCopyIsLeftStopped(t *testing.T) {
+	r := newPair(t, false)
+	r.e.crash = func(step string) bool {
+		if step == "phase "+phaseCopying {
+			r.compose("up", "-d", "--no-deps", "sonarr4k")
+			r.waitMigrated("sonarr4k", "migrated by 2")
+		}
+		return false
+	}
+	op, err := r.update("sonarr")
+	r.e.crash = nil
+	if err == nil || op.State != "rollback_failed" || !op.Update.NewRan || op.Update.CopiesComplete {
+		t.Fatalf("update: %v (%s, new_ran %v)", err, op.State, op.Update.NewRan)
+	}
+	check := func(when string) {
+		t.Helper()
+		for _, svc := range []string{"sonarr", "sonarr4k"} {
+			if c, ok := r.live(svc); ok && c.Running {
+				t.Errorf("%s: %s is running %s", when, svc, c.Image)
+			}
+		}
+		if got := r.read("sonarr4k", "sonarr.db"); got != "migrated by 2" {
+			t.Errorf("%s: sonarr4k's database holds %q", when, got)
+		}
+		got, _, _ := r.e.OpByID(op.ID)
+		if got.State != "rollback_failed" || len(got.Update.SetAside) != 0 {
+			t.Errorf("%s: %s, set aside %v", when, got.State, got.Update.SetAside)
+		}
+		r.tagNames(r.ref, "v2")
+		r.tagNames(op.Update.Rollback, "v1")
+	}
+	check("the update")
+	if !r.logged(newRanWords) || !r.logged("aurora-store abandon "+op.ID) {
+		t.Error("the op's log doesn't say what happened and what to do")
+	}
+	r.e.RecoverNow(r.ctx)
+	check("a recover")
 }
 
 // A restore that can't run (no room once v2 has run): rollback_failed with

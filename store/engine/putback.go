@@ -43,7 +43,30 @@ const errRestoredTwice = fixedErr("a container was started on its restored datab
 
 // newRanWords is the op's log line when the new version ran before the
 // update's own recreate, with no copies taken yet (rule 5.1).
-const newRanWords = "the new version ran before its copies were complete, so its files weren't restored"
+const newRanWords = "the new version ran before its copies were complete, so the old version isn't started on its files"
+
+// leaveNewRan ends a put-back whose new version ran on files with no
+// complete copy (rule 5.1; Ronnie, Dec 7): the old version is never started
+// on what the new one may have migrated (Sonarr and Radarr refuse a newer
+// database; an app that doesn't check could damage it). Each of the entry's
+// containers is stopped and left; the tags stay as they are, so the app's
+// reference still names what last ran on its files, and the rollback tag the
+// old image; and the op ends rollback_failed, for a person.
+func (e *Engine) leaveNewRan(ctx context.Context, op *Op) error {
+	for _, svc := range op.Update.Entry.Services {
+		c, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if ok && c.Running {
+			if _, err := e.Run.Run(ctx, "docker", "stop", svc); err != nil {
+				return fixedErr("the new version ran on its files before their copies were complete, and its containers couldn't be stopped: stop them by hand")
+			}
+		}
+	}
+	e.logf(op.ID, "✗ %s: its containers are left stopped", newRanWords)
+	return fixedErr(fmt.Sprintf("the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Run aurora-store abandon %s, then start the new version (its reference still names it) or put back your own backup of its files", op.ID))
+}
 
 // pass is one run of rules 5.1 to 5.3: what it restored, and whether it
 // started or made anything.
@@ -52,10 +75,6 @@ type pass struct {
 	extra     int             // restores beyond the first (one is allowed, rule 5.1)
 	started   bool
 	recreated bool
-	// settled are the services a recover's settle stopped while they ran:
-	// starting one again is no change of the Store's to its old version
-	// (rule 5.4's untouched case stands).
-	settled map[string]bool
 }
 
 func (e *Engine) putBack(ctx context.Context, op *Op) error {
@@ -70,7 +89,8 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 	// 5.1's new_ran: a container made from another image than the old one
 	// while the update was still before its own recreate (a stack update,
 	// or compose up from the moved tag; a pull may have moved it to a third
-	// image). It's put back like any other.
+	// image). With complete copies (or nothing to copy) it's put back like
+	// any other; without, it's left stopped (leaveNewRan).
 	if run.Phase == "" || run.Phase == phaseTagged || run.Phase == phaseStopping || run.Phase == phaseCopying {
 		for _, svc := range ent.Services {
 			c, ok, err := e.live(ctx, svc)
@@ -86,7 +106,7 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 					// copies are restored as for any other run of the new image.
 					e.logf(op.ID, "! the new version ran before the update's own recreate; its copies are restored")
 				default:
-					e.logf(op.ID, "! %s", newRanWords)
+					e.logf(op.ID, "! %s was made from another image before the update's copies were complete", svc)
 				}
 				if err := e.save(op); err != nil {
 					return err
@@ -94,9 +114,16 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 			}
 		}
 	}
-	p := &pass{restored: map[string]bool{}, settled: map[string]bool{}}
-	if e.recovering {
-		if err := e.settle(ctx, op, ent, p); err != nil {
+	if run.NewRan && !run.CopiesComplete && !ent.Copies.empty() {
+		return e.leaveNewRan(ctx, op)
+	}
+	p := &pass{restored: map[string]bool{}}
+	// A stop can be under way only once the update has stopped something
+	// (rule 4.6) or recreated (4.7): before, nothing of the engine's or its
+	// compose touched a container, so there's nothing to settle, and a stop
+	// and start of the app would be the Store's own change (PR #47's review).
+	if e.recovering && run.Phase != "" && run.Phase != phaseTagged {
+		if err := e.settle(ctx, op, ent); err != nil {
 			return err
 		}
 	}
@@ -345,7 +372,7 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 					if _, err := e.Run.Run(ctx, "docker", "start", svc); err != nil {
 						return nil, fixedErr(svc + "'s old container couldn't be started")
 					}
-					p.started = p.started || !p.settled[svc]
+					p.started = true
 					e.logf(op.ID, "✓ started %s's old container", svc)
 				}
 				continue
@@ -380,7 +407,7 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 						left = true
 						continue
 					}
-					p.started = p.started || !p.settled[svc]
+					p.started = true
 				}
 				e.logf(op.ID, "! %s was started as it was: the changed settings weren't applied", svc)
 				continue
@@ -665,8 +692,10 @@ func (e *Engine) halfMade(ctx context.Context, op *Op, ent UpdateEntry) error {
 // old version running and left it, it would go down once the op read
 // rolled_back. Stopped here, it's started again below, and no stop from
 // before can land after. A live put-back has no such stop under way (its
-// own commands finish before the next), so it skips this.
-func (e *Engine) settle(ctx context.Context, op *Op, ent UpdateEntry, p *pass) error {
+// own commands finish before the next), so it skips this, and so does one
+// whose update never got past tagged: nothing was stopped or recreated, so
+// 5.4's untouched case (the app ran its old image throughout) stands.
+func (e *Engine) settle(ctx context.Context, op *Op, ent UpdateEntry) error {
 	var running []string
 	for _, svc := range ent.Services {
 		c, ok, err := e.live(ctx, svc)
@@ -682,9 +711,6 @@ func (e *Engine) settle(ctx context.Context, op *Op, ent UpdateEntry, p *pass) e
 	}
 	if _, err := e.Run.Run(ctx, "docker", append([]string{"stop"}, running...)...); err != nil {
 		return fixedErr("its running containers couldn't be stopped first, so it isn't put back yet")
-	}
-	for _, svc := range running {
-		p.settled[svc] = true
 	}
 	e.logf(op.ID, "✓ stopped %s first: a stop under way when the engine went down could otherwise land once it's back", strings.Join(running, " and "))
 	return nil

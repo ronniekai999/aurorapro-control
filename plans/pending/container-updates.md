@@ -142,6 +142,10 @@ These rules hold in every step below.
      tag is taken off by name before it names a new candidate, so an image it alone named
      (no digest reference: a pull by tag outside the Store, on the containerd store, or a
      local build) goes with it when nothing uses it.
+   The list never holds a locally built image (Ronnie, Dec 7): on the containerd store a
+   local build lists `<repo>@<its own digest>` in `RepoDigests` like a pulled image, so the
+   check would offer the registry's image over it. No listed entry runs one (Lumi's
+   images aren't listed); a new entry that would is left off the list.
    The app's own tag (`:latest`, `:beta`, `:2`, `:v5`) never moves in a check. Before
    pulling, it needs 10 GiB free on Docker's disk, and skips the rest when short, saying so.
    Check now runs at most once every 15 minutes (Docker Hub's anonymous limits), counted
@@ -280,7 +284,12 @@ These rules hold in every step below.
    8. wait for the probe (rule 8), up to a started app's 10 minutes, ending early when it
       exits, dies or restarts three times.
 5. **Put back**: the op's one undo, `put_back`, run live on any failure or refusal after rule
-   4.3, and by the next start's recover after a crash, as many times as it takes. It decides
+   4.3, by the next start's recover after a crash, and by `aurora-store recover`, as many
+   times as it takes. The engine's own start puts back an update it went down during, but
+   leaves one that already ended `rollback_failed` as it is, naming it (PR #47's review): its
+   pass is for a person who has read the op, since it stops the app if it's running and,
+   for a container that updates itself, restores the copies again over whatever it wrote
+   since (Plex brought up by hand and used for days would lose that at a reboot). It decides
    everything from the op's record and the containers' live state, never from which steps
    the journal marked done, so running it again (after a crash, an engine stop, or a failed
    pass and `aurora-store recover`) always starts from the top, redoes only what isn't
@@ -296,15 +305,17 @@ These rules hold in every step below.
    known); one that alone holds an anonymous volume (its old container gone: compose's
    recreate mounts the old one's anonymous volumes in the new one) is left for a person
    too, since compose would make the service afresh with an empty one. Then, in a put-back
-   that recover runs, every container of the entry still running is stopped (`docker
-   stop`, waiting out its grace period) before anything else, and started again below: a
+   that recover runs for an update whose `phase` got past `tagged`, every container of the
+   entry still running is stopped (`docker stop`, waiting out its grace period) before
+   anything else, and started again below: a
    stop the engine before had under way when it was killed or stopped (its own, or
    compose's in a recreate) goes on in the daemon after the client is gone and kills the
    container at its grace period's end, so a recover that found the old version running
    and left it would end `rolled_back` with the app going down moments later (found by
-   the review, Dec 7). That start doesn't count as the Store changing the old version, so
-   5.4's untouched case stands. A live put-back skips it: its own commands finish before
-   the next. Real tests kill the engine mid-stop and mid-recreate, each with an old
+   the review, Dec 7). Before `stopping`, nothing of the engine's or its compose had
+   stopped or recreated a container, so there's no stop to settle, and 5.4's untouched case
+   (which needs `phase` at most `tagged`) never meets this stop and start. A live put-back
+   skips it: its own commands finish before the next. Real tests kill the engine mid-stop and mid-recreate, each with an old
    version slow to stop, and check it still runs past its grace period.
    1. When the op's record says `copies_complete`: stop each container whose restore isn't
       skipped (below; a skipped old version keeps running), then restore the copies (rule
@@ -347,12 +358,18 @@ These rules hold in every step below.
       copy was synced) nothing is restored: the new version only starts at rule 4.7, after
       the copies are complete. If a container is found made from the new image anyway (a
       `stack update` or `compose up` from the moved tag) while the op's `phase` was before
-      `recreating` (during the guard, the stop or the copies), it's put back the same way and
-      the op's record says `new_ran` (kept for
-      every later pass); for an entry with a copy row, the op's log also says in fixed words
-      that the new version ran without copies, so its files weren't restored, or, when
-      `copies_complete` was saved before the phase moved on (the end of 4.6), that it ran
-      before the update's own recreate and its copies are restored.
+      `recreating` (during the guard, the stop or the copies), the op's record says `new_ran`
+      (kept for every later pass). For an entry with nothing to copy it's put back the same
+      way. When `copies_complete` was saved before the phase moved on (the end of 4.6), the
+      op's log says in fixed words that it ran before the update's own recreate, and its
+      copies are restored as for any other run of the new image. Without complete copies,
+      the put-back starts nothing (Ronnie, Dec 7): the old version would open files the new
+      one may have migrated (Sonarr and Radarr refuse a newer database; an app that doesn't
+      check could damage it). It stops each of the entry's containers that runs, leaves the
+      tags as they are (the reference still names the new image, the rollback tag the old)
+      and ends the op `rollback_failed`, the log and the error saying so in fixed words with
+      what to do: `aurora-store abandon <op>`, then start the new version or put back the
+      person's own backup. A recover after does the same.
    2. Tag the rollback image back onto the app's reference; for an `update` whose compose
       files name another reference (Emby's `:beta`), tag it onto the reference the
       container was made from, and put the new reference back where it was before the
@@ -447,7 +464,11 @@ These rules hold in every step below.
    new file in the same folder (through the folder's descriptor), sets its recorded owner,
    group and mode on that file, and syncs it; the file it's about to replace (the version the
    new image migrated) is first renamed aside in that same folder
-   (`<name>.aurora-store-<op>`), then the new file is renamed into place; a main file's side
+   (`<name>.aurora-store-<op>`; a name too long for that within `NAME_MAX` keeps what fits
+   of its start, cut on a whole character, then `~` and 8 hex of its hash, and on a
+   filesystem whose names are shorter, the name is 8 hex of its hash, the mark and 8 hex of
+   the op's: PR #47's review found ENAMETOOLONG leaving a whole folder's put-back unable to
+   finish), then the new file is renamed into place; a main file's side
    files are dealt with before it is swapped. Side files are
    judged on their own, whatever their main file's comparison said: every `-wal`, `-shm` or
    `-journal` there now that the copy lacks or that differs from the copy is renamed aside
@@ -663,8 +684,16 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     ending `done` with the warning and the Store not locked; `settings_up` in recover with
     the container made but not started, and already running (the guard passes, the probe
     runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them).
+  - Rule 2, a moved tag onto the failed image (Ronnie, Dec 7): when the image on an
+    entry's tag is the one marked failed last time, the check asks the registry anyway
+    and offers its image when it differs (today the entry reads `failed last time` until
+    someone pulls again, even after upstream ships a fix).
+  - Rule 7, more candidates (Ronnie, Dec 7): an entry that has read `missing` or `stopped`
+    for over 7 days has its candidate untagged and removed as rule 1 removes one (Plex's
+    after `stack remove plex`); pinned entries are already handled (#44).
 - Verification command: `go vet ./... && go test -count=1 ./...`, and the CI job
-- Files likely touched: `store/engine/updates.go`, `cmd/aurora-store/main.go`, `CLAUDE.md`
+- Files likely touched: `store/engine/updates.go`, `store/engine/updatecheck.go`,
+  `cmd/aurora-store/main.go`, `CLAUDE.md`
 - Test seams: fakes; the real-Docker job.
 - Blocked by: 1.2
 
@@ -983,6 +1012,11 @@ drafts 3.2 (`plans/pending/desktop-drafts.md`).
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
 | A failed-last-time entry | Update all skips it; its own Update ("Try again") retries it (implementer's choice, for Ronnie's sign-off) | A known-bad image shouldn't stop every night's run |
 | Nightly checks | Not journaled ops, not in Activity; the Updates tab shows the last one (implementer's choice) | A daily line and journal folder for a read-only check is noise |
+| A new version that ran before the copies were complete | The put-back starts nothing: it stops the entry's containers, leaves the tags, and ends `rollback_failed` for a person (Ronnie, Dec 7) | The old version would open files the new one may have migrated; down and intact beats up and damaged |
+| The engine's start and a `rollback_failed` update | Left as it is, for `aurora-store recover`; an update it went down during is put back as before (implementer's choice, Dec 7, from PR #47's review) | A pass stops a running app and restores a self-updating one's copies over what it wrote since; at a reboot nobody asked for that |
+| Locally built images | Never on the update list (Ronnie, Dec 7) | On the containerd store they read as the registry's, and the check would offer the registry's image over them |
+| A moved tag onto the failed image | The check asks the registry anyway, in step 1.2b (Ronnie, Dec 7) | Otherwise the entry reads `failed last time` until someone pulls again |
+| Candidates of entries missing or stopped | Removed after 7 days, in step 1.2b (Ronnie, Dec 7) | They'd stay on disk for good |
 | `stack update` and other pulls | Left as they are. CLAUDE.md and the runbooks say not to run `stack update`, `setup.sh` or `stack install` while a Store op runs or one is `rollback_failed` (none takes the engine's lock), and that they, and a Store reinstall's pull, bring in new images without copies or a probe (implementer's choice, for Ronnie's sign-off) | Not asked for; a check reads their effect as an `update` whose tag moved |
 
 ## Not yet specified

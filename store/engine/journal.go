@@ -528,12 +528,27 @@ func (e *Engine) leftDatabase(op *Op) {
 // Recover puts back what didn't end cleanly: an op still "running" (the
 // engine stopped during it) and one whose put-back failed earlier (each undo
 // is safe to run again). Only an app's newest op is replayed: an older one
-// never runs over what came after it. The engine calls it once at start,
-// before it takes requests; "aurora-store recover" calls it again.
+// never runs over what came after it. "aurora-store recover" runs it
+// (RecoverWith); the engine's own start runs RecoverAtStart.
 func (e *Engine) Recover(ctx context.Context) []error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx, nil)
+	return e.recoverLocked(ctx, nil, false)
+}
+
+// RecoverAtStart is Recover as the engine runs it once at start, before it
+// takes requests, with no person asking: an update whose put-back already
+// ended rollback_failed is left as it is, and named, for aurora-store
+// recover. A put-back's pass is for a person who has read the op: it stops
+// the app if it's running (a recover's settle), and restores a self-updating
+// container's copies again, setting aside whatever it wrote since, which an
+// app brought up by hand and used for days would lose at a reboot (PR #47's
+// review). An op still running (the engine went down during it) and any
+// other kind's rollback_failed are put back as Recover puts them.
+func (e *Engine) RecoverAtStart(ctx context.Context) []error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.recoverLocked(ctx, nil, true)
 }
 
 // RecoverNow is Recover for a request: it doesn't wait behind a running op.
@@ -569,7 +584,7 @@ func (e *Engine) RecoverWith(ctx context.Context, o RecoverOpts) []error {
 			return []error{err}
 		}
 	}
-	return e.recoverLocked(ctx, o.Op)
+	return e.recoverLocked(ctx, o.Op, false)
 }
 
 // RecoverRestoreAgain is aurora-store recover --restore-again <op>: the
@@ -602,7 +617,7 @@ func (e *Engine) markRestoreAgain(id string) error {
 	return nil
 }
 
-func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool)) []error {
+func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool), atStart bool) []error {
 	e.recovering = true
 	defer func() { e.recovering = false }()
 	// First, the ending this engine couldn't save: the engine knows how that
@@ -630,6 +645,10 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 		}
 		if newest[op.App] != op.ID {
 			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
+			continue
+		}
+		if atStart && op.Kind == "update" && op.State == "rollback_failed" {
+			errs = append(errs, fmt.Errorf("update %s ended rollback_failed, and the engine's start leaves it as it is; read aurora-store status %s, then run aurora-store recover", op.App, op.ID))
 			continue
 		}
 		cause := fmt.Errorf("the engine stopped during %s %s", op.Kind, op.App)

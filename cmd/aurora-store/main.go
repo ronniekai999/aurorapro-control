@@ -180,7 +180,7 @@ func serve(args []string) error {
 	defer cancelOps()
 	eng.Stopping = closedWhenDone(ctx)
 
-	for _, err := range eng.Recover(opCtx) {
+	for _, err := range eng.RecoverAtStart(opCtx) {
 		fmt.Fprintln(os.Stderr, "recover:", err)
 	}
 
