@@ -507,6 +507,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   candidate. It stages the recreate under the original reference with `--no-build`
   and `--no-start`, verifies the project, service, reference and immutable image ID,
   then starts by full container ID. Projects requiring Compose startup are refused.
+  The journal records Caddy's original Compose project. The put-back uses the same
+  staging checks with the recorded old reference and image. If the tag moves during
+  the put-back, the unexpected image stays stopped for the next recovery attempt.
   A validation refusal puts the update back
   with nothing stopped. The entry reads
   `failed last time` when the old image passes and `update` ("Caddy's config doesn't

@@ -407,16 +407,40 @@ func (e *Engine) caddyRecreatePlan(ctx context.Context, run *UpdateRun) (*ApplyR
 	if err != nil {
 		return nil, err
 	}
-	if !ok || !old.Running || old.ID != run.Containers[svc] || old.Image != run.Running || !old.inProject(run.Entry, svc, "") {
+	if !ok || !old.Running || old.ID != run.Containers[svc] || old.Image != run.Running || !old.inProject(run.Entry, svc, run.CaddyProject) {
 		return nil, fixedErr("Caddy's original Compose container changed during the update")
 	}
 	plan := &ApplyRun{
-		Entry: run.Entry, Made: run.Ref, Running: run.Candidate, Project: old.Project,
+		Entry: run.Entry, Made: run.Ref, Running: run.Candidate, Project: run.CaddyProject,
 	}
 	if err := e.verifyApplyProject(ctx, plan); err != nil {
 		return nil, err
 	}
 	return plan, nil
+}
+
+// caddyPutBackPlan selects the old reference and its recorded immutable
+// image. An earlier journal may lack the project name. In that case a
+// surviving original container or the recorded update image can identify it.
+func (e *Engine) caddyPutBackPlan(ctx context.Context, op *Op) (*ApplyRun, error) {
+	run := op.Update
+	if run.CaddyProject == "" {
+		svc := run.Entry.Services[0]
+		c, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return nil, err
+		}
+		old := c.Image == run.Running && c.Made == run.Made
+		candidate := c.Image == run.Candidate && c.Made == run.Ref
+		if !ok || !c.inProject(run.Entry, svc, "") || (!old && !candidate) {
+			return nil, fixedErr("the Caddy journal and surviving container don't identify its original Compose project")
+		}
+		run.CaddyProject = c.Project
+		if err := e.save(op); err != nil {
+			return nil, err
+		}
+	}
+	return &ApplyRun{Entry: run.Entry, Made: run.Made, Running: run.Running, Project: run.CaddyProject}, nil
 }
 
 // plumbingApplied reports guard failures as apply-settings warnings.
