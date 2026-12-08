@@ -609,6 +609,9 @@ func (ent UpdateEntry) optional(f string) bool {
 // optional files only when they're there, then extra.
 func (ent UpdateEntry) composeArgs(extra ...string) []string {
 	args := []string{"compose", "--project-directory", ent.Dir}
+	if ent.composeProject != "" {
+		args = append(args, "--project-name", ent.composeProject)
+	}
 	for _, f := range ent.Files {
 		p := filepath.Join(ent.Dir, f)
 		if ent.optional(f) {
@@ -640,30 +643,36 @@ func (e *Engine) stdout(ctx context.Context, name string, args ...string) (strin
 // in memory and never logged, kept or shown (rule 9); only the reference, once
 // it's a valid one, is kept.
 func (e *Engine) composeRef(ctx context.Context, ent UpdateEntry, svc string) (string, error) {
-	out, err := e.stdout(ctx, "docker", ent.composeArgs("config", "--format", "json", svc)...)
-	if err != nil {
-		return "", fixedErr("its compose files couldn't be read")
-	}
-	start := strings.Index(out, "{")
-	if nl := strings.Index(out, "\n{"); nl >= 0 && !strings.HasPrefix(out, "{") {
-		start = nl + 1 // past any warning on combined output
-	}
-	if start < 0 {
-		return "", fixedErr("its compose files couldn't be read")
-	}
 	var cfg struct {
 		Services map[string]struct {
 			Image string `json:"image"`
 		} `json:"services"`
 	}
-	if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&cfg); err != nil {
-		return "", fixedErr("its compose files couldn't be read")
+	if err := e.readComposeConfig(ctx, ent, &cfg, svc); err != nil {
+		return "", err
 	}
 	ref := cfg.Services[svc].Image
 	if !validRef(ref) {
 		return "", fixedErr("its compose files don't name one image for it")
 	}
 	return ref, nil
+}
+
+// readComposeConfig decodes only the fields the caller needs. Its output can
+// contain credentials, so the output and parser errors stay out of the log.
+func (e *Engine) readComposeConfig(ctx context.Context, ent UpdateEntry, target any, svcs ...string) error {
+	out, err := e.stdout(ctx, "docker", ent.composeArgs(append([]string{"config", "--format", "json"}, svcs...)...)...)
+	if err != nil {
+		return fixedErr("its compose files couldn't be read")
+	}
+	start := strings.Index(out, "{")
+	if nl := strings.Index(out, "\n{"); nl >= 0 && !strings.HasPrefix(out, "{") {
+		start = nl + 1 // past any warning on combined output
+	}
+	if start < 0 || json.NewDecoder(strings.NewReader(out[start:])).Decode(target) != nil {
+		return fixedErr("its compose files couldn't be read")
+	}
+	return nil
 }
 
 var hashLineRE = regexp.MustCompile(`^(\S+) ([a-f0-9]{64})$`)
@@ -769,9 +778,12 @@ func (e *Engine) candidateID(ctx context.Context, name string) string {
 // untagging alone would leave it on Docker's disk.
 // pulled says this check downloaded id: only then does a failed tag remove
 // it (an image that was here already is someone else's to keep).
-func (e *Engine) tagCandidate(ctx context.Context, name, id string, pulled bool) error {
+// keepOldOnError keeps a previously offered fix under its tag if Docker
+// refuses the replacement. That fix was pulled by digest and can be removed
+// by that digest after the tag moves.
+func (e *Engine) tagCandidate(ctx context.Context, name, id string, pulled, keepOldOnError bool) error {
 	old := e.candidateID(ctx, name)
-	if old != "" && old != id {
+	if !keepOldOnError && old != "" && old != id {
 		// The old tag off by name first (never forced): an image it alone
 		// named, with no digest reference to remove it by (one a pull by
 		// tag outside the Store put on the app's tag, on the containerd
@@ -979,15 +991,13 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 			return unreadable(err)
 		}
 		if !ok {
-			s.State = StateMissing
-			return s
+			return e.idle(ctx, ent, s, prev, StateMissing)
 		}
 		cs = append(cs, c)
 	}
 	for _, c := range cs {
 		if !c.Running {
-			s.State = StateStopped
-			return s
+			return e.idle(ctx, ent, s, prev, StateStopped)
 		}
 	}
 	if ent.SelfUpdating {
@@ -1108,7 +1118,7 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	for _, c := range cs {
 		refMoved = refMoved || c.Image != ref
 	}
-	cand, digest, reason, err := e.findCandidate(ctx, ent, ref, refMoved, cs[0], prev, room)
+	cand, digest, reason, keepMark, err := e.findCandidate(ctx, ent, ref, refMoved, cs[0], prev, room)
 	if err != nil {
 		return unreadable(err)
 	}
@@ -1131,33 +1141,66 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	// The mark holds while the candidate is the image that failed, however
 	// it was named: by its digest, or by its id when it had none (a tag a
 	// pull outside the Store moved, then put back). Named by its id, it's
-	// renamed by its digest once one is known.
+	// renamed by its digest once one is known. It also stays, with another
+	// candidate, while the app's own tag names the image that failed (rule
+	// 2's offer of a fix): the next check then offers the fix again, never
+	// that image (PR #49's review).
 	switch {
 	case s.Failed == "" || s.Failed == s.candidateKey():
 	case s.Failed == "id:"+s.Candidate:
 		s.Failed = s.candidateKey()
+	case keepMark:
 	default:
 		s.Failed = "" // another candidate since the one that failed
 	}
-	if s.Failed != "" {
+	if s.Failed != "" && s.Failed == s.candidateKey() {
 		s.State = StateFailed
 	}
 	return s
 }
 
+// idle is an entry that reads missing or stopped: Since says when a check
+// first found it either way, and once that's over a week (updateKeep) its
+// candidate goes, as rule 1 removes one (rule 7, step 1.2b; Ronnie, Dec 7:
+// Plex's after stack remove plex). Its failed-last-time mark stays: it names
+// the image, so it still holds if that image comes back.
+func (e *Engine) idle(ctx context.Context, ent UpdateEntry, s, prev EntryState, state string) EntryState {
+	s.State, s.Since = state, e.Now().UTC()
+	if (prev.State == StateMissing || prev.State == StateStopped) && !prev.Since.IsZero() {
+		s.Since = prev.Since
+	}
+	if e.Now().Sub(s.Since) <= updateKeep {
+		return s
+	}
+	tagged := e.dropCandidateTag(ctx, ent.Name)
+	if tagged != "" {
+		e.removeIfUnused(ctx, tagged)
+	}
+	if s.Candidate != "" && s.Candidate != tagged {
+		e.removeIfUnused(ctx, s.Candidate)
+	}
+	if tagged != "" || s.Candidate != "" {
+		e.checkLog("update check: %s has read %s for over a week, so its candidate goes", ent.Name, state)
+	}
+	s.Candidate, s.Digest = "", ""
+	return s
+}
+
 // findCandidate is the image an update would bring in ("" when the entry is
 // current), tagged aurora-store/candidate:<name>, with its registry digest
-// and why. The app's own tag never moves.
-func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string, refMoved bool, c container, prev EntryState, room *pullRoom) (id, digest, reason string, err error) {
+// and why. The app's own tag never moves. keepMark says the app's own tag
+// names the image that failed while the candidate is another (rule 2's offer
+// of a fix): the entry's mark stays.
+func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string, refMoved bool, c container, prev EntryState, room *pullRoom) (id, digest, reason string, keepMark bool, err error) {
 	if !refMoved {
 		tagID, ok, err := e.imageID(ctx, ref)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", false, err
 		}
 		if ok && tagID != c.ID {
-			if err := e.tagCandidate(ctx, ent.Name, tagID, false); err != nil {
-				return "", "", "", err
-			}
+			// Whether the tag names the image that failed is read before the
+			// candidate tag moves: moved first, it would take the fix offered
+			// last time off and remove it (PR #49's review).
 			digest := ""
 			if tagID == prev.Candidate {
 				digest = prev.Digest // the same candidate, pulled onto the tag: its mark holds
@@ -1170,33 +1213,54 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 				// unreadable this time, mark and all, rather than guess.
 				has, err := e.hasDigest(ctx, tagID, prev.Failed)
 				if err != nil && err != errImageGone {
-					return "", "", "", err
+					return "", "", "", false, err
 				}
 				if has {
 					digest = prev.Failed
 				}
 			}
-			return tagID, digest, ReasonTagMoved, nil
+			failedTag := prev.Failed == "id:"+tagID || (digest != "" && digest == prev.Failed)
+			if failedTag {
+				// The image that failed is back on the tag: the registry is
+				// asked anyway (rule 2; Ronnie, Dec 7), so a fix upstream
+				// is offered without anyone pulling again.
+				id, dg, ok, doubt := e.fixedSinceFailed(ctx, ent, ref, c, tagID, digest, prev, room)
+				if ok {
+					return id, dg, ReasonNewImage, true, nil
+				}
+				if doubt != nil && prev.Candidate != "" && prev.Candidate != tagID && prev.Failed != prev.candidateKey() {
+					// A check in doubt about a fix offered before (the
+					// registry silent, a read or download that failed)
+					// reads unreadable, as any entry's does, keeping the
+					// offer, its tag and its mark as they were: never the
+					// failed image offered again (PR #49's review).
+					return "", "", "", false, doubt
+				}
+			}
+			if err := e.tagCandidate(ctx, ent.Name, tagID, false, failedTag); err != nil {
+				return "", "", "", false, err
+			}
+			return tagID, digest, ReasonTagMoved, false, nil
 		}
 	}
 	if e.Reg == nil {
-		return "", "", "", fixedErr("the engine has no way to ask the registry")
+		return "", "", "", false, fixedErr("the engine has no way to ask the registry")
 	}
 	dg, err := e.Reg.Digest(ctx, ref)
 	if err != nil || !digestRE.MatchString(dg) {
-		return "", "", "", fixedErr("the registry didn't answer for its image")
+		return "", "", "", false, fixedErr("the registry didn't answer for its image")
 	}
 	if !refMoved {
 		ds, err := e.repoDigests(ctx, c.ID)
 		if err != nil {
-			return "", "", "", err
+			return "", "", "", false, err
 		}
 		found, match := digestMatch(ds, ref, dg)
 		if !found {
-			return "", "", "", fixedErr("its image has no registry digest for its repository, so it can't be compared")
+			return "", "", "", false, fixedErr("its image has no registry digest for its repository, so it can't be compared")
 		}
 		if match {
-			return "", "", "", nil
+			return "", "", "", false, nil
 		}
 	}
 	reason = ReasonNewImage
@@ -1206,21 +1270,21 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 	// The candidate the last check downloaded, still under its tag, is this
 	// digest's: no second download.
 	if prev.Digest == dg && prev.Candidate != "" && prev.Candidate != c.ID && e.candidateID(ctx, ent.Name) == prev.Candidate {
-		return prev.Candidate, dg, reason, nil
+		return prev.Candidate, dg, reason, false, nil
 	}
 	// An image already here under that digest (a reference change to the
 	// image it runs, say) is read, not downloaded again.
 	pull := repoOf(ref) + "@" + dg
 	id, here, err := e.imageID(ctx, pull)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", false, err
 	}
 	if !here {
 		if !room.ok(ctx) {
-			return "", "", "", fixedErr("not downloaded: " + room.why)
+			return "", "", "", false, fixedErr("not downloaded: " + room.why)
 		}
 		if _, err := e.Run.Run(ctx, "docker", "pull", "--quiet", pull); err != nil {
-			return "", "", "", fixedErr("its new image couldn't be downloaded")
+			return "", "", "", false, fixedErr("its new image couldn't be downloaded")
 		}
 	}
 	// Once downloaded, it's read and tagged even if a stop comes now (30 s
@@ -1231,16 +1295,77 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 		var ok bool
 		id, ok, err = e.imageID(ctx, pull)
 		if err != nil || !ok {
-			return "", "", "", fixedErr("its new image couldn't be read after the download")
+			return "", "", "", false, fixedErr("its new image couldn't be read after the download")
 		}
 	}
 	if id == c.ID {
-		return id, dg, "", nil // the same image after all: current
+		return id, dg, "", false, nil // the same image after all: current
 	}
-	if err := e.tagCandidate(ctx, ent.Name, id, !here); err != nil {
-		return "", "", "", err
+	if err := e.tagCandidate(ctx, ent.Name, id, !here, false); err != nil {
+		return "", "", "", false, err
 	}
-	return id, dg, reason, nil
+	return id, dg, reason, false, nil
+}
+
+// fixedSinceFailed is rule 2 for an entry whose tag names the image that
+// failed (tagID, with digest failed when known): the image the registry names for ref
+// when that's neither the failed image nor the one running (c), downloaded
+// if it isn't here and tagged as the candidate. A no (ok false) is either
+// the registry's answer (it names the failed image or the running one), or,
+// with doubt set, a check that couldn't tell (the registry silent, the
+// running image's digests, no room, a download or read that fails).
+func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref string, c container, tagID, failed string, prev EntryState, room *pullRoom) (id, digest string, ok bool, doubt error) {
+	if e.Reg == nil {
+		return "", "", false, fixedErr("the engine has no way to ask the registry")
+	}
+	dg, err := e.Reg.Digest(ctx, ref)
+	if err != nil || !digestRE.MatchString(dg) {
+		return "", "", false, fixedErr("the registry didn't answer for its image")
+	}
+	if dg == failed {
+		return "", "", false, nil
+	}
+	ds, err := e.repoDigests(ctx, c.ID)
+	if err != nil {
+		return "", "", false, fixedErr("its running image couldn't be read")
+	}
+	if _, match := digestMatch(ds, ref, dg); match {
+		return "", "", false, nil // the registry names what runs: nothing newer
+	}
+	if prev.Digest == dg && prev.Candidate != "" && prev.Candidate != c.ID && prev.Candidate != tagID && e.candidateID(ctx, ent.Name) == prev.Candidate {
+		return prev.Candidate, dg, true, nil
+	}
+	pull := repoOf(ref) + "@" + dg
+	id, here, err := e.imageID(ctx, pull)
+	if err != nil {
+		return "", "", false, fixedErr("its new image couldn't be read")
+	}
+	if !here {
+		if !room.ok(ctx) {
+			return "", "", false, fixedErr("not downloaded: " + room.why)
+		}
+		if _, err := e.Run.Run(ctx, "docker", "pull", "--quiet", pull); err != nil {
+			return "", "", false, fixedErr("its new image couldn't be downloaded")
+		}
+	}
+	// Once downloaded, it's read and tagged even if a stop comes now, as
+	// findCandidate's is.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if !here {
+		var found bool
+		if id, found, err = e.imageID(ctx, pull); err != nil || !found {
+			return "", "", false, fixedErr("its new image couldn't be read after the download")
+		}
+	}
+	if id == c.ID || id == tagID {
+		return "", "", false, nil // the running or the failed image, by another digest
+	}
+	if err := e.tagCandidate(ctx, ent.Name, id, !here, true); err != nil {
+		return "", "", false, err
+	}
+	e.checkLog("update check: %s: the image that failed is on its tag again, and the registry names another", ent.Name)
+	return id, dg, true, nil
 }
 
 var digestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)

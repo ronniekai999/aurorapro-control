@@ -119,3 +119,29 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 }
+
+// ApplySettingsRequest names the entry whose compose settings, changed by
+// hand, apply-settings makes its containers again with (step 1.2b, rule 3).
+type ApplySettingsRequest struct {
+	Name string `json:"name"`
+}
+
+// applySettings starts an apply-settings op and answers once it is journaled
+// (202, with the op's id), or refused before that (409 while another op
+// holds the engine's lock). Root's alone: the page and Lumi never offer it.
+func (s *Server) applySettings(w http.ResponseWriter, r *http.Request) {
+	var req ApplySettingsRequest
+	if err := decode(r, &req); err != nil || req.Name == "" {
+		fail(w, 400, errors.New("bad request: apply-settings names an entry"))
+		return
+	}
+	by, err := who(r, "", false)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	s.start(w, func(started func(string)) error {
+		_, err := s.Engine.ApplySettings(s.Ctx, req.Name, by, started)
+		return err
+	})
+}

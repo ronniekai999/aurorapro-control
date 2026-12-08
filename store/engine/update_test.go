@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +24,16 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 	last := args[len(args)-1]
 	noSuch := func() (string, error, bool) {
 		return "Error: No such container: " + last, errors.New("exit 1"), true
+	}
+	if args[0] == "start" && d.preStart != nil {
+		d.preStart(last)
+	}
+	last = d.containerName(last)
+	for name := range d.temps {
+		if last == "c-"+name {
+			last = name
+			break
+		}
 	}
 	if _, ok := d.temps[last]; ok && args[0] == "rm" {
 		if d.temps[last].running {
@@ -112,13 +123,24 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		if !ok {
 			return noSuch()
 		}
-		cid := c.cid
-		if cid == "" {
-			cid = "c-" + last
+		dir := c.projectDir
+		if dir == "" {
+			dir = d.projectDirs[last]
 		}
-		return fmt.Sprintf("%q %q %q %t %q %q\n", "/"+last, cid, c.id, c.running, c.finished, c.hash), nil, true
+		project := c.project
+		if project == "" {
+			project = filepath.Base(dir)
+		}
+		service := c.service
+		if service == "" {
+			service = last
+		}
+		return fmt.Sprintf("%q %q %q %t %q %q %q %q %q %q %q\n", "/"+last, c.inspectID(last), c.id, c.running, c.finished, c.hash, c.image, project, service, dir,
+			c.created.UTC().Format(time.RFC3339Nano)), nil, true
 	case args[0] == "stop":
-		for _, n := range args[1:] {
+		var names []string
+		for _, id := range args[1:] {
+			n := d.containerName(id)
 			c, ok := d.containers[n]
 			if !ok {
 				return noSuch()
@@ -130,9 +152,10 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 				c.running, c.finished = false, fmt.Sprintf("2026-12-07T00:00:%02dZ", d.seq)
 				d.containers[n] = c
 			}
+			names = append(names, n)
 		}
 		if d.onStop != nil {
-			d.onStop(args[1:])
+			d.onStop(names)
 		}
 		return strings.Join(args[1:], "\n") + "\n", nil, true
 	case args[0] == "inspect" && len(args) > 4 && strings.HasPrefix(args[4], "{{range .Config.Env}}"):
@@ -187,7 +210,17 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		if tc.started {
 			at = "2026-12-07T00:00:00Z"
 		}
-		return fmt.Sprintf("%q %q %t %q\n", tc.service, tc.dir, tc.running, at), nil, true
+		project, image, made := tc.project, tc.image, tc.made
+		if project == "" {
+			project = filepath.Base(tc.dir)
+		}
+		if made == "" {
+			made = d.compose[tc.service]
+		}
+		if image == "" {
+			image = d.images[made]
+		}
+		return fmt.Sprintf("%q %q %t %q %q %q %q %q\n", tc.service, tc.dir, tc.running, at, "c-"+last, project, image, made), nil, true
 	case args[0] == "exec":
 		c, ok := d.containers[args[1]]
 		if !ok || !c.running {
@@ -201,7 +234,23 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 	return "", nil, false
 }
 
-// composeUp is compose's up -d --no-deps [--dry-run] <services>: each
+func (c updContainer) inspectID(name string) string {
+	if c.cid != "" {
+		return c.cid
+	}
+	return "c-" + name
+}
+
+func (d *updDocker) containerName(id string) string {
+	for name, c := range d.containers {
+		if id == c.inspectID(name) {
+			return name
+		}
+	}
+	return id
+}
+
+// composeUp is compose's up -d --no-deps [--dry-run|--no-start] <services>: each
 // service's container made from the image its compose files (or a scratch
 // override of the engine's) name, or, for a dry run, the lines compose 5.8.1
 // prints.
@@ -213,10 +262,12 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 		}
 	}
 	var svcs []string
-	dry, never := false, false
+	dry, never, noStart := false, false, false
 	for _, a := range args[up+1:] {
 		switch a {
-		case "-d", "--no-deps":
+		case "-d", "--no-deps", "--no-build":
+		case "--no-start":
+			noStart = true
 		case "--pull=never":
 			never = true
 		case "--dry-run":
@@ -295,7 +346,7 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 			// Compose leaves an up-to-date container as it is, starting it
 			// when it's stopped (its dry run's Starting and Started): it makes
 			// one afresh only when the image or the settings differ.
-			if !c.running {
+			if !c.running && !noStart {
 				d.seq++
 				c.running, c.restarts, c.started = true, 0, fmt.Sprintf("2026-12-07T01:00:%02dZ", d.seq)
 			}
@@ -303,10 +354,28 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 			continue
 		}
 		d.seq++
-		d.containers[s] = updContainer{image: ref, id: id, hash: d.hashes[s], running: true, cid: fmt.Sprintf("c-%s-%d", s, d.seq), version: d.versions[s],
-			started: fmt.Sprintf("2026-12-07T01:00:%02dZ", d.seq)}
+		c = updContainer{image: ref, id: id, hash: d.hashes[s], running: !noStart, cid: fmt.Sprintf("c-%s-%d", s, d.seq), version: d.versions[s],
+			project: d.composeProjectName(args), created: time.Now()}
+		if !noStart {
+			c.started = fmt.Sprintf("2026-12-07T01:00:%02dZ", d.seq)
+		}
+		d.containers[s] = c
 	}
 	if dry {
+		// Compose's dry run names a container a cut-short recreate left in
+		// the project under its temporary name (5.8.1), so the guard refuses
+		// while one is there.
+		dir := ""
+		for i, a := range args[:up] {
+			if a == "--project-directory" && i+1 < up {
+				dir = args[i+1]
+			}
+		}
+		for name, tc := range d.temps {
+			if tc.dir == dir && (tc.project == "" || tc.project == d.composeProjectName(args)) && slices.Contains(svcs, tc.service) {
+				line(name, "Recreate")
+			}
+		}
 		out.WriteString(d.dryExtra)
 	} else if d.onUp != nil {
 		d.onUp(svcs)
@@ -2767,7 +2836,7 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		if _, ok := d.temps["0123456789ab_sonarr4kx"]; !ok {
 			t.Error("another service's was removed")
 		}
-		if d.callIndex([]string{"docker rm " + temp}, "-f") < 0 || d.callIndex([]string{"rm", "-v", temp}, "") >= 0 {
+		if d.callIndex([]string{"docker rm c-" + temp}, "-f") < 0 || d.callIndex([]string{"rm", "-v", "c-" + temp}, "") >= 0 {
 			t.Error("it wasn't removed plainly (never forced, never its volumes)")
 		}
 		if !hasLine(*lines, "removed "+temp+", which compose made for sonarr and never started") {
@@ -2796,7 +2865,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.mu.Unlock()
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") ||
+			!strings.Contains(errs[0].Error(), "(rename it sonarr, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {
@@ -2808,7 +2878,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir, started: true}}
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) || !strings.Contains(errs[0].Error(), "it has run") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) ||
+			!strings.Contains(errs[0].Error(), "it has run, so it's left for you (docker rm it once you know what it ran on, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {

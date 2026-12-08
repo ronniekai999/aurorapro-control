@@ -474,6 +474,22 @@ func (r *realStack) newEngine() *Engine {
 func (r *realStack) killedAt(entry string, match func(args []string) bool, partial func(args []string)) Op {
 	r.t.Helper()
 	s := stateOf(r.t, r.e, entry)
+	return r.killedDuring(func(a *Engine, started func(string)) {
+		a.Update(r.ctx, entry, s.Running, s.Candidate, Root, started)
+	}, match, partial)
+}
+
+// killedApplyAt is killedAt for an apply-settings op (step 1.2b).
+func (r *realStack) killedApplyAt(entry string, match func(args []string) bool, partial func(args []string)) Op {
+	r.t.Helper()
+	return r.killedDuring(func(a *Engine, started func(string)) {
+		a.ApplySettings(r.ctx, entry, Root, started)
+	}, match, partial)
+}
+
+// killedDuring is killedAt's engine and kill, around the op start runs.
+func (r *realStack) killedDuring(start func(a *Engine, started func(string)), match func(args []string) bool, partial func(args []string)) Op {
+	r.t.Helper()
 	killed, hold, done := make(chan []string, 1), make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	fired, dead := false, false
@@ -497,7 +513,7 @@ func (r *realStack) killedAt(entry string, match func(args []string) bool, parti
 	a := r.e
 	go func() {
 		defer close(done)
-		a.Update(r.ctx, entry, s.Running, s.Candidate, Root, func(id string) { opID <- id })
+		start(a, func(id string) { opID <- id })
 	}()
 	r.t.Cleanup(func() {
 		mu.Lock()
@@ -514,9 +530,9 @@ func (r *realStack) killedAt(entry string, match func(args []string) bool, parti
 	case args := <-killed:
 		partial(args)
 	case <-done:
-		r.t.Fatal("the update ended before the command it's killed at")
+		r.t.Fatal("the op ended before the command it's killed at")
 	case <-time.After(2 * time.Minute):
-		r.t.Fatal("the update never ran the command it's killed at")
+		r.t.Fatal("the op never ran the command it's killed at")
 	}
 	r.run = &hookRunner{realDocker: r.d}
 	r.e = r.newEngine()
@@ -2536,6 +2552,215 @@ func TestARealGuardSeesComposesLinesForAnUpToDateContainer(t *testing.T) {
 	}
 }
 
+// ---- apply-settings (step 1.2b) ----
+
+// newHomepage is Homepage alone on v1 (an entry with nothing to copy), its
+// compose settings then changed by hand, as rule 3's settings changed reads.
+func newHomepage(t *testing.T) (*realStack, liveContainer) {
+	t.Helper()
+	r := newReal(t, realOpts{services: []string{"homepage"}, images: map[string][]string{"v1": {"APPV=1"}}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	ent, _, err := r.e.Entry("homepage")
+	must(t, err)
+	if err := r.e.sameSettings(r.ctx, ent, r.ref); err == nil {
+		t.Fatal("the change by hand doesn't read as settings changed")
+	}
+	return r, before
+}
+
+// applied says homepage runs v1 with what its compose files name now, in a
+// container made since before.
+func (r *realStack) applied(before liveContainer) {
+	r.t.Helper()
+	c, ok := r.live("homepage")
+	if !ok || !c.Running || c.ID == before.ID || c.Image != before.Image {
+		r.t.Fatalf("homepage: %+v (was %+v)", c, before)
+	}
+	ent, _, err := r.e.Entry("homepage")
+	must(r.t, err)
+	if err := r.e.sameSettings(r.ctx, ent, r.ref); err != nil {
+		r.t.Errorf("its settings: %v", err)
+	}
+}
+
+func TestARealApplySettingsAppliesSettingsChangedByHand(t *testing.T) {
+	r, before := newHomepage(t)
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err != nil || op.State != "done" || len(op.Warnings) != 0 {
+		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	r.applied(before)
+	if v := r.run.verbs()["homepage"]; len(v) == 0 || v[0] != "Recreate" {
+		t.Errorf("its dry run: %v", v)
+	}
+	if err := r.e.ready(); err != nil {
+		t.Errorf("the Store after it: %v", err)
+	}
+}
+
+func TestARealApplySettingsDoesNotStartAnImageFromAMovedTag(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, images: map[string][]string{
+		"v1": {"APPV=1"}, "v2": {"APPV=2"},
+	}})
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	var moved bool
+	r.run.setBefore(func(args []string) error {
+		if isUp(args) && !moved {
+			moved = true
+			_, err := r.d.Run(r.ctx, "docker", "tag", r.img["v2"], r.ref)
+			return err
+		}
+		return nil
+	})
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err != nil || !moved || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "another image") {
+		t.Fatalf("apply-settings: %v (tag moved: %t, state: %s, warnings: %q)", err, moved, op.State, op.Warnings)
+	}
+	if c, ok := r.live("homepage"); !ok || c.Image != r.img["v2"] || c.Running {
+		t.Fatalf("the container made from the moved tag: %+v", c)
+	}
+	if at := r.sh("inspect", "--format", "{{.State.StartedAt}}", "homepage"); !strings.HasPrefix(at, "0001-01-01") {
+		t.Fatalf("the unexpected image already ran: started at %s", at)
+	}
+}
+
+func TestARealApplySettingsRefusesAComposePostStartHook(t *testing.T) {
+	r, before := newHomepage(t)
+	r.more = map[string]string{"homepage": "    post_start:\n      - command: 'true'\n"}
+	r.writeCompose()
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err == nil || !strings.Contains(err.Error(), "requires compose startup") || op.ID != "" {
+		t.Fatalf("apply-settings: %v (op: %s)", err, op.ID)
+	}
+	if c, ok := r.live("homepage"); !ok || c.ID != before.ID || !c.Running {
+		t.Fatalf("the precheck changed the original container: %+v", c)
+	}
+}
+
+// A failed probe keeps the new settings and ends the op done with a warning,
+// the Store not locked.
+func TestARealApplySettingsWhoseAppFailsEndsDoneWithAWarning(t *testing.T) {
+	r, before := newHomepage(t)
+	must(t, os.WriteFile(r.path("homepage", "fail-1"), nil, 0o644))
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err != nil || op.State != "done" || len(op.Warnings) != 1 || !strings.Contains(op.Warnings[0], "didn't answer") {
+		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	r.applied(before)
+	if err := r.e.ready(); err != nil {
+		t.Errorf("the Store is locked: %v", err)
+	}
+}
+
+// A crash mid-recreate (the old container gone, the new one not yet made) is
+// brought up by recover's settings_up, with the new settings, and the op
+// ends done, never rolled_back.
+func TestARealApplySettingsCrashMidRecreateIsBroughtUpByRecover(t *testing.T) {
+	r, before := newHomepage(t)
+	op := r.killedApplyAt("homepage", isUp, func([]string) { r.sh("rm", "-f", "homepage") })
+	if _, ok := r.live("homepage"); ok {
+		t.Fatal("the old container is still there")
+	}
+	r.recover()
+	got := r.op(op.ID)
+	if got.State != "done" || len(got.Warnings) == 0 {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	r.applied(before)
+	if v := r.run.verbs()["homepage"]; len(v) == 0 || v[0] != "Creating" {
+		t.Errorf("settings_up's dry run: %v", v)
+	}
+}
+
+// Killed mid-recreate as compose 5.8.1 does it (the new container made under
+// its temporary name, then the old one stopped, slow to stop): recover's
+// settings_up removes the temporary container (it never started), which the
+// guard would otherwise refuse on every pass, and compose makes the
+// container with the new settings; its own stop of the old one ends the stop
+// the killed recreate left under way, so nothing goes down after the op
+// reads done (PR #49's review).
+func TestARealApplySettingsKilledMidComposesRecreate(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, grace: "8s", images: map[string][]string{"v1": {"APPV=1"}}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	r.put("homepage", "slowstop", "")
+	var temp string
+	killed := time.Now()
+	op := r.killedApplyAt("homepage", isUp, func(args []string) {
+		since := time.Now()
+		c := r.d.cmd(r.ctx, "docker", args...)
+		must(t, c.Start())
+		temp = r.waitTemp("homepage")
+		r.waitTerm("homepage", since) // compose's stop of the old one sent: the daemon carries it on
+		c.Process.Kill()
+		c.Wait()
+		killed = time.Now()
+	})
+	if op.State != "running" {
+		t.Fatalf("after the kill: %s", op.State)
+	}
+	r.recover()
+	got := r.op(op.ID)
+	if got.State != "done" || strings.Contains(strings.Join(got.Warnings, " "), "didn't answer") ||
+		strings.Contains(strings.Join(got.Warnings, " "), "dry run") {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	// Past the old container's grace period, when the stop the killed
+	// recreate had under way would have landed.
+	time.Sleep(time.Until(killed.Add(10 * time.Second)))
+	r.applied(before)
+	if _, err := r.d.Output(r.ctx, "docker", "inspect", "--type", "container", temp); err == nil {
+		t.Errorf("%s is still there", temp)
+	}
+	if !r.logged("removed " + temp + ", which compose made for homepage and never started") {
+		t.Error("the op's log doesn't say so")
+	}
+}
+
+// settings_up in recover with the new container made but not started, and
+// already running: the guard passes, compose starts it or leaves it, and the
+// probe runs.
+func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run(map[bool]string{false: "made, not started", true: "running"}[running], func(t *testing.T) {
+			r, before := newHomepage(t)
+			op := r.killedApplyAt("homepage", isUp, func([]string) {
+				if running {
+					r.compose("up", "-d", "--no-deps", "homepage")
+				} else {
+					r.compose("up", "--no-start", "--no-deps", "homepage")
+				}
+			})
+			made, ok := r.live("homepage")
+			if !ok || made.ID == before.ID || made.Running != running {
+				t.Fatalf("after the kill: %+v", made)
+			}
+			r.recover()
+			got := r.op(op.ID)
+			if got.State != "done" || len(got.Warnings) == 0 || strings.Contains(strings.Join(got.Warnings, " "), "didn't answer") {
+				t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+			}
+			r.applied(before)
+			if c, _ := r.live("homepage"); c.ID != made.ID {
+				t.Errorf("settings_up made it again: %s, was %s", c.ID, made.ID)
+			}
+			if !r.logged("homepage answers") {
+				t.Error("the probe didn't run")
+			}
+		})
+	}
+}
+
 // ---- what the server's stack has that the tests' didn't (PR #47's lows) ----
 
 // anonVolumeOf is the name of the anonymous volume the container named svc
@@ -2700,6 +2925,174 @@ func TestARealStackWithProfilesAndAnOverride(t *testing.T) {
 				t.Error("the service in the profile left off was made")
 			}
 		})
+	}
+}
+
+// ---- PR #49's review, round 3 ----
+
+// The killed-recreate case above, but with the app's reference moved by a
+// pull outside the Store before recover: recover's settings_up then runs no
+// compose (it would bring the new image in with no copies), and compose's
+// own stop never comes to end the stop the killed recreate left under way.
+// It stops the old container first, waiting that stop out, and starts it
+// again, so the app still runs past its grace period (PR #49's review: it
+// went down seconds after the op read done).
+func TestARealSettingsUpThatCantRunComposeStopsTheOldContainerFirst(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, grace: "8s",
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	r.put("homepage", "slowstop", "")
+	killed := time.Now()
+	op := r.killedApplyAt("homepage", isUp, func(args []string) {
+		since := time.Now()
+		c := r.d.cmd(r.ctx, "docker", args...)
+		must(t, c.Start())
+		r.waitTemp("homepage")
+		r.waitTerm("homepage", since) // compose's stop of the old one sent: the daemon carries it on
+		c.Process.Kill()
+		c.Wait()
+		killed = time.Now()
+	})
+	if op.State != "running" {
+		t.Fatalf("after the kill: %s", op.State)
+	}
+	r.sh("tag", r.img["v2"], r.ref) // a pull outside the Store
+	r.recover()
+	got := r.op(op.ID)
+	if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), "names another image") {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	// Past the old container's grace period, when the stop the killed
+	// recreate had under way would have landed.
+	time.Sleep(time.Until(killed.Add(10 * time.Second)))
+	r.runs("homepage", "v1")
+	if c, _ := r.live("homepage"); c.ID != before.ID {
+		t.Errorf("homepage is another container: %s, was %s", c.ID, before.ID)
+	}
+	if !r.logged("stopped homepage first") {
+		t.Error("the op's log doesn't say it stopped it first")
+	}
+}
+
+// A pair's live apply-settings whose compose up ends at its first failure
+// (sonarr's recreate) while its stop of sonarr4k's old container is under
+// way, and whose settings_up can't run compose (a project-level change
+// since, which its guard refuses): the daemon carries that stop on after
+// compose has gone, so settings_up stops sonarr4k first, then starts it,
+// and it still runs past its grace period.
+func TestARealLiveSettingsUpOfAPairStopsWhatRunsFirst(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, grace: "8s",
+		images: map[string][]string{"v1": {"APPV=1"}}})
+	before, ok := r.live("sonarr4k")
+	if !ok || !before.Running {
+		t.Fatalf("sonarr4k: %+v", before)
+	}
+	r.env["sonarr"] = map[string]string{"CHANGED": "by hand"}
+	r.env["sonarr4k"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	r.put("sonarr", "slowstop", "")
+	r.put("sonarr4k", "slowstop", "")
+	var once sync.Once
+	var termed time.Time
+	failed := make(chan struct{})
+	r.run.setBefore(func(args []string) error {
+		if !isUp(args) {
+			return nil
+		}
+		once.Do(func() {
+			since := time.Now()
+			go func() {
+				defer close(failed) // also when a helper below fails the test
+				// Once compose has sent both old containers their TERM,
+				// a project-level change (which settings_up's guard
+				// refuses: compose read the project when it began), and
+				// sonarr's recreate made to fail (its new container
+				// removed, its old one killed so compose goes on to the
+				// rename), while sonarr4k's stop is still under way.
+				temp := r.waitTemp("sonarr")
+				r.waitTerm("sonarr", since)
+				r.waitTerm("sonarr4k", since)
+				termed = time.Now()
+				r.top = netChange
+				r.writeCompose()
+				r.sh("rm", "-f", temp)
+				r.sh("kill", "sonarr")
+			}()
+		})
+		return nil
+	})
+	op, err := r.e.ApplySettings(r.ctx, "sonarr", Root, nil)
+	<-failed
+	if termed.IsZero() {
+		t.Fatal("sonarr's recreate wasn't made to fail")
+	}
+	if err != nil || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "compose's dry run") {
+		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	time.Sleep(time.Until(termed.Add(10 * time.Second))) // past sonarr4k's grace period
+	r.runs("sonarr4k", "v1")
+	if c, _ := r.live("sonarr4k"); c.ID != before.ID {
+		t.Errorf("sonarr4k is another container: %s, was %s", c.ID, before.ID)
+	}
+	if !r.logged("stopped sonarr4k first") {
+		t.Error("the op's log doesn't say it stopped sonarr4k first")
+	}
+}
+
+// What settings_up says to do with a container a cut-short recreate left
+// holding its old container's anonymous volume, the old one gone, works:
+// renamed and started, it runs with the new settings and that volume, and
+// compose takes it as its own (PR #49's review: it said to run aurora-store
+// recover, which does nothing for an op that has ended done).
+func TestARealSettingsUpsWordsForAnAnonymousVolumeWork(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, grace: "8s", volume: "/cache",
+		images: map[string][]string{"v1": {"APPV=1"}}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	vol := r.anonVolumeOf("homepage", "/cache")
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	r.put("homepage", "slowstop", "")
+	var temp string
+	op := r.killedApplyAt("homepage", isUp, func(args []string) {
+		since := time.Now()
+		c := r.d.cmd(r.ctx, "docker", args...)
+		must(t, c.Start())
+		temp = r.waitTemp("homepage")
+		r.waitTerm("homepage", since)
+		c.Process.Kill()
+		c.Wait()
+		r.sh("rm", "-f", "homepage") // the old one gone; the new one never started
+	})
+	if got := r.anonVolumeOf(temp, "/cache"); got != vol {
+		t.Fatalf("%s holds %q, its old container held %q", temp, got, vol)
+	}
+	r.recover()
+	got := r.op(op.ID)
+	ws := strings.Join(got.Warnings, " | ")
+	if got.State != "done" || !strings.Contains(ws, "(rename it homepage, then docker start homepage)") ||
+		strings.Contains(ws, "aurora-store recover") || strings.Contains(ws, "isn't there") {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	r.sh("rename", temp, "homepage")
+	r.sh("start", "homepage")
+	r.answers("homepage")
+	r.applied(before)
+	if got := r.anonVolumeOf("homepage", "/cache"); got != vol {
+		t.Errorf("homepage holds %q, want %q", got, vol)
+	}
+	ent, _, err := r.e.Entry("homepage")
+	must(t, err)
+	must(t, r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardPutBack))
+	if v := r.run.verbs()["homepage"]; len(v) != 1 || v[0] != "Running" {
+		t.Errorf("compose's dry run after it: %v", v)
 	}
 }
 

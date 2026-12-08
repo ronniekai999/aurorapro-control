@@ -537,14 +537,18 @@ var dryLineRE = regexp.MustCompile(`^ Container ([A-Za-z0-9][A-Za-z0-9_.-]*) (Ru
 // up-to-date one running.
 type guardKind int
 
+// apply-settings' (step 1.2b) recreates a container whose settings changed
+// and, for a pair, leaves the other running; its settings_up is a put-back's.
 const (
 	guardUpdate guardKind = iota
 	guardPutBack
+	guardApply
 )
 
 var guardVerbs = map[guardKind]map[string]bool{
 	guardUpdate:  {"Recreate": true, "Recreated": true, "Starting": true, "Started": true},
 	guardPutBack: {"Recreate": true, "Recreated": true, "Creating": true, "Created": true, "Starting": true, "Started": true, "Running": true},
+	guardApply:   {"Recreate": true, "Recreated": true, "Starting": true, "Started": true, "Running": true},
 }
 
 // errGuard is the dry-run guard's refusal, in fixed words.
@@ -559,13 +563,20 @@ const pinnedCompose = "5.8.1"
 
 const errComposeVersion = fixedErr("this server's docker compose isn't 5.8.1, the version the Store's dry-run guard was checked with, so nothing was run; a reviewed change must pin the new version's lines first")
 
+func (e *Engine) verifyComposeVersion(ctx context.Context) error {
+	if v, err := e.stdout(ctx, "docker", "compose", "version", "--short"); err != nil || strings.TrimSpace(v) != pinnedCompose {
+		return errComposeVersion
+	}
+	return nil
+}
+
 // dryRunGuard runs compose's dry run of up -d --no-deps for svcs (with the
 // scratch override naming image, when image isn't "") and refuses unless
 // every line is one pinned for kind, naming only svcs' containers, and every
 // one of them is named. Compose's output is never logged (rule 9).
 func (e *Engine) dryRunGuard(ctx context.Context, ent UpdateEntry, svcs []string, image string, kind guardKind) error {
-	if v, err := e.stdout(ctx, "docker", "compose", "version", "--short"); err != nil || strings.TrimSpace(v) != pinnedCompose {
-		return errComposeVersion
+	if err := e.verifyComposeVersion(ctx); err != nil {
+		return err
 	}
 	args := ent.composeArgs()
 	if image != "" {
