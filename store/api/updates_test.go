@@ -257,3 +257,55 @@ func TestAnOpRecoverPutsBackReadsAsRunningMeanwhile(t *testing.T) {
 		t.Fatalf("after recover: %s %v", st.State, err)
 	}
 }
+
+// The ops routes hand the page an update op without its copies' record (each
+// copied file's name, size, owner, mode and hash) or its folders': the page
+// shows neither, and they're root's (the plan's 1.2 lows, item 26). Root's
+// answer keeps them, and the page's keeps what an op's page shows (what was
+// set aside, what a whole copy left out). The engine's own record is left
+// whole.
+func TestThePagesOpsLeaveOutAnUpdatesCopies(t *testing.T) {
+	c, e, _, uid := setupAs(t, nil)
+	ctx := context.Background()
+	const id = "20261207T000000000000000-update-sonarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sum := strings.Repeat("ab", 32)
+	op := `{"id":"` + id + `","kind":"update","app":"sonarr","state":"rolled_back","update":{"entry":{"name":"sonarr"},` +
+		`"copies":[{"service":"sonarr","rel":"sonarr.db","uid":1000,"gid":1000,"mode":416,"size":2,"sha256":"` + sum + `"}],` +
+		`"dirs":[{"service":"sonarr","rel":"db","uid":1000,"gid":1000,"mode":493}],` +
+		`"set_aside":["sonarr: sonarr.db.aurora-store-x"],"skipped":["sonarr: fifo"]}}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(who int64) (OpStatus, []engine.Op) {
+		t.Helper()
+		uid.Store(who)
+		var st OpStatus
+		if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &st); err != nil || st.Update == nil {
+			t.Fatalf("as %d: %v %+v", who, err, st)
+		}
+		var ops []engine.Op
+		if err := c.Do(ctx, "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 || ops[0].Update == nil {
+			t.Fatalf("activity as %d: %v %+v", who, err, ops)
+		}
+		return st, ops
+	}
+	st, ops := read(pageUID)
+	for _, u := range []*engine.UpdateRun{st.Update, ops[0].Update} {
+		if u.Copies != nil || u.Dirs != nil {
+			t.Errorf("the page was handed the copies' record: %+v %+v", u.Copies, u.Dirs)
+		}
+		if len(u.SetAside) != 1 || len(u.Skipped) != 1 {
+			t.Errorf("the page lost what an op's page shows: %+v", u)
+		}
+	}
+	st, ops = read(0)
+	for _, u := range []*engine.UpdateRun{st.Update, ops[0].Update} {
+		if len(u.Copies) != 1 || u.Copies[0].SHA256 != sum || len(u.Dirs) != 1 {
+			t.Errorf("root's answer: %+v %+v", u.Copies, u.Dirs)
+		}
+	}
+}
