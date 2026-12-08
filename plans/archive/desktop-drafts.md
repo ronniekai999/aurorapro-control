@@ -633,5 +633,182 @@ port 3000.
 | 1.1 desktop and shared-memory fields | merged (#44) |
 | 1.2 the origin check and a desktop's review | merged (#45) |
 | 2.1 Lumi's fit | merged (lumi #78) |
-| 3.1 the fixture, the frame rule and the runbook | in review |
-| 3.2 deploy, Firefox and Chrome | planned |
+| 3.1 the fixture, the frame rule and the runbook | merged (#46) |
+| 3.2 deploy, Firefox and Chrome | deployed Dec 6; Firefox run twice and undone; Chrome run and undone Dec 7 |
+
+## Execution record
+
+Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews.
+
+**What shipped**
+- 1.1 (#44): a draft's `desktop` and `shm_mib` fields, written as compose's `shm_size`.
+- 1.2 (#45): every draft's route refuses other origins before Tinyauth, and a desktop's
+  review.
+- 2.1 (lumi #78): Lumi's fit takes a desktop's shared memory and its HTTP/HTTPS port pair.
+- 3.1 (#46): the fixture of Lumi's desktop drafts, the frame rule (`X-Frame-Options:
+  SAMEORIGIN` on every answer without one of its own) and the deploy runbook.
+- 3.2: deployed Dec 6 by `docs/desktop-drafts-deploy.md`, from `main` at #46's merge
+  (235fa19, source tarball fingerprint `a0c7154a65111466`) and Lumi at #78's merge
+  (3c0e4bc, `0e676153d95d85a7`). It took container updates 1.1 live too; its nightly check
+  first ran on its own on Dec 7 at 03:17 Indianapolis (08:17 UTC).
+
+**Verification (the runbook's checks, on the server)**
+- Pre-checks (Dec 6). Step 0's `git log` gate, in a checkout at 235fa19, printed 0: no
+  container updates 1.2 commit on `main`. Rule 9 (step 0.2) passed: every folder it names, the project folders
+  (`/opt/mediastack`, `seerr/`, `tinyauth/`, `monitoring/`) and those above them, is
+  root's `drwxr-xr-x`; every compose file root's `-rw-r--r--`; the `.env` files there
+  `-rw-r-----` (Seerr, Tinyauth and monitoring have none); no `include`, `extends` or
+  `label_file`; and no env file named but `.env` and `wg-easy-init.env`, which is gone and
+  marked `required: false`. Step 0.3: 1630 GiB free on Docker's disk; Docker 29.10.1 (its
+  verdict ok); firewall backend iptables, with Docker's firewall rules on; the containerd
+  image store; Caddy v2.11.9; the deploy went on past the `DOMAIN` check. These, and step
+  6's hand-run check (17 entries read, nine to update, none `not root's`, `settings
+  changed` or `unreadable`), are on container updates 1.2's ClickUp task. Step 0.3's five
+  setting counts (`allow-direct-routing` or `"iptables": false` in three places,
+  `DOCKER_INSECURE_NO_IPTABLES_RAW`, a bridge's `trusted_host_interfaces`) weren't kept
+  line by line, nor were the disks' mount options: both were read again on Dec 7 (next).
+- Read again on Dec 7, before and after Chrome's run. At 21:04 UTC: step 0.3's
+  five counts each 0, so none of the four settings they look for is set
+  (`allow-direct-routing` or `"iptables": false` in `daemon.json`, dockerd's arguments or
+  its unit; `DOCKER_INSECURE_NO_IPTABLES_RAW`; a bridge's `trusted_host_interfaces`), and
+  neither the appdata disk (`/`, which holds `/srv/appdata`) nor the library disk
+  (`/data`) was mounted `nosuid` or `nodev`. At 21:15: `/srv` and `/srv/appdata` are
+  root's `755`, Firefox's folder `media`'s `755` (Chrome's, made at its run, is too), and
+  appdata held no setuid, setgid or device file. At 23:22, after Chrome's run: still no
+  such file; `media` has no member but itself (by supplementary or primary group); the
+  accounts with a shell are root and `postgres` (uid 102).
+- So a setuid-root program or device file a container's root left in its folder would
+  have worked on the server for any non-root process there (PostgreSQL's among them),
+  after a second break-in: a desktop's (it gives root inside), and already, with no desktop
+  installed, containers that run as root with folders in appdata, such as Caddy, wg-easy
+  and Dozzle (the monitoring apps and Tinyauth keep folders there too). Ronnie had `/data`
+  and `/srv/appdata` mounted `nosuid,nodev` (Dec 7, about 23:38 UTC): `/data`'s fstab
+  line went from `defaults` to `defaults,nosuid,nodev` and was remounted in place, and
+  `/srv/appdata` became a bind mount of itself, never `/` itself (which would switch off
+  sudo and su), by this fstab line:
+  ```
+  /srv/appdata /srv/appdata none bind,nosuid,nodev,nofail,x-systemd.before=docker.service 0 0
+  ```
+  `findmnt --verify` was clean (but for the swap file's usual warning) and the old fstab
+  is kept as `/root/fstab.before-nosuid`. All 33 running containers were restarted (about
+  23:42), since a running one keeps the mounts it started with. Then `findmnt` showed
+  `nosuid,nodev` on both, `srv-appdata.mount` was active, none of the 33 had an appdata or
+  `/data` mount without both (a check over each container's `/proc/<pid>/mountinfo`,
+  which had listed 21 of them before the restart), and none was left stopped. A reboot
+  hasn't tested the bind yet: with `nofail`, one that fails at boot lets Docker start
+  without it rather than hold the server. `docs/nosuid-mounts.md` is the runbook for
+  these mounts from now on: the check (to run after the next reboot), what to do when it
+  shows anything else, and the undo.
+- Firefox from Lumi's draft, run twice: Lumi proposed it twice, and the Store installed it
+  at 02:57 and 03:09 UTC on Dec 7 (Dec 6 in Indianapolis) and undid each from the Store
+  page (03:02, 03:27), on purpose (Ronnie, Dec 7). Which run the checks below came from
+  isn't recorded. `ShmSize` 1073741824. Through the real Caddy and Tinyauth,
+  another subdomain's origin got 403 (plain and websocket) before Tinyauth, and no origin
+  and the app's own got Tinyauth's 401. Every answer carried `SAMEORIGIN`, Tinyauth's 401
+  included.
+- Firefox's desktop opened behind Tinyauth. Video played, uploads, downloads and the
+  clipboard worked, so Selkies' page and websocket work behind Caddy and Tinyauth (the
+  first "Not yet specified" item).
+- The saved-HTML question: a page saved into `~/Desktop` and opened from the side panel's
+  file browser downloads rather than showing as a page. A direct link to such a file
+  wasn't tried, and the file browser may ask for a download in a way a link doesn't (a
+  `download` attribute, a script), so the download path's own answer is still open
+  (below). Inside the desktop's own Firefox it's a `file://` address, which is harmless.
+- The sharing question: the side panel's "View only" link only lets you watch.
+  LinuxServer's docs add that the "Player 2–4" links take gamepad input only, and that
+  the links are the page's address plus a fragment, which Tinyauth guards like the page.
+- The profile is at `.config/mozilla` (current Firefox follows XDG), not the runbook's
+  `.mozilla`; the runbook is fixed. 435 of its files are group- or other-readable by their
+  own modes, in `700` folders owned by `media`
+  (see the deviations for the risk line).
+- Chrome from Lumi's draft, on Dec 7 (installed from the Store page at 21:22 UTC, undone
+  there at 21:36): `ShmSize` 1073741824, and the same six curl answers as Firefox's, each with
+  `SAMEORIGIN`. Logged in, the desktop page answered `X-Frame-Options: SAMEORIGIN` and no
+  `Content-Security-Policy` (DevTools, the page's own response headers: the app's rule, or
+  the route's when the app sends none), so another subdomain can't frame it. Video
+  played, uploads, downloads and the clipboard worked both ways, a saved HTML file opened
+  from the side panel's file browser downloaded, and the sharing link only lets you
+  watch. 124 of its profile's files (`.config/google-chrome`) are group- or other-readable
+  by their own modes, in a `700` folder owned by `media` (the app's folder and its
+  `.config` are `755`).
+- No draft was installed before the deploy, so none keeps its old route (the Store's
+  activity, read Dec 7: FreshRSS, nginx and Tautulli, the drafts installed before it, were
+  each removed by Dec 5).
+- #38's copies (`.bak-s34l`, `/root/s34l-backup`) were removed on Dec 7, once Firefox was
+  accepted, as planned; Lumi's 2.7 copies (`lumi:before-d27`, `/root/d27-backup`) were
+  already gone then (the removal block found neither). Lumi's Dec 5 deploy (lumi #75 to
+  #77) kept its running image as `lumi:before-dec5`, with no `/root/*-backup` folder; Ronnie
+  removed it on Dec 7, two deploys back. This deploy's copies stay, each
+  half until its own next deploy: the programs' (`*.bak-dd32`, and in `/root/dd32-backup`
+  the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's
+  programs, and Lumi's (`lumi:before-dd32`, and `/root/dd32-backup/lumi-*`: its source,
+  `install.sh`, `lumi.yaml`, `compose.yaml` and `.env`) until the next deploy of Lumi.
+- The deploy needed no second try, so four of the five lows from #46's last runbook
+  review (each about a second try) close, on the 3.2 ClickUp task. The fifth stays open
+  (below): this deploy's copies of `install.sh` (`install.sh.before`,
+  `lumi-install.sh.before`), which a rollback puts back, were taken with a plain `cp -p`
+  and never compared.
+- The morning after (Dec 7, with no desktop installed): the check read `asked by the
+  schedule` at 08:17 UTC, with
+  1623.4 GiB free and nine candidates (radarr, speedtest-tracker, dozzle, sonarr, sabnzbd,
+  prowlarr, bazarr, homepage, plex), 102 to 652 MB each by Docker's listed sizes (3.4 GB
+  added up; layers they share take disk once).
+
+**Deviations from the plan and its runbook**
+- The profile count was above 0 (435 files), which the plan's acceptance said adds "and
+  other logins on the server may read them" to the `/config` risk line. Those files sit
+  in `700` folders owned by `media`, so no other login can reach them, and the line stays
+  as it is (Ronnie, Dec 7), for Chrome's 124 too: the runbook now adds the line only when
+  some counted file has every folder on its path open to the group or others.
+- Chrome wasn't run during the deploy, though the 3.2 ClickUp task's Dec 6 notes and this
+  PR's first draft of the record said it had been (installed from Lumi's draft, used and
+  undone): the Store's journal and activity show no
+  Chrome op before Dec 7 21:22 UTC, and no draft named Chrome before then; that evening's
+  second install was Firefox again. Its run (step 8) was on Dec 7, above.
+- Step 9 ran with no desktop installed (Firefox undone, Chrome not yet run), not with
+  Firefox and Chrome kept.
+- The Dec 7 restart of all 33 containers ran without a check that no Store op was
+  unfinished, and with the Store running (the runbook for these mounts,
+  `docs/nosuid-mounts.md`, now does both). The last Activity read before it (22:06 UTC)
+  ended with Chrome's undo at 21:36; whether an op ran between then and the restart
+  isn't recorded.
+- The runbook's step 7.5 had the wrong profile path (`.mozilla`): its check found
+  nothing, and the count the plan asks for was taken by hand at `.config/mozilla`.
+- The disks' mount options (step 0.3's last lines; the decision log's row says 3.2
+  reports the appdata disk's `nosuid,nodev`) weren't kept, nor were step 0.3's five
+  setting counts line by line, so nothing shows the three settings which would open
+  loopback-published ports to the network (`allow-direct-routing`,
+  `DOCKER_INSECURE_NO_IPTABLES_RAW`, a bridge's `trusted_host_interfaces`) read 0 when the
+  Firefox installs went ahead, which the runbook allowed only with all five at 0. Read
+  again on Dec 7, before Chrome's run, all five were 0 (above).
+- The runbook's DevTools look (step 7.4) at the desktop page's own frame header wasn't
+  done for Firefox; Chrome's run did it (above). Both serve LinuxServer's Selkies page,
+  so Firefox's is taken to answer the same; that wasn't checked.
+
+**Left open** (in ClickUp, "Desktop drafts: follow-ups after the 3.2 deploy")
+- A direct link to a saved HTML file: the download path's own `Content-Type` and
+  `Content-Disposition` (a link from another page carries no `Origin`).
+- Whether a websocket over HTTP/3 (Caddy turns its extended CONNECT into an HTTP/1.1
+  upgrade) passes through `forward_auth` and the origin check as one over HTTP/1.1 does
+  (the "Not yet specified" question). The desktops worked in the browser, but the runs
+  didn't record which protocol their websocket used.
+- Whether Selkies' page checks where a `postMessage` comes from, and whether it acts on
+  query or fragment parameters beyond the sharing roles. Both stay known gaps, behind
+  Tinyauth.
+- After the next reboot: the check in `docs/nosuid-mounts.md`.
+- This deploy's copies of `install.sh` (`install.sh.before` in `/root/dd32-backup`,
+  and `lumi-install.sh.before`) were taken with a plain `cp -p` and never compared with
+  what they copied: compare them before a rollback leans on them.
+- The two desktops' folders (`/srv/appdata/firefox` and `/srv/appdata/chrome`, with
+  their browser profiles and the test sessions' cookies) stay after the undos, as the
+  Store never deletes app data, and a later install of either draft reuses them; whether
+  their images also stay in Docker's store wasn't checked. Removing them is Ronnie's
+  call.
+- Step 9's free space with a desktop kept: it ran with none installed, so the first
+  desktop kept gets the morning-after look again (a desktop's candidate is 1 to 5 GB).
+- Lumi's README still carries the d27 rollback, which can't run now. Its next deploy
+  removes exactly `lumi:before-dd32` and `/root/dd32-backup/lumi-*`, never the whole
+  folder, whose other half (`programs.sha256`, `src.before`, `install.sh.before`) is the
+  Store programs' rollback.
+- A desktop's `/config` growth, image sizes and CPU video encoding: left to Ronnie's eye
+  on the dashboard.

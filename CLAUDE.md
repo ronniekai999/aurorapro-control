@@ -8,8 +8,10 @@ code is in the lumi repo, and here it brought
 `store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
 `plans/pending/container-updates.md` (planned Dec 5; Phase 3's tools are in the lumi repo);
-LinuxServer's desktop apps as drafts: `plans/pending/desktop-drafts.md` (planned Dec 5;
-step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
+LinuxServer's desktop apps as drafts: `plans/archive/desktop-drafts.md` (done: deployed
+Dec 6, Firefox and Chrome run and undone; step 2.1 is in the lumi repo; its follow-ups
+are in ClickUp);
+tracker: ClickUp (AuroraPro › Lumi › Server).
 
 ## Workflow
 
@@ -35,13 +37,9 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) deploys as one, from
   `main` at 1.4's merge (the plan's decision log), not one deploy per step: one backup of
   the programs (`.bak-u<step>`), one runbook, and never an engine that updates without
-  1.3's probes. 1.1 alone went earlier, with desktop drafts' step 3.2 deploy (that step's
-  record PR lifts the next line).
-- No deploy of the Store's programs until desktop drafts' step 3.2
-  (`plans/pending/desktop-drafts.md`): `main` holds container updates 1.1 (#42), whose first
-  deploy needs 3.2's rule-9 pre-checks, and from desktop drafts 1.1 on a deploy would take
-  desktop drafts without their route's origin check. 3.2 removes this line; lifting it
-  earlier is Ronnie's call.
+  1.3's probes. 1.1 alone went earlier, with desktop drafts' step 3.2 deploy. So no
+  deploy of the Store's programs from `main` until 1.4's merge: `main` holds 1.2's update
+  op since #47 (lifting that is Ronnie's call).
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -456,7 +454,11 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   app only on its own pages: an app's own `X-Frame-Options`, or a
   `Content-Security-Policy` `frame-ancestors`, which browsers read first, wins. A
   catalog app's route has neither. A draft installed before keeps its route until it's
-  undone and a new draft of it is installed.
+  undone and a new draft of it is installed; no draft an older engine installed was
+  still installed at desktop drafts 3.2's deploy (Dec 6) or since, and every draft the
+  live engine (3.2's deploy) installs gets the check and the frame rule. Chrome's
+  logged-in desktop page answered `SAMEORIGIN` with no `Content-Security-Policy` (Dec 7;
+  Firefox's wasn't looked at).
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
   step).
 - Every file is backed up before it is changed. A step that fails puts everything back.
@@ -519,7 +521,11 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   `docker-compose.yml` and `Caddyfile`, as they are once each merged step is deployed.
   Dec 2, 2026: every step through 3.4 is deployed, and Store drafts' Phase 1 (1.1 to 1.8a:
   the engine and page, `stack` `0d240f31…`, and the proposer's user, group and tmpfiles
-  entry). Dec 5: #38's engine and page (S3.4's review lows; `stack` unchanged). The live
+  entry). Dec 5: #38's engine and page (S3.4's review lows; `stack` unchanged). Dec 6:
+  desktop drafts 3.2's deploy, from `main` at #46's merge (235fa19), with `stack`, the
+  units, the page's route and tile and the proposer's user unchanged: the engine and page
+  with desktop drafts (1.1, 1.2, 3.1) and container updates 1.1, whose nightly check first
+  ran on its own at 03:17 Indianapolis on Dec 7, and Lumi at #78's merge. The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
   the stack's README and `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -594,6 +600,17 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
   own or share them (`lumi-ops` had both until Nov 28). Since the 2.0b cleanup (Nov 29)
   a login-less `seerr` user and group (1000:1000, home `/nonexistent`, shell `nologin`,
   password locked) hold both ids (`getent passwd 1000`, `getent group 1000`).
+- `/srv/appdata` is a `nosuid,nodev` bind mount of itself, and `/data` is mounted
+  `nosuid,nodev` (fstab, since Dec 7; the old one is `/root/fstab.before-nosuid`).
+  `docs/nosuid-mounts.md` is the runbook: why, what it doesn't cover, the check to run
+  after every reboot and every container restart, what to do when it shows anything
+  else, and the undo. Never put these options on `/` itself, which holds appdata: that
+  would switch off sudo and su. A running container keeps the mounts it started with,
+  so a change to these mounts needs every container restarted, as the runbook says (no
+  Store op under way or unfinished, and the Store stopped meanwhile). The bind's
+  `nofail` lets Docker start without it if it fails at boot, so only the check shows
+  that. `/srv/appdata` is a mount of its own: a rename or hard
+  link between it and the rest of `/` fails.
 - Run `setup.sh` from a root login, never through `sudo` (nor from a shell `sudo`
   started, which keeps `SUDO_USER`): its `create_user` adds `$SUDO_USER` to the `media`
   and `docker` groups. The `docker` group must stay empty, since a member can use the
@@ -620,19 +637,35 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
     them (it backs up only `stack`), so each deploy's steps copy both first
     (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
     Store drafts' deploys use the same scheme with a `d` and the step's dot dropped
-    (`.bak-d18` for 1.8, named for the deploy that made the copy). Store drafts' copies
-    (`.bak-d18`, `.bak-d18a`, `/root/d18-backup` and install.sh's
+    (`.bak-d18` for 1.8, named for the deploy that made the copy), and desktop drafts'
+    with `dd` (`.bak-dd32` for 3.2). Store drafts' copies (`.bak-d18`, `.bak-d18a`,
+    `/root/d18-backup` and install.sh's
     `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at step 7 of Store
     drafts 2.7's runbook (Lumi's README), once Phase 2 was live:
     `docs/store-drafts-deploy.md`'s rollbacks (8.8 and R) can't run now. #38's deploy
-    (Dec 5) copied 1.8a's programs to `.bak-s34l` (named for S3.4's review lows; the `l`
-    keeps it apart from PR #18's `.bak-s34`), with their sha256s and the source and
-    `install.sh` it replaced in `/root/s34l-backup`: those are the one rollback to 1.8a
-    (`docs/store-s34l-deploy.md`, "Rollback"; it brings back 1.8a's first-admin wording,
-    which names the login whatever made the database), and they stay until the next
-    deploy of the programs, which takes its own copies first. (Whether older copies,
-    such as S3's `.bak-s34`, are still on the server isn't recorded; any holds an engine
-    from before Store drafts, 2.3's to 3.3's.)
+    (Dec 5) copied 1.8a's programs to `.bak-s34l`, with their sha256s and the source and
+    `install.sh` it replaced in `/root/s34l-backup`; those were removed on Dec 7, once
+    Firefox was accepted, so `docs/store-s34l-deploy.md`'s rollback can't run now, and
+    Lumi's 2.7 copies (`lumi:before-d27`, `/root/d27-backup`) were already gone then (the
+    removal block found neither). Desktop drafts 3.2's deploy (Dec 6) copied #38's
+    programs to `.bak-dd32`, with their sha256s and the source and `install.sh` it
+    replaced in `/root/dd32-backup`, and Lumi's running image to `lumi:before-dd32`, with
+    its source and settings in `/root/dd32-backup/lumi-*`: those are the one rollback to
+    #38's engine and page and Lumi at #76's merge (`docs/desktop-drafts-deploy.md`,
+    "Rollback", run in its order: Lumi first, then any op left unfinished and the
+    waiting desktop drafts, which an older engine would install without their shared
+    memory, origin check and frame rule, then the programs). The programs' copies stay
+    until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32`,
+    `/root/dd32-backup/lumi-*`, its `.env` among them) until the next deploy of Lumi,
+    each of which takes its own first: never `rm -r` the whole folder for one half. Its
+    `install.sh.before` and `lumi-install.sh.before` were taken with a plain `cp -p` and
+    never compared: before a rollback leans on them, compare each by sha256 with what
+    it should be a copy of (first `src.before/deploy/install.sh`, and Lumi's
+    `install.sh` at #76's merge). Once a later Lumi deploy has run, R1 doesn't (and can't once
+    Lumi's half is gone), and R2 and R3 may run alone: #38's engine then refuses the
+    desktop drafts that Lumi proposes (their new fields), and takes the rest.
+    (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
+    recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
     can't undo those), and check no `update` op is running or `rollback_failed` (an
     engine from before container updates 1.2 can't put one back; check it before every
@@ -641,7 +674,8 @@ step 2.1 is in the lumi repo); tracker: ClickUp (AuroraPro › Lumi › Server).
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
-    files didn't change in between (neither S3, Store drafts nor #38 changed any); and
+    files didn't change in between (neither S3, Store drafts, #38 nor desktop drafts 3.2's
+    deploy, with container updates 1.1, changed any); and
     see above: an older engine writes public health routes with `path` alone. And an
     engine older than 3.4 takes Speedtest Tracker's database as holding its first admin
     without the app's word (3.3's on its health check, older ones on the database

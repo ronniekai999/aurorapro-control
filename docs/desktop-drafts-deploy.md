@@ -1,6 +1,6 @@
 # Desktop drafts deploy (3.2): the Store's engine and page, then Lumi
 
-**Not run yet.** This is desktop drafts' step 3.2 (`plans/pending/desktop-drafts.md`), written at step 3.1.
+**Run Dec 6 and 7, 2026** (Firefox run twice and undone; Chrome run and undone on Dec 7; recorded in CLAUDE.md and `plans/archive/desktop-drafts.md`'s execution record). This is desktop drafts' step 3.2, written at step 3.1. Changed in the record PR before Chrome's run on Dec 7, which used them: step 7.5's profile path (current Firefox keeps its profile in `.config/mozilla`, not `.mozilla`; step 8's lines follow it), what its count leads to (the folder-mode check, marked there), and "Afterwards", which now says when each half of this deploy's copies goes. Changed after Chrome's run: the Rollback's opening (when R2 and R3 may run alone, and the note on its `install.sh` copies).
 
 **What changes:**
 - **The Store's engine and page** (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built by `deploy/install.sh` from merged `main` at 3.1's merge. They bring:
@@ -341,11 +341,11 @@ Otherwise wait for your call.
 5. **The profile, after that use** (the browser may make some of its files only once it's used):
    ```
    A=$(grep -m1 '^APPDATA=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
-   find "$A/firefox/.mozilla" -type f -perm /044 2>/dev/null | wc -l
-   ls -d "$A/firefox/.mozilla" 2>/dev/null | wc -l
+   find "$A/firefox/.config/mozilla" -type f -perm /044 2>/dev/null | wc -l
+   ls -d "$A/firefox/.config/mozilla" 2>/dev/null | wc -l
    ```
    It prints:
-   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. If it's above `0`, tell me: the `/config` risk line then gains "and other logins on the server may read them", by a follow-up change.
+   - A count of the files in the browser's profile that the group or others may read, by the files' own modes: a count, never names. As run, a count above `0` meant the `/config` risk line gains "and other logins on the server may read them", by a follow-up change. (Changed after the run, Ronnie's call on Dec 7:) send `stat -c '%a %U' "$A/firefox/.config/mozilla"` with it. A file is out of other logins' reach when any folder on its path lets in no one but its owner (`700`, group included), so the line is added only when some counted file has every folder on its path open to the group or others. A profile folder that is `700` settles that for every file under it; one that isn't needs a look file by file. Firefox's 435 such files and Chrome's 124 sit under `700` profile folders of `media`'s, so the line stays as it is.
    - `1`: the profile folder is where the count looked. A `0` means it isn't there, even after that use: send me `ls -A "$A/firefox"`, which prints the names in the app's folder (no contents).
 6. **Keep it or undo it** on the Store page.
 
@@ -353,8 +353,8 @@ Otherwise wait for your call.
 
 Chromium's sandbox behaves differently, so Chrome gets its own run of step 7:
 - ask Lumi for Chrome;
-- read `firefox` as `chrome` in every command, step 7.5's two profile lines included;
-- in both of those lines, read `.config/google-chrome` in place of `.mozilla`;
+- read `firefox` as `chrome` in every command, step 7.5's profile lines included (the `stat` one too);
+- in those lines, read `.config/google-chrome` in place of `.config/mozilla`;
 - if the second prints `0`, send me `ls -A "$A/chrome" "$A/chrome/.config"` (in the same shell, after those lines) in place of step 7.5's, which prints the names in the app's folder and its `.config` (no contents).
 
 ## 9. The morning after
@@ -401,11 +401,11 @@ Once Firefox is accepted, two sets of copies can go, and this deploy's stay:
   if docker image inspect lumi:before-d27 >/dev/null 2>&1; then docker rmi lumi:before-d27; else echo "no lumi:before-d27"; fi
   [ -d /root/d27-backup ] && rm -rf /root/d27-backup && echo "d27-backup removed" || echo "no /root/d27-backup"
   ```
-- **This deploy's copies** (`*.bak-dd32`, `/root/dd32-backup`, `lumi:before-dd32`) stay until the next deploy of the Store's programs and of Lumi. Until then, the rollback below is the way back.
+- **This deploy's copies** stay, each half until its own next deploy: the programs' (`*.bak-dd32`, and in `/root/dd32-backup` the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32` and `/root/dd32-backup/lumi-*`) until the next deploy of Lumi. Until then, the rollback below is the way back.
 
 ## Rollback
 
-Use it if a step above says to, or later to go back while the copies remain. It puts back what was live before this deploy: Lumi at #76's merge and #38's programs. So run R1 only while no later Lumi deploy has run (#78 is live, or step 5 stopped part-way), and R2 and R3 only while no later deploy of the Store's programs has run; after one, roll that one back instead. Run its steps in order:
+Use it if a step above says to, or later to go back while the copies remain. Before leaning on it, check `/root/dd32-backup/install.sh.before` and `lumi-install.sh.before`: they were taken with a plain `cp -p` and never compared with what they copied. Compare each by sha256 with what it should be a copy of (first `src.before/deploy/install.sh`, and Lumi's `install.sh` at #76's merge), printing match or differ only. It puts back what was live before this deploy: Lumi at #76's merge and #38's programs. So run R1 only while no later Lumi deploy has run (#78 is live, or step 5 stopped part-way), and R2 and R3 only while no later deploy of the Store's programs has run; after one, roll that one back instead. Once a later Lumi deploy has run, R1 doesn't (and can't once Lumi's half, `lumi:before-dd32` and `/root/dd32-backup/lumi-*`, is gone), and R2 and R3 may run alone: #38's engine then refuses the desktop drafts that Lumi proposes (their new fields) and takes the rest. Run its steps in order:
 1. **Lumi first.** An older engine refuses a desktop draft's new fields, so Lumi goes back before the engine.
 2. **Then any op left unfinished, and the waiting desktop drafts.** An op the engine puts back can leave a draft waiting again, so the ops come first. An older engine would read a kept desktop draft without its new fields, and install it without its shared memory, without the origin check and frame rule on its route, and with the generic draft review.
 3. **Then the programs.**

@@ -4,8 +4,8 @@
 - Steps 0 to 4 ran as written. Their commands printed what each step says.
 - `install.sh` also printed `WARN couldn't read Tinyauth's user list (a users file?), so the names weren't checked against it`. It prints that whenever Tinyauth's users aren't in its environment (`TINYAUTH_AUTH_USERS` or `USERS`), so the page's allowed name, kept from its settings, wasn't compared with them. install.sh's own `ok Tinyauth has local users only` passed, and so did the engine's (`an allowed name: 200, with the catalog from the engine`: the engine answers the page only while its own check passes).
 - Step 4's look at the Store page wasn't reported back.
-- What follows is the runbook as it was run (Ronnie's copy), so its prose isn't wrapped. Three things are changed from it: the rollback's opening (to stand on its own), the Lumi deploy's name in "How to run it", and the copies' end in "Afterwards".
-- The copies this deploy keeps, `*.bak-s34l` and `/root/s34l-backup`, stay until the next deploy of the Store's programs. Until then, the rollback at the end is the way back to 1.8a's engine and page.
+- What follows is the runbook as it was run (Ronnie's copy), so its prose isn't wrapped. Three things were changed from it: the rollback's opening (to stand on its own), the Lumi deploy's name in "How to run it", and the copies' end in "Afterwards". On Dec 7, once its copies were removed, "Afterwards" gained that note and the Rollback heading a line saying it can't run.
+- The copies this deploy keeps, `*.bak-s34l` and `/root/s34l-backup`, stay until the next deploy of the Store's programs. Until then, the rollback at the end is the way back to 1.8a's engine and page. (Removed Dec 7, after desktop drafts 3.2's deploy: this rollback can't run now.)
 
 **What changes:** the engine and the page (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built by `deploy/install.sh` from merged `main` (f7c025b). Nothing else changes: `stack`, the units, the page's route and tile, the proposer's user, and the installed apps stay as 1.8a left them, and `install.sh` says so.
 
@@ -120,9 +120,11 @@ Then, on the Store page:
 
 ## Afterwards
 
-Send me what steps 0 to 4 printed. The copies (`*.bak-s34l`, `/root/s34l-backup`) stay until the next deploy of the Store's programs.
+Send me what steps 0 to 4 printed. The copies (`*.bak-s34l`, `/root/s34l-backup`) stay until the next deploy of the Store's programs. (They were removed on Dec 7, after desktop drafts 3.2's deploy.)
 
 ## Rollback
+
+**It can't run since Dec 7**, when its copies were removed: don't run it. Its program copies are gone (they'd print `NOT put back`), and its `rm -rf src` would then delete the Store's source with nothing to copy back. Desktop drafts 3.2's rollback (`docs/desktop-drafts-deploy.md`) is the way back now.
 
 Use this if a step above says to, or later to go back to 1.8a's engine and page while the copies remain. First check that no op is running or waiting to be put back: `grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l` must print `0`. If it doesn't, run `aurora-store recover` with this deploy's engine first (an older engine can't finish or put back an op a newer one started), and check again; if it stays above `0`, stop and send me the count. Then:
 ```
