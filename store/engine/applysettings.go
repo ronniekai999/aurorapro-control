@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
@@ -49,6 +50,7 @@ const (
 	// with no copies.
 	errApplyRefMoved = fixedErr("its reference names another image than its containers run now, so applying its settings would bring that image in with no copies; check for updates and update it instead")
 	errApplyStopped  = fixedErr("its container isn't running (apply-settings never starts one)")
+	errCreateApplied = fixedErr("its containers couldn't be made with the new settings")
 )
 
 // ApplySettings makes entry name's containers again with the compose
@@ -168,6 +170,20 @@ func (e *Engine) applyPrecheck(ctx context.Context, name string) (*ApplyRun, err
 	if !changed {
 		return nil, errSettingsSame
 	}
+	// A container a recreate cut short left under compose's temporary name
+	// (settings_up's own compose that failed, say): compose's dry run names
+	// it, and the guard would refuse with nothing naming it (PR #49's
+	// review). Read only: the person removes it.
+	temps, err := e.leftTemps(ctx, ent)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range temps {
+		if t.ran {
+			return nil, fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, and it has run, so compose's dry run would refuse: docker rm it once you know what it ran on, then run aurora-store updates apply-settings %s again", t.svc, t.name, ent.Name))
+		}
+		return nil, fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short (it never started), so compose's dry run would refuse: docker rm %s, then run aurora-store updates apply-settings %s again", t.svc, t.name, t.name, ent.Name))
+	}
 	// For a pair, both services together: the one whose settings didn't
 	// change reads Running.
 	if err := e.dryRunGuard(ctx, ent, ent.Services, made, guardApply); err != nil {
@@ -276,7 +292,7 @@ func (e *Engine) makeAndStartApplied(ctx context.Context, run *ApplyRun) error {
 		return err
 	}
 	if err := e.composeUp(ctx, ent, ent.Services, run.Made, "--no-start", "--no-build"); err != nil {
-		return fixedErr("its containers couldn't be made with the new settings")
+		return errCreateApplied
 	}
 	var stopped []string
 	for _, svc := range ent.Services {
@@ -382,22 +398,89 @@ func (e *Engine) settingsUp(ctx context.Context, op *Op) {
 	}
 	ent := run.composeEntry()
 	why := ""
-	if err := e.halfMade(ctx, op, ent); err != nil {
+	worded := map[string]bool{} // missing containers a warning already says what to do with
+	if err := e.halfMade(ctx, op, ent, applyNext(run, true)); err != nil {
 		why = err.Error()
+		var h halfErr
+		if errors.As(err, &h) && h.missing {
+			worded[h.svc] = true
+		}
 	} else if err := e.verifyApplyReference(ctx, run.Made, run.Running); err != nil {
 		why = "its reference names another image than it ran (or can't be read), so compose wasn't run: that would bring the image in with no copies"
 	} else if err := e.dryRunGuard(ctx, ent, ent.Services, run.Made, guardPutBack); err != nil {
 		why = err.Error()
 	} else if err := e.makeAndStartApplied(ctx, run); err != nil {
 		why = err.Error()
+		if errors.Is(err, errCreateApplied) {
+			why = "compose couldn't bring it up" + e.leftWords(ctx, run, worded)
+		}
 	}
 	if why != "" {
 		e.applyWarn(op, why)
-		e.startStopped(ctx, op)
+		e.startStopped(ctx, op, worded)
 		return
 	}
 	e.logf(op.ID, "✓ brought %s up with what its compose files name", ent.Name)
 	e.probeApplied(ctx, op, " and settings_up brought it up")
+}
+
+// settleApplyRecover is settle's reason in recover's settings_up.
+const settleApplyRecover = "a stop under way when the engine went down could otherwise land once the op reads done"
+
+// applyNext is halfMade's words for an apply-settings op, which has ended
+// done by the time a person reads them (aurora-store recover would do
+// nothing): what finishes it by hand. A container that has run is removed
+// by the person; then, with the old one there (started below if it was
+// stopped), apply-settings again, or, with it gone, compose makes it. One
+// holding the old one's anonymous volume, the old one gone, was made with
+// the new settings from the image it ran: renamed and started, it's what
+// compose's recreate would have left.
+func applyNext(run *ApplyRun, rawStartOK bool) halfNext {
+	return halfNext{
+		ran: func(svc string, oldThere bool) string {
+			if oldThere {
+				return "aurora-store updates apply-settings " + run.Entry.Name
+			}
+			return "make " + svc + " with docker compose up -d --no-deps " + svc + " in its project"
+		},
+		anon: func(t leftTemp) string {
+			if t.image != run.Running || t.made != run.Made {
+				return "restore the original image reference and recreate it with Compose before starting it, keeping the volume"
+			}
+			if !rawStartOK {
+				return "finish starting it with Compose once you have checked the project and its startup options"
+			}
+			return "docker start " + t.svc
+		},
+	}
+}
+
+// leftWords names, for settings_up's warning once its own compose failed,
+// what that compose left under its temporary name (its dry run names each
+// until it's gone, so every later apply-settings would be refused), with
+// what to do; a missing container named here goes in worded.
+func (e *Engine) leftWords(ctx context.Context, run *ApplyRun, worded map[string]bool) string {
+	temps, err := e.leftTemps(ctx, run.composeEntry())
+	if err != nil {
+		return ""
+	}
+	next := applyNext(run, e.verifyApplyProject(ctx, run) == nil)
+	var b strings.Builder
+	for _, t := range temps {
+		fmt.Fprintf(&b, "; it left %s's container %s under compose's temporary name, ", t.svc, t.name)
+		switch {
+		case t.ran:
+			fmt.Fprintf(&b, "and it has run (docker rm it once you know what it ran on, then %s)", next.ran(t.svc, t.oldThere))
+		case t.oldThere:
+			fmt.Fprintf(&b, "never started, which compose's dry run names until it's gone (docker rm %s, then %s)", t.name, next.ran(t.svc, true))
+		default:
+			fmt.Fprintf(&b, "never started (rename it %s, then %s)", t.svc, next.anon(t))
+		}
+		if !t.oldThere {
+			worded[t.svc] = true
+		}
+	}
+	return b.String()
 }
 
 // Older journal records omit Project. Infer it from surviving containers
@@ -433,19 +516,36 @@ func (e *Engine) inferApplyProject(ctx context.Context, op *Op) error {
 
 // startStopped starts each of the entry's containers that's stopped, as it
 // is, and names one that isn't there.
-func (e *Engine) startStopped(ctx context.Context, op *Op) {
+func (e *Engine) startStopped(ctx context.Context, op *Op, worded map[string]bool) {
 	run := op.Apply
 	if err := e.verifyApplyProject(ctx, run); err != nil {
 		e.applyWarn(op, err.Error())
 		return
+	}
+	// Docker can still be stopping a service after Compose returns or
+	// its client is killed. Wait for those stops before starting again.
+	// A live recreate of a single service runs its steps sequentially.
+	if e.recovering || len(run.Entry.Services) > 1 {
+		because := settleCompose
+		if e.recovering {
+			because = settleApplyRecover
+		}
+		if err := e.settle(ctx, op, run.Entry, because); err != nil {
+			e.applyWarn(op, fmt.Sprintf("%v, so a stop under way may still take %s down after recovery: check that it is running", err, run.Entry.Name))
+		}
+		if err := e.verifyApplyProject(ctx, run); err != nil {
+			e.applyWarn(op, err.Error())
+			return
+		}
 	}
 	for _, svc := range run.Entry.Services {
 		c, ok, err := e.appliedContainer(ctx, run, svc)
 		switch {
 		case err != nil:
 			e.applyWarn(op, err.Error())
+		case !ok && worded[svc]:
 		case !ok:
-			e.applyWarn(op, svc+"'s container isn't there: check that the original image is available before making it again in its project")
+			e.applyWarn(op, svc+"'s container isn't there: once what's above is fixed, make it with docker compose up -d --no-deps "+svc+" in its project after checking that its reference still names the original image")
 		case !c.Running:
 			if _, err := e.Run.Run(ctx, "docker", "start", c.ID); err != nil {
 				e.applyWarn(op, svc+"'s container couldn't be started")

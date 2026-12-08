@@ -254,9 +254,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
   name in the entry's project that never started (by full ID, without volumes or force).
-  Apply-settings' `settings_up` can also remove one, and can start a stopped container
-  by full ID after checking its Compose service and project, reference and image ID,
-  and verifying that its trusted Compose config supports a raw start. A
+  Apply-settings' `settings_up` can also remove one. When it has verified that the
+  trusted Compose project supports a raw start, it can stop and start the entry's
+  verified containers by full ID. A
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
@@ -338,13 +338,20 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   running. A failure mark can be a registry digest or the image ID. Any initial doubt
   (no registry answer, no room, a read that fails) leaves it failed last time.
   While that tag still names the failed image, its mark stays beside the offered image,
-  so every later check offers that image again, never the failed one, and a check in
-  doubt (the registry silent, a read or download that fails) reads `unreadable` with the
-  offer, its tag and its mark kept (PR #49's review);
-  updating to it leaves the failed image with only its digest reference, which nothing
-  of the Store's removes (a known leak, rare). And an entry that has read `missing` or
+  so a later check offers what the registry names then (the same fix, not downloaded
+  again, or a newer one, which replaces it), never the failed image; one that finds the
+  registry naming the failed image or the running one withdraws the offer (the fix goes
+  as a replaced candidate does) and reads failed last time again; and a check in doubt
+  (the registry silent, a read or download that fails, no room for a newer one) reads
+  `unreadable` with the offer, its tag and its mark kept (PR #49's review). Once a fix
+  has been offered, any move of the app's tag off the failed image (an update to the fix
+  that ends done, a pull outside the Store of the fix or of anything else, or the fix's
+  update put back, which tags the running image back on) leaves the failed image named
+  by its digest reference alone, which nothing of the Store's removes (a known leak,
+  rare; PR #49's review). And an entry that has read `missing` or
   `stopped` (either) for over a week (`since` in `updates.json`) has its candidate tag
-  taken off and the image removed as above (Plex's after `stack remove plex`; a pinned
+  taken off and the image removed as above, and a recorded candidate the tag no longer
+  names too, at any check (Plex's after `stack remove plex`; a pinned
   entry's too, which compose pulls again by its digest when it next makes it); its
   failed-last-time mark stays. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
@@ -425,11 +432,13 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `rollback_failed` or abandoned. Files a put-back set aside stay until someone removes
   them. `stack update`, `setup.sh` and `stack install` take no Store lock: never run them
   while a Store op runs or one is `rollback_failed`. CI's `real-docker` job runs the
-  scenarios against real Docker (the runner's daemon on the containerd image store,
-  compose 5.8.1, registry:2, buildx, bindfs). That daemon is whatever the runner image
-  brings (28.0.4 on Dec 7), not the server's 29.10.1: run the suite on a scratch
-  daemon of the server's major version too before a deploy (the header of
-  `store/engine/realupdate_test.go` says how).
+  scenarios against real Docker: the server's 29.10.1 (Docker's static binaries, by
+  their published sha256, in place of the runner's own under its systemd units, the
+  job checking the daemon's version and its containerd's and runc's) on the
+  containerd image store, compose 5.8.1, disposable registry:2 containers, the scratch
+  daemon's built-in BuildKit through buildx, and bindfs. A Docker upgrade
+  on the server moves that pin with it. The tests' clean-up removes only what they
+  made (their own compose projects' containers, and images by this run's label).
 - Container updates, from step 1.2b: apply-settings is an op (kind `apply_settings`) of
   one entry, asked only by root (`aurora-store updates apply-settings <name>`,
   `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
@@ -460,9 +469,17 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   supports a raw start. A failed probe, live or in recover, and
   anything that keeps `settings_up` from bringing a container up produce warnings. The op ends `done`,
   never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
-  settings stay. Its end reads the entry again as a check does (the registry asked, a
-  newer image downloaded as the check would) and adds the entry if it wasn't cached.
-  An engine stop cuts the refresh short and leaves the list as it was for the next check.
+  settings stay. If Compose can't run, recovery and a live failure of a pair first
+  settle any stops still in progress by stopping the verified running containers by
+  full ID, then start the verified stopped containers. A live failure of one service
+  only starts a verified stopped container. The op names any temporary container left
+  behind and says how to finish by hand. A temporary container holding the old
+  container's anonymous volume is preserved. The warning gives the rename and start
+  steps when it has the expected image, or tells the operator to recreate from the
+  original image while keeping the volume. Apply-settings refuses while a temporary
+  container is present and names it so the operator can resolve it. The op refreshes
+  or adds the cached entry without advancing the last full check. An engine stop can
+  cut the refresh short and leave the cache for the next check.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

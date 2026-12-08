@@ -265,3 +265,86 @@ func TestACandidateGoesOnceItsEntryHasBeenMissingOrStoppedAWeek(t *testing.T) {
 		})
 	}
 }
+
+// PR #49's review, round 3: what pins each of rule 2's no-answers and doubts
+// once the image that failed is back on an entry's tag.
+func TestAFailedImageBackOnTheTagIsNeverOfferedAsItsOwnFix(t *testing.T) {
+	ref := "example.com/sonarr:latest"
+	setup := func(t *testing.T, prev EntryState) (*Engine, *updDocker, *updRegistry) {
+		e, d, reg := updFixture(t)
+		prev.Name = "sonarr"
+		must(t, e.writeUpdates(Updates{Entries: []EntryState{prev}}))
+		d.images[ref] = iid("e") // a pull outside the Store put the failed image on the tag
+		d.digests[iid("e")] = []string{"example.com/sonarr@" + dg("b")}
+		return e, d, reg
+	}
+	marked := EntryState{Failed: dg("b"), Candidate: iid("e"), Digest: dg("b")}
+	failedAgain := func(t *testing.T, e *Engine) {
+		t.Helper()
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Candidate != iid("e") || s.Failed != dg("b") {
+			t.Errorf("sonarr: %+v", s)
+		}
+	}
+	// The registry names a digest whose image is, once downloaded, the one
+	// that failed or the one running (another digest of the same image):
+	// neither is a fix.
+	t.Run("the registry's digest brings the failed image", func(t *testing.T) {
+		e, d, reg := setup(t, marked)
+		reg.digests[ref] = dg("d")
+		d.pulls["example.com/sonarr@"+dg("d")] = iid("e")
+		failedAgain(t, e)
+	})
+	t.Run("the registry's digest brings the running image", func(t *testing.T) {
+		e, d, reg := setup(t, marked)
+		reg.digests[ref] = dg("d")
+		d.pulls["example.com/sonarr@"+dg("d")] = d.containers["sonarr"].id
+		failedAgain(t, e)
+	})
+	// No room: nothing is downloaded, and it reads failed last time.
+	t.Run("no room for the fix", func(t *testing.T) {
+		e, d, reg := setup(t, marked)
+		reg.digests[ref] = dg("c")
+		d.pulls["example.com/sonarr@"+dg("c")] = iid("f")
+		e.freeSpace = func(string) (uint64, error) { return 1 << 30, nil }
+		failedAgain(t, e)
+		if d.saw(" pull ") {
+			t.Error("something was downloaded")
+		}
+	})
+	// A check in doubt with no fix offered before (no candidate recorded:
+	// the failed image came back after its candidate went) reads failed last
+	// time, never unreadable.
+	t.Run("in doubt, with no candidate recorded", func(t *testing.T) {
+		e, _, reg := setup(t, EntryState{Failed: dg("b")})
+		delete(reg.digests, ref)
+		failedAgain(t, e)
+	})
+}
+
+// Rule 7: a recorded candidate the candidate tag no longer names (a stop
+// between a tag's move and the list's write) goes too, once its entry has
+// been missing a week.
+func TestARecordedCandidateTheTagNoLongerNamesGoesAfterAWeek(t *testing.T) {
+	e, d, _ := updFixture(t)
+	now := time.Date(2026, 12, 8, 3, 17, 0, 0, time.UTC)
+	e.Now = func() time.Time { return now }
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", State: StateMissing,
+		Since: now.Add(-8 * 24 * time.Hour), Candidate: iid("e"), Digest: dg("b")}}}))
+	d.images["example.com/sonarr@"+dg("b")] = iid("e") // its digest reference alone
+	d.images[candidateTag("sonarr")] = iid("f")        // the tag on another image
+	d.images["example.com/sonarr@"+dg("c")] = iid("f")
+	delete(d.containers, "sonarr")
+	delete(d.containers, "sonarr4k")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateMissing || s.Candidate != "" {
+		t.Errorf("sonarr: %+v", s)
+	}
+	if !d.removed[iid("e")] || !d.removed[iid("f")] {
+		t.Errorf("removed: %v", d.removed)
+	}
+}

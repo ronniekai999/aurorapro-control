@@ -176,12 +176,17 @@ These rules hold in every step below.
    again from the containers as they are; in 1.2 a put-back that ends `rollback_failed`, and
    an abandon, leave the entry as it was until the next check, and the next update of it is
    refused by its ids, rule 4), so the tab, the tile and Lumi never offer an
-   update that's already applied. `failed last time` is a mark on the candidate's digest:
-   every rewrite (a check's, a recover's, an abandon's) keeps it while that digest is still
-   the candidate and the entry doesn't run it, and while the entry is pinned, whatever it
-   runs then (rule 1: so the same image is still marked if it's unpinned); a check of the
-   unpinned entry that finds another digest drops it, and so does an update of that digest
-   that ends `done` (an entry running its candidate reads `current`).
+   update that's already applied. `failed last time` is a mark on the candidate's digest
+   (its image id when it has none): every rewrite (a check's, a recover's, an abandon's)
+   keeps it while that digest is still the candidate and the entry doesn't run it, and
+   while the entry is pinned, whatever it runs then (rule 1: so the same image is still
+   marked if it's unpinned). A check that ends at a state before the registry is asked
+   (`missing`, `stopped`, `not root's`, `unreadable`, `split`, `settings changed`), or in
+   doubt (`unreadable`), keeps it as it was, and so does one that offers a fix while the
+   app's own tag names the image that failed (step 1.2b: the mark stays beside the fix
+   offered). Otherwise a check of the unpinned entry that finds another candidate, or
+   none (`current`), drops it, and so does an update of that digest that ends `done` (an
+   entry running its candidate reads `current`).
 3. **Settings changed**: the hash compose would give the service with its image set to the
    reference the running container was made from (`docker compose config --hash <service>`
    with a scratch override in the engine's own folder naming the container's own
@@ -203,7 +208,9 @@ These rules hold in every step below.
    container by full ID, then runs the same guarded recreate, checks, start and probe.
    If the journal predates recording the project name, recovery needs a surviving
    container from before the operation with the expected service, working directory and
-   image to infer it. Its
+   image to infer it. Apply-settings refuses if a temporary container is already
+   there and names it. Recovery names temporary containers it leaves in place or that
+   its own failed recreate produced, with instructions to finish by hand. Its
    `settings_up` only brings the service up and probes; a failed probe there, live or in
    recover, is a warning, never a
    put-back failure. A failed probe keeps the new settings (there's nothing to put back: the
@@ -223,10 +230,13 @@ These rules hold in every step below.
    change deployed meanwhile (a network's settings) is in no service's hash; its pinned lines
    include compose's lines for making a missing container, and for starting or leaving
    running an up-to-date container of the named service, as well as recreating one. A
-   put-back's refusal is rule 5.3's. `settings_up` may still start a stopped container by
-   its full ID after verifying the trusted project config supports a raw start and the
-   container's project, service, reference and image. It ends the op
-   `done` with warnings about the refusal and any container it couldn't bring up. After a compose upgrade on the server the guard refuses
+   put-back's refusal is rule 5.3's. `settings_up` may start a stopped container by
+   full ID after verifying the trusted project supports a raw start and checking the
+   container's project, service, reference, and image. Recovery and live failure of a
+   pair first stop the verified running containers by full ID, then restart any verified
+   stopped containers, so an in-flight stop cannot land after the operation ends.
+   `settings_up` ends `done` with warnings about anything it couldn't bring up.
+   After a compose upgrade on the server the guard refuses
    every update until a PR adds that version's lines, and the hash may change for every
    entry (both in the runbook).
 4. **An update** (op kind `update`, journaled; one entry). The caller passes the entry, the
@@ -556,7 +566,11 @@ These rules hold in every step below.
    by its id), only when it has no tags left, no container uses it and its digest
    references are all in one repository (rule 1), with rule 1's caveat for the containerd
    image store. Candidates of entries gone from the list (an app
-   removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
+   removed) go the same way, and so, from step 1.2b, does the candidate of an entry that
+   has read `missing` or `stopped` for over 7 days (`since` in `updates.json`; any check
+   does it, not only the nightly one): its tag, by name, and the image as rule 1 removes
+   one, with a recorded candidate the tag no longer names (its failed-last-time mark
+   stays). Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check, and, for one whose catalog has
    `FirstLogin.Made` (Speedtest Tracker's `migrate:status --pending=1`), that command too,
@@ -750,7 +764,12 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     old container gone, the new one not yet made), brought up by recover; a failed probe,
     ending `done` with the warning and the Store not locked; `settings_up` in recover with
     the container made but not started, and already running (the guard passes, the probe
-    runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them).
+    runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them). PR #49's
+    review, round 3, adds: recover's `settings_up` that can't run compose (the reference
+    moved after a kill mid-recreate) and a pair's live one (compose ended at its first
+    failure) keep the app running past its grace period; and the words for a temporary
+    container holding the old one's anonymous volume, followed, leave it running with
+    that volume, taken by compose as its own.
   - Rule 2, a moved tag onto the failed image (Ronnie, Dec 7): when the image on an
     entry's tag is the one marked failed last time, the check asks the registry anyway
     and offers its image when it differs. The mark can be a registry digest or an image ID.

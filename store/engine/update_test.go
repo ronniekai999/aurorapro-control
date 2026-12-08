@@ -28,12 +28,7 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 	if args[0] == "start" && d.preStart != nil {
 		d.preStart(last)
 	}
-	for name, c := range d.containers {
-		if last == c.inspectID(name) {
-			last = name
-			break
-		}
-	}
+	last = d.containerName(last)
 	for name := range d.temps {
 		if last == "c-"+name {
 			last = name
@@ -143,7 +138,9 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return fmt.Sprintf("%q %q %q %t %q %q %q %q %q %q %q\n", "/"+last, c.inspectID(last), c.id, c.running, c.finished, c.hash, c.image, project, service, dir,
 			c.created.UTC().Format(time.RFC3339Nano)), nil, true
 	case args[0] == "stop":
-		for _, n := range args[1:] {
+		var names []string
+		for _, id := range args[1:] {
+			n := d.containerName(id)
 			c, ok := d.containers[n]
 			if !ok {
 				return noSuch()
@@ -155,9 +152,10 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 				c.running, c.finished = false, fmt.Sprintf("2026-12-07T00:00:%02dZ", d.seq)
 				d.containers[n] = c
 			}
+			names = append(names, n)
 		}
 		if d.onStop != nil {
-			d.onStop(args[1:])
+			d.onStop(names)
 		}
 		return strings.Join(args[1:], "\n") + "\n", nil, true
 	case args[0] == "inspect" && len(args) > 4 && strings.HasPrefix(args[4], "{{range .Config.Env}}"):
@@ -212,7 +210,17 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		if tc.started {
 			at = "2026-12-07T00:00:00Z"
 		}
-		return fmt.Sprintf("%q %q %t %q %q %q\n", tc.service, tc.dir, tc.running, at, "c-"+last, filepath.Base(tc.dir)), nil, true
+		project, image, made := tc.project, tc.image, tc.made
+		if project == "" {
+			project = filepath.Base(tc.dir)
+		}
+		if made == "" {
+			made = d.compose[tc.service]
+		}
+		if image == "" {
+			image = d.images[made]
+		}
+		return fmt.Sprintf("%q %q %t %q %q %q %q %q\n", tc.service, tc.dir, tc.running, at, "c-"+last, project, image, made), nil, true
 	case args[0] == "exec":
 		c, ok := d.containers[args[1]]
 		if !ok || !c.running {
@@ -231,6 +239,15 @@ func (c updContainer) inspectID(name string) string {
 		return c.cid
 	}
 	return "c-" + name
+}
+
+func (d *updDocker) containerName(id string) string {
+	for name, c := range d.containers {
+		if id == c.inspectID(name) {
+			return name
+		}
+	}
+	return id
 }
 
 // composeUp is compose's up -d --no-deps [--dry-run|--no-start] <services>: each
@@ -355,7 +372,7 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 			}
 		}
 		for name, tc := range d.temps {
-			if tc.dir == dir && slices.Contains(svcs, tc.service) {
+			if tc.dir == dir && (tc.project == "" || tc.project == d.composeProjectName(args)) && slices.Contains(svcs, tc.service) {
 				line(name, "Recreate")
 			}
 		}
@@ -2848,7 +2865,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.mu.Unlock()
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") ||
+			!strings.Contains(errs[0].Error(), "(rename it sonarr, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {
@@ -2860,7 +2878,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir, started: true}}
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) || !strings.Contains(errs[0].Error(), "it has run") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) ||
+			!strings.Contains(errs[0].Error(), "it has run, so it's left for you (docker rm it once you know what it ran on, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {
