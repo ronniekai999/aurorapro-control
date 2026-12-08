@@ -109,6 +109,10 @@ func usage(code int) {
   aurora-store updates check            check now (downloads new images; changes no container)
   aurora-store updates apply <name> [-y]
                                         update one entry: copies its databases, puts it back if it fails
+  aurora-store updates apply-settings <name> [-y]
+                                        make one entry's containers again with its compose settings
+                                        changed by hand (it reads "settings changed"), from the image
+                                        they run; nothing is copied or put back
   aurora-store serve                    the engine (systemd runs this)
 
 Settings: --subdomain <name>  --group <dashboard group>  --no-kuma
@@ -926,6 +930,12 @@ func updatesCmd(args []string) error {
 			usage(2)
 		}
 		return applyCmd(args[1], yes)
+	case len(args) >= 2 && len(args) <= 3 && args[0] == "apply-settings":
+		yes := len(args) == 3 && isYes(args[2])
+		if len(args) == 3 && !yes {
+			usage(2)
+		}
+		return applySettingsCmd(args[1], yes)
 	}
 	usage(2)
 	return nil
@@ -963,6 +973,24 @@ func applyCmd(name string, yes bool) error {
 	}
 	var started api.Started
 	if err := client().Do(ctx, "POST", "/v1/updates/apply", api.ApplyRequest{Name: name, Running: st.Running, Candidate: st.Candidate}, &started); err != nil {
+		return err
+	}
+	fmt.Println("journal:", started.Op)
+	return follow(started.Op)
+}
+
+// applySettingsCmd is apply-settings (step 1.2b, rule 3): the engine
+// checks everything again (the entry's settings changed, its reference
+// still naming the image it runs, compose's dry run) before it journals
+// anything, and it follows the op to its end.
+func applySettingsCmd(name string, yes bool) error {
+	fmt.Printf("apply %s's compose settings: its containers are made again, from the image they run now, with the settings its compose files name.\n", name)
+	fmt.Println("Nothing is copied or put back: if it doesn't answer afterwards, the new settings stay and the op says why.")
+	if !yes && !confirm("Go ahead?") {
+		return errors.New("nothing was changed")
+	}
+	var started api.Started
+	if err := client().Do(context.Background(), "POST", "/v1/updates/apply-settings", api.ApplySettingsRequest{Name: name}, &started); err != nil {
 		return err
 	}
 	fmt.Println("journal:", started.Op)

@@ -260,11 +260,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   image before, untags that reference: on the containerd store that also takes the
   candidate's digest reference in the same repository, the image staying under its
   candidate tag); stops, starts and recreates that entry's containers in their project (compose for
-  its services alone, behind the dry-run guard), and, in a put-back, removes a stopped
+  its services alone, behind the dry-run guard; from step 1.2b, apply-settings too), and, in a put-back, removes a stopped
   container not made from the rollback image (or a stopped self-updating one, Plex's,
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
-  name in the entry's project that never started (never its volumes, never forced); a
+  name in the entry's project that never started (by full ID, without volumes or force).
+  Apply-settings' `settings_up` can also remove one. When it has verified that the
+  trusted Compose project supports a raw start, it can stop and start the entry's
+  verified containers by full ID. A
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
@@ -339,7 +342,29 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   reads (`updates.json`, the list) spends no 15 minutes. An image a pull or build
   outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
   goes the same way once it's replaced or the entry is current and nothing else names
-  or uses it: removing the Store's tag deletes an image that tag alone named. `GET /v1/updates` is root's until the page's tab (step 2.1).
+  or uses it: removing the Store's tag deletes an image that tag alone named. From step
+  1.2b (Ronnie, Dec 7): when the image on an entry's tag is the one marked failed last
+  time, the check still asks the registry, and offers (downloads and tags as the
+  candidate) the image it names when that's neither the failed image nor the one
+  running. A failure mark can be a registry digest or the image ID. Any initial doubt
+  (no registry answer, no room, a read that fails) leaves it failed last time.
+  While that tag still names the failed image, its mark stays beside the offered image,
+  so a later check offers what the registry names then (the same fix, not downloaded
+  again, or a newer one, which replaces it), never the failed image; one that finds the
+  registry naming the failed image or the running one withdraws the offer (the fix goes
+  as a replaced candidate does) and reads failed last time again; and a check in doubt
+  (the registry silent, a read or download that fails, no room for a newer one) reads
+  `unreadable` with the offer, its tag and its mark kept (PR #49's review). Once a fix
+  has been offered, any move of the app's tag off the failed image (an update to the fix
+  that ends done, a pull outside the Store of the fix or of anything else, or the fix's
+  update put back, which tags the running image back on) leaves the failed image named
+  by its digest reference alone, which nothing of the Store's removes (a known leak,
+  rare; PR #49's review). And an entry that has read `missing` or
+  `stopped` (either) for over a week (`since` in `updates.json`) has its candidate tag
+  taken off and the image removed as above, and a recorded candidate the tag no longer
+  names too, at any check (Plex's after `stack remove plex`; a pinned
+  entry's too, which compose pulls again by its digest when it next makes it); its
+  failed-last-time mark stays. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
   only by root (`aurora-store updates apply <name>`, `POST /v1/updates/apply`, with the
   running image and candidate ids it read from `updates.json`). Caddy, Tinyauth, wg-easy
@@ -418,11 +443,54 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `rollback_failed` or abandoned. Files a put-back set aside stay until someone removes
   them. `stack update`, `setup.sh` and `stack install` take no Store lock: never run them
   while a Store op runs or one is `rollback_failed`. CI's `real-docker` job runs the
-  scenarios against real Docker (the runner's daemon on the containerd image store,
-  compose 5.8.1, registry:2, buildx, bindfs). That daemon is whatever the runner image
-  brings (28.0.4 on Dec 7), not the server's 29.10.1: run the suite on a scratch
-  daemon of the server's major version too before a deploy (the header of
-  `store/engine/realupdate_test.go` says how).
+  scenarios against real Docker: the server's 29.10.1 (Docker's static binaries, by
+  their published sha256, in place of the runner's own under its systemd units, the
+  job checking the daemon's version and its containerd's and runc's) on the
+  containerd image store, compose 5.8.1, disposable registry:2 containers, the scratch
+  daemon's built-in BuildKit through buildx, and bindfs. A Docker upgrade
+  on the server moves that pin with it. The tests' clean-up removes only what they
+  made (their own compose projects' containers, and images by this run's label).
+- Container updates, from step 1.2b: apply-settings is an op (kind `apply_settings`) of
+  one entry, asked only by root (`aurora-store updates apply-settings <name>`,
+  `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
+  that reads `settings changed` (rule 3). It makes the entry's containers again in one
+  `docker compose up -d --no-deps <its services> --pull=never --no-build --no-start`,
+  with the scratch override naming the original reference. The effective project name
+  must match the original containers and is passed as `--project-name` to the guard and
+  recreate. Services with `pre_start`, `post_start` or `use_api_socket` require Compose
+  startup and are refused, including in recovery. It checks each container's
+  Compose service, project and working directory, original reference and immutable image ID
+  before using `docker start` with the full container ID. A container made from a tag that
+  moved to another image during recreate stays stopped. The op then waits for the probe.
+  Its checks refuse before anything is journaled, its dry-run guard's
+  included (Caddy, Tinyauth, wg-easy and the monitoring entries until step 1.3, a
+  container missing or stopped, settings unchanged, rule 9, and a reference that no
+  longer names the image the containers run, which would bring that image in with no
+  copies). It copies nothing and keeps nothing to put back: its one undo, `settings_up`,
+  pushed in the save that records the op (one saved earlier, by the op's start alone,
+  ends `done` with "its settings weren't applied"), first removes what a cut-short
+  recreate left under compose's temporary name when it never started, as a put-back does
+  (one that has run is left and named: compose's dry run names it, so the guard refuses
+  until a person removes it), then runs the same guarded recreate, checks, start and
+  probe. Recovery checks the project and startup options before removing a temporary
+  container or recreating anything. For a journal without a recorded project name it
+  infers the name only when a surviving container predates the operation and matches
+  the original image and expected service and working directory. If the guard or recreate fails, `settings_up`
+  starts only verified stopped containers for a project whose trusted Compose config
+  supports a raw start. A failed probe, live or in recover, and
+  anything that keeps `settings_up` from bringing a container up produce warnings. The op ends `done`,
+  never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
+  settings stay. If Compose can't run, recovery and a live failure of a pair first
+  settle any stops still in progress by stopping the verified running containers by
+  full ID, then start the verified stopped containers. A live failure of one service
+  only starts a verified stopped container. The op names any temporary container left
+  behind and says how to finish by hand. A temporary container holding the old
+  container's anonymous volume is preserved. The warning gives the rename and start
+  steps when it has the expected image, or tells the operator to recreate from the
+  original image while keeping the volume. Apply-settings refuses while a temporary
+  container is present and names it so the operator can resolve it. The op refreshes
+  or adds the cached entry without advancing the last full check. An engine stop can
+  cut the refresh short and leave the cache for the next check.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the
@@ -693,9 +761,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
     recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
-    can't undo those), and check no `update` op is running or `rollback_failed` (an
-    engine from before container updates 1.2 can't put one back; check it before every
-    deploy of the programs too). Then
+    can't undo those), and check no `update` op is running or `rollback_failed`, and no
+    `apply_settings` op is running (an engine from before container updates 1.2 can't
+    put an update back, and one from before 1.2b can't finish an apply-settings: its
+    `settings_up` undo is unknown to it, so it ends `rollback_failed` and locks the
+    Store; check it before every deploy of the programs too). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and

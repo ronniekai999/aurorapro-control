@@ -107,6 +107,9 @@ type UpdateEntry struct {
 	SelfUpdating bool `json:"self_updating,omitempty"`
 	// Own is a Store app: the engine's own project (apps/<id>).
 	Own bool `json:"own,omitempty"`
+	// composeProject pins commands to a verified project during apply-settings.
+	// The project name itself is journaled on ApplyRun.
+	composeProject string
 }
 
 func probeHTTP(port int, path string) UpdateProbe {
@@ -269,9 +272,14 @@ type EntryState struct {
 	Digest    string `json:"digest,omitempty"`
 	// Failed marks the candidate that was tried and put back (step 1.2 sets
 	// it): kept while that candidate is still the one, and while the entry is
-	// pinned (whatever it runs then, rule 1); dropped once a check of the
-	// unpinned entry finds another candidate, or none (it runs that one, or
-	// what the registry names).
+	// pinned (whatever it runs then, rule 1). A check that ends at a state
+	// before the registry is asked (missing, stopped, not root's,
+	// unreadable, split, settings changed), or in doubt, keeps it as it was,
+	// and so does one that offers a fix while the app's own tag names the
+	// image that failed (rule 2's offer, step 1.2b: the mark stays beside the
+	// fix). Otherwise a check of the unpinned entry that finds another
+	// candidate, or none (it runs that one, or what the registry names),
+	// drops it, and so does an update that ends done.
 	Failed string `json:"failed,omitempty"`
 	// Version is, for an entry that updates itself inside its container
 	// (Plex), the VERSION its container was made with when it isn't
@@ -280,6 +288,10 @@ type EntryState struct {
 	// pinned to recover it (the plan's Plex paragraph). Read alone, by
 	// Docker's own template.
 	Version string `json:"version,omitempty"`
+	// Since is, for an entry that reads missing or stopped, when a check
+	// first found it so (either one): over a week on, its candidate goes
+	// (rule 7, step 1.2b).
+	Since time.Time `json:"since,omitzero"`
 }
 
 // candidateKey is how a candidate is named in the failed-last-time mark: its

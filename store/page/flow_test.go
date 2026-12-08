@@ -744,7 +744,7 @@ func TestEveryUndoTheEnginePushesHasATitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	re := regexp.MustCompile(`Undo\{Kind: "([a-z_]+)"`)
+	re := regexp.MustCompile(`Undo\{\{?Kind: "([a-z_]+)"`) // Undo{Kind: or []Undo{{Kind:
 	seen := map[string]bool{}
 	for _, f := range files {
 		if strings.HasSuffix(f, "_test.go") {

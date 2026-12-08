@@ -197,6 +197,48 @@ func TestTheApplyRouteIsRootsAndPassesItsImagesToTheEngine(t *testing.T) {
 	}
 }
 
+// Apply-settings through the API (step 1.2b): root's alone (the page and
+// Lumi never offer it), its body checked, the entry's name passed to the
+// engine, and 409 while an op holds the engine's lock.
+func TestTheApplySettingsRouteIsRoots(t *testing.T) {
+	release := make(chan struct{})
+	c, _, srv, uid := setupAs(t, slowProbe{release: release})
+	ctx := context.Background()
+	var ae *Error
+	uid.Store(pageUID)
+	if err := c.Do(ctx, "POST", "/v1/updates/apply-settings", ApplySettingsRequest{Name: "sonarr"}, nil); !errors.As(err, &ae) || ae.Status != 403 {
+		t.Fatalf("the page can't apply settings: %v", err)
+	}
+	uid.Store(0)
+	if err := c.Do(ctx, "POST", "/v1/updates/apply-settings", struct{ Name int }{1}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("a bad body: %v", err)
+	}
+	if err := c.Do(ctx, "POST", "/v1/updates/apply-settings", ApplySettingsRequest{}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("no name: %v", err)
+	}
+	if err := c.Do(ctx, "POST", "/v1/updates/apply-settings", ApplySettingsRequest{Name: "nothing-like-it"}, nil); !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "isn't on the Store's update list") {
+		t.Fatalf("an entry not on the list: %v", err)
+	}
+	// The engine reads the containers (which this fake has none of).
+	if err := c.Do(ctx, "POST", "/v1/updates/apply-settings", ApplySettingsRequest{Name: "sonarr"}, nil); !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "its container couldn't be read") {
+		t.Fatalf("sonarr: %v", err)
+	}
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	var started Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash}, &started); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Do(ctx, "POST", "/v1/updates/apply-settings", ApplySettingsRequest{Name: "sonarr"}, nil)
+	close(release)
+	srv.Wait()
+	if !errors.As(err, &ae) || ae.Status != 409 {
+		t.Fatalf("while an install runs: %v", err)
+	}
+}
+
 // heldRmRun is fakeRun whose docker rm -f waits for release (reached closed
 // once it does): a put-back held mid-way.
 type heldRmRun struct {
