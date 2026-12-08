@@ -190,7 +190,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (`runuser -u`) and refuses root; CI calls it as another uid over a real socket
   (`TestTheProposerIsAnsweredOverARealSocket`).
 - A draft (`catalog.Draft`, read by `DecodeDraft`, which refuses any other field) carries
-  only LinuxServer's name for its image, its summary, categories, version and build date,
+  only LinuxServer's name for its image (never hex digits alone, which Docker can read
+  as the start of a container's or image's id; nor is a catalog app's ID: Ronnie,
+  Dec 8), its summary, categories, version and build date,
   one port, the container paths it mounts from the Store's own table, what it left out,
   and, from desktop drafts 1.1, `desktop` (one of LinuxServer's desktop apps: its port
   is then 3000 or 8080, the HTTP one of LinuxServer's pairs) and `shm_mib` (shared
