@@ -2811,7 +2811,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.mu.Unlock()
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") ||
+			!strings.Contains(errs[0].Error(), "(rename it sonarr, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {
@@ -2823,7 +2824,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir, started: true}}
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) || !strings.Contains(errs[0].Error(), "it has run") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) ||
+			!strings.Contains(errs[0].Error(), "it has run, so it's left for you (docker rm it once you know what it ran on, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {

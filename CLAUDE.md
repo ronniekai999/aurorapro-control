@@ -255,7 +255,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
   name in the entry's project that never started (never its volumes, never forced; from
   step 1.2b apply-settings' `settings_up` removes one too, and starts a container left
-  stopped as it is, with `docker start`, when compose can't be run); a
+  stopped as it is, with `docker start`, when compose can't be run, in recover and for a
+  pair stopping the entry's running containers first); a
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
@@ -336,13 +337,20 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   candidate) the image it names when that's neither the failed image nor the one
   running; any doubt (no answer, no room, a read that fails) leaves it failed last time.
   While that tag still names the failed image, its mark stays beside the offered image,
-  so every later check offers that image again, never the failed one, and a check in
-  doubt (the registry silent, a read or download that fails) reads `unreadable` with the
-  offer, its tag and its mark kept (PR #49's review);
-  updating to it leaves the failed image with only its digest reference, which nothing
-  of the Store's removes (a known leak, rare). And an entry that has read `missing` or
+  so a later check offers what the registry names then (the same fix, not downloaded
+  again, or a newer one, which replaces it), never the failed image; one that finds the
+  registry naming the failed image or the running one withdraws the offer (the fix goes
+  as a replaced candidate does) and reads failed last time again; and a check in doubt
+  (the registry silent, a read or download that fails, no room for a newer one) reads
+  `unreadable` with the offer, its tag and its mark kept (PR #49's review). Once a fix
+  has been offered, any move of the app's tag off the failed image (an update to the fix
+  that ends done, a pull outside the Store of the fix or of anything else, or the fix's
+  update put back, which tags the running image back on) leaves the failed image named
+  by its digest reference alone, which nothing of the Store's removes (a known leak,
+  rare; PR #49's review). And an entry that has read `missing` or
   `stopped` (either) for over a week (`since` in `updates.json`) has its candidate tag
-  taken off and the image removed as above (Plex's after `stack remove plex`; a pinned
+  taken off and the image removed as above, and a recorded candidate the tag no longer
+  names too, at any check (Plex's after `stack remove plex`; a pinned
   entry's too, which compose pulls again by its digest when it next makes it); its
   failed-last-time mark stays. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
@@ -451,7 +459,24 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   9, the guard, compose failing; it then starts a stopped container as it is with
   `docker start`, and names a missing one) are warnings: the op always ends `done`,
   never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
-  settings stay. Its end reads the entry again as a check does (the registry asked, a
+  settings stay. When compose can't be run, `settings_up` in recover, and for a pair,
+  first stops the entry's running containers (as an update's recover does), then starts
+  them: a stop under way in the daemon goes on after its client is gone (a killed
+  engine's compose or `docker stop`; for a pair, compose's up makes both at once and
+  ends at its first failure, its stop of the other's old container still under way) and
+  would take the app down once the op reads `done` (PR #49's review); compose's recreate
+  of one container has ended by the time the live `settings_up` runs, so it stops
+  nothing then. What it leaves to a person is worded for an op that has ended `done`
+  (never `aurora-store recover`, which does nothing for it): a temporary container that
+  has run is removed once they know what it ran on, then `aurora-store updates
+  apply-settings <name>` (or, with the service's own container gone, compose makes it:
+  `docker compose up -d --no-deps <service>`, the words for any missing one); one
+  holding its old container's anonymous volume, the old one gone, is renamed to the
+  service's name and started (`docker start`), which is what compose's recreate would
+  have left (a real test follows those words). A temporary container its own compose
+  left when it failed is named in its warning, and apply-settings' checks refuse while
+  one is there, naming it with what to do (the guard would refuse with nothing naming
+  it). Its end reads the entry again as a check does (the registry asked, a
   newer image downloaded as the check would), cut short by an engine stop, which leaves
   the list as it was for the next check.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
