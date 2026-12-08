@@ -94,6 +94,10 @@ type updDocker struct {
 	// the version the guard pins).
 	composeVersion string
 	failHash       bool // compose config --hash fails
+	// answerAs: a name docker inspect (runOf's read) answers for with
+	// another container, as Docker's fallback to an id's start does for a
+	// name it doesn't find.
+	answerAs map[string]string
 }
 
 type tempContainer struct {

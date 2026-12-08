@@ -643,37 +643,62 @@ func (e *Engine) fits(k disks, margin uint64) error {
 	return nil
 }
 
-// filesOnDisks adds each listed file's size to the filesystem of the folder
-// it's in (where a restore writes it back: a mount inside the settings
-// folder is its own filesystem), the settings folder's own filesystem first.
-func filesOnDisks(dirfd int, folder string, files []listed, k *disks) error {
-	dev, err := fsOf(dirfd)
-	if err != nil {
-		return err
+// folderDevs opens each folder the listed files are in once, "." (the
+// settings folder) first, without following a link, and reads the
+// filesystem it's on (fsOf), by its path under the settings folder; visit,
+// when given, runs on each one opened (rule 4.1's rename check). The folders
+// are gathered with a map, so a whole folder of many thousand files and
+// folders goes through each once, and both passes stop at the first look
+// after ctx is done (rule 4.1's bound: errSlowFolder).
+func folderDevs(ctx context.Context, dirfd int, files []listed, visit func(dfd int, dev uint64) error) (map[string]uint64, error) {
+	dirs := []string{"."}
+	seen := map[string]bool{".": true}
+	for _, f := range files {
+		if ctx.Err() != nil {
+			return nil, errSlowFolder
+		}
+		if d := path.Dir(f.rel); !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
 	}
-	k.add(dev, folder, 0)
-	devs := map[string]uint64{".": dev}
+	devs := make(map[string]uint64, len(dirs))
+	for _, d := range dirs {
+		if ctx.Err() != nil {
+			return nil, errSlowFolder
+		}
+		dfd, ok, err := openRelDir(dirfd, d)
+		if errors.Is(err, errNotPlain) {
+			return nil, errNotPlain // listed a moment ago: replaced in between
+		}
+		if err != nil || !ok {
+			// Listed a moment ago and gone now: the app (running at rule
+			// 4.1) moved it. A retry reads it as it is then.
+			return nil, fixedErr("its settings folder changed while it was read; try again")
+		}
+		dev, err := fsOf(dfd)
+		if err == nil && visit != nil {
+			err = visit(dfd, dev)
+		}
+		syscall.Close(dfd)
+		if err != nil {
+			return nil, err
+		}
+		devs[d] = dev
+	}
+	return devs, nil
+}
+
+// filesOnDisks adds each listed file's size to the filesystem of the folder
+// it's in (devs, from folderDevs: where a restore writes it back, a mount
+// inside the settings folder being its own filesystem), the settings
+// folder's own filesystem first.
+func filesOnDisks(folder string, files []listed, devs map[string]uint64, k *disks) {
+	k.add(devs["."], folder, 0)
 	for _, f := range files {
 		d := path.Dir(f.rel)
-		dv, ok := devs[d]
-		if !ok {
-			dfd, there, err := openRelDir(dirfd, d)
-			if errors.Is(err, errNotPlain) {
-				return errNotPlain // listed a moment ago: replaced in between
-			}
-			if err != nil || !there {
-				return fixedErr("its settings folder changed while it was read; try again")
-			}
-			dv, err = fsOf(dfd)
-			syscall.Close(dfd)
-			if err != nil {
-				return err
-			}
-			devs[d] = dv
-		}
-		k.add(dv, filepath.Join(folder, filepath.FromSlash(d)), f.size)
+		k.add(devs[d], filepath.Join(folder, filepath.FromSlash(d)), f.size)
 	}
-	return nil
 }
 
 // room is rule 4.1's (and 4.6's) check: the copies' total on the journal's
@@ -1284,7 +1309,10 @@ func (e *Engine) setDirBack(op *Op, svc string, pfd int, name, rel string, recs 
 	if err != nil {
 		return fmt.Errorf("%s's folder %s couldn't be set back to its owner, group and mode: %w", svc, rel, err)
 	}
-	e.logf(op.ID, "✓ set %s's folder %s back to its owner, group and mode", svc, rel)
+	// What the new version had left goes in the op's log: once set back,
+	// it's nowhere else (owners and modes, never a secret).
+	e.logf(op.ID, "✓ set %s's folder %s back to %d:%d %04o (the new version had left it %d:%d %04o)",
+		svc, rel, rec.UID, rec.GID, rec.Mode, st.Uid, st.Gid, uint32(st.Mode)&0o7777)
 	return nil
 }
 

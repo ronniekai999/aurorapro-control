@@ -265,8 +265,10 @@ These rules hold in every step below.
       for a shared pair, both settings folders' files are added up wherever they share a
       filesystem (with each other or the journal). These run before the op is created, within
       20 s together (so a write on the proposer's socket answers inside its 30 s; the
-      settings folders' walk and room included, the 1.2 lows, item 5: a whole folder's walk
-      stops at the bound and is refused), so a
+      settings folders' walk, the pass over the folders their files are in (each once,
+      for its filesystem and the rename check) and room included, the 1.2 lows, item 5:
+      each stops at its first look after the bound and is refused; one `statfs` or
+      folder read under way can't be cut short), so a
       refusal here journals nothing and adds no Activity line (a skip in Update all, the
       entry left `update`);
    2. tag the running image `aurora-store/rollback:<entry>-<op>`, and, for an `update` to
@@ -517,12 +519,15 @@ These rules hold in every step below.
    every regular file there now that the copy lacks, but for files already set aside
    (`*.aurora-store-*`), is renamed aside the same way, so the
    old image never reads the new version's files beside its own. A rename replaces a link and never writes through one, and
-   it stays within the folder, so it never crosses filesystems. The folders the copied files
-   are in are recorded with their owner, group and mode at the copy: one the new version
-   removed is made again with them, and one still there whose owner, group or mode it changed
-   is set back to them (through its descriptor, opened without following a link; the 1.2
-   lows, item 2), whether or not a file in it differs, as a file with the same bytes and
-   another mode is written back. Nothing is deleted: the Store never
+   it stays within the folder, so it never crosses filesystems. The folders under the
+   settings folder that the copied files are in are recorded with their owner, group and
+   mode at the copy (the settings folder itself isn't, so it's left as it is: Sonarr's and
+   Radarr's databases sit at its top): one the new version removed is made again with them,
+   and one still there whose owner, group or mode it changed is set back to them (through
+   its descriptor, opened without following a link; the 1.2 lows, item 2), whether or not
+   a file in it differs, as a file with the same bytes and another mode is written back;
+   the op's log says what the new version had left (owner, group and mode), which is
+   otherwise lost. Nothing is deleted: the Store never
    deletes app data. The op's page lists the files set aside, and they stay until someone
    removes them; the page is never handed the copies' or the folders' record (their names,
    owners, modes and hashes: the 1.2 lows, item 26), which only root's answer

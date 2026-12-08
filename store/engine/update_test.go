@@ -51,6 +51,9 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		}
 		return fmt.Sprintf("%d %s %d\n", c.restarts, status, code), nil, true
 	case args[0] == "inspect" && len(args) > 4 && args[4] == runFormat:
+		if other, ok := d.answerAs[last]; ok {
+			last = other // Docker read the name as the start of another's id
+		}
 		c, ok := d.containers[last]
 		if !ok {
 			return noSuch()
@@ -607,13 +610,23 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 			},
 			run:  func(s EntryState) (string, string, string) { return "cafe", s.Running, s.Candidate },
 			want: string(errIDLike)},
-		{name: "an image reference like an id",
+		// Each reference on its own (the 1.2 lows' review, L3): the one
+		// its compose files name (an update to another reference), and the
+		// one its container was made from.
+		{name: "a compose reference like an id",
+			set: func(_ *Engine, d *updDocker, _ *updProbe) {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				d.compose["homepage"] = "abcdef"
+			},
+			want: string(errIDLike)},
+		{name: "a container made from a reference like an id",
 			set: func(_ *Engine, d *updDocker, _ *updProbe) {
 				d.mu.Lock()
 				defer d.mu.Unlock()
 				c := d.containers["homepage"]
 				d.images["abcdef"], c.image = c.id, "abcdef"
-				d.containers["homepage"], d.compose["homepage"] = c, "abcdef"
+				d.containers["homepage"] = c
 			},
 			want: string(errIDLike)},
 	} {
@@ -1279,6 +1292,110 @@ func TestTheChecksBeforeTheStopStopReadingAFolderAtTheirBound(t *testing.T) {
 	}
 }
 
+// countdown is a context whose Err reads as done from its n+1st look on:
+// rule 4.1's bound running out partway through a folder's walk, at a point
+// the test chooses. It counts its looks.
+type countdown struct {
+	context.Context
+	n, looks int
+}
+
+func (c *countdown) Err() error {
+	c.looks++
+	if c.looks > c.n {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func newCountdown(n int) *countdown { return &countdown{Context: context.Background(), n: n} }
+
+// manyFolders is a settings folder of 50 folders of 10 files each (a whole
+// row's: a desktop draft's), with an "a.db" and a "b.db" at its top.
+func manyFolders(t *testing.T) (dir string, fd int) {
+	t.Helper()
+	dir = t.TempDir()
+	for i := range 50 {
+		sub := filepath.Join(dir, fmt.Sprintf("d%02d", i))
+		must(t, os.MkdirAll(sub, 0o755))
+		for j := range 10 {
+			must(t, os.WriteFile(filepath.Join(sub, fmt.Sprintf("f%d", j)), []byte("x"), 0o600))
+		}
+	}
+	for _, n := range []string{"a.db", "b.db"} {
+		must(t, os.WriteFile(filepath.Join(dir, n), []byte("db"), 0o600))
+	}
+	fd, err := openDirNoLinks(dir)
+	must(t, err)
+	t.Cleanup(func() { syscall.Close(fd) })
+	return dir, fd
+}
+
+// The walk of a settings folder stops at the first look after rule 4.1's
+// bound has run out, wherever it is: in a whole row's walk, in a row's
+// listed files, in its patterns (the 1.2 lows' review, L1: only the look
+// after the walk was pinned).
+func TestAFoldersWalkStopsWhereTheBoundRunsOut(t *testing.T) {
+	_, fd := manyFolders(t)
+	for _, c := range []struct {
+		name string
+		row  CopyRow
+		n    int
+	}{
+		{"a whole row, mid-walk", CopyRow{Whole: true}, 100},
+		{"listed files", CopyRow{Files: []string{"a.db", "b.db"}}, 0},
+		{"patterns, none matching", CopyRow{Globs: []string{"*.sqlite"}}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := newCountdown(c.n)
+			if _, _, err := listCopies(ctx, fd, c.row); !errors.Is(err, errSlowFolder) {
+				t.Fatalf("got %v", err)
+			}
+			if ctx.looks != c.n+1 {
+				t.Errorf("it went on past the bound: %d looks, the bound ran out at %d", ctx.looks, c.n+1)
+			}
+		})
+	}
+}
+
+// After the walk, rule 4.1 goes through the folders the listed files are in
+// (each once: a map, not a list searched for each of 100,000 files, which
+// took minutes on a desktop's folder; the 1.2 lows' review, M1), opening
+// each for its filesystem and the rename check. Both passes stop at the
+// first look after the bound has run out.
+func TestTheFoldersPassStopsWhereTheBoundRunsOut(t *testing.T) {
+	_, fd := manyFolders(t)
+	files, _, err := listCopies(context.Background(), fd, CopyRow{Whole: true})
+	must(t, err)
+	if len(files) != 502 {
+		t.Fatalf("listed %d files", len(files))
+	}
+	for _, c := range []struct {
+		name   string
+		n      int
+		visits int
+	}{
+		{"while it gathers the folders", len(files) / 2, 0},
+		{"while it opens them", len(files) + 3, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := newCountdown(c.n)
+			visits := 0
+			_, err := folderDevs(ctx, fd, files, func(int, uint64) error { visits++; return nil })
+			if !errors.Is(err, errSlowFolder) || visits != c.visits {
+				t.Errorf("got %v after %d folders, want the bound's refusal after %d", err, visits, c.visits)
+			}
+		})
+	}
+	// Without the bound: every folder once, "." first, each with its
+	// filesystem.
+	var opened int
+	devs, err := folderDevs(context.Background(), fd, files, func(int, uint64) error { opened++; return nil })
+	if err != nil || opened != 51 || len(devs) != 51 {
+		t.Errorf("%v: %d opened, %d read", err, opened, len(devs))
+	}
+}
+
 func TestEveryCatalogAppAndStackEntryHasACopyRow(t *testing.T) {
 	for _, id := range catalog.IDs() {
 		if _, ok := storeRows[id]; !ok {
@@ -1517,12 +1634,8 @@ func TestARestoreListsAWholeFolderPastTheCopysLimit(t *testing.T) {
 	}
 }
 
-// A new version that removed a copied file's folder, and left a file where
-// another folder was: the put-back sets that file aside, makes the folders
-// again with their recorded modes, and restores every file (PR #47's
-// review: it was left rollback_failed for good).
-// onAnotherDisk makes the folder rel under dir, and every folder in it, read
-// as another filesystem (fsOf), as a mount there would (Plex's Library on
+// onAnotherDisk makes the folder dir, and every folder in it, read as
+// another filesystem (fsOf), as a mount there would (Plex's Library on
 // another disk); the tests can't mount one.
 func onAnotherDisk(t *testing.T, dir string) {
 	t.Helper()
@@ -1658,10 +1771,21 @@ func TestARestoreSetsBackAFoldersOwnerGroupAndMode(t *testing.T) {
 		}
 	}
 	failNew(p, d, "plex")
+	lines := logLines(e)
 	s := stateOf(t, e, "plex")
 	op, err := e.Update(context.Background(), "plex", s.Running, s.Candidate, Root, nil)
 	if err == nil || op.State != "rolled_back" {
 		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	// What the new version had left is in the op's log (the 1.2 lows'
+	// review, L5): set back, it's otherwise lost.
+	was := fmt.Sprintf("%d:%d 0700", before.Uid, before.Gid)
+	if root {
+		was = "4321:4321 0700"
+	}
+	want := fmt.Sprintf("plex's folder Library/Application Support/Plex Media Server/Plug-in Support/Databases back to %d:%d 0750 (the new version had left it %s)", before.Uid, before.Gid, was)
+	if !hasLine(*lines, want) {
+		t.Errorf("the op's log, without %q: %q", want, *lines)
 	}
 	if got := read(t, filepath.Join(pms, "Preferences.xml")); got != "v1" {
 		t.Errorf("Preferences.xml holds %q", got)
@@ -1675,6 +1799,10 @@ func TestARestoreSetsBackAFoldersOwnerGroupAndMode(t *testing.T) {
 	}
 }
 
+// A new version that removed a copied file's folder, and left a file where
+// another folder was: the put-back sets that file aside, makes the folders
+// again with their recorded modes, and restores every file (PR #47's
+// review: it was left rollback_failed for good).
 func TestARestoreMakesTheFoldersTheNewVersionRemoved(t *testing.T) {
 	e, d, p, appdata, oldID := plexFixture(t)
 	dir := filepath.Join(appdata, "plex")
@@ -2758,11 +2886,32 @@ func TestRanForCountsFromTheLastStart(t *testing.T) {
 	}
 }
 
-// A docker restart by hand between two looks leaves RestartCount as it was
-// (Docker counts only its restart policy's restarts, and a manual start
-// resets the count), so the run is told by its StartedAt too: on the count
-// alone, the run before the restart counted toward the new one (the plan's
-// 1.2 lows, item 1).
+// ranFor reads a run from its own container's answer alone: docker inspect
+// falls back to the start of an id for a name it doesn't find, so a missing
+// container called "cafe" would read as running on another one's run (the
+// 1.2 lows' review, L3).
+func TestRanForIsntAnsweredForByAnotherContainer(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	now := time.Unix(0, 0)
+	e.Now = func() time.Time { return now }
+	e.RunningFor = 10 * time.Second
+	e.ranSince = map[string]time.Time{}
+	d.mu.Lock()
+	d.answerAs = map[string]string{"cafe": "homepage"} // homepage's id starts so, say
+	d.mu.Unlock()
+	for range 3 {
+		if err := e.ranFor(context.Background(), "cafe"); err == nil || !strings.Contains(err.Error(), "isn't running") {
+			t.Fatalf("got %v", err)
+		}
+		now = now.Add(20 * time.Second)
+	}
+}
+
+// A docker restart by hand between two looks can leave RestartCount where it
+// was (Docker counts only its restart policy's restarts, and a manual start
+// sets the count to 0, which it already was here), so the run is told by its
+// StartedAt too: on the count alone, the run before the restart counted
+// toward the new one (the plan's 1.2 lows, item 1).
 func TestRanForCountsADockerRestartAsANewRun(t *testing.T) {
 	e, d, _, _ := updateFixture(t)
 	now := time.Unix(0, 0)

@@ -260,7 +260,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   place, then renamed over it: an engine killed in between leaves that file, a copy,
   partial if it was killed mid-write, for a person to remove), makes again a folder the new version removed (with its
   recorded owner, group and mode) and sets one still there back to them when the new
-  version changed them (a folder a copied file was in), renames aside each file it replaces
+  version changed them (a folder under the settings folder that a copied file was in,
+  the op's log saying what it had left; the settings folder itself isn't recorded, so
+  it's left as it is), renames aside each file it replaces
   (`<name>.aurora-store-<op>`, kept; a name too long for that keeps what fits of its start,
   then `~` and 8 hex of its hash, and on a filesystem with shorter names, 8 hex of the
   name's hash, the mark and 8 hex of the op's), and makes and removes one empty

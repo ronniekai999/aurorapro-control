@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -307,5 +309,35 @@ func TestThePagesOpsLeaveOutAnUpdatesCopies(t *testing.T) {
 		if len(u.Copies) != 1 || u.Copies[0].SHA256 != sum || len(u.Dirs) != 1 {
 			t.Errorf("root's answer: %+v %+v", u.Copies, u.Dirs)
 		}
+	}
+}
+
+// forCaller copies an update's record before trimming it for the page: the
+// engine can hand out its own in-memory op (OpByID's ending the journal
+// couldn't save, which recover saves later), and trimmed in place, the
+// copies its put-back restores from would be gone from its record (the 1.2
+// lows' review, L2: the test above reads the op from the journal's file, so
+// it couldn't tell). Root's answer is the record as it is; a request whose
+// caller isn't known is trimmed.
+func TestForCallerNeverTrimsTheEnginesOwnRecord(t *testing.T) {
+	run := &engine.UpdateRun{Copies: []engine.CopiedFile{{Service: "sonarr", Rel: "sonarr.db"}},
+		Dirs: []engine.CopiedDir{{Service: "sonarr", Rel: "db"}}, SetAside: []string{"sonarr: x"}}
+	req := httptest.NewRequest("GET", "/v1/ops/x", nil)
+	as := func(uid int) *http.Request {
+		return req.WithContext(context.WithValue(req.Context(), callerKey{}, uid))
+	}
+	for name, r := range map[string]*http.Request{"the page": as(pageUID), "no caller": req} {
+		op := engine.Op{ID: "x", Kind: "update", Update: run}
+		forCaller(r, &op)
+		if op.Update == run || op.Update.Copies != nil || op.Update.Dirs != nil || len(op.Update.SetAside) != 1 {
+			t.Errorf("%s was handed %+v", name, op.Update)
+		}
+		if len(run.Copies) != 1 || len(run.Dirs) != 1 {
+			t.Fatalf("%s's answer trimmed the engine's own record: %+v", name, run)
+		}
+	}
+	op := engine.Op{ID: "x", Kind: "update", Update: run}
+	if forCaller(as(0), &op); op.Update != run {
+		t.Error("root's answer isn't the record as it is")
 	}
 }

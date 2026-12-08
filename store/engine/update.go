@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -378,40 +377,19 @@ func checkFolder(ctx context.Context, folder string, row CopyRow) (disks, int64,
 	if err != nil {
 		return disks{}, 0, err
 	}
-	dirs := []string{"."}
-	for _, f := range files {
-		if d := path.Dir(f.rel); !slices.Contains(dirs, d) {
-			dirs = append(dirs, d)
-		}
-	}
 	checked := map[uint64]bool{}
-	for _, d := range dirs {
-		if ctx.Err() != nil {
-			return disks{}, 0, errSlowFolder
+	devs, err := folderDevs(ctx, fd, files, func(dfd int, dev uint64) error {
+		if checked[dev] {
+			return nil
 		}
-		dfd, ok, err := openRelDir(fd, d)
-		if errors.Is(err, errNotPlain) {
-			return disks{}, 0, errNotPlain // listed a moment ago: replaced in between
-		}
-		if err != nil || !ok {
-			// Listed a moment ago and gone now: the app (running at rule
-			// 4.1) moved it. A retry reads it as it is then.
-			return disks{}, 0, fixedErr("its settings folder changed while it was read; try again")
-		}
-		dev, err := fsOf(dfd)
-		if err == nil && !checked[dev] {
-			checked[dev] = true
-			err = renameCheck(dfd)
-		}
-		syscall.Close(dfd)
-		if err != nil {
-			return disks{}, 0, err
-		}
-	}
-	var k disks
-	if err := filesOnDisks(fd, folder, files, &k); err != nil {
+		checked[dev] = true
+		return renameCheck(dfd)
+	})
+	if err != nil {
 		return disks{}, 0, err
 	}
+	var k disks
+	filesOnDisks(folder, files, devs, &k)
 	return k, totalOf(files), nil
 }
 
@@ -991,13 +969,15 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 			return err
 		}
 		dirs, err := dirsOf(fd, svc, files)
+		var devs map[string]uint64
 		if err == nil {
-			err = filesOnDisks(fd, folder, files, &k)
+			devs, err = folderDevs(context.Background(), fd, files, nil)
 		}
 		syscall.Close(fd)
 		if err != nil {
 			return err
 		}
+		filesOnDisks(folder, files, devs, &k)
 		run.Dirs = append(run.Dirs, dirs...)
 		lists[svc] = files
 		total += totalOf(files)
