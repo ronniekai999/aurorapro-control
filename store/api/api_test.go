@@ -444,10 +444,14 @@ func TestTheCallerCheck(t *testing.T) {
 			t.Errorf("root was refused %s", rt.pattern)
 		}
 	}
-	// recover and abandon, as the page would send them.
+	// recover and abandon, as the page would send them, and the last
+	// recover's problems (they name ops and apps; the page never shows them).
 	uid.Store(990)
 	if got := status(t, c, "POST", "/v1/recover", ""); got != 403 {
 		t.Errorf("recover from the page: %d", got)
+	}
+	if got := status(t, c, "GET", "/v1/recover", ""); got != 403 {
+		t.Errorf("the last recover, read from the page: %d", got)
 	}
 	if got := status(t, c, "POST", "/v1/abandon", `{"op":"x","note":"y"}`); got != 403 {
 		t.Errorf("abandon from the page: %d", got)
