@@ -140,7 +140,8 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		if service == "" {
 			service = last
 		}
-		return fmt.Sprintf("%q %q %q %t %q %q %q %q %q %q\n", "/"+last, c.inspectID(last), c.id, c.running, c.finished, c.hash, c.image, project, service, dir), nil, true
+		return fmt.Sprintf("%q %q %q %t %q %q %q %q %q %q %q\n", "/"+last, c.inspectID(last), c.id, c.running, c.finished, c.hash, c.image, project, service, dir,
+			c.created.UTC().Format(time.RFC3339Nano)), nil, true
 	case args[0] == "stop":
 		for _, n := range args[1:] {
 			c, ok := d.containers[n]
@@ -336,7 +337,8 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 			continue
 		}
 		d.seq++
-		c = updContainer{image: ref, id: id, hash: d.hashes[s], running: !noStart, cid: fmt.Sprintf("c-%s-%d", s, d.seq), version: d.versions[s]}
+		c = updContainer{image: ref, id: id, hash: d.hashes[s], running: !noStart, cid: fmt.Sprintf("c-%s-%d", s, d.seq), version: d.versions[s],
+			project: d.composeProjectName(args), created: time.Now()}
 		if !noStart {
 			c.started = fmt.Sprintf("2026-12-07T01:00:%02dZ", d.seq)
 		}

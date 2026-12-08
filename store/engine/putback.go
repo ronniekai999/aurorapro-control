@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // errLeaveForRecover is a put-back whose probe wait the engine's stop ended:
@@ -547,11 +548,12 @@ type liveContainer struct {
 	Made                string // .Config.Image: the reference it was made from
 	Project, Service    string // Compose labels
 	ProjectDir          string // com.docker.compose.project.working_dir
+	Created             time.Time
 }
 
 func (e *Engine) live(ctx context.Context, svc string) (liveContainer, bool, error) {
 	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format",
-		`{{json .Name}} {{json .Id}} {{json .Image}} {{json .State.Running}} {{json .State.FinishedAt}} {{json (index .Config.Labels "com.docker.compose.config-hash")}} {{json .Config.Image}} {{json (index .Config.Labels "com.docker.compose.project")}} {{json (index .Config.Labels "com.docker.compose.service")}} {{json (index .Config.Labels "com.docker.compose.project.working_dir")}}`, svc)
+		`{{json .Name}} {{json .Id}} {{json .Image}} {{json .State.Running}} {{json .State.FinishedAt}} {{json (index .Config.Labels "com.docker.compose.config-hash")}} {{json .Config.Image}} {{json (index .Config.Labels "com.docker.compose.project")}} {{json (index .Config.Labels "com.docker.compose.service")}} {{json (index .Config.Labels "com.docker.compose.project.working_dir")}} {{json .Created}}`, svc)
 	if err != nil {
 		if strings.Contains(out, "No such") {
 			return liveContainer{}, false, nil
@@ -567,7 +569,7 @@ func (e *Engine) live(ctx context.Context, svc string) (liveContainer, bool, err
 	var name string
 	var c liveContainer
 	dec := json.NewDecoder(strings.NewReader(line))
-	for _, v := range []any{&name, &c.ID, &c.Image, &c.Running, &c.Finished, &c.Hash, &c.Made, &c.Project, &c.Service, &c.ProjectDir} {
+	for _, v := range []any{&name, &c.ID, &c.Image, &c.Running, &c.Finished, &c.Hash, &c.Made, &c.Project, &c.Service, &c.ProjectDir, &c.Created} {
 		if err := dec.Decode(v); err != nil {
 			return liveContainer{}, false, fixedErr("its container couldn't be read")
 		}

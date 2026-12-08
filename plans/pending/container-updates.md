@@ -191,13 +191,19 @@ These rules hold in every step below.
    `update`, never `settings changed`. An update refuses it, with the reason. It's applied on
    the server only, with `aurora-store updates apply-settings <name>`: an op (kind
    `apply_settings`, journaled) that pushes its own undo, `settings_up`, before recreating.
+   The resolved Compose project name must match the original containers, and services
+   that use `pre_start`, `post_start` or `use_api_socket` require Compose startup and
+   are refused. The engine pins `--project-name` on both the guard and the recreate.
    Compose uses the scratch override with the original reference and runs `up -d --no-deps
    --pull=never --no-build --no-start` for the entry's services. Before starting a container
    by its full Docker ID, the engine verifies its Compose service, project and working
    directory, original image reference and immutable image ID. If a pull outside the Store
    moves the tag during recreate, a container made from the unexpected image stays stopped.
-   Recover first removes an eligible container left under Compose's temporary name by full
-   ID, then runs the same guarded recreate, checks and starts the entry, and probes it. Its
+   Recover verifies the project and startup options before removing an eligible temporary
+   container by full ID, then runs the same guarded recreate, checks, start and probe.
+   If the journal predates recording the project name, recovery needs a surviving
+   container from before the operation with the expected service, working directory and
+   image to infer it. Its
    `settings_up` only brings the service up and probes; a failed probe there, live or in
    recover, is a warning, never a
    put-back failure. A failed probe keeps the new settings (there's nothing to put back: the
@@ -218,7 +224,8 @@ These rules hold in every step below.
    include compose's lines for making a missing container, and for starting or leaving
    running an up-to-date container of the named service, as well as recreating one. A
    put-back's refusal is rule 5.3's. `settings_up` may still start a stopped container by
-   its full ID after verifying its project, service, reference and image, and ends the op
+   its full ID after verifying the trusted project config supports a raw start and the
+   container's project, service, reference and image. It ends the op
    `done` with warnings about the refusal and any container it couldn't bring up. After a compose upgrade on the server the guard refuses
    every update until a PR adds that version's lines, and the hash may change for every
    entry (both in the runbook).
@@ -736,6 +743,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     recover's probe passes (`done` too, never `rolled_back`: the settings were applied, not
     put back), and its refusal while the reference names another image. Caddy, Tinyauth,
     wg-easy and the monitoring entries are refused until step 1.3, as updates are.
+  - Apply and recovery verify the Compose project and refuse services that require
+    Compose startup. Finishing a settings operation adds an entry to the cached list if
+    it wasn't there yet, without recording a full check.
   - The real-Docker job adds: settings changed by hand, applied; a crash mid-recreate (the
     old container gone, the new one not yet made), brought up by recover; a failed probe,
     ending `done` with the warning and the Store not locked; `settings_up` in recover with

@@ -107,6 +107,9 @@ type UpdateEntry struct {
 	SelfUpdating bool `json:"self_updating,omitempty"`
 	// Own is a Store app: the engine's own project (apps/<id>).
 	Own bool `json:"own,omitempty"`
+	// composeProject pins commands to a verified project during apply-settings.
+	// The project name itself is journaled on ApplyRun.
+	composeProject string
 }
 
 func probeHTTP(port int, path string) UpdateProbe {

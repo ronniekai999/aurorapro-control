@@ -75,7 +75,10 @@ func TestApplySettingsMakesTheContainerWithItsNewSettings(t *testing.T) {
 		t.Errorf("its undo: %+v", op.Undo)
 	}
 	if op.Apply == nil || op.Apply.Made != "example.com/homepage:latest" || op.Apply.Running != old.id {
-		t.Errorf("its record: %+v", op.Apply)
+		t.Fatalf("its record: %+v", op.Apply)
+	}
+	if name := "--project-name " + op.Apply.Project; d.count(name+" -f", " config ") < 2 {
+		t.Error("both the dry run and recreate must use the verified project name")
 	}
 	if !strings.Contains(strings.Join(p.calls, " "), "127.0.0.1:3000/api/healthcheck") {
 		t.Errorf("Homepage is asked once it's made: %v", p.calls)
@@ -90,11 +93,12 @@ func TestApplySettingsMakesTheContainerWithItsNewSettings(t *testing.T) {
 }
 
 func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
-	cases := map[string]struct {
+	type refusal struct {
 		set  func(e *Engine, d *updDocker)
 		name string
 		want string
-	}{
+	}
+	cases := map[string]refusal{
 		"settings unchanged": {
 			set:  func(_ *Engine, d *updDocker) { d.hashes["homepage"] = hh("c") },
 			want: "its settings haven't changed",
@@ -123,6 +127,10 @@ func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
 			},
 			want: "isn't from the entry's compose project",
 		},
+		"a changed project name": {
+			set:  func(e *Engine, d *updDocker) { d.projectNames = map[string]string{e.StackDir: "different-project"} },
+			want: "project name doesn't match",
+		},
 		"the dry run shows something else": {
 			set:  func(_ *Engine, d *updDocker) { d.dryExtra = " Container socket-proxy Recreate \n" },
 			want: "compose's dry run",
@@ -148,6 +156,11 @@ func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
 		"not on the list":               {name: "nothing-like-it", want: "isn't on the Store's update list"},
 		"caddy before 1.3":              {name: "caddy", want: "comes with a later step"},
 		"a monitoring entry before 1.3": {name: "diun", want: "comes with a later step"},
+	}
+	for option, value := range composeStartupOptions() {
+		cases[option] = refusal{set: func(_ *Engine, d *updDocker) {
+			d.startOptions = map[string]map[string]any{"homepage": {option: value}}
+		}, want: "requires compose startup"}
 	}
 	for what, c := range cases {
 		t.Run(what, func(t *testing.T) {
@@ -176,6 +189,25 @@ func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
 				t.Errorf("homepage changed: %+v", after)
 			}
 		})
+	}
+}
+
+func composeStartupOptions() map[string]any {
+	hook := []map[string]string{{"command": "true"}}
+	return map[string]any{"pre_start": hook, "post_start": hook, "use_api_socket": true}
+}
+
+func TestApplySettingsRefreshesAnEntryBeforeTheFirstCheck(t *testing.T) {
+	e, _, _ := applyFixture(t)
+	must(t, os.Remove(e.updatesPath()))
+	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if err != nil || op.State != "done" || len(op.Warnings) != 0 {
+		t.Fatalf("apply-settings: %v (%s, %q)", err, op.State, op.Warnings)
+	}
+	u, err := e.readUpdates()
+	must(t, err)
+	if !u.Checked.IsZero() || len(u.Entries) != 1 || u.Entries[0].Name != "homepage" || u.Entries[0].State != StateCurrent {
+		t.Fatalf("the first refresh: %+v", u)
 	}
 }
 
@@ -265,6 +297,34 @@ func TestApplySettingsNeverStartsAContainerMadeAfterTheTagMoved(t *testing.T) {
 				t.Fatalf("the container from the unexpected image was started: %+v", c)
 			}
 		})
+	}
+}
+
+func TestApplySettingsBindsComposeToTheVerifiedProject(t *testing.T) {
+	e, d, _ := applyFixture(t)
+	d.preUp = func([]string) {
+		d.projectNames = map[string]string{e.StackDir: "different-project"}
+	}
+	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if err != nil || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "project name doesn't match") {
+		t.Fatalf("apply-settings: %v (%s, %q)", err, op.State, op.Warnings)
+	}
+	if c := d.container("homepage"); c.project != op.Apply.Project || c.running || d.saw("docker start ") {
+		t.Fatalf("the moved project name changed the operation's scope: %+v", c)
+	}
+}
+
+func TestApplySettingsDoesNotStartWhenComposeStartupChangesAfterCreate(t *testing.T) {
+	e, d, _ := applyFixture(t)
+	d.onUp = func([]string) {
+		d.startOptions = map[string]map[string]any{"homepage": {"use_api_socket": true}}
+	}
+	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if err != nil || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "requires compose startup") {
+		t.Fatalf("apply-settings: %v (%s, %q)", err, op.State, op.Warnings)
+	}
+	if c := d.container("homepage"); c.running || d.saw("docker start ") {
+		t.Fatalf("raw start bypassed the updated compose startup: %+v", c)
 	}
 }
 
@@ -440,9 +500,8 @@ func TestApplySettingsWhoseRecordCantBeSavedSaysSo(t *testing.T) {
 	}
 }
 
-// settings_up runs no compose in a project that isn't root's alone now (rule
-// 9): it starts a container left stopped as it is, and says why (PR #49's
-// review).
+// settings_up leaves the container alone if it can't read the trusted
+// Compose project and verify that a raw start is safe.
 func TestSettingsUpRunsNoComposeInAProjectThatIsntRootsAlone(t *testing.T) {
 	e, d, _, op := crashedApply(t, true)
 	d.mu.Lock()
@@ -452,6 +511,7 @@ func TestSettingsUpRunsNoComposeInAProjectThatIsntRootsAlone(t *testing.T) {
 	d.mu.Unlock()
 	ups := d.count("up -d --no-deps homepage", "--dry-run")
 	dryRuns := d.count("--dry-run homepage", "")
+	starts := d.count("docker start ", "")
 	e.ownerUID = os.Getuid() + 1
 	if errs := e.Recover(context.Background()); len(errs) != 0 {
 		t.Fatalf("recover: %v", errs)
@@ -463,8 +523,86 @@ func TestSettingsUpRunsNoComposeInAProjectThatIsntRootsAlone(t *testing.T) {
 	if d.count("up -d --no-deps homepage", "--dry-run") != ups || d.count("--dry-run homepage", "") != dryRuns {
 		t.Error("compose ran in a project that isn't root's alone")
 	}
-	if !d.saw("docker start "+c.inspectID("homepage")) || !d.container("homepage").running {
-		t.Error("its stopped container wasn't started as it was")
+	if d.count("docker start ", "") != starts || d.container("homepage").running {
+		t.Error("the container was started without a verified startup configuration")
+	}
+}
+
+func TestSettingsUpRefusesChangedProjectBeforeCreatingAMissingContainer(t *testing.T) {
+	e, d, _, op := crashedApply(t, false)
+	d.projectNames = map[string]string{e.StackDir: "different-project"}
+	const temp = "0123456789ab_homepage"
+	d.temps = map[string]tempContainer{temp: {service: "homepage", dir: e.StackDir}}
+	ups := d.count("up -d --no-deps homepage", "--dry-run")
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), "project name doesn't match") {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	if _, ok := d.temps[temp]; !ok || d.count("up -d --no-deps homepage", "--dry-run") != ups || d.saw("docker start ") {
+		t.Fatal("recover changed a container in an unverified Compose project")
+	}
+}
+
+func TestSettingsUpRefusesRawStartWhenComposeStartupIsRequired(t *testing.T) {
+	for option, value := range composeStartupOptions() {
+		t.Run(option, func(t *testing.T) {
+			e, d, _, op := crashedApply(t, true)
+			c := d.container("homepage")
+			c.running = false
+			d.containers["homepage"] = c
+			d.startOptions = map[string]map[string]any{"homepage": {option: value}}
+			d.dryExtra = " Container socket-proxy Recreate \n"
+			ups := d.count("up -d --no-deps homepage", "--dry-run")
+			starts := d.count("docker start ", "")
+			if errs := e.Recover(context.Background()); len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			got, _, _ := e.OpByID(op.ID)
+			if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), "requires compose startup") {
+				t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+			}
+			if d.count("docker start ", "") != starts || d.count("up -d --no-deps homepage", "--dry-run") != ups || d.container("homepage").running {
+				t.Fatal("recovery bypassed Compose startup")
+			}
+		})
+	}
+}
+
+func TestSettingsUpInfersLegacyProjectOnlyFromSurvivingContainers(t *testing.T) {
+	for _, scenario := range []string{"original container exists", "replacement container exists", "all containers missing"} {
+		t.Run(scenario, func(t *testing.T) {
+			made := scenario == "replacement container exists"
+			e, d, _, op := crashedApply(t, made)
+			project := op.Apply.Project
+			survives := scenario == "original container exists"
+			if survives {
+				d.containers["homepage"] = updContainer{image: op.Apply.Made, id: op.Apply.Running, hash: hh("c"), created: op.Started.Add(-time.Minute)}
+			} else if made {
+				c := d.container("homepage")
+				c.running, c.created = false, op.Started.Add(time.Minute)
+				d.containers["homepage"] = c
+			}
+			op.Apply.Project = ""
+			must(t, e.save(&op))
+			ups := d.count("up -d --no-deps homepage", "--dry-run")
+			if errs := e.Recover(context.Background()); len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			got, _, _ := e.OpByID(op.ID)
+			if got.State != "done" {
+				t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+			}
+			if survives {
+				if got.Apply.Project != project || !d.container("homepage").running || d.count("up -d --no-deps homepage", "--dry-run") != ups+1 {
+					t.Fatalf("failed to recover the known project: %+v", got)
+				}
+			} else if d.count("up -d --no-deps homepage", "--dry-run") != ups || d.container("homepage").running || !strings.Contains(strings.Join(got.Warnings, " "), "don't identify the original compose project") {
+				t.Fatalf("recovery inferred the original project without evidence: %+v", got)
+			}
+		})
 	}
 }
 

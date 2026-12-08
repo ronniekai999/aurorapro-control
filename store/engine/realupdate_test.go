@@ -2500,6 +2500,19 @@ func TestARealApplySettingsDoesNotStartAnImageFromAMovedTag(t *testing.T) {
 	}
 }
 
+func TestARealApplySettingsRefusesAComposePostStartHook(t *testing.T) {
+	r, before := newHomepage(t)
+	r.more["homepage"] = "    post_start:\n      - command: 'true'\n"
+	r.writeCompose()
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err == nil || !strings.Contains(err.Error(), "requires compose startup") || op.ID != "" {
+		t.Fatalf("apply-settings: %v (op: %s)", err, op.ID)
+	}
+	if c, ok := r.live("homepage"); !ok || c.ID != before.ID || !c.Running {
+		t.Fatalf("the precheck changed the original container: %+v", c)
+	}
+}
+
 // A failed probe keeps the new settings and ends the op done with a warning,
 // the Store not locked.
 func TestARealApplySettingsWhoseAppFailsEndsDoneWithAWarning(t *testing.T) {

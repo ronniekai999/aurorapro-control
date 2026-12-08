@@ -35,33 +35,36 @@ type updContainer struct {
 	project         string // overrides the project's name for this container
 	projectDir      string // overrides the project's working directory
 	service         string // overrides the Compose service name
+	created         time.Time
 }
 
 type updDocker struct {
-	mu          sync.Mutex
-	calls       []string
-	containers  map[string]updContainer // by name
-	images      map[string]string       // a reference or tag -> image id
-	digests     map[string][]string     // image id -> RepoDigests
-	tags        map[string]int          // image id -> how many tags
-	compose     map[string]string       // service -> the reference compose names
-	projectDirs map[string]string       // service -> its Compose project's folder
-	hashes      map[string]string       // service -> the hash compose gives with the scratch override
-	pulls       map[string]string       // repo@digest -> the id a pull brings
-	scratch     map[string]string       // service -> the image the scratch override named
-	deps        map[string][]string     // service -> the services it depends_on (their images print too)
-	removed     map[string]bool         // image ids removed
-	failPull    bool
-	failTag     bool
-	failInspect map[string]bool // containers whose inspect fails other than "No such"
-	failImage   map[string]bool // image ids whose digests can't be read (not "No such")
-	hangPull    chan struct{}   // closed when a pull starts; the pull then waits for its ctx
-	onInspect   func(name string)
-	onTag       func()
-	onPull      func() // after a pull succeeds
-	onPs        func()
-	warn        bool // the CLI prints a warning on stderr before every answer
-	strict      bool // refuse a command whose context is done, as a cut-short exec would
+	mu           sync.Mutex
+	calls        []string
+	containers   map[string]updContainer   // by name
+	images       map[string]string         // a reference or tag -> image id
+	digests      map[string][]string       // image id -> RepoDigests
+	tags         map[string]int            // image id -> how many tags
+	compose      map[string]string         // service -> the reference compose names
+	projectDirs  map[string]string         // service -> its Compose project's folder
+	projectNames map[string]string         // working directory -> configured project name
+	startOptions map[string]map[string]any // service -> resolved Compose startup options
+	hashes       map[string]string         // service -> the hash compose gives with the scratch override
+	pulls        map[string]string         // repo@digest -> the id a pull brings
+	scratch      map[string]string         // service -> the image the scratch override named
+	deps         map[string][]string       // service -> the services it depends_on (their images print too)
+	removed      map[string]bool           // image ids removed
+	failPull     bool
+	failTag      bool
+	failInspect  map[string]bool // containers whose inspect fails other than "No such"
+	failImage    map[string]bool // image ids whose digests can't be read (not "No such")
+	hangPull     chan struct{}   // closed when a pull starts; the pull then waits for its ctx
+	onInspect    func(name string)
+	onTag        func()
+	onPull       func() // after a pull succeeds
+	onPs         func()
+	warn         bool // the CLI prints a warning on stderr before every answer
+	strict       bool // refuse a command whose context is done, as a cut-short exec would
 	// containerd models Docker's containerd image store: RepoTags lists an
 	// image's digest references beside its tags, RepoDigests lists
 	// <repo>@<target> for each tag, and removing repo@sha256:D also removes
@@ -311,15 +314,24 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		sort.Strings(tags)
 		return strings.Join(tags, "\n"), nil
 	case args[0] == "compose" && hasArg(args, "--format"):
-		ref, ok := d.compose[last]
-		if !ok {
-			return "no such service", errors.New("exit 1")
+		svcs := map[string]any{}
+		for _, svc := range args[slices.Index(args, "--format")+2:] {
+			ref, ok := d.compose[svc]
+			if !ok {
+				return "no such service", errors.New("exit 1")
+			}
+			for _, dep := range d.deps[svc] {
+				if _, ok := svcs[dep]; !ok {
+					svcs[dep] = map[string]any{"image": "example.com/socket-proxy:1@" + dg("5")}
+				}
+			}
+			config := map[string]any{"image": ref, "environment": map[string]string{"SECRET": "hunter2"}}
+			for option, value := range d.startOptions[svc] {
+				config[option] = value
+			}
+			svcs[svc] = config
 		}
-		svcs := map[string]any{last: map[string]any{"image": ref, "environment": map[string]string{"SECRET": "hunter2"}}}
-		for _, dep := range d.deps[last] {
-			svcs[dep] = map[string]any{"image": "example.com/socket-proxy:1@" + dg("5")}
-		}
-		b, _ := json.Marshal(map[string]any{"name": "project", "services": svcs})
+		b, _ := json.Marshal(map[string]any{"name": d.composeProjectName(args), "services": svcs})
 		return "WARN[0000] a warning compose prints on stderr {with braces}\n" + string(b) + "\n", nil
 	case args[0] == "compose" && hasArg(args, "--hash") && d.failHash:
 		return "service \"x\" refers to undefined volume", errors.New("exit 1")
@@ -339,6 +351,20 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		return last + " " + d.hashes[last] + "\n", nil
 	}
 	return "", fmt.Errorf("the fake doesn't know %q", cmd)
+}
+
+func (d *updDocker) composeProjectName(args []string) string {
+	if i := slices.Index(args, "--project-name"); i >= 0 {
+		return args[i+1]
+	}
+	if i := slices.Index(args, "--project-directory"); i >= 0 {
+		dir := args[i+1]
+		if name := d.projectNames[dir]; name != "" {
+			return name
+		}
+		return filepath.Base(dir)
+	}
+	return "project"
 }
 
 func hasArg(ss []string, s string) bool {
