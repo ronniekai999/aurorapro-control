@@ -48,8 +48,8 @@ const newRanWords = "the new version ran before its copies were complete, so the
 
 // NewRanUncopied says the new version ran on the entry's files before their
 // copies were complete (rule 5.1): its put-back never starts the old version
-// on them, and ends rollback_failed for a person, who abandons the op
-// (leaveNewRan). The page gives abandon, not recover, then.
+// on them. It advises setting the op aside only once leaveNewRan verifies
+// that the containers are stopped.
 func (r *UpdateRun) NewRanUncopied() bool {
 	return r != nil && r.NewRan && !r.CopiesComplete && !r.Entry.Copies.empty()
 }
@@ -62,19 +62,30 @@ func (r *UpdateRun) NewRanUncopied() bool {
 // reference still names what last ran on its files, and the rollback tag the
 // old image; and the op ends rollback_failed, for a person.
 func (e *Engine) leaveNewRan(ctx context.Context, op *Op) error {
-	for _, svc := range op.Update.Entry.Services {
+	run := op.Update
+	for _, svc := range run.Entry.Services {
 		c, ok, err := e.live(ctx, svc)
 		if err != nil {
 			return err
 		}
 		if ok && c.Running {
-			if _, err := e.Run.Run(ctx, "docker", "stop", svc); err != nil {
+			if _, err := e.Run.Run(ctx, "docker", "stop", c.ID); err != nil {
 				return fixedErr("the new version ran on its files before their copies were complete, and its containers couldn't be stopped: stop them by hand")
 			}
 		}
 	}
+	for _, svc := range run.Entry.Services {
+		c, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if ok && c.Running {
+			return fixedErr("a container is still running on files without complete copies: stop it by hand before running recover")
+		}
+	}
+	run.UncopiedLeftStopped = true
 	e.logf(op.ID, "✗ %s: its containers are left stopped", newRanWords)
-	return fixedErr(fmt.Sprintf("the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Run aurora-store abandon %s, then start the new version (its reference still names it) or put back your own backup of its files", op.ID))
+	return fixedErr(fmt.Sprintf("the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Verify the containers are still stopped before running aurora-store abandon %s, then start the new version (its reference still names it) or put back your own backup of its files", op.ID))
 }
 
 // pass is one run of rules 5.1 to 5.3: what it restored, and whether it
@@ -90,6 +101,13 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 	run := op.Update
 	if run == nil {
 		return errors.New("the operation has no update record")
+	}
+	if run.UncopiedLeftStopped {
+		// Clear the last attempt's evidence before a retry can fail or stop.
+		run.UncopiedLeftStopped = false
+		if err := e.save(op); err != nil {
+			return err
+		}
 	}
 	ent := run.Entry
 	if err := e.halfMade(ctx, op, ent, putBackNext); err != nil {

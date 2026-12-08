@@ -418,9 +418,10 @@ These rules hold in every step below.
       one may have migrated (Sonarr and Radarr refuse a newer database; an app that doesn't
       check could damage it). It stops each of the entry's containers that runs, leaves the
       tags as they are (the reference still names the new image, the rollback tag the old)
-      and ends the op `rollback_failed`, the log and the error saying so in fixed words with
-      what to do: `aurora-store abandon <op>`, then start the new version or put back the
-      person's own backup. A recover after does the same.
+      and ends the op `rollback_failed`. Once it confirms the containers are stopped, it
+      records that and offers `aurora-store abandon <op>`. Verify they are still stopped
+      before setting it aside, then start the new version or put back your own backup. If
+      it could not confirm the stop, check the reported failure and run recover again.
    2. Tag the rollback image back onto the app's reference; for an `update` whose compose
       files name another reference (Emby's `:beta`), tag it onto the reference the
       container was made from, and put the new reference back where it was before the

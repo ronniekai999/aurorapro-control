@@ -312,11 +312,11 @@ func attentionNotice(op *engine.Op) *notice {
 		// as best it can: nothing is put back (PR #51's review).
 		then = ". New installs and undos wait until recover has ended it. Look at it, then run recover, on the server:"
 	case op.Kind == "update" && op.State == "rollback_failed" && op.Update.NewRanUncopied():
-		// Its new version ran before its copies were complete: recover would
-		// only stop it again, so it's set aside (engine leaveNewRan; PR #51's
-		// review, round 3).
-		then = ". Its new version ran on its files before their copies were complete, so the Store won't start the old version on them. New installs and undos wait until it's set aside. Look at it, then set it aside on the server, and start the new version or put back your own backup of its files:"
-		commands = []string{"aurora-store status " + op.ID, "aurora-store abandon " + op.ID}
+		then = ". Its new version ran on its files before their copies were complete. Check the reported failure, make sure the app's containers are stopped, then run recover on the server:"
+		if op.Update.UncopiedLeftStopped {
+			then = ". Its new version ran on its files before their copies were complete. Verify its containers are still stopped before setting the operation aside. Then start the new version or put back your own backup of its files:"
+			commands = []string{"aurora-store status " + op.ID, "aurora-store abandon " + op.ID}
+		}
 	case op.Kind == "update":
 		// Recover can't put back every update (one whose new version ran
 		// before its copies were complete is abandoned): its status says.
@@ -1226,8 +1226,11 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 		v.Lede = "The update failed, and putting it back failed too: its containers may be stopped; never start them by hand before recover or abandon. Nothing new starts until it's dealt with. Look at it on the server; what wasn't put back yet, below, says what to run (usually recover):"
 		v.Commands = server
 		if update && st.Update.NewRanUncopied() {
-			v.Lede = "The update failed after its new version ran on its files before their copies were complete. The Store keeps the old version off those files. Nothing new starts until it's set aside. Check what wasn't put back yet, below, then set it aside on the server and start the new version or put back your own backup of its files:"
-			v.Commands = []string{"aurora-store status " + st.ID, "aurora-store abandon " + st.ID}
+			v.Lede = "The new version ran on its files before their copies were complete. Check the reported failure below, make sure the app's containers are stopped, then run recover on the server:"
+			if st.Update.UncopiedLeftStopped {
+				v.Lede = "The new version ran on its files before their copies were complete. Verify its containers are still stopped before setting the operation aside. Then start the new version or put back your own backup of its files:"
+				v.Commands = []string{"aurora-store status " + st.ID, "aurora-store abandon " + st.ID}
+			}
 		}
 	case "interrupted":
 		v.Tone, v.Eyebrow, v.Headline = "warn", "Needs you on the server", "It stopped before it ended"

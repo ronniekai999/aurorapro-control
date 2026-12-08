@@ -57,6 +57,7 @@ type updDocker struct {
 	failPull     bool
 	failTag      bool
 	failInspect  map[string]bool // containers whose inspect fails other than "No such"
+	failStop     map[string]bool // containers Docker cannot stop
 	failImage    map[string]bool // image ids whose digests can't be read (not "No such")
 	hangPull     chan struct{}   // closed when a pull starts; the pull then waits for its ctx
 	onInspect    func(name string)

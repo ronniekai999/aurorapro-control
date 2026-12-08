@@ -363,15 +363,15 @@ func TestAnUnknownKindIsNeverAnInstallOrAnUndo(t *testing.T) {
 
 // A failed put-back whose new version ran on its files before their copies
 // were complete ends rollback_failed for a person to abandon (engine
-// leaveNewRan): recover would only stop it again. The op's page and the
-// attention notice give abandon, not recover, then (PR #51's review, round
-// 3). Any other failed put-back still gives recover.
+// leaveNewRan), once the stop is confirmed. Both the page and the attention
+// notice offer recover while the stop is uncertain.
 func TestAFailedPutBackGivesTheCommandItsLeftNames(t *testing.T) {
 	newRan := func(copies engine.CopyRow, complete bool) api.OpStatus {
 		st := entryOp(opUpdateSonarr, "update", "sonarr", "rollback_failed", "update sonarr", "kept the running image", "tagged the new image")
 		st.Error = "compose's dry run showed something besides this entry's own containers, so nothing was run"
 		st.Undo = []engine.Undo{{Kind: "put_back", App: "sonarr"}}
 		st.Update.Entry.Copies, st.Update.NewRan, st.Update.CopiesComplete = copies, true, complete
+		st.Update.UncopiedLeftStopped = true
 		st.Left = []string{"put_back sonarr: the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Run aurora-store abandon " +
 			opUpdateSonarr + ", then start the new version (its reference still names it) or put back your own backup of its files"}
 		return st
@@ -386,6 +386,12 @@ func TestAFailedPutBackGivesTheCommandItsLeftNames(t *testing.T) {
 		"its copies were complete":         {newRan(db, true), false},
 		"an entry with nothing to copy":    {newRan(engine.CopyRow{}, false), false},
 		"a put-back that failed otherwise": {func() api.OpStatus { st := newRan(db, false); st.Update.NewRan = false; return st }(), false},
+		"docker failed to stop a container with no complete copy": {func() api.OpStatus {
+			st := newRan(db, false)
+			st.Update.UncopiedLeftStopped = false
+			st.Left = []string{"put_back sonarr: the new version ran on its files before their copies were complete, and its containers couldn't be stopped: stop them by hand"}
+			return st
+		}(), false},
 		// Interrupted, recover runs its put-back first: it stops the new
 		// version and ends rollback_failed, saying to abandon it.
 		"interrupted, its new version ran before its copies were complete": {func() api.OpStatus {
@@ -401,7 +407,7 @@ func TestAFailedPutBackGivesTheCommandItsLeftNames(t *testing.T) {
 			for what, page := range map[string]string{"its page": opPage, "the notice": notice} {
 				mustHave(t, what, page, "</span>aurora-store status "+opUpdateSonarr)
 				if c.abandon {
-					mustHave(t, what, page, "</span>aurora-store abandon "+opUpdateSonarr, "before their copies were complete", "start the new version")
+					mustHave(t, what, page, "</span>aurora-store abandon "+opUpdateSonarr, "before their copies were complete", "Verify its containers are still stopped", "start the new version")
 					mustNotHave(t, what, page, "</span>aurora-store recover")
 				} else {
 					mustHave(t, what, page, "</span>aurora-store recover")
