@@ -167,6 +167,7 @@ func (s *Server) routes() []route {
 		{"GET /v1/updates", false, s.updates},
 		{"POST /v1/updates/check", false, s.checkUpdates},
 		{"POST /v1/updates/apply", false, s.applyUpdate},
+		{"POST /v1/updates/apply-settings", false, s.applySettings},
 		{"GET /v1/recover", false, s.lastRecover}, // the last recover's start, end and problems
 	}
 }

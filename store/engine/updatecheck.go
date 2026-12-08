@@ -979,15 +979,13 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 			return unreadable(err)
 		}
 		if !ok {
-			s.State = StateMissing
-			return s
+			return e.idle(ctx, ent, s, prev, StateMissing)
 		}
 		cs = append(cs, c)
 	}
 	for _, c := range cs {
 		if !c.Running {
-			s.State = StateStopped
-			return s
+			return e.idle(ctx, ent, s, prev, StateStopped)
 		}
 	}
 	if ent.SelfUpdating {
@@ -1145,6 +1143,33 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	return s
 }
 
+// idle is an entry that reads missing or stopped: Since says when a check
+// first found it either way, and once that's over a week (updateKeep) its
+// candidate goes, as rule 1 removes one (rule 7, step 1.2b; Ronnie, Dec 7:
+// Plex's after stack remove plex). Its failed-last-time mark stays: it names
+// the image, so it still holds if that image comes back.
+func (e *Engine) idle(ctx context.Context, ent UpdateEntry, s, prev EntryState, state string) EntryState {
+	s.State, s.Since = state, e.Now().UTC()
+	if (prev.State == StateMissing || prev.State == StateStopped) && !prev.Since.IsZero() {
+		s.Since = prev.Since
+	}
+	if e.Now().Sub(s.Since) <= updateKeep {
+		return s
+	}
+	tagged := e.dropCandidateTag(ctx, ent.Name)
+	if tagged != "" {
+		e.removeIfUnused(ctx, tagged)
+	}
+	if s.Candidate != "" && s.Candidate != tagged {
+		e.removeIfUnused(ctx, s.Candidate)
+	}
+	if tagged != "" || s.Candidate != "" {
+		e.checkLog("update check: %s has read %s for over a week, so its candidate goes", ent.Name, state)
+	}
+	s.Candidate, s.Digest = "", ""
+	return s
+}
+
 // findCandidate is the image an update would bring in ("" when the entry is
 // current), tagged aurora-store/candidate:<name>, with its registry digest
 // and why. The app's own tag never moves.
@@ -1174,6 +1199,14 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 				}
 				if has {
 					digest = prev.Failed
+				}
+			}
+			if digest != "" && digest == prev.Failed {
+				// The image that failed is back on the tag: the registry is
+				// asked anyway (rule 2; Ronnie, Dec 7), so a fix upstream
+				// is offered without anyone pulling again.
+				if id, dg, ok := e.fixedSinceFailed(ctx, ent, ref, c, tagID, prev.Failed, room); ok {
+					return id, dg, ReasonNewImage, nil
 				}
 			}
 			return tagID, digest, ReasonTagMoved, nil
@@ -1241,6 +1274,58 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 		return "", "", "", err
 	}
 	return id, dg, reason, nil
+}
+
+// fixedSinceFailed is rule 2 for an entry whose tag names the image that
+// failed (tagID, by its digest failed): the image the registry names for ref
+// when that's neither the failed image nor the one running (c), downloaded
+// if it isn't here and tagged as the candidate. Any doubt (the registry
+// silent, the running image's own digest, no room, a download or read that
+// fails) answers ok false, and the entry reads failed last time as before.
+func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref string, c container, tagID, failed string, room *pullRoom) (id, digest string, ok bool) {
+	if e.Reg == nil {
+		return "", "", false
+	}
+	dg, err := e.Reg.Digest(ctx, ref)
+	if err != nil || !digestRE.MatchString(dg) || dg == failed {
+		return "", "", false
+	}
+	if ds, err := e.repoDigests(ctx, c.ID); err != nil {
+		return "", "", false
+	} else if _, match := digestMatch(ds, ref, dg); match {
+		return "", "", false // the registry names what runs: nothing newer
+	}
+	pull := repoOf(ref) + "@" + dg
+	id, here, err := e.imageID(ctx, pull)
+	if err != nil {
+		return "", "", false
+	}
+	if !here {
+		if !room.ok(ctx) {
+			return "", "", false
+		}
+		if _, err := e.Run.Run(ctx, "docker", "pull", "--quiet", pull); err != nil {
+			return "", "", false
+		}
+	}
+	// Once downloaded, it's read and tagged even if a stop comes now, as
+	// findCandidate's is.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if !here {
+		var found bool
+		if id, found, err = e.imageID(ctx, pull); err != nil || !found {
+			return "", "", false
+		}
+	}
+	if id == c.ID || id == tagID {
+		return "", "", false
+	}
+	if err := e.tagCandidate(ctx, ent.Name, id, !here); err != nil {
+		return "", "", false
+	}
+	e.checkLog("update check: %s: the image that failed is on its tag again, and the registry names another", ent.Name)
+	return id, dg, true
 }
 
 var digestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)

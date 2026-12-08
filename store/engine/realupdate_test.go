@@ -437,6 +437,22 @@ func (r *realStack) newEngine() *Engine {
 func (r *realStack) killedAt(entry string, match func(args []string) bool, partial func(args []string)) Op {
 	r.t.Helper()
 	s := stateOf(r.t, r.e, entry)
+	return r.killedDuring(func(a *Engine, started func(string)) {
+		a.Update(r.ctx, entry, s.Running, s.Candidate, Root, started)
+	}, match, partial)
+}
+
+// killedApplyAt is killedAt for an apply-settings op (step 1.2b).
+func (r *realStack) killedApplyAt(entry string, match func(args []string) bool, partial func(args []string)) Op {
+	r.t.Helper()
+	return r.killedDuring(func(a *Engine, started func(string)) {
+		a.ApplySettings(r.ctx, entry, Root, started)
+	}, match, partial)
+}
+
+// killedDuring is killedAt's engine and kill, around the op start runs.
+func (r *realStack) killedDuring(start func(a *Engine, started func(string)), match func(args []string) bool, partial func(args []string)) Op {
+	r.t.Helper()
 	killed, hold, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	fired, dead := false, false
@@ -461,7 +477,7 @@ func (r *realStack) killedAt(entry string, match func(args []string) bool, parti
 	a := r.e
 	go func() {
 		defer close(done)
-		a.Update(r.ctx, entry, s.Running, s.Candidate, Root, func(id string) { opID <- id })
+		start(a, func(id string) { opID <- id })
 	}()
 	r.t.Cleanup(func() {
 		mu.Lock()
@@ -477,9 +493,9 @@ func (r *realStack) killedAt(entry string, match func(args []string) bool, parti
 	select {
 	case <-killed:
 	case <-done:
-		r.t.Fatal("the update ended before the command it's killed at")
+		r.t.Fatal("the op ended before the command it's killed at")
 	case <-time.After(2 * time.Minute):
-		r.t.Fatal("the update never ran the command it's killed at")
+		r.t.Fatal("the op never ran the command it's killed at")
 	}
 	r.run = &hookRunner{realDocker: r.d}
 	r.e = r.newEngine()
@@ -2368,5 +2384,125 @@ func TestARealGuardSeesComposesLinesForAnUpToDateContainer(t *testing.T) {
 	must(t, r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardPutBack))
 	if out := last(); out != " Container homepage Starting \n Container homepage Started \n" {
 		t.Errorf("stopped: %q", out)
+	}
+}
+
+// ---- apply-settings (step 1.2b) ----
+
+// newHomepage is Homepage alone on v1 (an entry with nothing to copy), its
+// compose settings then changed by hand, as rule 3's settings changed reads.
+func newHomepage(t *testing.T) (*realStack, liveContainer) {
+	t.Helper()
+	r := newReal(t, realOpts{services: []string{"homepage"}, images: map[string][]string{"v1": {"APPV=1"}}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	ent, _, err := r.e.Entry("homepage")
+	must(t, err)
+	if err := r.e.sameSettings(r.ctx, ent, r.ref); err == nil {
+		t.Fatal("the change by hand doesn't read as settings changed")
+	}
+	return r, before
+}
+
+// applied says homepage runs v1 with what its compose files name now, in a
+// container made since before.
+func (r *realStack) applied(before liveContainer) {
+	r.t.Helper()
+	c, ok := r.live("homepage")
+	if !ok || !c.Running || c.ID == before.ID || c.Image != before.Image {
+		r.t.Fatalf("homepage: %+v (was %+v)", c, before)
+	}
+	ent, _, err := r.e.Entry("homepage")
+	must(r.t, err)
+	if err := r.e.sameSettings(r.ctx, ent, r.ref); err != nil {
+		r.t.Errorf("its settings: %v", err)
+	}
+}
+
+func TestARealApplySettingsAppliesSettingsChangedByHand(t *testing.T) {
+	r, before := newHomepage(t)
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err != nil || op.State != "done" || len(op.Warnings) != 0 {
+		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	r.applied(before)
+	if v := r.run.verbs()["homepage"]; len(v) == 0 || v[0] != "Recreate" {
+		t.Errorf("its dry run: %v", v)
+	}
+	if err := r.e.ready(); err != nil {
+		t.Errorf("the Store after it: %v", err)
+	}
+}
+
+// A failed probe keeps the new settings and ends the op done with a warning,
+// the Store not locked.
+func TestARealApplySettingsWhoseAppFailsEndsDoneWithAWarning(t *testing.T) {
+	r, before := newHomepage(t)
+	must(t, os.WriteFile(r.path("homepage", "fail-1"), nil, 0o644))
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err != nil || op.State != "done" || len(op.Warnings) != 1 || !strings.Contains(op.Warnings[0], "didn't answer") {
+		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	r.applied(before)
+	if err := r.e.ready(); err != nil {
+		t.Errorf("the Store is locked: %v", err)
+	}
+}
+
+// A crash mid-recreate (the old container gone, the new one not yet made) is
+// brought up by recover's settings_up, with the new settings, and the op
+// ends done, never rolled_back.
+func TestARealApplySettingsCrashMidRecreateIsBroughtUpByRecover(t *testing.T) {
+	r, before := newHomepage(t)
+	op := r.killedApplyAt("homepage", isUp, func([]string) { r.sh("rm", "-f", "homepage") })
+	if _, ok := r.live("homepage"); ok {
+		t.Fatal("the old container is still there")
+	}
+	r.recover()
+	got := r.op(op.ID)
+	if got.State != "done" || len(got.Warnings) == 0 {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	r.applied(before)
+	if v := r.run.verbs()["homepage"]; len(v) == 0 || v[0] != "Creating" {
+		t.Errorf("settings_up's dry run: %v", v)
+	}
+}
+
+// settings_up in recover with the new container made but not started, and
+// already running: the guard passes, compose starts it or leaves it, and the
+// probe runs.
+func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run(map[bool]string{false: "made, not started", true: "running"}[running], func(t *testing.T) {
+			r, before := newHomepage(t)
+			op := r.killedApplyAt("homepage", isUp, func([]string) {
+				if running {
+					r.compose("up", "-d", "--no-deps", "homepage")
+				} else {
+					r.compose("up", "--no-start", "--no-deps", "homepage")
+				}
+			})
+			made, ok := r.live("homepage")
+			if !ok || made.ID == before.ID || made.Running != running {
+				t.Fatalf("after the kill: %+v", made)
+			}
+			r.recover()
+			got := r.op(op.ID)
+			if got.State != "done" || len(got.Warnings) == 0 || strings.Contains(strings.Join(got.Warnings, " "), "didn't answer") {
+				t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+			}
+			r.applied(before)
+			if c, _ := r.live("homepage"); c.ID != made.ID {
+				t.Errorf("settings_up made it again: %s, was %s", c.ID, made.ID)
+			}
+			if !r.logged("homepage answers") {
+				t.Error("the probe didn't run")
+			}
+		})
 	}
 }

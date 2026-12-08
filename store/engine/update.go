@@ -511,14 +511,18 @@ var dryLineRE = regexp.MustCompile(`^ Container ([A-Za-z0-9][A-Za-z0-9_.-]*) (Ru
 // up-to-date one running.
 type guardKind int
 
+// apply-settings' (step 1.2b) recreates a container whose settings changed
+// and, for a pair, leaves the other running; its settings_up is a put-back's.
 const (
 	guardUpdate guardKind = iota
 	guardPutBack
+	guardApply
 )
 
 var guardVerbs = map[guardKind]map[string]bool{
 	guardUpdate:  {"Recreate": true, "Recreated": true, "Starting": true, "Started": true},
 	guardPutBack: {"Recreate": true, "Recreated": true, "Creating": true, "Created": true, "Starting": true, "Started": true, "Running": true},
+	guardApply:   {"Recreate": true, "Recreated": true, "Starting": true, "Started": true, "Running": true},
 }
 
 // errGuard is the dry-run guard's refusal, in fixed words.

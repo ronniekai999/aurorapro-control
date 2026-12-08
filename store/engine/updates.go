@@ -280,6 +280,10 @@ type EntryState struct {
 	// pinned to recover it (the plan's Plex paragraph). Read alone, by
 	// Docker's own template.
 	Version string `json:"version,omitempty"`
+	// Since is, for an entry that reads missing or stopped, when a check
+	// first found it so (either one): over a week on, its candidate goes
+	// (rule 7, step 1.2b).
+	Since time.Time `json:"since,omitzero"`
 }
 
 // candidateKey is how a candidate is named in the failed-last-time mark: its

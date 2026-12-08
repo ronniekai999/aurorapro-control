@@ -197,6 +197,9 @@ type Op struct {
 	// the entry's name, and its one undo, put_back, reads this with the
 	// containers' live state.
 	Update *UpdateRun `json:"update,omitempty"`
+	// Apply is an apply-settings op's record (step 1.2b, rule 3): App is the
+	// entry's name, and its one undo, settings_up, reads this.
+	Apply *ApplyRun `json:"apply,omitempty"`
 }
 
 // Step is one finished step.
@@ -207,7 +210,7 @@ type Step struct {
 
 // Undo is how to take one change back.
 type Undo struct {
-	Kind   string `json:"kind"`             // remove_file, remove_key, remove_login, restore_file, remove_dir, compose_down, compose_up, caddy_reload, put_back (an update's, rule 5)
+	Kind   string `json:"kind"`             // remove_file, remove_key, remove_login, restore_file, remove_dir, compose_down, compose_up, caddy_reload, put_back (an update's, rule 5), settings_up (an apply-settings', rule 3)
 	Path   string `json:"path,omitempty"`   // the file or folder
 	Backup string `json:"backup,omitempty"` // restore_file: the copy in the op's folder
 	App    string `json:"app,omitempty"`    // compose_down, compose_up, remove_key (whose database decides)
@@ -308,6 +311,12 @@ func (e *Engine) backup(op *Op, path string) (string, error) {
 // rollback takes the op's changes back, last first. It goes on past a
 // failure, so as much as possible is put back, and reports every failure.
 func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
+	if op.Kind == "apply_settings" {
+		// Never rolled_back: there's nothing of the engine's to take back
+		// (rule 3). Its settings_up ends it done, with cause as a warning.
+		e.logf(op.ID, "✗ %s", cause)
+		return e.rollbackApply(ctx, op, cause)
+	}
 	if op.Error == "" {
 		op.Error = cause.Error() // a retry keeps the first cause
 	}

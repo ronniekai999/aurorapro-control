@@ -246,7 +246,7 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   image before, untags that reference: on the containerd store that also takes the
   candidate's digest reference in the same repository, the image staying under its
   candidate tag); stops, starts and recreates that entry's containers in their project (compose for
-  its services alone, behind the dry-run guard), and, in a put-back, removes a stopped
+  its services alone, behind the dry-run guard; from step 1.2b, apply-settings too), and, in a put-back, removes a stopped
   container not made from the rollback image (or a stopped self-updating one, Plex's,
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
@@ -322,7 +322,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   reads (`updates.json`, the list) spends no 15 minutes. An image a pull or build
   outside the Store put on an app's tag becomes its candidate (the plan's rule 2) and
   goes the same way once it's replaced or the entry is current and nothing else names
-  or uses it: removing the Store's tag deletes an image that tag alone named. `GET /v1/updates` is root's until the page's tab (step 2.1).
+  or uses it: removing the Store's tag deletes an image that tag alone named. From step
+  1.2b (Ronnie, Dec 7): when the image on an entry's tag is the one marked failed last
+  time, the check still asks the registry, and offers (downloads and tags as the
+  candidate) the image it names when that's neither the failed image nor the one
+  running; any doubt (no answer, no room, a read that fails) leaves it failed last time.
+  And an entry that has read `missing` or `stopped` (either) for over a week (`since` in
+  `updates.json`) has its candidate tag taken off and the image removed as above (Plex's
+  after `stack remove plex`); its failed-last-time mark stays. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
   only by root (`aurora-store updates apply <name>`, `POST /v1/updates/apply`, with the
   running image and candidate ids it read from `updates.json`). Caddy, Tinyauth, wg-easy
@@ -397,6 +404,25 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   brings (28.0.4 on Dec 7), not the server's 29.10.1: run the suite on a scratch
   daemon of the server's major version too before a deploy (the header of
   `store/engine/realupdate_test.go` says how).
+- Container updates, from step 1.2b: apply-settings is an op (kind `apply_settings`) of
+  one entry, asked only by root (`aurora-store updates apply-settings <name>`,
+  `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
+  that reads `settings changed` (rule 3). It makes the entry's containers again
+  (`docker compose up -d --no-deps <its services>`, a pair's two together, with the
+  scratch override naming the reference they were made from, `--pull=never`) and waits
+  for the probe. Its checks refuse before anything is journaled, its dry-run guard's
+  included (Caddy, Tinyauth, wg-easy and the monitoring entries until step 1.3, a
+  container missing or stopped, settings unchanged, rule 9, and a reference that no
+  longer names the image the containers run, which would bring that image in with no
+  copies). It copies nothing and keeps nothing to put back: its one undo, `settings_up`,
+  pushed in the save that records the op, runs the same compose up behind the guard (it
+  makes a container a cut-short recreate left missing, starts one left stopped, or
+  leaves one running), then the probe. A failed probe, live or in recover, and anything
+  that stops `settings_up` (the reference moved, rule 9, the guard, compose failing; it
+  then starts a stopped container as it is with `docker start`, and names a missing one)
+  are warnings: the op always ends `done`, never `rolled_back` or `rollback_failed`, so
+  it never locks the Store, and the new settings stay. Its end reads the entry again as
+  a check does (the registry asked, a newer image downloaded as the check would).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

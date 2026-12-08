@@ -1,0 +1,418 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Container updates 1.2b: apply-settings (rule 3) against the fake Docker.
+
+// applyFixture is updFixture with a prober and short waits, and Homepage's
+// compose settings changed by hand since its container was made, as the
+// check reads it.
+func applyFixture(t *testing.T) (e *Engine, d *updDocker, p *updProbe) {
+	t.Helper()
+	e, d, _ = updFixture(t)
+	p = &updProbe{}
+	e.Probe = p
+	e.Poll, e.HealthTimeout, e.RunningFor = time.Millisecond, 100*time.Millisecond, 10*time.Millisecond
+	d.ports = map[string]string{"homepage": `{"3000/tcp":[{"HostIp":"0.0.0.0","HostPort":"3000"}]}`}
+	d.hashes["homepage"] = hh("d")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "homepage"); s.State != StateSettings {
+		t.Fatalf("homepage: %+v", s)
+	}
+	return e, d, p
+}
+
+func applyOps(t *testing.T, e *Engine) []*Op {
+	t.Helper()
+	ops, err := e.ops()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []*Op
+	for _, op := range ops {
+		if op.Kind == "apply_settings" {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
+func TestApplySettingsMakesTheContainerWithItsNewSettings(t *testing.T) {
+	e, d, p := applyFixture(t)
+	old := d.container("homepage")
+	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if err != nil || op.State != "done" || len(op.Warnings) != 0 {
+		t.Fatalf("apply-settings: %v (%s, %q)", err, op.State, op.Warnings)
+	}
+	c := d.container("homepage")
+	if c.hash != hh("d") || !c.running || c.id != old.id || c.cid == old.cid {
+		t.Errorf("homepage after it: %+v (was %+v)", c, old)
+	}
+	// Made from the reference its container was made from, named in the
+	// engine's scratch override (never the project's own files), behind the
+	// dry run.
+	dry := d.callIndex([]string{"up -d --no-deps --dry-run homepage"}, "")
+	up := d.callIndex([]string{"up -d --no-deps homepage"}, "--dry-run")
+	if dry < 0 || up < 0 || dry > up {
+		t.Errorf("the dry run comes before the recreate: %d, %d", dry, up)
+	}
+	if !d.saw("/compose-homepage.yaml up -d --no-deps homepage") {
+		t.Error("the recreate names the scratch override")
+	}
+	if len(op.Undo) != 1 || op.Undo[0].Kind != "settings_up" || op.Undo[0].App != "homepage" {
+		t.Errorf("its undo: %+v", op.Undo)
+	}
+	if op.Apply == nil || op.Apply.Made != "example.com/homepage:latest" || op.Apply.Running != old.id {
+		t.Errorf("its record: %+v", op.Apply)
+	}
+	if !strings.Contains(strings.Join(p.calls, " "), "127.0.0.1:3000/api/healthcheck") {
+		t.Errorf("Homepage is asked once it's made: %v", p.calls)
+	}
+	// The list reads the entry again as it is now.
+	if s := stateOf(t, e, "homepage"); s.State != StateCurrent {
+		t.Errorf("the list after it: %+v", s)
+	}
+	if err := e.ready(); err != nil {
+		t.Errorf("the Store after it: %v", err)
+	}
+}
+
+func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
+	cases := map[string]struct {
+		set  func(e *Engine, d *updDocker)
+		name string
+		want string
+	}{
+		"settings unchanged": {
+			set:  func(_ *Engine, d *updDocker) { d.hashes["homepage"] = hh("c") },
+			want: "its settings haven't changed",
+		},
+		"its reference names another image": {
+			set:  func(_ *Engine, d *updDocker) { d.images["example.com/homepage:latest"] = iid("f") },
+			want: "its reference names another image",
+		},
+		"its container stopped": {
+			set: func(_ *Engine, d *updDocker) {
+				c := d.containers["homepage"]
+				c.running = false
+				d.containers["homepage"] = c
+			},
+			want: "isn't running",
+		},
+		"its container gone": {
+			set:  func(_ *Engine, d *updDocker) { delete(d.containers, "homepage") },
+			want: "isn't there",
+		},
+		"the dry run shows something else": {
+			set:  func(_ *Engine, d *updDocker) { d.dryExtra = " Container socket-proxy Recreate \n" },
+			want: "compose's dry run",
+		},
+		"another compose": {
+			set:  func(_ *Engine, d *updDocker) { d.composeVersion = "5.9.0" },
+			want: "isn't 5.8.1",
+		},
+		"not on the list":               {name: "nothing-like-it", want: "isn't on the Store's update list"},
+		"caddy before 1.3":              {name: "caddy", want: "comes with a later step"},
+		"a monitoring entry before 1.3": {name: "diun", want: "comes with a later step"},
+	}
+	for what, c := range cases {
+		t.Run(what, func(t *testing.T) {
+			e, d, _ := applyFixture(t)
+			d.mu.Lock()
+			if c.set != nil {
+				c.set(e, d)
+			}
+			d.mu.Unlock()
+			name := c.name
+			if name == "" {
+				name = "homepage"
+			}
+			before := d.container("homepage")
+			_, err := e.ApplySettings(context.Background(), name, Root, nil)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+			if ops := applyOps(t, e); len(ops) != 0 {
+				t.Errorf("a refusal journaled %d ops", len(ops))
+			}
+			if d.callIndex([]string{"up -d --no-deps"}, "--dry-run") >= 0 {
+				t.Error("a refusal ran compose up")
+			}
+			if after := d.container("homepage"); after != before {
+				t.Errorf("homepage changed: %+v", after)
+			}
+		})
+	}
+}
+
+// A failed probe keeps the new settings (there's nothing to put back: the
+// engine never wrote them) and ends the op done with a warning, never
+// rollback_failed, so the Store stays open.
+func TestApplySettingsWhoseAppDoesntAnswerEndsDoneWithAWarning(t *testing.T) {
+	e, d, p := applyFixture(t)
+	p.answer = func(addr, path string) error { return errors.New("500 Internal Server Error") }
+	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if err != nil || op.State != "done" {
+		t.Fatalf("apply-settings: %v (%s)", err, op.State)
+	}
+	if len(op.Warnings) != 1 || !strings.Contains(op.Warnings[0], "didn't answer") {
+		t.Errorf("its warnings: %q", op.Warnings)
+	}
+	if c := d.container("homepage"); c.hash != hh("d") || !c.running {
+		t.Errorf("the new settings stay: %+v", c)
+	}
+	if !op.Undo[0].Done {
+		t.Error("its settings_up reads done")
+	}
+	if err := e.ready(); err != nil {
+		t.Errorf("the Store is locked: %v", err)
+	}
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Errorf("recover after it: %v", errs)
+	}
+	if got := applyOps(t, e); len(got) != 1 || got[0].State != "done" {
+		t.Errorf("after recover: %+v", got)
+	}
+}
+
+// A recreate that fails (the old container gone, the new one not made) is
+// brought up by settings_up: compose makes the missing container with the
+// new settings, and the op ends done with a warning, never rolled_back.
+func TestARecreateThatFailsIsBroughtUpBySettingsUp(t *testing.T) {
+	e, d, _ := applyFixture(t)
+	d.preUp = func([]string) {
+		delete(d.containers, "homepage")
+		d.failUp = true
+		d.preUp = func([]string) { d.failUp = false }
+	}
+	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if err != nil || op.State != "done" {
+		t.Fatalf("apply-settings: %v (%s, %s)", err, op.State, op.Error)
+	}
+	if len(op.Warnings) == 0 || !strings.Contains(strings.Join(op.Warnings, " "), "couldn't be made") {
+		t.Errorf("its warnings: %q", op.Warnings)
+	}
+	if c := d.container("homepage"); c.hash != hh("d") || !c.running {
+		t.Errorf("homepage: %+v", c)
+	}
+	if !op.Undo[0].Done {
+		t.Error("its settings_up reads done")
+	}
+}
+
+// crashedApply leaves an apply-settings op running, as an engine killed
+// mid-recreate does: without made, compose's recreate removed the old
+// container and the engine died before the new one was made (or settings_up
+// ran); with made, it died once the new container was made, before its probe.
+func crashedApply(t *testing.T, made bool) (*Engine, *updDocker, *updProbe, Op) {
+	t.Helper()
+	e, d, p := applyFixture(t)
+	if made {
+		e.crash = func(step string) bool { return strings.HasPrefix(step, "made homepage's containers") }
+	} else {
+		d.preUp = func([]string) {
+			delete(d.containers, "homepage")
+			d.failUp = true
+			d.preUp = nil
+		}
+		e.crashUndo = func(u Undo) bool { return u.Kind == "settings_up" }
+	}
+	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if !errors.Is(err, errCrash) || op.State != "running" {
+		t.Fatalf("apply-settings: %v (%s)", err, op.State)
+	}
+	e.crash, e.crashUndo = nil, nil
+	d.mu.Lock()
+	d.failUp = false
+	d.mu.Unlock()
+	return e, d, p, op
+}
+
+// count is how many calls contain sub and not not.
+func (d *updDocker) count(sub, not string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	n := 0
+	for _, c := range d.calls {
+		if strings.Contains(c, sub) && (not == "" || !strings.Contains(c, not)) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestACrashMidRecreateIsBroughtUpByRecover(t *testing.T) {
+	e, d, _, op := crashedApply(t, false)
+	if _, ok := d.containers["homepage"]; ok {
+		t.Fatal("the old container should be gone")
+	}
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "done" {
+		t.Fatalf("after recover: %s (%s)", got.State, got.Error)
+	}
+	if c := d.container("homepage"); c.hash != hh("d") || !c.running {
+		t.Errorf("homepage: %+v", c)
+	}
+	if d.callIndex([]string{"--dry-run homepage"}, "") < 0 {
+		t.Error("recover's compose ran without the dry run")
+	}
+}
+
+// settings_up in recover with the container made but not started, and with
+// it already running: the guard passes and the probe runs.
+func TestSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		t.Run(map[bool]string{false: "made, not started", true: "already running"}[running], func(t *testing.T) {
+			e, d, p, op := crashedApply(t, true)
+			d.mu.Lock()
+			c := d.containers["homepage"]
+			c.running = running
+			d.containers["homepage"] = c
+			d.mu.Unlock()
+			p.mu.Lock()
+			p.calls = nil
+			p.mu.Unlock()
+			ups := d.count("up -d --no-deps homepage", "--dry-run")
+			if errs := e.Recover(context.Background()); len(errs) != 0 {
+				t.Fatalf("recover: %v", errs)
+			}
+			got, _, _ := e.OpByID(op.ID)
+			if got.State != "done" || len(got.Warnings) == 0 {
+				t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+			}
+			if d.count("up -d --no-deps homepage", "--dry-run") != ups+1 || d.count("--dry-run homepage", "") < 2 {
+				t.Error("recover's settings_up runs compose up once, behind the dry run")
+			}
+			if after := d.container("homepage"); !after.running || after.cid != c.cid {
+				t.Errorf("homepage: %+v (was %+v)", after, c)
+			}
+			if !strings.Contains(strings.Join(p.calls, " "), "/api/healthcheck") {
+				t.Errorf("the probe ran: %v", p.calls)
+			}
+		})
+	}
+}
+
+// settings_up's guard refusal starts a container left stopped (docker start,
+// no compose) and ends the op done with a warning naming the refusal; a
+// missing container is named too.
+func TestSettingsUpsGuardRefusalStartsAStoppedContainerAndSaysSo(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "stopped", true: "missing"}[missing], func(t *testing.T) {
+			e, d, _, op := crashedApply(t, true)
+			d.mu.Lock()
+			if missing {
+				delete(d.containers, "homepage")
+			} else {
+				c := d.containers["homepage"]
+				c.running = false
+				d.containers["homepage"] = c
+			}
+			d.dryExtra = " Container socket-proxy Recreate \n"
+			d.mu.Unlock()
+			ups := d.count("up -d --no-deps homepage", "--dry-run")
+			if errs := e.Recover(context.Background()); len(errs) != 0 {
+				t.Fatalf("recover: %v", errs)
+			}
+			got, _, _ := e.OpByID(op.ID)
+			ws := strings.Join(got.Warnings, " ")
+			if got.State != "done" || !strings.Contains(ws, "compose's dry run") {
+				t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+			}
+			if d.count("up -d --no-deps homepage", "--dry-run") != ups {
+				t.Error("compose ran past the guard's refusal")
+			}
+			if missing {
+				if _, ok := d.containers["homepage"]; ok || !strings.Contains(ws, "isn't there") {
+					t.Errorf("a missing container: %q", ws)
+				}
+				return
+			}
+			if c := d.container("homepage"); !c.running {
+				t.Error("the stopped container was started")
+			}
+		})
+	}
+}
+
+// A reference moved before recover's settings_up (a pull outside the Store)
+// would bring a new image in with no copies: compose isn't run, a stopped
+// container is started as it is, and the warning says why.
+func TestSettingsUpRunsNoComposeOnceItsReferenceMoved(t *testing.T) {
+	e, d, _, op := crashedApply(t, true)
+	d.mu.Lock()
+	c := d.containers["homepage"]
+	c.running = false
+	d.containers["homepage"] = c
+	d.images["example.com/homepage:latest"] = iid("f")
+	d.mu.Unlock()
+	d.mu.Lock()
+	n := len(d.calls)
+	d.mu.Unlock()
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), "names another image") {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	if d.callIndexFrom(n, " up ") >= 0 {
+		t.Error("compose up ran, or its dry run")
+	}
+	if after := d.container("homepage"); !after.running || after.id != c.id {
+		t.Errorf("homepage: %+v", after)
+	}
+}
+
+// For a pair, both services are applied together, in one compose up, and
+// both are probed.
+func TestApplySettingsAppliesAPairTogether(t *testing.T) {
+	e, d, _ := updFixture(t)
+	p := &updProbe{}
+	e.Probe = p
+	e.Poll, e.HealthTimeout, e.RunningFor = time.Millisecond, 100*time.Millisecond, 10*time.Millisecond
+	d.ports = map[string]string{
+		"sonarr":   `{"8989/tcp":[{"HostIp":"127.0.0.1","HostPort":"8989"}]}`,
+		"sonarr4k": `{"8989/tcp":[{"HostIp":"127.0.0.1","HostPort":"8990"}]}`,
+	}
+	d.hashes["sonarr4k"] = hh("d") // one of the two changed
+	op, err := e.ApplySettings(context.Background(), "sonarr", Root, nil)
+	if err != nil || op.State != "done" || len(op.Warnings) != 0 {
+		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	if d.callIndex([]string{"up -d --no-deps sonarr sonarr4k --pull=never"}, "--dry-run") < 0 {
+		t.Error("the pair is made in one compose up")
+	}
+	if c := d.container("sonarr4k"); c.hash != hh("d") {
+		t.Errorf("sonarr4k: %+v", c)
+	}
+	calls := strings.Join(p.calls, " ")
+	if !strings.Contains(calls, "127.0.0.1:8989/sonarr/ping") || !strings.Contains(calls, "127.0.0.1:8990/sonarr4k/ping") {
+		t.Errorf("both are probed: %v", p.calls)
+	}
+}
+
+// Who may start one, and a busy engine.
+func TestApplySettingsChecksWhoAndTheLock(t *testing.T) {
+	e, _, _ := applyFixture(t)
+	if _, err := e.ApplySettings(context.Background(), "homepage", Who{Via: "page", Name: "bad name!"}, nil); err == nil {
+		t.Error("a bad name was taken")
+	}
+	e.mu.Lock()
+	_, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	e.mu.Unlock()
+	if !errors.Is(err, ErrBusy) {
+		t.Errorf("a busy engine: %v", err)
+	}
+}
