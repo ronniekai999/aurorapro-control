@@ -96,6 +96,10 @@ type updDocker struct {
 	// refuses: image ids whose Caddy refuses its config (compose run's
 	// caddy validate exits 1; step 1.3).
 	refuses map[string]bool
+	// validate, when set, answers compose run (Caddy's validate) in place of
+	// refuses, without the lock: old says the run names the scratch override
+	// (the old image). ok false leaves the answer to refuses.
+	validate func(ctx context.Context, old bool) (out string, err error, ok bool)
 }
 
 type tempContainer struct {
@@ -149,6 +153,14 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		close(d.hangPull)
 		<-ctx.Done()
 		return "", ctx.Err()
+	}
+	if args[0] == "compose" && hasArg(args, "run") && d.validate != nil {
+		f := d.validate
+		d.mu.Unlock()
+		if out, err, ok := f(ctx, strings.Contains(cmd, string(filepath.Separator)+"compose-")); ok {
+			return out, err
+		}
+		d.mu.Lock()
 	}
 	if len(args) > 2 && args[0] == "inspect" && d.onInspect != nil {
 		f := d.onInspect

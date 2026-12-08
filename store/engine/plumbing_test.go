@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -127,6 +128,42 @@ func (p *updProbe) asked() string {
 	return strings.Join(p.calls, " ")
 }
 
+// askedAll says whether each of want was asked, as a whole entry: never as
+// part of a longer one ("guarded https://store.example.com/" is the start of
+// ".../API/SUMMARY").
+func (p *updProbe) askedAll(t *testing.T, want ...string) {
+	t.Helper()
+	p.mu.Lock()
+	calls := slices.Clone(p.calls)
+	p.mu.Unlock()
+	for _, w := range want {
+		if !slices.Contains(calls, w) {
+			t.Errorf("it didn't ask %s: %q", w, calls)
+		}
+	}
+}
+
+// theGuardedURLs are the guard checks' addresses, written out here rather
+// than read from the engine, so one dropped there fails a test: the Store
+// page's host, its tile's route in another case and with a query (its route's
+// forward_auth is inside an explicit route), and the stack's own domain's
+// /sonarr/ (its forward_auth has a matcher and runs first only by Caddy's
+// default directive order, as every other guarded site's does).
+var theGuardedURLs = []string{
+	"https://store.example.com/",
+	"https://store.example.com/API/SUMMARY",
+	"https://store.example.com/api/summary?x",
+	"https://example.com/sonarr/",
+}
+
+func guardedAsks() []string {
+	var asks []string
+	for _, u := range theGuardedURLs {
+		asks = append(asks, "guarded "+u)
+	}
+	return asks
+}
+
 // Caddy (rule 4.5): its config validated with the candidate on its tag while
 // the old Caddy runs, before anything is stopped or made; then its probe is
 // the Store tile's summary route through Caddy, and the guard checks:
@@ -147,13 +184,7 @@ func TestCaddysUpdateValidatesItsConfigThenChecksTheGuards(t *testing.T) {
 	if d.saw("compose-caddy.yaml run") {
 		t.Error("the first validate names a scratch override (it should use the candidate on the tag)")
 	}
-	asked := p.asked()
-	for _, want := range []string{"https://store.example.com/api/summary", "127.0.0.1:3010/api/healthcheck",
-		"guarded https://store.example.com/", "guarded https://store.example.com/API/SUMMARY", "guarded https://store.example.com/api/summary?x"} {
-		if !strings.Contains(asked, want) {
-			t.Errorf("it didn't ask %s: %s", want, asked)
-		}
-	}
+	p.askedAll(t, append([]string{"https://store.example.com/api/summary", "127.0.0.1:3010/api/healthcheck"}, guardedAsks()...)...)
 	if s := stateOf(t, e, "caddy"); s.State != StateCurrent {
 		t.Errorf("the list after it: %+v", s)
 	}
@@ -258,6 +289,10 @@ func TestTinyauthsUpdateChecksTheGateBeforeAndAfter(t *testing.T) {
 		"on, then off":         {[]GateState{GateOn, GateOff, GateOn}, "rolled_back", StateFailed, 3},
 		"on, then can't tell":  {[]GateState{GateOn, GateCantTell, GateOn}, "rolled_back", StateUpdate, 3},
 		"off before and after": {[]GateState{GateOff, GateOff}, "done", StateCurrent, 2},
+		// The decision log's row: can't tell before doesn't count, as off
+		// before doesn't (the update can't have changed what an earlier
+		// check couldn't read).
+		"can't tell, then off": {[]GateState{GateCantTell, GateOff}, "done", StateCurrent, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, _, p, g := plumbingFixture(t, "tinyauth")
@@ -272,13 +307,42 @@ func TestTinyauthsUpdateChecksTheGateBeforeAndAfter(t *testing.T) {
 			if n := g.count(); n != c.checks {
 				t.Errorf("the gate was checked %d times, want %d", n, c.checks)
 			}
-			asked := p.asked()
-			for _, want := range []string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary", "guarded https://store.example.com/"} {
-				if !strings.Contains(asked, want) {
-					t.Errorf("it didn't ask %s: %s", want, asked)
-				}
-			}
+			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary"}, guardedAsks()...)...)
 		})
+	}
+}
+
+// Each guarded address, failing alone once the new version runs, fails the
+// update (Caddy's and Tinyauth's): put back, the image marked failed last
+// time, the address named. So a new Caddy that changes its directive order or
+// matcher handling (the stack's domain's matcher-scoped forward_auth ahead of
+// its handle blocks) is put back, even while the Store page's host, whose
+// forward_auth is inside an explicit route, still asks for the login.
+func TestEachGuardedAddressFailingFailsTheUpdate(t *testing.T) {
+	for _, entry := range []string{"caddy", "tinyauth"} {
+		for _, u := range theGuardedURLs {
+			t.Run(entry+" "+u, func(t *testing.T) {
+				e, d, p, _ := plumbingFixture(t, entry)
+				// From the new version's start on: rule 4.1 saw it all guarded.
+				var after atomic.Bool
+				d.onUp = func([]string) { after.Store(true) }
+				p.mu.Lock()
+				p.guard = func(host, path string) error {
+					if after.Load() && "https://"+host+path == u {
+						return errors.New("answered 200 without asking for the Tinyauth login")
+					}
+					return nil
+				}
+				p.mu.Unlock()
+				op, err := updateOf(t, e, entry)
+				if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, u+" doesn't ask for Tinyauth's login") {
+					t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+				}
+				if s := stateOf(t, e, entry); s.State != StateFailed {
+					t.Errorf("the list after it: %+v", s)
+				}
+			})
+		}
 	}
 }
 
@@ -424,5 +488,307 @@ func TestATinyauthUpdateCantTellWhileCaddyDoesntAnswer(t *testing.T) {
 	}
 	if s := stateOf(t, e, "tinyauth"); s.State != StateUpdate || s.Failed != "" || !strings.Contains(s.Reason, "couldn't tell") {
 		t.Errorf("the list after it: %+v", s)
+	}
+}
+
+// An engine stop while the guard checks run isn't the new version's fault:
+// whatever the checks found then, the update is put back (or left to
+// recover) with the entry `update`, never failed last time.
+func TestAStopDuringTheGuardChecksDoesntMarkTheImage(t *testing.T) {
+	e, d, p, _ := plumbingFixture(t, "caddy")
+	stop := make(chan struct{})
+	e.Stopping = stop
+	var after atomic.Bool
+	d.onUp = func([]string) { after.Store(true) }
+	var once sync.Once
+	p.mu.Lock()
+	p.guard = func(_, path string) error {
+		if after.Load() && path == "/API/SUMMARY" {
+			once.Do(func() { close(stop) }) // the engine stops while it's asked
+			return errors.New("connection reset: Caddy is stopping")
+		}
+		return nil
+	}
+	p.mu.Unlock()
+	op, err := updateOf(t, e, "caddy")
+	if err == nil {
+		t.Fatalf("update: %s", op.State)
+	}
+	e.Stopping = nil
+	if got, _, _ := e.OpByID(op.ID); got.State == "running" {
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+	}
+	if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+		t.Fatalf("the op ends %s (%s)", got.State, got.Error)
+	}
+	if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" {
+		t.Errorf("a stop isn't the image's fault: %+v", s)
+	}
+}
+
+// Tinyauth's own health path, asked first by the guard checks, not answering
+// there (after the new Tinyauth answered its probe) is "can't tell" today, for
+// Tinyauth's update as for Caddy's: put back with those words, the entry left
+// update, never failed last time.
+func TestTinyauthNotAnsweringInTheGuardChecksCantTell(t *testing.T) {
+	e, d, p, _ := plumbingFixture(t, "tinyauth")
+	var after atomic.Bool
+	var asks atomic.Int32
+	d.onUp = func([]string) { after.Store(true) }
+	p.mu.Lock()
+	p.answer = func(addr, _ string) error {
+		// The new Tinyauth answers its probe's first ask, then not the guard
+		// checks' (and the old one, put back, answers again).
+		if after.Load() && addr == "127.0.0.1:3010" && asks.Add(1) == 2 {
+			return errors.New("connection refused")
+		}
+		return nil
+	}
+	p.mu.Unlock()
+	op, err := updateOf(t, e, "tinyauth")
+	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "Tinyauth didn't answer on 127.0.0.1:3010") {
+		t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+	}
+	if s := stateOf(t, e, "tinyauth"); s.State != StateUpdate || s.Failed != "" || !strings.Contains(s.Reason, "couldn't tell") {
+		t.Errorf("the list after it: %+v", s)
+	}
+}
+
+// applyPlumbing runs apply-settings of entry (Caddy or Tinyauth), whose
+// settings read changed.
+func applyPlumbing(t *testing.T, e *Engine, d *updDocker, entry string) Op {
+	t.Helper()
+	d.mu.Lock()
+	d.hashes[entry] = hh("d")
+	d.mu.Unlock()
+	op, err := e.ApplySettings(context.Background(), entry, Root, nil)
+	if err != nil || op.State != "done" {
+		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	return op
+}
+
+// Apply-settings of Tinyauth runs the guard checks and the Store page's
+// check, handed to the gate, once it answers: what the check finds is a
+// warning, and the op ends done whatever it says (apply-settings has nothing
+// to put back).
+func TestApplySettingsOfTinyauthChecksTheGuardsAndTheGate(t *testing.T) {
+	for name, c := range map[string]struct {
+		gate GateState
+		warn string // "" for none
+	}{
+		"on":         {GateOn, ""},
+		"off":        {GateOff, "finds an OAuth or LDAP setting in Tinyauth now"},
+		"can't tell": {GateCantTell, "couldn't read Tinyauth's settings now"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, d, p, g := plumbingFixture(t, "tinyauth")
+			g.states = []GateState{c.gate}
+			before := g.count()
+			op := applyPlumbing(t, e, d, "tinyauth")
+			if n := g.count() - before; n != 1 {
+				t.Errorf("the gate was checked %d times, want 1", n)
+			}
+			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary"}, guardedAsks()...)...)
+			warnings := strings.Join(op.Warnings, " | ")
+			if c.warn == "" && warnings != "" || c.warn != "" && !strings.Contains(warnings, c.warn) {
+				t.Errorf("its warnings: %q", op.Warnings)
+			}
+		})
+	}
+}
+
+// Apply-settings of Caddy runs the guard checks once it answers: one that
+// fails is a warning, and the op ends done. The page's check isn't run for
+// it.
+func TestApplySettingsOfCaddyWarnsWhenAGuardFails(t *testing.T) {
+	e, d, p, g := plumbingFixture(t, "caddy")
+	p.mu.Lock()
+	p.guard = func(host, path string) error {
+		if host == "example.com" && path == "/sonarr/" {
+			return errors.New("answered 200 without asking for the Tinyauth login")
+		}
+		return nil
+	}
+	p.mu.Unlock()
+	before := g.count()
+	op := applyPlumbing(t, e, d, "caddy")
+	if w := strings.Join(op.Warnings, " | "); !strings.Contains(w, "after its settings were applied: https://example.com/sonarr/ doesn't ask for Tinyauth's login") {
+		t.Errorf("its warnings: %q", op.Warnings)
+	}
+	if n := g.count() - before; n != 0 {
+		t.Errorf("the gate was checked %d times for Caddy", n)
+	}
+}
+
+// validateFixture is plumbingFixture for Caddy, with each validate answered by
+// answer (old: the run names the old image), and what it reports: whether the
+// old image was asked, and whether nothing was stopped or made again.
+func validateFixture(t *testing.T, answer func(ctx context.Context, old bool) (string, error, bool)) (*Engine, *updDocker, *atomic.Bool) {
+	t.Helper()
+	e, d, _, _ := plumbingFixture(t, "caddy")
+	var oldAsked atomic.Bool
+	d.mu.Lock()
+	d.validate = func(ctx context.Context, old bool) (string, error, bool) {
+		if old {
+			oldAsked.Store(true)
+		}
+		return answer(ctx, old)
+	}
+	d.mu.Unlock()
+	return e, d, &oldAsked
+}
+
+func nothingStopped(t *testing.T, d *updDocker, old updContainer) {
+	t.Helper()
+	if d.saw(" stop caddy") || d.callIndex([]string{"up -d --no-deps caddy"}, "--dry-run") >= 0 {
+		t.Error("something was stopped or made again")
+	}
+	if c := d.container("caddy"); c != old {
+		t.Errorf("caddy changed: %+v", c)
+	}
+}
+
+// A validate that doesn't end with its own exit status (Docker or compose not
+// run, a command killed, another exit status than caddy validate's 1) can't
+// tell whether the image takes the config: put back with nothing stopped, the
+// entry left update with those words, never failed last time, whatever the
+// old image would say (PR #54's review: an error on the first run followed by
+// a pass on the second marked a good Caddy failed).
+func TestACaddyValidateThatCantTellLeavesTheEntryUpdate(t *testing.T) {
+	for name, c := range map[string]struct {
+		first, second error // the new image's validate, the old one's
+		oldAsked      bool
+	}{
+		"no exit status":                      {errors.New("exec: \"docker\": executable file not found in $PATH"), nil, false},
+		"killed":                              {exitStatus(-1), nil, false},
+		"another exit status":                 {exitStatus(125), nil, false},
+		"the new refuses, the old can't tell": {exitStatus(1), errors.New("signal: killed"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, d, oldAsked := validateFixture(t, func(_ context.Context, old bool) (string, error, bool) {
+				if old {
+					return "", c.second, true
+				}
+				return "", c.first, true
+			})
+			old := d.container("caddy")
+			op, err := updateOf(t, e, "caddy")
+			if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "couldn't tell whether Caddy's config validates") {
+				t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+			}
+			if oldAsked.Load() != c.oldAsked {
+				t.Errorf("the old image asked: %v", oldAsked.Load())
+			}
+			nothingStopped(t, d, old)
+			if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" || !strings.Contains(s.Reason, "couldn't tell whether Caddy's config validates") {
+				t.Errorf("the list after it: %+v", s)
+			}
+		})
+	}
+}
+
+// Each validate is bounded (ValidateTimeout, 2 minutes on the server): one
+// that hangs is cut short and can't tell, whatever its killed command
+// reports (a signal's -1, or a status of its own), so a hung validate never
+// holds the update, or a stop, until compose's own 15 minutes.
+func TestAHungCaddyValidateIsCutShort(t *testing.T) {
+	for _, killed := range []exitStatus{-1, 1} {
+		t.Run(killed.Error(), func(t *testing.T) {
+			var cut atomic.Bool
+			e, d, oldAsked := validateFixture(t, func(ctx context.Context, _ bool) (string, error, bool) {
+				select {
+				case <-ctx.Done():
+					cut.Store(true)
+					return "", killed, true
+				case <-time.After(5 * time.Second):
+					return "Valid configuration\n", nil, true // never cut short
+				}
+			})
+			e.ValidateTimeout = 50 * time.Millisecond
+			old := d.container("caddy")
+			op, err := updateOf(t, e, "caddy")
+			if err == nil || op.State != "rolled_back" || !cut.Load() {
+				t.Fatalf("update: %v (%s %q), cut short: %v", err, op.State, op.Error, cut.Load())
+			}
+			if oldAsked.Load() {
+				t.Error("the old image was asked after a validate that couldn't tell")
+			}
+			nothingStopped(t, d, old)
+			if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" || !strings.Contains(s.Reason, "couldn't tell whether Caddy's config validates") {
+				t.Errorf("the list after it: %+v", s)
+			}
+		})
+	}
+}
+
+// An engine stop cuts a validate short (it runs through untilStopping), and
+// the update is put back for the stop: the entry left update, without the
+// validate's words, the old image never asked.
+func TestAStopCutsACaddyValidateShort(t *testing.T) {
+	stop := make(chan struct{})
+	var cut atomic.Bool
+	e, d, oldAsked := validateFixture(t, func(ctx context.Context, _ bool) (string, error, bool) {
+		close(stop) // the engine stops while Caddy's config is validated
+		select {
+		case <-ctx.Done():
+			cut.Store(true)
+			return "", exitStatus(-1), true
+		case <-time.After(5 * time.Second):
+			return "", exitStatus(1), true
+		}
+	})
+	e.Stopping, e.ValidateTimeout = stop, time.Minute
+	old := d.container("caddy")
+	op, err := updateOf(t, e, "caddy")
+	if err == nil {
+		t.Fatalf("update: %s", op.State)
+	}
+	if !cut.Load() {
+		t.Error("the stop didn't cut the validate short")
+	}
+	assertStoppedValidate(t, e, d, op, old, oldAsked)
+}
+
+// The stop check after the new image's validate: a stop during it puts the
+// update back for the stop, even when that validate ended with a refusal of
+// its own, so the old image isn't asked and nothing is marked or worded.
+func TestAStopDuringACaddyValidateThatRefusesAsksNoMore(t *testing.T) {
+	stop := make(chan struct{})
+	e, d, oldAsked := validateFixture(t, func(_ context.Context, old bool) (string, error, bool) {
+		if !old {
+			close(stop)
+			return "Error: adapting config using caddyfile: something", exitStatus(1), true
+		}
+		return "Valid configuration\n", nil, true
+	})
+	e.Stopping = stop
+	old := d.container("caddy")
+	op, err := updateOf(t, e, "caddy")
+	if err == nil {
+		t.Fatalf("update: %s", op.State)
+	}
+	assertStoppedValidate(t, e, d, op, old, oldAsked)
+}
+
+func assertStoppedValidate(t *testing.T, e *Engine, d *updDocker, op Op, old updContainer, oldAsked *atomic.Bool) {
+	t.Helper()
+	e.Stopping = nil
+	if oldAsked.Load() {
+		t.Error("the old image was asked once the engine was stopping")
+	}
+	if got, _, _ := e.OpByID(op.ID); got.State == "running" {
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+	}
+	if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+		t.Fatalf("the op ends %s (%s)", got.State, got.Error)
+	}
+	nothingStopped(t, d, old)
+	if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" || strings.Contains(s.Reason, "validate") {
+		t.Errorf("a stop isn't the image's fault, nor the config's: %+v", s)
 	}
 }

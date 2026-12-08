@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/render"
 )
@@ -33,12 +34,28 @@ const (
 	probeFront    = "front"
 )
 
-// guardedPaths are asked of the Store page's host through Caddy as a browser
-// would, and each must be answered by Tinyauth's login: the host itself, and
-// the tile's route in another case and with a query, which the route's exact
-// matcher sends to Tinyauth (deploy/store.caddy), so a new Caddy can't open a
-// way past it.
-var guardedPaths = []string{"/", "/API/SUMMARY", summaryPath + "?x"}
+// guardedAddr is an address the guard checks ask through Caddy, as a browser
+// would: Tinyauth's login must answer it.
+type guardedAddr struct{ host, path string }
+
+// guardedAddrs are the guard checks' addresses:
+//   - the Store page's host, and its tile's route in another case and with a
+//     query, which the route's exact matcher sends to Tinyauth
+//     (deploy/store.caddy), so a new Caddy can't open a way past it. That
+//     route's forward_auth is inside an explicit route, so its order is fixed
+//     whatever Caddy's directive order says;
+//   - the stack's own domain's /sonarr/ (server/Caddyfile): its forward_auth
+//     has a matcher (@tinyauth_admin) and runs ahead of the handle blocks
+//     beside it only by Caddy's default directive order, as DASH_HOST's,
+//     VPN_HOST's and every Store app's route (render.Caddy's handle {
+//     forward_auth; reverse_proxy }) do too. So a new Caddy that changes that
+//     order or its matcher handling fails here, while the Store page's host
+//     still asks for the login. Tinyauth answers it before anything is
+//     proxied, whether or not Sonarr runs.
+func guardedAddrs(domain string) []guardedAddr {
+	store := storeHost(domain)
+	return []guardedAddr{{store, "/"}, {store, "/API/SUMMARY"}, {store, summaryPath + "?x"}, {domain, "/sonarr/"}}
+}
 
 // storeHost is the Store page's host (deploy/store.caddy's store.{$DOMAIN}).
 func storeHost(domain string) string { return "store." + domain }
@@ -121,7 +138,7 @@ func plumbingKind(ent UpdateEntry) string {
 
 // guardChecks is step 1.3's: Tinyauth answering on its own address first
 // (else they can't tell), then the Store tile's route through Caddy, then
-// each guarded path answered by Tinyauth's login. kind is the entry being
+// each guarded address answered by Tinyauth's login. kind is the entry being
 // judged: for Tinyauth's, Caddy not answering can't tell either.
 func (e *Engine) guardChecks(ctx context.Context, kind string) error {
 	rp, ok := e.Probe.(RouteProber)
@@ -142,9 +159,9 @@ func (e *Engine) guardChecks(ctx context.Context, kind string) error {
 		}
 		return fmt.Errorf("Caddy didn't answer the Store tile's route: %v", err)
 	}
-	for _, p := range guardedPaths {
-		if err := rp.Guarded(ctx, host, p); err != nil {
-			return fmt.Errorf("https://%s%s doesn't ask for Tinyauth's login: %v", host, p, err)
+	for _, a := range guardedAddrs(st.Domain) {
+		if err := rp.Guarded(ctx, a.host, a.path); err != nil {
+			return fmt.Errorf("https://%s%s doesn't ask for Tinyauth's login: %v", a.host, a.path, err)
 		}
 	}
 	return nil
@@ -221,44 +238,117 @@ func gateWords(w string) string {
 	return "couldn't tell"
 }
 
+// validateTimeout bounds each of Caddy's validates (Engine.ValidateTimeout's
+// default): one reads the config and loads its modules, seconds on the
+// server, so one still running after this is cut short and can't tell.
+const validateTimeout = 2 * time.Minute
+
+func (e *Engine) validateTimeout() time.Duration {
+	if e.ValidateTimeout > 0 {
+		return e.ValidateTimeout
+	}
+	return validateTimeout
+}
+
+// validated is what one of Caddy's validates says.
+type validated int
+
+const (
+	validatePasses   validated = iota
+	validateRefuses            // its own exit status: caddy validate exits 1 for a config it refuses
+	validateCantTell           // anything else: see caddyValidates
+)
+
+// exitCoder is a command's error carrying its exit status (system.Exec's
+// *exec.ExitError); a command not run has none, and one killed by a signal
+// has ExitCode -1.
+type exitCoder interface{ ExitCode() int }
+
 // validateCaddy is rule 4.5: with the candidate on Caddy's tag and the old
 // Caddy still running, its live config validated by the new image (compose
 // run, as setup.sh does, so its environment and mounts are the service's
 // own); on a refusal, again with the old image (a scratch override naming
 // its rollback tag). Either way a refusal is put back with nothing stopped:
-// failed last time when the old image passes, `update` when both refuse.
-// Compose's output is never logged (rule 9).
+// failed last time when the old image passes, `update` when both refuse. A
+// validate that can't tell (caddyValidates) is put back too, the entry left
+// `update` with those words, never failed last time; an engine stop during
+// one that doesn't pass is put back for the stop. Compose's output is never
+// logged (rule 9).
 func (e *Engine) validateCaddy(ctx context.Context, op *Op) error {
 	run := op.Update
-	if e.caddyValidates(ctx, run.Entry, "") {
+	first := e.caddyValidates(ctx, run.Entry, "")
+	if first == validatePasses {
 		return e.step(op, "Caddy's config validates with the new image")
 	}
 	if e.stopping() {
 		return errStopping
 	}
-	if e.caddyValidates(ctx, run.Entry, run.Rollback) {
+	if first == validateCantTell {
+		run.Reason = string(errValidateNew)
+		return errValidateNew
+	}
+	switch e.caddyValidates(ctx, run.Entry, run.Rollback) {
+	case validatePasses:
 		run.Failed = true
 		return errCaddyRefuses
+	case validateCantTell:
+		if e.stopping() {
+			return errStopping
+		}
+		run.Reason = string(errValidateOld)
+		return errValidateOld
+	}
+	if e.stopping() {
+		return errStopping
 	}
 	run.Reason = string(errCaddyConfig)
 	return errCaddyConfig
 }
 
-func (e *Engine) caddyValidates(ctx context.Context, ent UpdateEntry, image string) bool {
+// What a validate that can't tell says (cantTell: the entry stays update).
+const (
+	errValidateNew = cantTell("couldn't tell whether Caddy's config validates with the new image (Docker or compose didn't run the validate to its end, or it was cut short), so nothing was stopped")
+	errValidateOld = cantTell("couldn't tell whether Caddy's config validates: the new image refused it, but Docker or compose didn't run the old image's validate to its end (or it was cut short), so nothing was stopped")
+)
+
+// caddyValidates runs one validate, with image named by a scratch override
+// ("": the candidate on Caddy's own tag), bounded (validateTimeout) and cut
+// short by an engine stop. It passes when the validate exits 0, and refuses
+// only on caddy validate's own exit status, 1. Anything else can't tell: no
+// exit status (docker not run, the validate killed by its bound or a stop),
+// another exit status (a container killed, 137, say), or the scratch override
+// not written. Compose's own errors (no daemon, no such image, a file it
+// can't read, a container it can't start) exit 1 too (compose 5.8.1,
+// measured Dec 8), so those still read as a refusal: an exit status can't
+// tell them from the validate's.
+func (e *Engine) caddyValidates(ctx context.Context, ent UpdateEntry, image string) validated {
 	svc := ent.Services[0]
 	args := ent.composeArgs()
 	if image != "" {
 		scratch, err := e.scratchOverride(ent, []string{svc}, image)
 		if err != nil {
-			return false
+			return validateCantTell
 		}
 		defer os.Remove(scratch)
 		args = append(args, "-f", scratch)
 	}
 	args = append(args, "run", "--rm", "--no-deps", "-T", pullNever, svc,
 		"caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
-	_, err := e.Run.Run(ctx, "docker", args...)
-	return err == nil
+	c, cancel := e.untilStopping(ctx)
+	defer cancel()
+	c, cancelBound := context.WithTimeout(c, e.validateTimeout())
+	defer cancelBound()
+	_, err := e.Run.Run(c, "docker", args...)
+	var st exitCoder
+	switch {
+	case err == nil:
+		return validatePasses
+	case c.Err() != nil:
+		return validateCantTell // cut short: its bound, or an engine stop
+	case errors.As(err, &st) && st.ExitCode() == 1:
+		return validateRefuses
+	}
+	return validateCantTell
 }
 
 // plumbingApplied is apply-settings' word on Caddy or Tinyauth once it

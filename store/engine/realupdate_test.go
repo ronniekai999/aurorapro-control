@@ -115,11 +115,21 @@ func replace(name, body string) {
 
 func main() {
 	// Caddy's validate as compose run runs it (step 1.3): an image whose
-	// REFUSE is set refuses its config.
+	// REFUSE is set refuses its config; one whose VALIDATE_SLEEP names a
+	// duration takes that long first, and one whose VALIDATE_EXIT names a
+	// status exits with it.
 	if len(os.Args) > 2 && os.Args[1] == "caddy" && os.Args[2] == "validate" {
+		if d, err := time.ParseDuration(os.Getenv("VALIDATE_SLEEP")); err == nil {
+			time.Sleep(d)
+		}
 		if os.Getenv("REFUSE") != "" {
 			fmt.Fprintln(os.Stderr, "Error: adapting config using caddyfile: refused")
 			os.Exit(1)
+		}
+		if x := os.Getenv("VALIDATE_EXIT"); x != "" {
+			n := 0
+			fmt.Sscan(x, &n)
+			os.Exit(n)
 		}
 		fmt.Println("Valid configuration")
 		os.Exit(0)
@@ -2568,12 +2578,17 @@ func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
 
 // Caddy's validate (rule 4.5) through real compose 5.8.1: compose run takes
 // --pull=never and the engine's scratch override naming another image, its
-// exit says whether the image takes the config, the one-off container it
-// makes is gone after (so the dry-run guard that follows passes), and the
-// service's own container is never touched.
+// exit says whether the image takes the config (1, caddy validate's own, a
+// refusal; another status can't tell), the one-off container it makes is gone
+// after (so the dry-run guard that follows passes), and the service's own
+// container is never touched. A validate cut short by its bound can't tell,
+// and the one-off it leaves running (its compose client killed) troubles
+// nothing: the dry-run guard passes beside it, and Docker removes it once its
+// command exits (compose sets AutoRemove).
 func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
 	r := newReal(t, realOpts{services: []string{"homepage"},
-		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "REFUSE=1"}}})
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "REFUSE=1"},
+			"v3": {"APPV=3", "VALIDATE_EXIT=3"}, "v4": {"APPV=4", "VALIDATE_SLEEP=8s"}}})
 	before, ok := r.live("homepage")
 	if !ok || !before.Running {
 		t.Fatalf("homepage: %+v", before)
@@ -2584,18 +2599,36 @@ func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
 		return r.sh("ps", "-a", "-q", "--filter", "label=com.docker.compose.oneoff=True",
 			"--filter", "label=com.docker.compose.project.working_dir="+r.stackDir)
 	}
-	if !r.e.caddyValidates(r.ctx, ent, "") {
-		t.Error("v1, on the reference, refused")
+	if v := r.e.caddyValidates(r.ctx, ent, ""); v != validatePasses {
+		t.Errorf("v1, on the reference: %d", v)
 	}
 	r.sh("tag", r.img["v2"], r.ref) // the candidate on the reference, as rule 4.3 leaves it
-	if r.e.caddyValidates(r.ctx, ent, "") {
-		t.Error("v2, on the reference, passed")
+	if v := r.e.caddyValidates(r.ctx, ent, ""); v != validateRefuses {
+		t.Errorf("v2, on the reference: %d", v)
 	}
-	if !r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v1") {
-		t.Error("v1, named by the scratch override, refused")
+	if v := r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v1"); v != validatePasses {
+		t.Errorf("v1, named by the scratch override: %d", v)
+	}
+	if v := r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v3"); v != validateCantTell {
+		t.Errorf("v3, exiting 3: %d", v)
 	}
 	if o := oneOffs(); o != "" {
 		t.Errorf("one-off containers left: %s", o)
+	}
+	r.e.ValidateTimeout = 2 * time.Second
+	if v := r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v4"); v != validateCantTell {
+		t.Errorf("v4, cut short: %d", v)
+	}
+	if o := oneOffs(); o == "" {
+		t.Error("the validate cut short left no one-off running (the test sees nothing)")
+	}
+	if err := r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardUpdate); err != nil {
+		t.Errorf("the dry-run guard beside the one-off: %v", err)
+	}
+	for end := time.Now().Add(time.Minute); oneOffs() != ""; time.Sleep(time.Second) {
+		if time.Now().After(end) {
+			t.Fatalf("the one-off wasn't removed once it exited: %s", oneOffs())
+		}
 	}
 	if after, ok := r.live("homepage"); !ok || after.ID != before.ID || !after.Running {
 		t.Errorf("homepage was touched: %+v (was %+v)", after, before)

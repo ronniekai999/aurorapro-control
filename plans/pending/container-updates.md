@@ -264,7 +264,9 @@ These rules hold in every step below.
       naming its rollback tag). Either way a refusal runs the put-back and stops an Update
       all run; the entry reads `failed last time` when the old image passes (this image
       refuses the config), and `update` with "Caddy's config doesn't validate" when both
-      refuse (the config is what's wrong, not the image);
+      refuse (the config is what's wrong, not the image). A validate that can't tell (cut
+      short by its 2 minutes or a stop, not run, or ending with another exit status than
+      caddy validate's 1) is put back the same way, the entry `update` with those words;
    6. for an entry whose row copies nothing (Caddy, Homepage, Dozzle, the Beszel agent),
       skip this step. Otherwise: stop the container(s), check rule 6's paths and room
       again, stream and sync every database copy (rule 6), check each container is still
@@ -732,12 +734,24 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     /etc/caddy/Caddyfile --adapter caddyfile` (setup.sh's way, so its environment and mounts
     are the service's own) with the candidate on the tag and the old Caddy still running;
     on a refusal, the same command with a scratch override naming the rollback tag, as rule
-    4.5 says. Its probe: the Store tile's `/api/summary` through Caddy on the host (any HTTP answer on
+    4.5 says. Each validate is bounded (2 minutes) and cut short by an engine stop; only
+    caddy validate's own exit status (1) is a refusal, and anything else (cut short, no
+    exit status, another status) can't tell: put back, the entry `update` with those
+    words (compose's own errors exit 1 too, so they still read as a refusal; PR #54's
+    review round 1 leaves that open). The one-off container a killed compose client
+    leaves runs until its command exits, when Docker removes it, and compose's dry run
+    never names it (checked on compose 5.8.1, Dec 8). Its probe: the Store tile's
+    `/api/summary` through Caddy on the host (any HTTP answer on
     that route means Caddy is up: the page's own answers, its fixed 503 included, or Caddy's
     own 502 when the page's socket is down, so a page that's down never fails Caddy's
     update); a guarded host still answering with
-    Tinyauth's login (as `Prober.Address` checks); and `/API/SUMMARY` and `/api/summary?x`
-    still going to Tinyauth, so a new Caddy can't open a way past it. The guard checks first
+    Tinyauth's login (as `Prober.Address` checks); `/API/SUMMARY` and `/api/summary?x`
+    still going to Tinyauth, so a new Caddy can't open a way past it; and the stack's
+    domain's `/sonarr/` answered by Tinyauth's login too (the Store page's `forward_auth`
+    is inside an explicit `route`, so its order is fixed, while the domain's matcher-scoped
+    `forward_auth @tinyauth_admin`, DASH_HOST's, VPN_HOST's and every Store app's route run
+    first only by Caddy's default directive order, which `/sonarr/` stands for; Tinyauth
+    answers it whether or not Sonarr runs). The guard checks first
     ask Tinyauth itself (127.0.0.1:3010): when it doesn't answer, they read "can't tell",
     and the update ends put back with that reason, leaving the entry `update` rather than
     `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
@@ -752,7 +766,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     engine that callback before the engine's start-up `Recover`, which today runs first,
     so a Tinyauth put-back run at start has a gate to hand its result to); a change from page-on before the update to page-off after
     it counts as a failure and is put back (a page already off before it doesn't count, and
-    "can't tell" puts it back with that reason, leaving the entry `update`), and the check runs
+    "can't tell" puts it back with that reason, leaving the entry `update`; a config file
+    the new version reads counts as off, as an OAuth or LDAP setting does), and the check runs
     once more after the put-back, its result handed to the gate, so the failed version's
     answer doesn't keep the page off for an hour.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
@@ -1053,6 +1068,10 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 - Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010): `/api/healthcheck`, from
   Tinyauth's API docs (tinyauth.app/docs/reference/api); Phase 1's runbook checks it on
   the server before the deploy.
+- Step 1.3: how Caddy's validate tells compose's own errors from caddy validate's
+  refusal: both exit 1 (compose 5.8.1, Dec 8), so a compose or Docker failure on the
+  new image's validate followed by a pass on the old image's still marks a good Caddy
+  `failed last time` (PR #54's review round 1; the options are in that PR).
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
 

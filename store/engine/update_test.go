@@ -183,10 +183,17 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 	return "", nil, false
 }
 
+// exitStatus is a command's exit status as system.Exec's error carries it
+// (*exec.ExitError's ExitCode); the fake's other failures carry none.
+type exitStatus int
+
+func (s exitStatus) Error() string { return "exit status " + strconv.Itoa(int(s)) }
+func (s exitStatus) ExitCode() int { return int(s) }
+
 // composeRun is compose's run --rm --no-deps -T --pull=never <service>
-// <command>, for Caddy's validate (step 1.3): it refuses (exit 1) when the
-// image it runs, the one its compose files (or a scratch override of the
-// engine's) name, is in refuses.
+// <command>, for Caddy's validate (step 1.3): it refuses (exit status 1, as
+// caddy validate exits) when the image it runs, the one its compose files
+// (or a scratch override of the engine's) name, is in refuses.
 func (d *updDocker) composeRun(args []string) (string, error, bool) {
 	run := slices.Index(args, "run")
 	rest := args[run+1:]
@@ -220,7 +227,7 @@ func (d *updDocker) composeRun(args []string) (string, error, bool) {
 		}
 	}
 	if d.refuses[d.images[ref]] {
-		return "Error: adapting config using caddyfile: something", errors.New("exit 1"), true
+		return "Error: adapting config using caddyfile: something", exitStatus(1), true
 	}
 	return "Valid configuration\n", nil, true
 }

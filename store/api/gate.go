@@ -118,23 +118,28 @@ func (g *Gate) Check(ctx context.Context) error {
 
 // CheckNow is Check as the engine reads it (container updates 1.3: a
 // Tinyauth update is judged by it, and the check after its put-back clears
-// what a failed version left): on, off (an OAuth or LDAP setting), or can't
-// tell (anything else, a check cut short included). The gate keeps the
-// result, as it keeps any check's.
+// what a failed version left): on, off (an OAuth or LDAP setting, or a config
+// file: the page is off because of either, so a new Tinyauth that adds one
+// fails its update, never put back as can't tell and offered again by every
+// check), or can't tell (anything else, a check cut short included). The gate
+// keeps the result, as it keeps any check's; Watch still checks a config file
+// again within its retry, as it did.
 func (g *Gate) CheckNow(ctx context.Context) engine.GateState {
 	err := g.Check(ctx)
 	var nl NotLocalError
+	var cf ConfigFileError
 	switch {
 	case err == nil:
 		return engine.GateOn
-	case errors.As(err, &nl):
+	case errors.As(err, &nl), errors.As(err, &cf):
 		return engine.GateOff
 	}
 	return engine.GateCantTell
 }
 
-// isCantTell says whether a result is "can't tell" (an error that isn't a
-// setting found): those are checked again sooner.
+// isCantTell says whether a result is "can't tell" (an error that isn't an
+// OAuth or LDAP setting found): those are checked again sooner, a config
+// file among them (the engine can't read it).
 func isCantTell(err error) bool {
 	var nl NotLocalError
 	return err != nil && !errors.As(err, &nl)
@@ -190,6 +195,14 @@ func (e NotLocalError) Error() string {
 	return "Tinyauth has an OAuth or LDAP setting (" + e.Setting + "); the page takes local Tinyauth users only, since another kind of login could carry the same name"
 }
 
+// ConfigFileError is Tinyauth reading a config file, which the engine can't
+// check, so the page stays off.
+type ConfigFileError struct{ Setting string }
+
+func (e ConfigFileError) Error() string {
+	return "Tinyauth reads a config file (" + e.Setting + "), which the engine can't check, so the page stays off"
+}
+
 // The Docker templates print names only: each environment variable's name,
 // and each argument that starts with "-", up to any "=". A setting's value
 // never leaves Docker.
@@ -210,8 +223,9 @@ var (
 )
 
 // Check says whether Tinyauth has local users only: nil if so, a
-// NotLocalError naming the setting if not, any other error if it can't tell
-// (Docker doesn't answer, no such container, a config file it can't read).
+// NotLocalError naming the setting if not, a ConfigFileError naming the
+// setting when it reads a config file (which the engine can't read), any
+// other error if it can't tell (Docker doesn't answer, no such container).
 // Errors never carry a value.
 func (t Tinyauth) Check(ctx context.Context) error {
 	env, err := t.names(ctx, envNamesTemplate)
@@ -237,7 +251,7 @@ func (t Tinyauth) Check(ctx context.Context) error {
 	}
 	for _, n := range append(env, flags...) {
 		if configEnvRE.MatchString(n) || configFlagRE.MatchString(n) {
-			return fmt.Errorf("Tinyauth reads a config file (%s), which the engine can't check, so the page stays off", shown(n))
+			return ConfigFileError{Setting: shown(n)}
 		}
 	}
 	return nil
