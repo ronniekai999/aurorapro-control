@@ -36,7 +36,7 @@ type installedView struct {
 type activityView struct {
 	ID, App, AppName string
 	Badge, BadgeTone string
-	Kind             string // "Install", "Undo" or "Tile key"
+	Kind             string // "Install", "Undo", "Tile key", "Update", "Apply settings", or "Operation" for a kind the page doesn't know
 	Draft            bool   // a draft's op
 	Title            string // "Install Bazarr", "Undo Bazarr", "Tile key for Speedtest Tracker"
 	State, Tone      string // the state in words, and its colour: run, ok, bad, warn
@@ -124,15 +124,33 @@ func (p *Page) activityList(w http.ResponseWriter, r *http.Request) {
 }
 
 func newActivityView(op engine.Op, apps map[string]appView, i int) activityView {
-	av := activityView{ID: op.ID, App: op.App, AppName: op.App, Kind: "Install", Started: op.Started}
+	av := activityView{ID: op.ID, App: op.App, AppName: op.App, Kind: "Operation", Started: op.Started}
 	switch op.Kind {
+	case "install":
+		av.Kind = "Install"
 	case "remove":
 		av.Kind = "Undo"
 	case "tilekey":
 		av.Kind = "Tile key"
+	case "update":
+		av.Kind = "Update"
+	case "apply_settings":
+		av.Kind = "Apply settings"
 	}
 	a, known := apps[op.App]
 	switch {
+	case known && entryKind(op.Kind):
+		av.AppName, av.Badge, av.BadgeTone = a.Name, a.Badge, a.Tone
+		if opIDRE.MatchString(op.ID) {
+			av.Link = "/apps/" + op.App + "/ops/" + op.ID
+		}
+	case entryKind(op.Kind) && catalog.ValidID(op.App):
+		// An entry on the update list the catalog doesn't have: its op's
+		// page finds it by the op (entryOpApp).
+		av.Badge, av.BadgeTone = initials(op.App), draftTone(op.App)
+		if opIDRE.MatchString(op.ID) {
+			av.Link = "/apps/" + op.App + "/ops/" + op.ID
+		}
 	case known:
 		av.AppName, av.Badge, av.BadgeTone = a.Name, a.Badge, a.Tone
 		if opIDRE.MatchString(op.ID) {
@@ -149,8 +167,11 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 		av.Badge, av.BadgeTone = initials(op.App), tones[i%len(tones)]
 	}
 	av.Title = av.Kind + " " + av.AppName
-	if op.Kind == "tilekey" {
+	switch op.Kind {
+	case "tilekey":
 		av.Title = "Tile key for " + av.AppName
+	case "apply_settings":
+		av.Title = "Apply settings for " + av.AppName
 	}
 	if av.Draft {
 		av.Title += ", from a draft"
@@ -169,6 +190,10 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 		av.State, av.Tone = "Running", "run"
 	case "done":
 		av.State, av.Tone = "Done", "ok"
+		if entryKind(op.Kind) && len(op.Warnings) > 0 {
+			// It may not have applied anything (PR #51's review).
+			av.State, av.Tone = "Done, with warnings", "warn"
+		}
 	case "rolled_back":
 		av.State, av.Tone = "Failed, put back", "bad"
 	case "rollback_failed":

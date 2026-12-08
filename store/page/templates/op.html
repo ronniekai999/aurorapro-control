@@ -2,7 +2,7 @@
 {{$v := .}}
 {{with .App}}{{$o := $v.Op}}{{$a := .}}
 <nav class="crumbs" aria-label="Breadcrumb">
-<a href="/">Store</a><span aria-hidden="true">/</span><span>{{.Group}}</span><span aria-hidden="true">/</span>{{if .PageURL}}<a href="{{.PageURL}}">{{.Name}}</a>{{else}}<span>{{.Name}}</span>{{end}}<span aria-hidden="true">/</span><span aria-current="page">{{if eq $o.Kind "remove"}}Undo{{else if eq $o.Kind "tilekey"}}Tile key{{else}}Install{{end}}</span>
+<a href="/">Store</a><span aria-hidden="true">/</span><span>{{.Group}}</span><span aria-hidden="true">/</span>{{if .PageURL}}<a href="{{.PageURL}}">{{.Name}}</a>{{else}}<span>{{.Name}}</span>{{end}}<span aria-hidden="true">/</span><span aria-current="page">{{if eq $o.Kind "remove"}}Undo{{else if eq $o.Kind "tilekey"}}Tile key{{else if eq $o.Kind "update"}}Update{{else if eq $o.Kind "apply_settings"}}Apply settings{{else if eq $o.Kind "install"}}Install{{else}}Operation{{end}}</span>
 </nav>
 <div class="op" data-op data-status-url="{{$o.StatusURL}}" data-page-url="/apps/{{.ID}}/ops/{{$o.ID}}"{{if $o.Running}} data-running{{end}}>
 <section class="card card-glow banner tone-{{$o.Tone}}" aria-labelledby="op-title">
@@ -28,6 +28,9 @@
 {{else if $a.PageURL}}
 <a class="btn btn-secondary btn-name" href="{{$a.PageURL}}">{{$a.Name}}'s page</a>
 {{end}}
+{{else if or (eq $o.Kind "update") (eq $o.Kind "apply_settings")}}
+{{if $a.PageURL}}<a class="btn btn-primary btn-name" href="{{$a.PageURL}}">Back to {{$a.Name}}</a>{{end}}
+<a class="btn btn-secondary" href="/">Back to the catalog</a>
 {{else if eq $o.Kind "tilekey"}}
 <a class="btn btn-primary btn-name" href="/apps/{{$a.ID}}">Back to {{$a.Name}}</a>
 {{if $v.Dashboard}}<a class="btn btn-secondary" href="{{$v.Dashboard}}" target="_blank" rel="noopener noreferrer">See it on the dashboard</a>{{end}}
@@ -46,7 +49,7 @@
 </section>
 <div class="op-grid">
 <section class="card stack{{if $o.PutBack}} steps-undone{{end}}" aria-labelledby="steps-title">
-<div class="panel-head"><h2 id="steps-title">Steps</h2><span class="steps-count" data-steps-count>{{len $o.Steps}} done{{if $o.PutBack}}, then put back{{end}}</span></div>
+<div class="panel-head"><h2 id="steps-title">Steps</h2><span class="steps-count" data-steps-count>{{len $o.Steps}} done{{if and $o.PutBackDone (not $o.BringsUp)}}, then put back{{end}}</span></div>
 <template data-check>{{template "icon-check"}}</template>
 <ol class="steps" data-steps>
 {{range $o.Steps}}<li class="step step-done"><span class="step-dot" aria-hidden="true">{{template "icon-check"}}</span><span class="step-text"><span class="step-title">{{.Title}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
@@ -54,7 +57,7 @@
 {{if and (not $o.Steps) (not $o.Working)}}<li class="step step-none"><span class="step-text"><span class="step-detail">No step had finished.</span></span></li>{{end}}
 </ol>
 {{if $o.PutBack}}
-<h3 class="putback-head">Put back, last change first</h3>
+<h3 class="putback-head">{{if $o.BringsUp}}Recover brings it up with what its compose files name{{else}}Put back, last change first{{end}}</h3>
 <ol class="steps steps-putback">
 {{range $o.PutBack}}<li class="step {{if .Done}}step-back{{else}}step-left{{end}}"><span class="step-dot" aria-hidden="true">{{if .Done}}{{template "icon-undo"}}{{else}}{{template "icon-x"}}{{end}}</span><span class="step-text"><span class="step-title">{{.Title}}{{if not .Done}} (not done){{end}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
 {{end}}</ol>
