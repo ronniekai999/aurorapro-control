@@ -77,16 +77,15 @@ type pass struct {
 	recreated bool
 }
 
-func (e *Engine) putBack(ctx context.Context, op *Op) error {
+func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
 	run := op.Update
 	if run == nil {
 		return errors.New("the operation has no update record")
 	}
 	ent := run.Entry
-	if plumbingKind(ent) == probeTinyauth {
-		// Once more after the put-back, whatever it ends with, so the failed
-		// version's answer doesn't keep the Store page off for an hour.
-		defer e.gateAfterPutBack(ctx, op)
+	if gate := e.tinyauthGate(ent); gate != nil {
+		gate.Suspend()
+		defer func() { e.gateAfterPutBack(ctx, op, gate, err) }()
 	}
 	if err := e.halfMade(ctx, op, ent); err != nil {
 		return err
@@ -182,8 +181,8 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 		}
 		return fmt.Errorf("%s didn't answer after it was put back: %v", svc, err)
 	}
-	newRan := run.NewRan || run.Phase == phaseRecreating || run.Phase == phaseProbing
-	if ent.PutBackNote != "" && newRan {
+	mayHaveRun := run.NewRan || run.Phase == phaseRecreating || run.Phase == phaseProbing
+	if ent.PutBackNote != "" && mayHaveRun {
 		op.Warnings = append(op.Warnings, ent.PutBackNote)
 		e.logf(op.ID, "! %s", ent.PutBackNote)
 	}

@@ -66,9 +66,12 @@ type RouteProber interface {
 	// Answers is nil when Caddy gives any HTTP answer.
 	Answers(ctx context.Context, host, path string) error
 	// Guarded is nil when the answer is Tinyauth's: a redirect to its
-	// login for this address, or a 401 carrying its header.
+	// login for this address, or a 401 carrying its header. A request with
+	// no HTTP answer returns ErrGuardUnavailable.
 	Guarded(ctx context.Context, host, path string) error
 }
+
+var ErrGuardUnavailable = errors.New("the guarded route didn't give an HTTP answer")
 
 // FrontProber asks a front page on the address Docker publishes it at, as a
 // draft's app's front page is asked (a redirect to a login answers).
@@ -103,11 +106,14 @@ func (g GateState) word() string {
 	return pageCantTell
 }
 
-// PageGate runs the Store page's local-users check now and hands its result
-// to the gate (store/api's Gate.Check): the API gives the engine one at start,
-// before the start-up recover, since api imports engine and not the other way.
+// PageGate runs the Store page's local-users check. Suspend closes the page
+// before Tinyauth changes and prevents ordinary checks from clearing it.
+// CheckNow records the active container's result even while suspended, and
+// Resume makes that result available to the page.
 type PageGate interface {
 	CheckNow(ctx context.Context) GateState
+	Suspend()
+	Resume()
 }
 
 // cantTell is a check that couldn't tell (Tinyauth or Caddy not answering,
@@ -121,8 +127,8 @@ func (c cantTell) Error() string { return string(c) }
 const (
 	errCaddyConfig  = fixedErr("Caddy's config doesn't validate, with the new image or the old one, so nothing was stopped: the config is what to fix")
 	errCaddyRefuses = fixedErr("the new Caddy image refuses its config (the old image validates it), so nothing was stopped")
-	errNoGate       = fixedErr("the engine has no way to run the Store page's check here, so Tinyauth isn't updated")
-	errPageOff      = fixedErr("the Store page's check finds an OAuth or LDAP setting in the new Tinyauth, so the page would be off")
+	errNoGate       = fixedErr("the engine has no way to run the Store page's check here, so Tinyauth isn't changed")
+	errPageOff      = fixedErr("the Store page's check finds an OAuth or LDAP setting or a config file in the new Tinyauth, so the page would be off")
 	errNoProbe      = fixedErr("the Store doesn't know how to ask this entry whether it answers")
 )
 
@@ -136,11 +142,20 @@ func plumbingKind(ent UpdateEntry) string {
 	return ""
 }
 
+func (e *Engine) tinyauthGate(ent UpdateEntry) PageGate {
+	if plumbingKind(ent) == probeTinyauth {
+		return e.Gate
+	}
+	return nil
+}
+
 // guardChecks is step 1.3's: Tinyauth answering on its own address first
 // (else they can't tell), then the Store tile's route through Caddy, then
 // each guarded address answered by Tinyauth's login. kind is the entry being
 // judged: for Tinyauth's, Caddy not answering can't tell either.
 func (e *Engine) guardChecks(ctx context.Context, kind string) error {
+	const authUnavailable = cantTell("couldn't tell whether Caddy's sites still ask for Tinyauth's login: Tinyauth didn't answer on " + render.TinyauthAddr)
+	const caddyUnavailable = cantTell("couldn't tell whether Caddy's sites still ask for Tinyauth's login: Caddy didn't answer")
 	rp, ok := e.Probe.(RouteProber)
 	if !ok {
 		return cantTell("couldn't tell whether Caddy's sites still ask for Tinyauth's login: the engine can't ask them")
@@ -150,17 +165,25 @@ func (e *Engine) guardChecks(ctx context.Context, kind string) error {
 		return cantTell("couldn't tell whether Caddy's sites still ask for Tinyauth's login: the stack's domain couldn't be read")
 	}
 	if err := e.healthAt(ctx, render.TinyauthAddr, tinyauthHealth); err != nil {
-		return cantTell("couldn't tell whether Caddy's sites still ask for Tinyauth's login: Tinyauth didn't answer on " + render.TinyauthAddr)
+		return authUnavailable
 	}
 	host := storeHost(st.Domain)
 	if err := rp.Answers(ctx, host, summaryPath); err != nil {
 		if kind == probeTinyauth {
-			return cantTell("couldn't tell whether Caddy's sites still ask for Tinyauth's login: Caddy didn't answer")
+			return caddyUnavailable
 		}
 		return fmt.Errorf("Caddy didn't answer the Store tile's route: %v", err)
 	}
 	for _, a := range guardedAddrs(st.Domain) {
 		if err := rp.Guarded(ctx, a.host, a.path); err != nil {
+			// Either dependency may have dropped since the first checks. In
+			// particular, Caddy can answer 502 when Tinyauth stops responding.
+			if e.healthAt(ctx, render.TinyauthAddr, tinyauthHealth) != nil {
+				return authUnavailable
+			}
+			if kind == probeTinyauth && (errors.Is(err, ErrGuardUnavailable) || rp.Answers(ctx, a.host, a.path) != nil) {
+				return caddyUnavailable
+			}
 			return fmt.Errorf("https://%s%s doesn't ask for Tinyauth's login: %v", a.host, a.path, err)
 		}
 	}
@@ -221,11 +244,11 @@ func (e *Engine) judgeGate(ctx context.Context, op *Op) error {
 // gateAfterPutBack runs the page's check once more after a Tinyauth
 // put-back, so the failed version's answer doesn't keep the page off for an
 // hour (the gate's next check).
-func (e *Engine) gateAfterPutBack(ctx context.Context, op *Op) {
-	if e.Gate == nil {
-		return
+func (e *Engine) gateAfterPutBack(ctx context.Context, op *Op, gate PageGate, err error) {
+	e.logf(op.ID, "→ the Store page's check after the put-back: %s", gateWords(gate.CheckNow(ctx).word()))
+	if err == nil {
+		gate.Resume()
 	}
-	e.logf(op.ID, "→ the Store page's check after the put-back: %s", gateWords(e.Gate.CheckNow(ctx).word()))
 }
 
 func gateWords(w string) string {
@@ -233,7 +256,7 @@ func gateWords(w string) string {
 	case pageOn:
 		return "on (Tinyauth has local users only)"
 	case pageOff:
-		return "off (an OAuth or LDAP setting)"
+		return "off (an OAuth or LDAP setting or a config file)"
 	}
 	return "couldn't tell"
 }
@@ -351,9 +374,7 @@ func (e *Engine) caddyValidates(ctx context.Context, ent UpdateEntry, image stri
 	return validateCantTell
 }
 
-// plumbingApplied is apply-settings' word on Caddy or Tinyauth once it
-// answers: the guard checks, and for Tinyauth the page's check (handed to
-// the gate), as warnings (the op ends done whatever they say).
+// plumbingApplied reports guard failures as apply-settings warnings.
 func (e *Engine) plumbingApplied(ctx context.Context, op *Op) {
 	kind := plumbingKind(op.Apply.Entry)
 	if kind == "" {
@@ -362,13 +383,20 @@ func (e *Engine) plumbingApplied(ctx context.Context, op *Op) {
 	if err := e.guardChecks(ctx, kind); err != nil {
 		e.applyWarn(op, fmt.Sprintf("after its settings were applied: %v", err))
 	}
-	if kind != probeTinyauth || e.Gate == nil {
+}
+
+// gateAfterApply checks the active settings even if settings_up had to
+// fall back to starting the existing container, or its health check failed.
+func (e *Engine) gateAfterApply(ctx context.Context, op *Op) {
+	gate := e.tinyauthGate(op.Apply.Entry)
+	if gate == nil {
 		return
 	}
-	switch e.Gate.CheckNow(ctx) {
+	switch gate.CheckNow(ctx) {
 	case GateOff:
-		e.applyWarn(op, "the Store page's check finds an OAuth or LDAP setting in Tinyauth now, so the page is off")
+		e.applyWarn(op, "the Store page's check finds an OAuth or LDAP setting or a config file in Tinyauth now, so the page is off")
 	case GateCantTell:
 		e.applyWarn(op, "the Store page's check couldn't read Tinyauth's settings now, so the page is off until it can")
 	}
+	gate.Resume()
 }

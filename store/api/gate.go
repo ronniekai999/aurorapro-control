@@ -34,15 +34,19 @@ type Gate struct {
 	Probe func(context.Context) error
 	Log   func(string)
 
-	checking sync.Mutex // one check at a time, so results are recorded in order
+	initCheck sync.Once
+	checking  chan struct{} // a check can time out waiting its turn
 
-	mu   sync.Mutex
-	err  error
-	set  bool
-	wake chan struct{} // told when a result is "can't tell", so Watch retries soon
+	mu         sync.Mutex
+	err        error
+	set        bool
+	suspended  bool
+	generation uint64        // discards checks spanning a container replacement
+	wake       chan struct{} // told when a result is "can't tell", so Watch retries soon
 }
 
 var errNotChecked = errors.New("the engine hasn't checked Tinyauth's settings yet")
+var errGateSuspended = errors.New("the Store page is off while Tinyauth is being changed or waiting to be put back")
 
 // Err is why the page may not be answered now, or nil.
 func (g *Gate) Err() error {
@@ -51,6 +55,13 @@ func (g *Gate) Err() error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.errLocked()
+}
+
+func (g *Gate) errLocked() error {
+	if g.suspended {
+		return errGateSuspended
+	}
 	if !g.set {
 		return errNotChecked
 	}
@@ -63,15 +74,43 @@ func (g *Gate) Err() error {
 func (g *Gate) Set(err error) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.setLocked(err)
+}
+
+func (g *Gate) setLocked(err error) bool {
 	changed := !g.set || (g.err == nil) != (err == nil) || (err != nil && g.err.Error() != err.Error())
 	g.err, g.set = err, true
 	if isCantTell(err) {
-		select {
-		case g.wakeLocked() <- struct{}{}:
-		default: // Watch has been told already
-		}
+		g.wakeWatch()
 	}
 	return changed
+}
+
+func (g *Gate) wakeWatch() {
+	select {
+	case g.wakeLocked() <- struct{}{}:
+	default: // Watch has been told already
+	}
+}
+
+// Suspend closes the page before Tinyauth can be replaced. Only the engine's
+// explicit checks record a result until it resumes the gate.
+func (g *Gate) Suspend() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.suspended = true
+	g.generation++
+	g.err, g.set = nil, false
+}
+
+// Resume uses the engine's check of the active Tinyauth, or stays closed if
+// that check didn't finish. Watch can refresh the gate again from here.
+func (g *Gate) Resume() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.suspended = false
+	g.generation++
+	g.wakeWatch()
 }
 
 func (g *Gate) wakeLocked() chan struct{} {
@@ -92,13 +131,28 @@ var errCheckCut = errors.New("the engine's check of Tinyauth's settings didn't f
 // error (it fails closed). With no Probe, it returns what the gate already
 // says.
 func (g *Gate) Check(ctx context.Context) error {
+	return g.check(ctx, false)
+}
+
+func (g *Gate) check(ctx context.Context, explicit bool) error {
 	if g == nil || g.Probe == nil {
 		return g.Err()
 	}
-	g.checking.Lock()
-	defer g.checking.Unlock()
+	g.initCheck.Do(func() { g.checking = make(chan struct{}, 1) })
+	select {
+	case g.checking <- struct{}{}:
+		defer func() { <-g.checking }()
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
+	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
+	}
+	g.mu.Lock()
+	suspended, generation := g.suspended, g.generation
+	g.mu.Unlock()
+	if suspended && !explicit {
+		return errGateSuspended
 	}
 	c, cancel := context.WithTimeout(ctx, time.Minute)
 	err := g.Probe(c)
@@ -106,7 +160,14 @@ func (g *Gate) Check(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
 	}
-	if g.Set(err) && g.Log != nil {
+	g.mu.Lock()
+	if generation != g.generation {
+		g.mu.Unlock()
+		return errGateSuspended
+	}
+	changed := g.setLocked(err)
+	g.mu.Unlock()
+	if changed && g.Log != nil && (!suspended || err != nil) {
 		if err == nil {
 			g.Log("Store page: on (Tinyauth has local users only)")
 		} else {
@@ -125,7 +186,7 @@ func (g *Gate) Check(ctx context.Context) error {
 // keeps the result, as it keeps any check's; Watch still checks a config file
 // again within its retry, as it did.
 func (g *Gate) CheckNow(ctx context.Context) engine.GateState {
-	err := g.Check(ctx)
+	err := g.check(ctx, true)
 	var nl NotLocalError
 	var cf ConfigFileError
 	switch {
@@ -146,7 +207,10 @@ func isCantTell(err error) bool {
 }
 
 // cantTell says whether the last result was "can't tell".
-func (g *Gate) cantTell() bool { return isCantTell(g.Err()) }
+func (g *Gate) cantTell() bool {
+	err := g.Err()
+	return err != errGateSuspended && isCantTell(err)
+}
 
 // Watch checks again until ctx ends: every interval, or after retry while
 // the last result was "can't tell" (Docker didn't answer, say). A "can't

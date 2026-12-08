@@ -227,7 +227,7 @@ func (h HTTP) Key(ctx context.Context, port int, path, key string) error {
 func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool) error {
 	c, done := h.viaCaddy(host)
 	defer done()
-	if err := guarded(ctx, c, host, "/"); err != nil {
+	if _, err := guarded(ctx, c, host, "/"); err != nil {
 		return err
 	}
 	if !public {
@@ -271,34 +271,34 @@ func (h HTTP) viaCaddy(host string) (*http.Client, func()) {
 // browsers from API clients by their User-Agent and Accept), and it must be
 // answered by Tinyauth: a redirect to its login page that names this address
 // to come back to, or a 401 carrying Tinyauth's X-Tinyauth-Location header.
-func guarded(ctx context.Context, c *http.Client, host, path string) error {
+func guarded(ctx context.Context, c *http.Client, host, path string) (answered bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+path, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("Accept", "text/html")
 	req.Header.Set("User-Agent", browserUA)
 	resp, err := c.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
 		if resp.Header.Get("X-Tinyauth-Location") == "" {
-			return fmt.Errorf("answered 401, but not as Tinyauth does (no X-Tinyauth-Location)")
+			return true, fmt.Errorf("answered 401, but not as Tinyauth does (no X-Tinyauth-Location)")
 		}
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		// Tinyauth sends a visitor to its login page, naming where to come
 		// back to: <its address>/login?redirect_uri=https://<host>/...
 		loc, err := url.Parse(resp.Header.Get("Location"))
 		if err != nil || loc.Path != "/login" || !strings.HasPrefix(loc.Query().Get("redirect_uri"), "https://"+host+"/") {
-			return fmt.Errorf("redirected somewhere other than the Tinyauth login for this address (%d)", resp.StatusCode)
+			return true, fmt.Errorf("redirected somewhere other than the Tinyauth login for this address (%d)", resp.StatusCode)
 		}
 	default:
-		return fmt.Errorf("answered %d without asking for the Tinyauth login", resp.StatusCode)
+		return true, fmt.Errorf("answered %d without asking for the Tinyauth login", resp.StatusCode)
 	}
-	return nil
+	return true, nil
 }
 
 // Answers asks Caddy on the host for https://<host><path> (container updates
@@ -326,5 +326,9 @@ func (h HTTP) Answers(ctx context.Context, host, path string) error {
 func (h HTTP) Guarded(ctx context.Context, host, path string) error {
 	c, done := h.viaCaddy(host)
 	defer done()
-	return guarded(ctx, c, host, path)
+	answered, err := guarded(ctx, c, host, path)
+	if !answered {
+		return fmt.Errorf("%w: %v", engine.ErrGuardUnavailable, err)
+	}
+	return err
 }

@@ -752,7 +752,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     `forward_auth @tinyauth_admin`, DASH_HOST's, VPN_HOST's and every Store app's route run
     first only by Caddy's default directive order, which `/sonarr/` stands for; Tinyauth
     answers it whether or not Sonarr runs). The guard checks first
-    ask Tinyauth itself (127.0.0.1:3010): when it doesn't answer, they read "can't tell",
+    ask Tinyauth itself (127.0.0.1:3010), and ask it again if a guarded route fails.
+    When it doesn't answer, they read "can't tell",
     and the update ends put back with that reason, leaving the entry `update` rather than
     `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
     put-back's probe of the old Caddy is the summary route alone, so a Tinyauth outage
@@ -764,12 +765,15 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     to the gate (through a callback the API gives the engine at start: `api` imports
     `engine`, not the other way; `cmd/aurora-store/main.go` makes the gate and hands the
     engine that callback before the engine's start-up `Recover`, which today runs first,
-    so a Tinyauth put-back run at start has a gate to hand its result to); a change from page-on before the update to page-off after
-    it counts as a failure and is put back (a page already off before it doesn't count, and
-    "can't tell" puts it back with that reason, leaving the entry `update`; a config file
-    the new version reads counts as off, as an OAuth or LDAP setting does), and the check runs
-    once more after the put-back, its result handed to the gate, so the failed version's
-    answer doesn't keep the page off for an hour.
+    so a Tinyauth put-back run at start can check the restored container). When the page
+    was on before the update, off after counts as a failure and "can't tell" after puts
+    it back with that reason, leaving the entry `update`. A config file counts as off,
+    as an OAuth or LDAP setting does. A result of off or "can't tell" before the update
+    allows it to proceed. Caddy not answering a guarded request while judging Tinyauth
+    also counts as "can't tell". Keep the Store page closed throughout a Tinyauth
+    replacement, apply-settings or put-back, even if a periodic check runs meanwhile.
+    After the change, check the active Tinyauth again before resuming page access.
+    A failed put-back keeps the page closed until recovery or abandonment.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
     override file (Dec 5), and its `env_file: ./wg-easy-init.env` (`required: false`) is
     deleted by setup.sh after setup; either can read `settings changed`, which

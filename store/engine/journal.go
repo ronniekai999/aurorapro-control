@@ -664,6 +664,11 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 			continue
 		}
 		if atStart && op.Kind == "update" && op.State == "rollback_failed" {
+			if op.Update != nil {
+				if gate := e.tinyauthGate(op.Update.Entry); gate != nil {
+					gate.Suspend()
+				}
+			}
 			errs = append(errs, fmt.Errorf("update %s ended rollback_failed, and the engine's start leaves it as it is; read aurora-store status %s, then run aurora-store recover", op.App, op.ID))
 			continue
 		}
@@ -750,6 +755,12 @@ func (e *Engine) Abandon(id, note string) error {
 	}
 	if e.unsaved != nil && e.unsaved.ID == id {
 		e.clearUnsaved()
+	}
+	if op.App == probeTinyauth && (op.Update != nil || op.Apply != nil) && e.Gate != nil {
+		// Discard any result left by the interrupted operation. The next
+		// gate check will inspect the container the operator leaves in place.
+		e.Gate.Suspend()
+		e.Gate.Resume()
 	}
 	return nil
 }

@@ -19,9 +19,10 @@ import (
 // fakeGate is the Store page's Tinyauth check as the engine sees it: each
 // CheckNow answers the next of states (the last one stays).
 type fakeGate struct {
-	mu     sync.Mutex
-	states []GateState
-	calls  int
+	mu        sync.Mutex
+	states    []GateState
+	calls     int
+	suspended bool
 }
 
 func (g *fakeGate) CheckNow(context.Context) GateState {
@@ -42,6 +43,24 @@ func (g *fakeGate) count() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.calls
+}
+
+func (g *fakeGate) Suspend() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.suspended = true
+}
+
+func (g *fakeGate) Resume() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.suspended = false
+}
+
+func (g *fakeGate) isSuspended() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.suspended
 }
 
 // plumbingFixture is updFixture with a prober, short waits, the stack's
@@ -295,8 +314,13 @@ func TestTinyauthsUpdateChecksTheGateBeforeAndAfter(t *testing.T) {
 		"can't tell, then off": {[]GateState{GateCantTell, GateOff}, "done", StateCurrent, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, _, p, g := plumbingFixture(t, "tinyauth")
+			e, d, p, g := plumbingFixture(t, "tinyauth")
 			g.states = c.states
+			d.onUp = func([]string) {
+				if !g.isSuspended() {
+					t.Error("the page was open while a Tinyauth container was coming up")
+				}
+			}
 			op, _ := updateOf(t, e, "tinyauth")
 			if op.State != c.state {
 				t.Fatalf("update: %s (%s)", op.State, op.Error)
@@ -306,6 +330,9 @@ func TestTinyauthsUpdateChecksTheGateBeforeAndAfter(t *testing.T) {
 			}
 			if n := g.count(); n != c.checks {
 				t.Errorf("the gate was checked %d times, want %d", n, c.checks)
+			}
+			if g.isSuspended() {
+				t.Error("the operation finished without restoring normal gate checks")
 			}
 			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary"}, guardedAsks()...)...)
 		})
@@ -354,6 +381,9 @@ func TestATinyauthPutBackAtStartReachesTheGate(t *testing.T) {
 	if _, err := updateOf(t, e, "tinyauth"); !errors.Is(err, errCrash) {
 		t.Fatalf("update: %v", err)
 	}
+	if !g.isSuspended() {
+		t.Fatal("the page was open during an interrupted update")
+	}
 	e.crash = nil
 	before := g.count()
 	if errs := e.RecoverAtStart(context.Background()); len(errs) != 0 {
@@ -362,8 +392,44 @@ func TestATinyauthPutBackAtStartReachesTheGate(t *testing.T) {
 	if g.count() <= before {
 		t.Error("the start-up put-back didn't check the gate")
 	}
+	if g.isSuspended() {
+		t.Error("normal gate checks didn't resume after recovery")
+	}
 	if c := d.container("tinyauth"); c.id == iid("e") || !c.running {
 		t.Errorf("tinyauth: %+v", c)
+	}
+}
+
+func TestAPlumbingDependencyCanDropDuringAGuardedRequest(t *testing.T) {
+	for _, entry := range []string{"caddy", "tinyauth"} {
+		t.Run(entry, func(t *testing.T) {
+			e, d, p, _ := plumbingFixture(t, entry)
+			var active, authDown atomic.Bool
+			d.onUp = func([]string) { active.Store(true) }
+			p.answer = func(addr, _ string) error {
+				if addr == "127.0.0.1:3010" && authDown.Load() {
+					return errors.New("connection refused")
+				}
+				return nil
+			}
+			p.guard = func(_, _ string) error {
+				if !active.Load() {
+					return nil
+				}
+				if entry == "caddy" {
+					authDown.Store(true)
+					return errors.New("answered 502 without asking for Tinyauth's login")
+				}
+				return ErrGuardUnavailable
+			}
+			op, err := updateOf(t, e, entry)
+			if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "couldn't tell") {
+				t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+			}
+			if s := stateOf(t, e, entry); s.State != StateUpdate || s.Failed != "" {
+				t.Fatalf("the candidate was blamed for the dependency's outage: %+v", s)
+			}
+		})
 	}
 }
 
@@ -580,16 +646,24 @@ func TestApplySettingsOfTinyauthChecksTheGuardsAndTheGate(t *testing.T) {
 		warn string // "" for none
 	}{
 		"on":         {GateOn, ""},
-		"off":        {GateOff, "finds an OAuth or LDAP setting in Tinyauth now"},
+		"off":        {GateOff, "finds an OAuth or LDAP setting or a config file in Tinyauth now"},
 		"can't tell": {GateCantTell, "couldn't read Tinyauth's settings now"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, d, p, g := plumbingFixture(t, "tinyauth")
 			g.states = []GateState{c.gate}
+			d.onUp = func([]string) {
+				if !g.isSuspended() {
+					t.Error("the page was open while Tinyauth's settings were taking effect")
+				}
+			}
 			before := g.count()
 			op := applyPlumbing(t, e, d, "tinyauth")
 			if n := g.count() - before; n != 1 {
 				t.Errorf("the gate was checked %d times, want 1", n)
+			}
+			if g.isSuspended() {
+				t.Error("apply-settings finished without restoring normal gate checks")
 			}
 			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary"}, guardedAsks()...)...)
 			warnings := strings.Join(op.Warnings, " | ")

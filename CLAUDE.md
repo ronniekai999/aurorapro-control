@@ -159,10 +159,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   route is root's until it's marked; any other caller nothing. It answers the page only
   while Tinyauth has local users only, which it checks by setting names (never values) at
   its start, every hour, within a minute after any check that couldn't tell, before and
-  after a Tinyauth update and after its put-back, after a Tinyauth apply-settings has
-  made its container again and waited for its probe, and after its `settings_up` has,
-  when that brings it up with compose (container updates 1.3; none when an engine stop
-  ends that wait), and again
+  after a Tinyauth update, after its put-back, and after apply-settings or `settings_up`
+  (container updates 1.3). The page stays closed during each Tinyauth container change
+  and put-back. Ordinary checks cannot reopen it during that time. A failed put-back
+  keeps it closed pending recovery or abandonment, including across an engine restart.
+  The engine also checks
   right before a page install, remove, discard or tile key (on its own lifetime and bound;
   only a check that found local users only lets it run): an OAuth or LDAP setting, a
   config file, or no answer from Docker means 503 `page_off` for the page. Each op
@@ -447,9 +448,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates, from step 1.3: Caddy, Tinyauth, wg-easy and the monitoring entries
   update and apply settings too. wg-easy's probe is its web port's front page on the
   address Docker publishes (127.0.0.1:51821; a redirect to its login answers); the
-  monitoring entries' is running without a restart for 60 s, and a put-back of AutoKuma
-  after its new version ran says its Uptime Kuma monitors may have been made again from
-  its monitor files, their history lost (its `put_back_note`). Caddy (rule 4.5): before
+  monitoring entries' is running without a restart for 60 s. A put-back of AutoKuma
+  after its new version may have run warns that any monitors it deleted can be made again
+  from its files, and deleted monitors lose their history. Caddy (rule 4.5): before
   anything stops, its live config is validated with the candidate on its tag while the
   old Caddy runs (`docker compose run --rm --no-deps -T --pull=never caddy caddy
   validate --config /etc/caddy/Caddyfile --adapter caddyfile`, setup.sh's way; its
@@ -489,8 +490,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `cmd/aurora-store` hands the engine before its start-up recover, `Engine.Gate`),
   against what that check said before the update: on before and off after (an OAuth or
   LDAP setting, or a config file the new version reads, which the gate's check can't
-  read: `store/api`'s `ConfigFileError`) fails it; off or can't tell before doesn't
-  count; can't tell after puts it back. Whatever keeps a check from telling (Tinyauth
+  read: `store/api`'s `ConfigFileError`) fails it; on before and can't tell after puts
+  it back without marking the image. Off or can't tell before is allowed. Whatever keeps a check from telling (Tinyauth
   not answering for Caddy's update, Caddy not answering for Tinyauth's, the page's check
   unable to read Tinyauth's settings) puts the update back with those words and the
   entry `update`, never `failed last time`, so an outage of one never marks a good image

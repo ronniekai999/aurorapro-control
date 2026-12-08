@@ -107,6 +107,8 @@ func (e *Engine) applyPrecheck(ctx context.Context, name string) (*ApplyRun, err
 		return nil, err
 	case !ok:
 		return nil, fmt.Errorf("%s isn't on the Store's update list", clipID(name))
+	case plumbingKind(ent) == probeTinyauth && e.Gate == nil:
+		return nil, errNoGate
 	}
 	var made, running string
 	cs := map[string]container{}
@@ -164,6 +166,9 @@ func (e *Engine) applyPrecheck(ctx context.Context, name string) (*ApplyRun, err
 func (e *Engine) applySettings(ctx context.Context, op *Op) error {
 	run := op.Apply
 	ent := run.Entry
+	if gate := e.tinyauthGate(ent); gate != nil {
+		gate.Suspend()
+	}
 	// No stop check here: none could start it (ApplySettings checks before
 	// journaling), and compose's recreate is a step that finishes; the probe
 	// wait ends early on a stop.
@@ -208,8 +213,6 @@ func (e *Engine) probeApplied(ctx context.Context, op *Op, when string) {
 			e.applyWarn(op, fmt.Sprintf("%s didn't answer after its settings were applied%s: %v; its new settings stay (there's nothing to put back: fix them and run apply-settings again)", svc, when, err))
 		}
 	}
-	// Caddy and Tinyauth (step 1.3): the guard checks, and Tinyauth's page
-	// check, as warnings.
 	e.plumbingApplied(ctx, op)
 }
 
@@ -222,6 +225,7 @@ func (e *Engine) applyWarn(op *Op, w string) {
 // rollback_failed): its settings_up reads done, and the list reads the
 // entry again from its containers as they are.
 func (e *Engine) endApply(ctx context.Context, op *Op) error {
+	e.gateAfterApply(ctx, op)
 	for i := range op.Undo {
 		op.Undo[i].Done = true
 	}
@@ -252,6 +256,7 @@ func (e *Engine) rollbackApply(ctx context.Context, op *Op, cause error) error {
 		op.Undo[i].Done = true
 	}
 	e.recheckEntry(ctx, op.App)
+	e.gateAfterApply(ctx, op)
 	return e.finish(op)
 }
 
@@ -270,6 +275,9 @@ func (e *Engine) rollbackApply(ctx context.Context, op *Op, cause error) error {
 func (e *Engine) settingsUp(ctx context.Context, op *Op) {
 	run := op.Apply
 	ent := run.Entry
+	if gate := e.tinyauthGate(ent); gate != nil {
+		gate.Suspend()
+	}
 	why := ""
 	if err := e.halfMade(ctx, op, ent); err != nil {
 		why = err.Error()

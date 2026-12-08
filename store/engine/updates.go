@@ -144,7 +144,7 @@ func (e *Engine) stackEntries() []UpdateEntry {
 			Settings: settings, Copies: stackRows[name], Probes: one(name, probeRunning)}
 	}
 	autokuma := monitoring("autokuma", "/data")
-	autokuma.PutBackNote = "AutoKuma's new version ran: if it deleted the Uptime Kuma monitors it made (ON_DELETE: delete), the old one has made them again from its monitor files, with their history lost"
+	autokuma.PutBackNote = "If the new AutoKuma deleted Uptime Kuma monitors (ON_DELETE: delete), the old version can recreate them from its monitor files. Their previous history is lost if they were deleted."
 	caddy := media("caddy", []string{"caddy"}, "", one("caddy", UpdateProbe{Kind: probeCaddy}))
 	caddy.Group = GroupPlumbing
 	wg := media("wg-easy", []string{"wg-easy"}, "/etc/wireguard", one("wg-easy", UpdateProbe{Kind: probeFront, Port: 51821}))

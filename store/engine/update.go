@@ -167,6 +167,9 @@ func (e *Engine) Update(ctx context.Context, name, running, candidate string, by
 		}
 		return *op, e.rollback(ctx, op, err)
 	}
+	if gate := e.tinyauthGate(run.Entry); gate != nil {
+		gate.Resume()
+	}
 	if err := e.setEntryAfter(op, StateCurrent); err != nil {
 		e.logf(op.ID, "! the update list couldn't be written (%v); the next check reads it again", err)
 	}
@@ -274,6 +277,9 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		// What the Store page's check says before the update (step 1.3): a
 		// page on now and off after counts as a failure.
 		run.PageBefore = e.Gate.CheckNow(ctx).word()
+		if ctx.Err() != nil {
+			return nil, fixedErr("the Store page's check didn't finish within the update's preflight time limit")
+		}
 	}
 	for _, svc := range ent.Services {
 		self, err := e.selfUpdating(ctx, ent, svc)
@@ -427,6 +433,9 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	}
 	if err := e.setPhase(op, phaseTagged); err != nil {
 		return err
+	}
+	if gate := e.tinyauthGate(ent); gate != nil {
+		gate.Suspend()
 	}
 	if _, err := e.Run.Run(ctx, "docker", "tag", run.Candidate, run.Ref); err != nil {
 		return fixedErr("its new image couldn't be tagged onto its reference")
