@@ -677,6 +677,7 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	shownState(&op, held)
+	forCaller(r, &op)
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
 }
 
@@ -870,7 +871,7 @@ func (s *Server) abandon(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 	var ops []engine.Op
 	held, err := s.heldAround(func() (err error) {
 		ops, err = s.Engine.Activity(50)
@@ -885,6 +886,7 @@ func (s *Server) activity(w http.ResponseWriter, _ *http.Request) {
 	}
 	for i := range ops {
 		shownState(&ops[i], held)
+		forCaller(r, &ops[i])
 	}
 	reply(w, 200, ops)
 }
