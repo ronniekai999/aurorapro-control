@@ -126,7 +126,7 @@ jobs:
     # published sha256, put in place of the runner's own (its image brought
     # 28.0.4 on Dec 7) under the runner's systemd units, and switched to the
     # containerd image store, as the server's is; compose 5.8.1 (the
-    # server's, Dec 6), a registry:2 the update check asks, buildx for a
+    # server's, Dec 6), disposable registry:2 containers, buildx for a
     # multi-platform index, bindfs for a filesystem without rename flags, and
     # root (rule 9 wants the stack's project root's). The runner is a
     # throwaway VM, so its daemon is the tests' scratch daemon; they refuse
@@ -209,15 +209,9 @@ jobs:
           sudo install -D -m 755 /tmp/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
           [ "$(sudo docker compose version --short)" = "5.8.1" ] || { sudo docker compose version; echo "root's docker compose isn't 5.8.1"; exit 1; }
           docker buildx version
-          # registry:2, pinned by its index digest.
-          docker run -d --name scratch-registry -p 127.0.0.1:5000:5000 registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-          for i in $(seq 30); do curl -fsS http://127.0.0.1:5000/v2/ >/dev/null && break; sleep 1; done
-          curl -fsS http://127.0.0.1:5000/v2/ >/dev/null
-          # 1.1's test pulls an image by its digest: one pushed here, away
-          # from Docker Hub's anonymous limit.
-          mkdir -p /tmp/scratch-image && echo x > /tmp/scratch-image/x
-          printf 'FROM scratch\nCOPY x /x\n' > /tmp/scratch-image/Dockerfile
-          docker buildx build -q --push -t localhost:5000/scratch-test:latest /tmp/scratch-image
+          # Preload registry:2 by its pinned index digest. Registry scenarios
+          # create their own containers with local ports and temporary storage.
+          sudo docker --host unix:///var/run/docker.sock pull registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
           sudo apt-get update -q >/dev/null
           sudo apt-get install -y -q bindfs >/dev/null
           # The link is root's, in a folder of root's: root doesn't follow
@@ -235,8 +229,6 @@ jobs:
           status=0
           sudo env PATH="/usr/local/go/bin:$PATH" HOME=/root \
             STORE_SCRATCH_DOCKER=unix:///run/scratch-docker/docker.sock \
-            STORE_SCRATCH_REGISTRY=localhost:5000 \
-            STORE_SCRATCH_IMAGE=localhost:5000/scratch-test:latest \
             STORE_COMPOSE="$(command -v docker)" \
             STORE_REAL_ALL=1 \
             go test -count=1 -timeout 25m -v -run 'TestAReal|TestOldCandidatesGoOnARealDaemon' ./store/engine/ > /tmp/real-test.log 2>&1 || status=$?
@@ -249,12 +241,11 @@ jobs:
           for t in $tests; do
             grep -q -- "^--- PASS: $t " /tmp/real-test.log || { echo "$t didn't run and pass"; exit 1; }
           done
-          # The clean-up removes what the tests made, and only that: no
-          # container left but the registry, no image of the tests' label, no
-          # network of their projects, no volume no container uses.
+          # The clean-up removes the fixtures' containers, including their
+          # registries, labeled images, networks and volumes.
           left=0
           sudo docker ps -a --format '{{.Names}}' > /tmp/left-containers
-          if grep -vx scratch-registry /tmp/left-containers; then left=1; fi
+          if [ -s /tmp/left-containers ]; then cat /tmp/left-containers; left=1; fi
           sudo docker image ls --filter label=aurora-store-test --format '{{.ID}} {{.Repository}}:{{.Tag}}' > /tmp/left-images
           if [ -s /tmp/left-images ]; then cat /tmp/left-images; left=1; fi
           sudo docker network ls --format '{{.Name}}' > /tmp/left-networks

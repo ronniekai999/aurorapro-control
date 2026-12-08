@@ -410,7 +410,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   scenarios against real Docker: the server's 29.10.1 (Docker's static binaries, by
   their published sha256, in place of the runner's own under its systemd units, the
   job checking the daemon's version and its containerd's and runc's) on the
-  containerd image store, compose 5.8.1, registry:2, buildx, bindfs. A Docker upgrade
+  containerd image store, compose 5.8.1, disposable registry:2 containers, the scratch
+  daemon's built-in BuildKit through buildx, and bindfs. A Docker upgrade
   on the server moves that pin with it. The tests' clean-up removes only what they
   made (their own compose projects' containers, and images by this run's label).
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its

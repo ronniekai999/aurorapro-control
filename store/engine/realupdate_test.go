@@ -32,11 +32,11 @@ import (
 // wants the stack's project root's), with the
 // docker CLI and its compose plugin on PATH (CI runs the server's compose
 // version). The fake app is built here: a static Go program in images FROM
-// scratch, so nothing is pulled but in the registry test, which also needs
-// STORE_SCRATCH_REGISTRY (a registry:2 the daemon reaches, host:port) and
-// buildx. A scenario that needs a mount (a FUSE filesystem through bindfs, a
-// sized tmpfs) skips when it can't make one, unless STORE_REAL_ALL is set, as
-// CI sets it: then it fails.
+// scratch. Registry scenarios start their own loopback registry from the
+// preloaded image below. Fixture builds use the scratch daemon's built-in
+// BuildKit through buildx. A scenario that needs a mount (a FUSE filesystem
+// through bindfs, a sized tmpfs) skips when it can't make one, unless
+// STORE_REAL_ALL is set, as CI sets it: then it fails.
 //
 // CI's real-docker job runs them on Docker 29.10.1, the server's. On a
 // scratch daemon of your own (as root, in a throwaway VM or container, with
@@ -46,14 +46,11 @@ import (
 //	mkdir -p /tmp/dk/cfg/cli-plugins
 //	dockerd --data-root /tmp/dk/root --exec-root /tmp/dk/exec \
 //	  -H unix:///tmp/dk/docker.sock --pidfile /tmp/dk/docker.pid \
-//	  --iptables=false --bridge=none --label aurora-store-scratch=yes &
+//	  --feature containerd-snapshotter=true --label aurora-store-scratch=yes &
 //	export DOCKER_HOST=unix:///tmp/dk/docker.sock DOCKER_CONFIG=/tmp/dk/cfg
-//	docker run -d --name scratch-registry --network host registry:2
-//	docker pull hello-world && docker tag hello-world localhost:5000/scratch-test:latest &&
-//	  docker push localhost:5000/scratch-test:latest
-//	STORE_SCRATCH_DOCKER=$DOCKER_HOST STORE_SCRATCH_REGISTRY=localhost:5000 \
+//	docker --host "$DOCKER_HOST" pull registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+//	STORE_SCRATCH_DOCKER=$DOCKER_HOST \
 //	  STORE_COMPOSE=docker STORE_REAL_ALL=1 \
-//	  STORE_SCRATCH_IMAGE=localhost:5000/scratch-test:latest \
 //	  go test -count=1 -timeout 25m -v -run 'TestAReal|TestOldCandidatesGoOnARealDaemon' \
 //	  ./store/engine/ > /tmp/real-test.log 2>&1; echo "exit $?"
 //	for t in $(grep -ho '^func TestAReal[A-Za-z0-9_]*' store/engine/realupdate_test.go |
@@ -61,14 +58,14 @@ import (
 //	  grep -q -- "^--- PASS: $t " /tmp/real-test.log || echo "$t didn't run and pass"; done
 //
 // It needs `exit 0` and the loop silent, as CI's job does: a test that skips
-// prints no PASS line. With --bridge=none a published port gets no network,
-// so the registry runs on the host's (port 5000). DOCKER_CONFIG keeps
-// buildx's selected builder, which DOCKER_HOST doesn't move, off any other
-// daemon. Without STORE_COMPOSE, TestARealComposeReadsNoEnvFileTheEngineMisses
-// fails under STORE_REAL_ALL; without STORE_SCRATCH_IMAGE,
-// TestOldCandidatesGoOnARealDaemon pulls from Docker Hub. Never run two suites
-// on one daemon at once: they use the same container names and Store candidate
-// tags. The check refuses to download with under 10 GiB free on the daemon's disk.
+// prints no PASS line. The scratch daemon needs its bridge network so Docker
+// can assign the registry its loopback port. DOCKER_CONFIG finds the CLI
+// plugins, and the tests supply a private Buildx state directory and select the
+// scratch daemon's builder explicitly. Without STORE_COMPOSE,
+// TestARealComposeReadsNoEnvFileTheEngineMisses fails under STORE_REAL_ALL.
+// Never run two suites on one daemon at once: they use the same container
+// names and Store candidate tags. The check refuses to download with under
+// 10 GiB free on the daemon's disk.
 //
 // The clean-up removes only what the tests made: the containers of their own
 // compose projects (each stack in a folder named for this run, so its
@@ -537,7 +534,7 @@ type realOpts struct {
 	volume   string              // a VOLUME each image declares ("" for none)
 }
 
-func scratchHost(t *testing.T) string {
+func scratchHost(t *testing.T) realDocker {
 	t.Helper()
 	host := scratchDaemon(t) // skips with no scratch daemon named
 	if os.Getuid() != 0 {
@@ -547,8 +544,9 @@ func scratchHost(t *testing.T) string {
 	}
 	// Registered first, so it runs last, once every container is gone: the
 	// images the test built or pulled, even one made before its stack.
-	t.Cleanup(func() { removeOurImages(context.Background(), realDocker{host: host}) })
-	return host
+	d := realDocker{host: host, buildxDir: t.TempDir()}
+	t.Cleanup(func() { removeOurImages(context.Background(), d) })
+	return d
 }
 
 // stackSeq numbers this run's stack folders.
@@ -566,7 +564,7 @@ func needs(t *testing.T, format string, args ...any) {
 
 func newReal(t *testing.T, o realOpts) *realStack {
 	t.Helper()
-	host := scratchHost(t)
+	d := scratchHost(t)
 	if o.appdata == "" {
 		o.appdata = filepath.Join(t.TempDir(), "appdata")
 	}
@@ -580,7 +578,7 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	// so compose down there takes nothing of another project's.
 	stackDir := filepath.Join(t.TempDir(), fmt.Sprintf("aurora-store-test-%s-%d", testRun, stackSeq.Add(1)))
 	must(t, os.Mkdir(stackDir, 0o700))
-	r := &realStack{t: t, ctx: context.Background(), d: realDocker{host: host}, stackDir: stackDir,
+	r := &realStack{t: t, ctx: context.Background(), d: d, stackDir: stackDir,
 		appdata: o.appdata, ref: o.ref, services: o.services, ports: map[string]int{},
 		env: map[string]map[string]string{}, img: map[string]string{}, grace: o.grace}
 	if r.ref == "" {
@@ -594,7 +592,7 @@ func newReal(t *testing.T, o realOpts) *realStack {
 		df := filepath.Join(t.TempDir(), "Dockerfile")
 		must(t, os.WriteFile(df, []byte(dockerfileWith(o.volume, env...)), 0o644))
 		tag := r.localRef(name)
-		r.sh("build", "-q", "--label", testLabel(), "-f", df, "-t", tag, ctxDir)
+		d.build(t, "-q", "--label", testLabel(), "-f", df, "-t", tag, ctxDir)
 		r.img[name] = r.sh("image", "inspect", "--format", "{{.Id}}", tag)
 	}
 	if id, ok := r.img["v1"]; ok {
@@ -634,7 +632,7 @@ func newReal(t *testing.T, o realOpts) *realStack {
 		r.writeCompose()
 		r.compose("up", "-d")
 	}
-	r.state, r.host = o.state, host
+	r.state, r.host = o.state, d.host
 	r.e = r.newEngine()
 	for _, svc := range r.services {
 		r.answers(svc)
@@ -1119,14 +1117,10 @@ func TestARealTryAgainThatSucceeds(t *testing.T) {
 // The update check through a registry (registry:2, a multi-platform index
 // pushed with buildx), then the update it found.
 func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
-	host := scratchHost(t)
-	reg := os.Getenv("STORE_SCRATCH_REGISTRY")
-	if reg == "" {
-		needs(t, "set STORE_SCRATCH_REGISTRY to a registry:2 the scratch daemon reaches (host:port) to run this")
-	}
+	d := scratchHost(t)
+	reg := d.testRegistry(t)
 	repo := reg + "/aurora-store-test-" + testRun + "/fakeapp"
 	ref := repo + ":latest"
-	d := realDocker{host: host}
 	run := func(args ...string) {
 		t.Helper()
 		if out, err := d.cmd(context.Background(), "docker", args...).CombinedOutput(); err != nil {
@@ -1137,7 +1131,7 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 		t.Helper()
 		df := filepath.Join(t.TempDir(), "Dockerfile")
 		must(t, os.WriteFile(df, []byte(dockerfile(env...)), 0o644))
-		run("buildx", "build", "-q", "--label", testLabel(), "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", tag, fakeAppDir(t))
+		d.build(t, "-q", "--label", testLabel(), "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", tag, fakeAppDir(t))
 	}
 	// The stack is made on what the registry names, pulled.
 	push(ref, "APPV=1")
@@ -1149,7 +1143,7 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 	foreignTag := candidateTag("foreign-" + testRun)
 	df := filepath.Join(t.TempDir(), "Dockerfile")
 	must(t, os.WriteFile(df, []byte(dockerfile("APPV=foreign-"+testRun)), 0o644))
-	r.sh("build", "-q", "-f", df, "-t", foreignTag, fakeAppDir(t))
+	d.build(t, "-q", "-f", df, "-t", foreignTag, fakeAppDir(t))
 	foreignID := r.sh("image", "inspect", "--format", "{{.Id}}", foreignTag)
 	removeForeign := func() {
 		ctx := context.Background()
@@ -1202,12 +1196,8 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 // the next check: the reference the first pulled stays in the image store
 // (PR #42's review 6 asked).
 func TestARealCurrentEntryIsDownloadedOnce(t *testing.T) {
-	host := scratchHost(t)
-	reg := os.Getenv("STORE_SCRATCH_REGISTRY")
-	if reg == "" {
-		needs(t, "set STORE_SCRATCH_REGISTRY to a registry:2 the scratch daemon reaches (host:port) to run this")
-	}
-	d := realDocker{host: host}
+	d := scratchHost(t)
+	reg := d.testRegistry(t)
 	run := func(args ...string) {
 		t.Helper()
 		if out, err := d.cmd(context.Background(), "docker", args...).CombinedOutput(); err != nil {
@@ -1218,7 +1208,7 @@ func TestARealCurrentEntryIsDownloadedOnce(t *testing.T) {
 	a, b := repo+"current:latest", repo+"current-other:latest"
 	df := filepath.Join(t.TempDir(), "Dockerfile")
 	must(t, os.WriteFile(df, []byte(dockerfile("APPV=1")), 0o644))
-	run("buildx", "build", "-q", "--label", testLabel(), "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", a, fakeAppDir(t))
+	d.build(t, "-q", "--label", testLabel(), "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", a, fakeAppDir(t))
 	run("buildx", "imagetools", "create", "-t", b, a)
 	run("pull", "-q", a)
 	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, ref: a})

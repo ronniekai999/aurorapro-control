@@ -3,12 +3,16 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // scratchLabel is the label a scratch daemon must carry (dockerd --label, or
@@ -53,17 +57,62 @@ func TestMain(m *testing.M) {
 }
 
 // realDocker runs the docker CLI as it is, for the tests on a scratch daemon.
-type realDocker struct{ host string }
+type realDocker struct {
+	host      string
+	buildxDir string
+}
 
 func (r realDocker) cmd(ctx context.Context, name string, args ...string) *exec.Cmd {
+	if name == "docker" {
+		args = append([]string{"--host", r.host}, args...)
+	}
 	c := exec.CommandContext(ctx, name, args...)
 	// Select the scratch daemon and let each fixture's own files choose its
 	// Compose project, profiles and environment. Keep DOCKER_CONFIG for plugins.
 	c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "COMPOSE_") || strings.HasPrefix(kv, "DOCKER_CONTEXT=") || strings.HasPrefix(kv, "DOCKER_HOST=")
+		return strings.HasPrefix(kv, "COMPOSE_") || strings.HasPrefix(kv, "DOCKER_CONTEXT=") ||
+			strings.HasPrefix(kv, "DOCKER_HOST=") || strings.HasPrefix(kv, "BUILDX_") || strings.HasPrefix(kv, "BUILDKIT_")
 	})
 	c.Env = append(c.Env, "DOCKER_HOST="+r.host)
+	if r.buildxDir != "" {
+		c.Env = append(c.Env, "BUILDX_CONFIG="+r.buildxDir)
+	}
 	return c
+}
+
+// Use the Docker driver's built-in builder on this daemon. Explicit selection
+// and a private Buildx directory also exclude configured or selected builders.
+func (r realDocker) buildCmd(ctx context.Context, args ...string) *exec.Cmd {
+	return r.cmd(ctx, "docker", append([]string{"buildx", "--builder", "default", "build"}, args...)...)
+}
+
+func (r realDocker) build(t *testing.T, args ...string) {
+	t.Helper()
+	if r.buildxDir == "" {
+		t.Fatal("scratch image builds require private Buildx state")
+	}
+	if out, err := r.buildCmd(context.Background(), args...).CombinedOutput(); err != nil {
+		t.Fatalf("scratch image build: %v\n%s", err, out)
+	}
+}
+
+func TestScratchBuildsSelectTheScratchDaemonsBuilder(t *testing.T) {
+	for _, key := range []string{"BUILDX_BUILDER", "BUILDX_CONFIG", "BUILDX_METADATA_WARNINGS", "BUILDKIT_HOST", "DOCKER_CONTEXT", "DOCKER_HOST"} {
+		t.Setenv(key, "foreign-setting")
+	}
+	r := realDocker{host: "unix:///scratch.sock", buildxDir: t.TempDir()}
+	for _, args := range [][]string{{"-t", "localhost/test:v1", "."}, {"--platform", "linux/amd64,linux/arm64", "--push", "."}} {
+		cmd := r.buildCmd(context.Background(), args...)
+		want := append([]string{"--host", r.host, "buildx", "--builder", "default", "build"}, args...)
+		if !slices.Equal(cmd.Args[1:], want) || !slices.Contains(cmd.Env, "BUILDX_CONFIG="+r.buildxDir) {
+			t.Fatalf("scratch build command: %v", cmd.Args)
+		}
+		for _, kv := range cmd.Env {
+			if strings.HasSuffix(kv, "=foreign-setting") {
+				t.Errorf("scratch build inherited %s", strings.SplitN(kv, "=", 2)[0])
+			}
+		}
+	}
 }
 
 func TestScratchDockerSelectsItsOwnDaemonAndComposeFiles(t *testing.T) {
@@ -94,56 +143,110 @@ func (r realDocker) Output(ctx context.Context, name string, args ...string) (st
 	return string(out), err
 }
 
+func (r realDocker) sh(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := r.Output(context.Background(), "docker", args...)
+	if err != nil {
+		t.Fatalf("docker %v: %v", args, err)
+	}
+	return strings.TrimSpace(out)
+}
+
+// Its image is preloaded on the scratch daemon. Every scenario owns its
+// registry, including its port and storage, and removes it by container ID.
+const scratchRegistryImage = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+
+func (r realDocker) testRegistry(t *testing.T) string {
+	t.Helper()
+	name := fmt.Sprintf("aurora-store-test-%s-registry-%d", testRun, stackSeq.Add(1))
+	id := r.sh(t, "create", "--pull=never", "--name", name, "--publish", "127.0.0.1::5000", "--tmpfs", "/var/lib/registry", scratchRegistryImage)
+	t.Cleanup(func() {
+		if out, err := r.Run(context.Background(), "docker", "rm", "-f", "-v", id); err != nil {
+			t.Errorf("remove fixture registry %s: %v %s", name, err, strings.TrimSpace(out))
+		}
+	})
+	r.sh(t, "start", id)
+	addr := r.sh(t, "port", id, "5000/tcp")
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host != "127.0.0.1" {
+		t.Fatalf("scratch registry has no loopback address: %q", addr)
+	}
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := client.Get("http://" + addr + "/v2/")
+		if err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 && resp.Header.Get("Docker-Distribution-API-Version") == "registry/2.0" {
+				return addr
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("scratch registry %s did not answer at %s", name, addr)
+	return ""
+}
+
 // With STORE_SCRATCH_DOCKER naming a scratch Docker daemon's socket
 // (unix:///...: never the server's, nor one whose images matter), an old
 // candidate pulled by its digest, as the check pulls, is removed once its
 // tag goes, on whichever image store that daemon runs. On the containerd
 // store RepoTags lists the image's digest reference too, so counting its
 // entries would keep every old candidate for good (PR #44's second review,
-// measured on dockerd 29.9.3). It pulls hello-world from Docker Hub. Run it
+// measured on dockerd 29.9.3). The test pushes its own source to a
+// disposable registry and pulls only that repository's digest. Run it
 // against each store: dockerd --feature containerd-snapshotter=true, and
 // =false, each with its own --data-root, --exec-root and -H, and --label
-// aurora-store-scratch=yes (scratchDaemon refuses one without). STORE_SCRATCH_IMAGE
-// names another image to use (a tag on a local registry, away from Docker
-// Hub's anonymous limit).
+// aurora-store-scratch=yes (scratchDaemon refuses one without).
 func TestOldCandidatesGoOnARealDaemon(t *testing.T) {
-	host := scratchDaemon(t)
+	d := scratchHost(t)
 	ctx := context.Background()
-	d := realDocker{host: host}
 	e := New(t.TempDir(), t.TempDir(), d, nil)
-	sh := func(args ...string) string {
-		t.Helper()
-		out, err := d.Output(ctx, "docker", args...)
-		if err != nil {
-			t.Fatalf("docker %v: %v", args, err)
-		}
-		return strings.TrimSpace(out)
-	}
-	pull := func(ref string) {
-		t.Helper()
-		if out, err := d.Run(ctx, "docker", "pull", "-q", ref); err != nil {
-			// Docker Hub's anonymous limit answers toomanyrequests: run it later.
-			t.Fatalf("docker pull %s: %v: %s", ref, err, strings.TrimSpace(out))
-		}
-	}
 	entry := "zz-scratch-test-" + testRun
-	img := os.Getenv("STORE_SCRATCH_IMAGE") // a tag on a local registry, say, away from Docker Hub's limit
-	if img == "" {
-		img = "hello-world:latest"
+	reg := d.testRegistry(t)
+	repo := reg + "/aurora-store-test-" + testRun + "/old-candidate"
+	source := repo + ":source"
+	if existing := d.sh(t, "image", "ls", "--quiet", "--digests", repo); existing != "" {
+		t.Fatalf("fixture repository %s already has local images", repo)
 	}
-	pull(img)
-	rd := sh("image", "inspect", "--format", "{{index .RepoDigests 0}}", img)
-	ref := rd // repo@sha256:...: the repository's own name for it
-	sh("image", "rm", img)
-	pull(ref)
-	id := sh("image", "inspect", "--format", "{{.Id}}", ref)
-	sh("tag", id, candidateTag(entry))
-	t.Cleanup(func() { _, _ = d.Run(context.Background(), "docker", "image", "rm", candidateTag(entry), ref) })
+	must(t, checkScratchCandidates(ctx, d, candidateTag(entry)))
+	buildDir := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(buildDir, "Dockerfile"), []byte("FROM scratch\nCOPY fixture /fixture\n"), 0o600))
+	input := filepath.Join(buildDir, "fixture")
+	must(t, os.WriteFile(input, []byte("candidate "+testRun), 0o600))
+	d.build(t, "-q", "--provenance=false", "--label", testLabel(), "-t", source, buildDir)
+	d.sh(t, "push", "-q", source)
+	registry := scratchRegistry{sock: strings.TrimPrefix(d.host, "unix://")}
+	digest, err := registry.Digest(ctx, source)
+	if err != nil || !digestRE.MatchString(digest) {
+		t.Fatalf("the digest of this test's source image: %q (%v)", digest, err)
+	}
+	ref := repo + "@" + digest
+	d.sh(t, "image", "rm", source)
+	d.sh(t, "pull", "-q", ref)
+	id := d.sh(t, "image", "inspect", "--format", "{{.Id}}", ref)
+
+	// An unrelated image must keep its tag while the candidate goes away.
+	sentinel := "localhost/aurora-store-test-" + testRun + "/unrelated:keep"
+	if existing := d.sh(t, "image", "ls", "--quiet", sentinel); existing != "" {
+		t.Fatalf("fixture tag %s already exists", sentinel)
+	}
+	must(t, os.WriteFile(input, []byte("unrelated "+testRun), 0o600))
+	d.build(t, "-q", "--label", testLabel(), "-t", sentinel, buildDir)
+	sentinelID := d.sh(t, "image", "inspect", "--format", "{{.Id}}", sentinel)
+	d.sh(t, "tag", id, candidateTag(entry))
 	if n, err := e.tagCount(ctx, id); n != 1 || err != nil {
-		t.Fatalf("tagged: %d tags, %v (RepoTags %s)", n, err, sh("image", "inspect", "--format", "{{json .RepoTags}}", id))
+		t.Fatalf("tagged: %d tags, %v (RepoTags %s)", n, err, d.sh(t, "image", "inspect", "--format", "{{json .RepoTags}}", id))
 	}
 	e.untagCandidate(ctx, entry)
 	if out, err := d.Output(ctx, "docker", "image", "inspect", "--format", "{{json .RepoTags}}", id); err == nil {
 		t.Fatalf("the old candidate stays, known as %s", strings.TrimSpace(out))
+	}
+	if got := d.sh(t, "image", "inspect", "--format", "{{.Id}}", sentinel); got != sentinelID {
+		t.Fatalf("unrelated tag %s moved from %s to %s", sentinel, sentinelID, got)
 	}
 }
