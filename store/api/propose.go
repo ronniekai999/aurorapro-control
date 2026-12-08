@@ -6,17 +6,20 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 // The proposer's socket (Store drafts 1.5, D3): a second socket, root's and
 // the aurora-store-propose group's (0660), in a folder of its own that
 // systemd-tmpfiles makes at boot (/run/aurora-store-propose, root's and the
 // group's, 0750), for Lumi's mcp-store alone. It answers one caller, the
-// proposer's own system user, and four routes on a positive list: the
+// proposer's own system user, and routes on a positive list: the
 // catalog's IDs and the names a draft can't take, what's installed (App IDs
-// only), propose and the drafts list. Every other route of the main socket,
+// only), propose, the drafts list and a summary of the last update check.
+// Every other route of the main socket,
 // and every other caller (root included: root has the main socket), is
 // refused. Its proposals are recorded as Lumi's.
 
@@ -32,7 +35,7 @@ const nobodyUID = 65532
 
 // ProposeRoutes are the proposer's socket's routes, and the only ones it
 // answers.
-var ProposeRoutes = []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts"}
+var ProposeRoutes = []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts", "GET /v1/updates"}
 
 // ProposeCatalog is the proposer's catalog: the catalog's App IDs, the
 // names the stack and its neighbours use (catalog.Taken) and the
@@ -49,6 +52,16 @@ type ProposeCatalog struct {
 // it: nothing else of its record.
 type ProposeInstalled struct {
 	App string `json:"app"`
+}
+
+type ProposeUpdate struct {
+	App   string `json:"app"`
+	State string `json:"state"`
+}
+
+type ProposeUpdates struct {
+	Checked time.Time       `json:"checked,omitzero"`
+	Entries []ProposeUpdate `json:"entries"`
 }
 
 // ProposeServer answers the proposer's socket for Main's engine.
@@ -70,12 +83,13 @@ func (p *ProposeServer) Handler() http.Handler {
 		"GET /v1/installed": p.installed,
 		"POST /v1/propose":  quiet500(p.propose, "the engine failed on its side, so the draft may or may not be kept (aurora-store drafts, on the server, says)"),
 		"GET /v1/drafts":    quiet500(p.Main.drafts, "the engine couldn't read the drafts"),
+		"GET /v1/updates":   p.updates,
 	}
 	for _, pat := range ProposeRoutes {
 		mux.HandleFunc(pat, p.guard(handlers[pat]))
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		fail(w, 403, errors.New("the proposer's socket answers the catalog, installed, propose and drafts only"))
+		fail(w, 403, errors.New("that route is unavailable to the proposer"))
 	})
 	return mux
 }
@@ -170,6 +184,33 @@ func (p *ProposeServer) installed(w http.ResponseWriter, _ *http.Request) {
 
 func (p *ProposeServer) propose(w http.ResponseWriter, r *http.Request) {
 	p.Main.proposeAs(catalog.ProposerLumi, w, r) // DecodeDraft reads at most MaxDraftBytes+1
+}
+
+// The proposer sees the cached result. Starting a check or applying an update
+// requires a different caller on the main socket.
+func (p *ProposeServer) updates(w http.ResponseWriter, _ *http.Request) {
+	u, err := p.Main.Engine.UpdateList()
+	if err != nil {
+		fail(w, 500, errors.New("the update list couldn't be read"))
+		return
+	}
+	out := ProposeUpdates{Checked: u.Checked, Entries: []ProposeUpdate{}}
+	for _, entry := range u.Entries {
+		if !catalog.ValidID(entry.Name) {
+			fail(w, 500, errors.New("the update list couldn't be read"))
+			return
+		}
+		state := entry.State
+		switch state {
+		case engine.StateMissing, engine.StateStopped, engine.StateNotRoots, engine.StatePinned,
+			engine.StateUnreadable, engine.StateSplit, engine.StateSettings, engine.StateFailed,
+			engine.StateUpdate, engine.StateCurrent:
+		default:
+			state = "unknown"
+		}
+		out.Entries = append(out.Entries, ProposeUpdate{App: entry.Name, State: state})
+	}
+	reply(w, 200, out)
 }
 
 // LimitListener accepts at most n connections at once; more wait in the

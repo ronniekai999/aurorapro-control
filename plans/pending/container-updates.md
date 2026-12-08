@@ -229,11 +229,31 @@ These rules hold in every step below.
       that's wrong for it (for Plex, this also records the version `/identity` reports,
       and refuses when it reports none while Plex updates itself); check the settings hash
       again (rule 3), run rule 6's path and link checks, and check room. Room: the copies
-      (the listed files' total) on the journal's filesystem, and the same total again on
-      the settings folder's own filesystem (all a restore could write beside the files it
-      sets aside); when the two are one filesystem (the same `st_dev`), twice the total
-      there; in every case with 5 GiB left over after (those disks also hold Docker's
-      images and the other apps' data). Then that each filesystem a listed file is on
+      (the listed files' total) on the journal's filesystem, and each listed file again on
+      the filesystem of the folder it's in (all a restore could write beside the files it
+      sets aside): the settings folder's own, or a mount inside it, such as Plex's
+      `Library` on another disk (the 1.2 lows, item 15: counted by the settings folder
+      alone, a full nested disk was found only mid-restore); where they're one filesystem
+      (the same `st_dev`), added up there (the journal's and the settings folder's: twice
+      the total); in every case with 5 GiB left over after (those disks also hold Docker's
+      images and the other apps' data). "One filesystem" is `st_dev` (the 1.2 lows, item 4,
+      Dec 8): a bind mount shares its filesystem's, so on the server (ext4; `/` holds
+      `/srv/appdata`, a bind mount of itself; the journal's `/var/lib` isn't recorded
+      here as a mount of its own, which `stat -c '%d %n' /var/lib/aurora-store
+      /srv/appdata` shows before Phase 1's deploy) the journal and every settings folder
+      read as one, and room there is added up
+      exactly; were they two filesystems, each would be counted on its own, as it should
+      be. A btrfs subvolume or a ZFS dataset has its own `st_dev` while sharing its
+      pool's free space, so there each would be counted on its own, short by what the
+      others need (the restore's own check, rule 5.1, and a restore's write failing
+      `rollback_failed` remain then); the server has neither, and nothing changes for it.
+      The rename check below runs once per `st_dev` too: a bind mount gets its
+      filesystem's answer (the same filesystem), and each subvolume or dataset is checked
+      on its own. An entry whose container name or image reference Docker could read as
+      the start of an id (lowercase hex alone, or after `sha256:`: an app called `cafe`)
+      is refused before any docker command names it (the 1.2 lows, item 8): Docker falls
+      back to an id's start for a name it doesn't find, so a container missing at that
+      moment would have another one stopped, started or removed in its place. Then that each filesystem a listed file is on
       honours `renameat2` with `RENAME_NOREPLACE` (an empty scratch file of the engine's
       own, `.aurora-store-check-<random>-a` (no op exists yet), renamed with the flag to
       `-b`, a name not there, as a restore's set-asides are, which must succeed, then
@@ -242,9 +262,13 @@ These rules hold in every step below.
       before the filesystem is asked; the real-Docker job found this, Dec 7); for Caddy, also
       that Tinyauth answers on 127.0.0.1:3010 (Tinyauth's own one-try probe is its health
       path alone: a Store page that's off already isn't a refusal, as step 1.3 says);
-      for a shared pair, both settings folders' totals are added up wherever they share a
+      for a shared pair, both settings folders' files are added up wherever they share a
       filesystem (with each other or the journal). These run before the op is created, within
-      20 s together (so a write on the proposer's socket answers inside its 30 s), so a
+      20 s together (so a write on the proposer's socket answers inside its 30 s; the
+      settings folders' walk, the pass over the folders their files are in (each once,
+      for its filesystem and the rename check) and room included, the 1.2 lows, item 5:
+      each stops at its first look after the bound and is refused; one `statfs` or
+      folder read under way can't be cut short), so a
       refusal here journals nothing and adds no Activity line (a skip in Update all, the
       entry left `update`);
    2. tag the running image `aurora-store/rollback:<entry>-<op>`, and, for an `update` to
@@ -268,8 +292,9 @@ These rules hold in every step below.
       again, stream and sync every database copy (rule 6), check each container is still
       stopped with the same `State.FinishedAt` as when it was stopped (nothing, such as
       Lumi's `ops.restart` or a `docker restart`, started it mid-copy), check once more that
-      a restore would fit (the listed files' total, a shared pair's two folders added up
-      where they share a filesystem, with 5 GiB left over, now that the copies are
+      a restore would fit (each listed file on the filesystem of the folder it's in, a
+      mount inside a settings folder included, a shared pair's two folders added up where
+      they share a filesystem, with 5 GiB left over, now that the copies are
       written), and only then record
       `copies_complete` in the op (saved). A refusal or a restarted container here runs the
       put-back (which restores nothing: `copies_complete` isn't recorded) and stops an Update all run, and the entry reads `update` (nothing
@@ -322,12 +347,14 @@ These rules hold in every step below.
    1. When the op's record says `copies_complete`: stop each container whose restore isn't
       skipped (below; a skipped old version keeps running), then restore the copies (rule
       6: compare, set aside what differs or is new, side files
-      before their main file; room checked first on the settings folder's own filesystem
-      for the copies it will actually write plus a 1 GiB floor, so a short disk ends
-      `rollback_failed` before that folder is written rather than with a full disk (each
-      folder is checked as its turn comes: a pair's second folder on the same filesystem
-      is checked once the first's files are written, and ends the same way): rules 4.1 and
-      4.6 kept the 5 GiB for this),
+      before their main file; every folder to restore is read and compared first, then
+      room checked on each filesystem the copies it will actually write go to (each on the
+      filesystem of the folder it's in, a mount inside the settings folder included),
+      added up across the folders where they share one (a pair's two folders on one disk
+      count its free space once: the 1.2 lows, item 3), each with a 1 GiB floor, so a
+      short disk ends `rollback_failed` before any folder is written rather than with a
+      full disk, or with one of a pair restored: rules 4.1 and 4.6 kept the 5 GiB for
+      this),
       then check each container is still stopped with the same `State.FinishedAt` as after
       this pass's stop. One found started is stopped and restored once more; started again,
       or a restore that fails (no room, a read or write error), and the put-back stops
@@ -492,9 +519,19 @@ These rules hold in every step below.
    every regular file there now that the copy lacks, but for files already set aside
    (`*.aurora-store-*`), is renamed aside the same way, so the
    old image never reads the new version's files beside its own. A rename replaces a link and never writes through one, and
-   it stays within the folder, so it never crosses filesystems. Nothing is deleted: the Store never
+   it stays within the folder, so it never crosses filesystems. The folders under the
+   settings folder that the copied files are in are recorded with their owner, group and
+   mode at the copy (the settings folder itself isn't, so it's left as it is: Sonarr's and
+   Radarr's databases sit at its top): one the new version removed is made again with them,
+   and one still there whose owner, group or mode it changed is set back to them (through
+   its descriptor, opened without following a link; the 1.2 lows, item 2), whether or not
+   a file in it differs, as a file with the same bytes and another mode is written back;
+   the op's log says what the new version had left (owner, group and mode), which is
+   otherwise lost. Nothing is deleted: the Store never
    deletes app data. The op's page lists the files set aside, and they stay until someone
-   removes them. A set-aside name never replaces another (`renameat2` with
+   removes them; the page is never handed the copies' or the folders' record (their names,
+   owners, modes and hashes: the 1.2 lows, item 26), which only root's answer
+   (`aurora-store status`) carries. A set-aside name never replaces another (`renameat2` with
    `RENAME_NOREPLACE`, numbered on a clash), so a put-back run again after a crash keeps the
    first one. The copies hold API keys, password hashes and WireGuard private keys: root's
    0600 in 0700 folders, never logged. A copy and a check's pulls look for the engine
@@ -525,7 +562,10 @@ These rules hold in every step below.
    `/radarr4k` (each `/ping`); SABnzbd `/sabnzbd` (its version API: setup.sh sets its
    `url_base`, as Caddy and Homepage use it); Emby's
    `/System/Info/Public`; Plex's `/identity`; Homepage's `/api/healthcheck`; Seerr's `/api/v1/status`; with no
-   published port, running and not restarted for 60 s. Tinyauth runs on the host network and
+   published port, running and not restarted for 60 s (a run is told by its restart count and
+   its `State.StartedAt`: a `docker restart` or `docker start` by hand resets the count rather
+   than adding to it, so the count alone read a restart between two looks as one run; the
+   1.2 lows, item 1). Tinyauth runs on the host network and
    publishes none: its probe dials 127.0.0.1:3010 (the Caddyfile's `forward_auth`) and its
    health path (step 1.3). AutoKuma's 60 s can pass while a broken new AutoKuma has deleted
    its Uptime Kuma monitors (`ON_DELETE: delete`); a put-back's old AutoKuma makes them again
@@ -617,7 +657,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     the Plex stand-in, a dry-run guard refusal at rule 4.4 (`rolled_back`, the Store not
     locked, no compose run) and an engine stop mid-copy (the old container running again,
     no compose run); a journal and settings folder on one filesystem with room for the copies but not
-    for a restore too (refused before anything stops); a container started after the
+    for a restore too (refused before anything stops); a mount inside Plex's settings
+    folder (its `Library`) too small for its files with 5 GiB to spare, the rest of the
+    disk ample (refused before anything stops; the 1.2 lows, Dec 8); a container started after the
     put-back's last check (refused removal, restored again); compose failing after the
     put-back removed a container, then recover (the container made, nothing restored
     again); a crash between that removal and compose, then recover (the same); a tag
