@@ -261,9 +261,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
   name in the entry's project that never started (by full ID, without volumes or force).
-  Apply-settings' `settings_up` can also remove one, and can start a stopped container
-  by full ID after checking its Compose service and project, reference and image ID,
-  and verifying that its trusted Compose config supports a raw start. A
+  Apply-settings' `settings_up` can also remove one. When it has verified that the
+  trusted Compose project supports a raw start, it can stop and start the entry's
+  verified containers by full ID. A
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
@@ -475,12 +475,17 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   supports a raw start. A failed probe, live or in recover, and
   anything that keeps `settings_up` from bringing a container up produce warnings. The op ends `done`,
   never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
-  settings stay. Apply-settings names a temporary container left by an interrupted
-  recreate and says how to finish by hand. A temporary container holding the old
-  container's anonymous volume is preserved. The next apply-settings names any
-  leftover temporary container before running the dry-run guard. Its end reads the
-  entry again as a check does and adds it if it wasn't cached. An engine stop cuts
-  the refresh short and leaves the list as it was for the next check.
+  settings stay. If Compose can't run, recovery and a live failure of a pair first
+  settle any stops still in progress by stopping the verified running containers by
+  full ID, then start the verified stopped containers. A live failure of one service
+  only starts a verified stopped container. The op names any temporary container left
+  behind and says how to finish by hand. A temporary container holding the old
+  container's anonymous volume is preserved. The warning gives the rename and start
+  steps when it has the expected image, or tells the operator to recreate from the
+  original image while keeping the volume. Apply-settings refuses while a temporary
+  container is present and names it so the operator can resolve it. The op refreshes
+  or adds the cached entry without advancing the last full check. An engine stop can
+  cut the refresh short and leave the cache for the next check.
 - Container updates, from step 1.3: Caddy, Tinyauth, wg-easy and the monitoring entries
   update and apply settings too. wg-easy's probe is its web port's front page on the
   address Docker publishes (127.0.0.1:51821; a redirect to its login answers); the

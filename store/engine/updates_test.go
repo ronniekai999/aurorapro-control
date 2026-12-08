@@ -117,6 +117,8 @@ type updDocker struct {
 
 type tempContainer struct {
 	service, dir     string // its compose labels: service, and project working dir
+	project          string // overrides the default project name
+	image, made      string // overrides the image ID and original reference
 	started, running bool
 }
 

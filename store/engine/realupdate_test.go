@@ -2649,14 +2649,14 @@ func TestARealApplySettingsDoesNotStartAnImageFromAMovedTag(t *testing.T) {
 	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
 	r.writeCompose()
 	var moved bool
-	r.run.before = func(args []string) error {
+	r.run.setBefore(func(args []string) error {
 		if isUp(args) && !moved {
 			moved = true
 			_, err := r.d.Run(r.ctx, "docker", "tag", r.img["v2"], r.ref)
 			return err
 		}
 		return nil
-	}
+	})
 	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
 	if err != nil || !moved || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "another image") {
 		t.Fatalf("apply-settings: %v (tag moved: %t, state: %s, warnings: %q)", err, moved, op.State, op.Warnings)

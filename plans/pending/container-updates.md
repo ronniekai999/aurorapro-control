@@ -208,9 +208,9 @@ These rules hold in every step below.
    container by full ID, then runs the same guarded recreate, checks, start and probe.
    If the journal predates recording the project name, recovery needs a surviving
    container from before the operation with the expected service, working directory and
-   image to infer it. Apply-settings names any temporary container left by an
-   interrupted recreate and gives the operator the next step. Before the dry run,
-   apply-settings refuses and names any existing temporary container. Its
+   image to infer it. Apply-settings refuses if a temporary container is already
+   there and names it. Recovery names temporary containers it leaves in place or that
+   its own failed recreate produced, with instructions to finish by hand. Its
    `settings_up` only brings the service up and probes; a failed probe there, live or in
    recover, is a warning, never a
    put-back failure. A failed probe keeps the new settings (there's nothing to put back: the
@@ -230,10 +230,13 @@ These rules hold in every step below.
    change deployed meanwhile (a network's settings) is in no service's hash; its pinned lines
    include compose's lines for making a missing container, and for starting or leaving
    running an up-to-date container of the named service, as well as recreating one. A
-   put-back's refusal is rule 5.3's. `settings_up` may still start a stopped container by
-   its full ID after verifying the trusted project config supports a raw start and the
-   container's project, service, reference and image. It ends the op
-   `done` with warnings about the refusal and any container it couldn't bring up. After a compose upgrade on the server the guard refuses
+   put-back's refusal is rule 5.3's. `settings_up` may start a stopped container by
+   full ID after verifying the trusted project supports a raw start and checking the
+   container's project, service, reference, and image. Recovery and live failure of a
+   pair first stop the verified running containers by full ID, then restart any verified
+   stopped containers, so an in-flight stop cannot land after the operation ends.
+   `settings_up` ends `done` with warnings about anything it couldn't bring up.
+   After a compose upgrade on the server the guard refuses
    every update until a PR adds that version's lines, and the hash may change for every
    entry (both in the runbook).
 4. **An update** (op kind `update`, journaled; one entry). The caller passes the entry, the
