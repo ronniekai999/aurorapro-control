@@ -125,7 +125,7 @@ var Root = Who{Via: "root", UID: 0}
 // leaves enough to put things back at the next start.
 type Op struct {
 	ID       string           `json:"id"`
-	Kind     string           `json:"kind"` // install, remove or tilekey
+	Kind     string           `json:"kind"` // install, remove, tilekey, update or apply_settings
 	App      string           `json:"app"`
 	Settings catalog.Settings `json:"settings"`
 	State    string           `json:"state"` // running, done, rolled_back, rollback_failed
@@ -140,6 +140,8 @@ type Op struct {
 	Left []string `json:"left,omitempty"`
 	// By is who started it (ops journaled before the Store page have none).
 	By Who `json:"by,omitzero"`
+	// Run is the Update all run an update op was part of (step 1.4).
+	Run string `json:"run,omitempty"`
 	// Admin is, for an install of an app that makes its first admin account
 	// from its settings, whether this install gave it the password typed at
 	// install ("typed") or found the account there ("kept"). Never the
@@ -685,6 +687,11 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 		if err != nil && (op.State != "rolled_back" || e.unsavedIs(op.ID)) {
 			errs = append(errs, err)
 		}
+	}
+	// An Update all run a crash or a stop cut short (step 1.4): stopped,
+	// each entry's outcome read from its op as it's left now.
+	if err := e.stopStaleRuns(); err != nil {
+		errs = append(errs, fmt.Errorf("an Update all run cut short couldn't be marked stopped: %v", err))
 	}
 	return errs
 }

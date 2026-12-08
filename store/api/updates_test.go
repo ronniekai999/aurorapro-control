@@ -299,3 +299,97 @@ func TestAnOpRecoverPutsBackReadsAsRunningMeanwhile(t *testing.T) {
 		t.Fatalf("after recover: %s %v", st.State, err)
 	}
 }
+
+// Update all through the API (step 1.4): root's alone until the page's tab,
+// its body checked, 202 with the run's id once it's recorded, and the run's
+// record from GET /v1/ops/{id} (the page may read it there).
+func TestTheUpdateAllRouteStartsARunAndAnswersIt(t *testing.T) {
+	release := make(chan struct{})
+	c, _, srv, uid := setupAs(t, slowProbe{release: release})
+	ctx := context.Background()
+	var ae *Error
+	uid.Store(pageUID)
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, nil); !errors.As(err, &ae) || ae.Status != 403 {
+		t.Fatalf("the page can't start a run before step 2.1: %v", err)
+	}
+	uid.Store(0)
+	if err := c.Do(ctx, "POST", "/v1/update-all", struct{ Entries int }{1}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("a bad body: %v", err)
+	}
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("an empty list: %v", err)
+	}
+	var started RunStarted
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "nothing-like-it"}}}, &started); err != nil || !engine.IsRunID(started.Run) {
+		t.Fatalf("a run: %+v %v", started, err)
+	}
+	srv.Wait()
+	uid.Store(pageUID)
+	var r engine.Run
+	if err := c.Do(ctx, "GET", "/v1/ops/"+started.Run, nil, &r); err != nil || r.ID != started.Run || r.Kind != "update_all" || r.State != "done" ||
+		len(r.Entries) != 1 || r.Entries[0].Outcome != engine.OutcomeSkipped {
+		t.Fatalf("the run's record: %+v %v", r, err)
+	}
+	if err := c.Do(ctx, "GET", "/v1/ops/20261208T031700123456789-update_all", nil, &r); !errors.As(err, &ae) || ae.Status != 404 {
+		t.Fatalf("a run that isn't there: %v", err)
+	}
+	// An install holding the engine's lock (its probe waits): 409, and no
+	// run is recorded.
+	uid.Store(0)
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	var started2 Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash}, &started2); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "nothing-like-it"}}}, nil)
+	close(release)
+	srv.Wait()
+	if !errors.As(err, &ae) || ae.Status != 409 {
+		t.Fatalf("while an install runs: %v", err)
+	}
+}
+
+// A run's ops read as running in Activity while the run holds them, and as
+// interrupted once it doesn't (the hooks the run gets register each with the
+// API's set of running ops, as start does).
+func TestARunsOpsReadAsRunningInActivityWhileTheRunHoldsThem(t *testing.T) {
+	c, e, srv, _ := setupAs(t, nil)
+	ctx := context.Background()
+	const id = "20261208T031700123456789-update-sonarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	op := `{"id":"` + id + `","kind":"update","app":"sonarr","state":"running","run":"20261208T031700000000000-update_all","undo":[]}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func() string {
+		var ops []engine.Op
+		if err := c.Do(ctx, "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 {
+			t.Fatalf("activity: %v %+v", err, ops)
+		}
+		if ops[0].Run == "" {
+			t.Error("Activity doesn't say it's a run's")
+		}
+		return ops[0].State
+	}
+	hooks := srv.runHooks(func(string) {})
+	hooks.OpStarted(id)
+	if got := read(); got != "running" {
+		t.Errorf("while the run holds it: %s", got)
+	}
+	hooks.OpEnded(id)
+	if got := read(); got != "interrupted" {
+		t.Errorf("once it doesn't: %s", got)
+	}
+	// An op left unfinished refuses a run before it starts: 400, not busy.
+	var ae *Error
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, nil); !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "wasn't finished") {
+		t.Fatalf("with an op unfinished: %v", err)
+	}
+	srv.Wait()
+}

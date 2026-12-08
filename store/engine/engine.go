@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
@@ -89,6 +90,10 @@ type Engine struct {
 	// the API's gate (container updates 1.3: a Tinyauth update is judged by
 	// it); nil, and Tinyauth isn't updated.
 	Gate PageGate
+	// runActive is set while an Update all run holds the lock (step 1.4): the
+	// nightly check is skipped then, and nightlySkipped tells the run to say
+	// so in the list's note when it ends.
+	runActive, nightlySkipped atomic.Bool
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's

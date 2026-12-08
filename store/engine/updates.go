@@ -312,6 +312,8 @@ type Updates struct {
 	Asked   string       `json:"asked,omitempty"` // "person" or "schedule"
 	Note    string       `json:"note,omitempty"`  // a check cut short, or short of space
 	Entries []EntryState `json:"entries"`
+	// Runs are the Update all runs of the last week (step 1.4).
+	Runs []Run `json:"runs,omitempty"`
 	// Checking is set while a check runs (from Started), in the answer only.
 	Checking bool      `json:"checking"`
 	Started  time.Time `json:"started,omitzero"`

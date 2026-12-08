@@ -168,7 +168,8 @@ func (s *Server) routes() []route {
 		{"POST /v1/updates/check", false, s.checkUpdates},
 		{"POST /v1/updates/apply", false, s.applyUpdate},
 		{"POST /v1/updates/apply-settings", false, s.applySettings},
-		{"GET /v1/recover", false, s.lastRecover}, // the last recover's start, end and problems
+		{"POST /v1/update-all", false, s.updateAll}, // step 1.4; the page's comes with step 2.1
+		{"GET /v1/recover", false, s.lastRecover},   // the last recover's start, end and problems
 	}
 }
 
@@ -662,6 +663,19 @@ func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine
 }
 
 func (s *Server) op(w http.ResponseWriter, r *http.Request) {
+	if id := r.PathValue("id"); engine.IsRunID(id) {
+		// An Update all run (step 1.4): its record, from the update list.
+		run, ok, err := s.Engine.RunByID(id)
+		switch {
+		case err != nil:
+			fail(w, 500, errors.New("the update list couldn't be read"))
+		case !ok:
+			fail(w, 404, errors.New("no such run"))
+		default:
+			reply(w, 200, run)
+		}
+		return
+	}
 	var op engine.Op
 	var ok bool
 	held, err := s.heldAround(func() (err error) {

@@ -96,6 +96,12 @@ func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 // then checks, then cleans up (rule 7). It's skipped, saying why, while an
 // op wasn't finished or put back (ready()).
 func (e *Engine) NightlyCheck(ctx context.Context) error {
+	if e.runActive.Load() {
+		// An Update all run holds the lock for hours, maybe: skipped, and the
+		// run says so in the list's note when it ends (step 1.4).
+		e.nightlySkipped.Store(true)
+		return errors.New("skipped: an Update all run is under way")
+	}
 	e.mu.Lock()
 	// The lock goes before the check's mark, as in CheckNow.
 	var n uint64 // 0: no check started (they're numbered from 1)
@@ -209,7 +215,7 @@ func (e *Engine) check(ctx context.Context, asked string, read func()) error {
 	ctx, cancel := e.untilStopping(ctx)
 	defer cancel()
 	room := &pullRoom{e: e}
-	u := Updates{Checked: e.Now().UTC(), Asked: asked, Entries: []EntryState{}}
+	u := Updates{Checked: e.Now().UTC(), Asked: asked, Entries: []EntryState{}, Runs: keepRuns(prev.Runs, e.Now())}
 	cutShort := func() error {
 		prev.Note = "the last check was cut short by the engine stopping"
 		if err := e.writeUpdates(prev); err != nil {
