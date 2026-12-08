@@ -109,6 +109,7 @@ type opView struct {
 	Left              []string
 	PutBack           []putBackView // what a failed op took back, in the order it did
 	BringsUp          bool          // PutBack is an apply-settings' settings_up, which brings its app up
+	PutBackDone       bool          // something in PutBack was done
 	Commands          []string      // to run on the server
 	Current           bool          // its app is installed by this op (Open and Undo are offered)
 	Host, Address     string
@@ -261,6 +262,10 @@ func busyNotice(op *engine.Op, apps map[string]string, current string, z zone) *
 		what = "saving " + name + "'s tile key"
 	case "update":
 		what = "updating " + name
+		if op.Error != "" {
+			// Its put-back, live or recover's (PR #51's review).
+			what = "putting " + name + "'s update back"
+		}
 	case "apply_settings":
 		what = "applying " + name + "'s settings"
 	}
@@ -292,10 +297,15 @@ func opWhat(op *engine.Op) string {
 
 func attentionNotice(op *engine.Op) *notice {
 	then := ". New installs and undos wait until it's put back. Look at it, then put it back, on the server:"
-	if op.Kind == "apply_settings" {
-		// Recover ends it done, bringing the app up with its new settings:
-		// nothing is put back (PR #51's review).
-		then = ". New installs and undos wait until recover has brought " + op.App + " up. Look at it, then run recover, on the server:"
+	switch op.Kind {
+	case "apply_settings":
+		// Recover ends it done, bringing the app up with its new settings
+		// as best it can: nothing is put back (PR #51's review).
+		then = ". New installs and undos wait until recover has ended it. Look at it, then run recover, on the server:"
+	case "update":
+		// Recover can't put back every update (one whose new version ran
+		// before its copies were complete is abandoned): its status says.
+		then = ". New installs and undos wait until it's dealt with. Look at it on the server; its status says what to run (usually recover):"
 	}
 	return &notice{Tone: "bad", Title: "An earlier operation didn't end cleanly",
 		Message: "Its " + opWhat(op) + " " + map[string]string{
@@ -1046,10 +1056,16 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		for i := len(st.Undo) - 1; i >= 0; i-- { // taken back last first
 			u := st.Undo[i]
 			title := putBackTitles[u.Kind]
+			if u.Kind == "put_back" && (st.Update == nil || len(st.Update.Restored) == 0) {
+				// Its databases were restored only where the update had
+				// copied them and the new version ran (PR #51's review).
+				title = "Put the update back"
+			}
 			if title == "" {
 				title = strings.ReplaceAll(u.Kind, "_", " ")
 			}
 			v.PutBack = append(v.PutBack, putBackView{Title: title, Detail: u.What(), Done: u.Done})
+			v.PutBackDone = v.PutBackDone || u.Done
 		}
 		// An apply-settings' undo brings its app up; nothing is put back.
 		v.BringsUp = st.Kind == "apply_settings"
@@ -1062,6 +1078,13 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 	}
 	if entryKind(st.Kind) {
 		entryOpView(v, st, a, server)
+		return v
+	}
+	if !install && st.Kind != "remove" {
+		// A kind this page doesn't know yet (opIDRE takes none): never an
+		// install's or an undo's words.
+		v.Tone, v.Eyebrow, v.Headline = "warn", "An operation", "The engine says: "+st.State
+		v.Lede = "This page doesn't know this kind of operation (" + st.Kind + "); its steps and log are below, and aurora-store status shows it in full."
 		return v
 	}
 	switch st.State {
@@ -1134,7 +1157,11 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 	case "running":
 		v.Tone, v.Eyebrow = "run", "In progress"
 		v.Headline = "Applying " + a.Name + "'s settings"
-		if update {
+		switch {
+		case update && st.Error != "":
+			// Its put-back, live or recover's (PR #51's review).
+			v.Headline = "Putting " + a.Name + "'s update back"
+		case update:
 			v.Headline = "Updating " + a.Name
 		}
 		v.Lede = "Each step and the log show here as it goes. You can leave this page: it carries on until it ends."
@@ -1143,11 +1170,14 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 		if update {
 			v.Eyebrow, v.Headline = "Updated", a.Name+" runs its new image"
 			v.Lede = "Its old image is kept for a week, with the copies of its databases when it has any."
+			if st.Update != nil && !st.Update.Cleaned.IsZero() {
+				v.Lede = "Its old image and the copies of its databases were kept a week, then removed."
+			}
 		} else if len(st.Warnings) > 0 {
 			// Done with warnings may mean nothing was applied, or the app
 			// was left without a container (PR #51's review).
 			v.Eyebrow, v.Headline = "Ended with warnings", a.Name+"'s settings change needs a look"
-			v.Lede = "It ended without locking the Store, but not as planned: its settings may not be applied, and its app may not be running."
+			v.Lede = "It ended without locking the Store: its settings may not be applied, and its app may not be running."
 		} else {
 			v.Eyebrow, v.Headline = "Settings applied", a.Name+" runs with its compose settings"
 			v.Lede = "Its containers were made again from the image they run, with what its compose files name. Nothing was copied or put back."
@@ -1164,7 +1194,7 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 		}
 	case "rollback_failed":
 		v.Tone, v.Eyebrow, v.Headline = "bad", "Needs you on the server", "Putting the update back didn't finish"
-		v.Lede = "The update failed, and putting it back failed too: its containers may be stopped, and must never be started by hand. Nothing new starts until it's dealt with. Look at it on the server; what failed, below, says what to run (usually recover):"
+		v.Lede = "The update failed, and putting it back failed too: its containers may be stopped; never start them by hand before recover or abandon. Nothing new starts until it's dealt with. Look at it on the server; what failed, below, says what to run (usually recover):"
 		v.Commands = server
 	case "interrupted":
 		v.Tone, v.Eyebrow, v.Headline = "warn", "Needs you on the server", "It stopped before it ended"

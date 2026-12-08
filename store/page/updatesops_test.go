@@ -92,6 +92,14 @@ func TestAnUpdatesOrApplySettingsOpPage(t *testing.T) {
 	failed.Error = "sonarr: it didn't answer"
 	failed.Undo = []engine.Undo{{Kind: "put_back", App: "sonarr", Done: true}}
 	stuck := entryOp(opUpdateSonarr, "update", "sonarr", "rollback_failed", "update sonarr")
+	stuck.Undo = []engine.Undo{{Kind: "put_back", App: "sonarr"}}
+	restored := entryOp(opUpdateSonarr, "update", "sonarr", "rolled_back", "update sonarr", "kept the running image")
+	restored.Undo = []engine.Undo{{Kind: "put_back", App: "sonarr", Done: true}}
+	restored.Update.Restored = map[string]engine.RestoredContainer{"sonarr": {ID: "c1"}}
+	puttingBack := entryOp(opUpdateSonarr, "update", "sonarr", "running", "update sonarr", "kept the running image")
+	puttingBack.Error = "sonarr: it didn't answer"
+	cleaned := entryOp(opUpdateSonarr, "update", "sonarr", "done", "update sonarr", "the new version answers")
+	cleaned.Update.Cleaned = time.Date(2026, 12, 15, 3, 17, 0, 0, time.UTC)
 	warned := entryOp(opApplyPlex, "apply_settings", "plex", "done", "apply plex's settings", "made plex's containers with their new settings")
 	warned.Warnings = []string{"plex didn't answer after its settings were applied: 500"}
 	broughtUp := entryOp(opApplyPlex, "apply_settings", "plex", "interrupted", "apply plex's settings")
@@ -111,9 +119,18 @@ func TestAnUpdatesOrApplySettingsOpPage(t *testing.T) {
 		"an update done": {entryOp(opUpdateSonarr, "update", "sonarr", "done", "update sonarr", "the new version answers"), "/apps/sonarr/ops/" + opUpdateSonarr,
 			[]string{"Updated", "sonarr runs its new image", "Back to the catalog"}, []string{"Install it again"}},
 		"an update put back": {failed, "/apps/sonarr/ops/" + opUpdateSonarr,
-			[]string{"Not updated", "The update was put back", "its old image", "What failed", "Put the old image and its databases back"}, nil},
+			[]string{"Not updated", "The update was put back", "its old image", "What failed", "Put the update back", "then put back"},
+			[]string{"its databases back"}},
+		"an update put back, its databases restored": {restored, "/apps/sonarr/ops/" + opUpdateSonarr,
+			[]string{"Put the old image and its databases back"}, nil},
 		"a put-back that failed": {stuck, "/apps/sonarr/ops/" + opUpdateSonarr,
-			[]string{"Needs you on the server", "aurora-store status " + opUpdateSonarr, "aurora-store recover", "The update failed"}, nil},
+			[]string{"Needs you on the server", "aurora-store status " + opUpdateSonarr, "aurora-store recover", "The update failed", "before recover or abandon"},
+			[]string{"then put back"}},
+		// Recover holding an update it puts back: what it does now.
+		"an update being put back": {puttingBack, "/apps/sonarr/ops/" + opUpdateSonarr,
+			[]string{"Putting sonarr's update back"}, []string{"Updating sonarr"}},
+		"an update whose copies went a week later": {cleaned, "/apps/sonarr/ops/" + opUpdateSonarr,
+			[]string{"were kept a week, then removed"}, []string{"is kept for a week"}},
 		"a Store app's update": {entryOp(opUpdateBazarr, "update", "bazarr", "done", "update bazarr"), "/apps/bazarr/ops/" + opUpdateBazarr,
 			[]string{"Updated", "Bazarr runs its new image", "Back to Bazarr"}, nil},
 		"apply-settings running": {entryOp(opApplyPlex, "apply_settings", "plex", "running", "apply plex's settings"), "/apps/plex/ops/" + opApplyPlex,
@@ -127,7 +144,7 @@ func TestAnUpdatesOrApplySettingsOpPage(t *testing.T) {
 			[]string{"Settings applied", "plex runs with its compose settings"}, []string{"Read what's below"}},
 		// Recover brings it up (settings_up): nothing is put back.
 		"apply-settings interrupted, its settings_up to run": {broughtUp, "/apps/plex/ops/" + opApplyPlex,
-			[]string{"Bringing it up with what its compose files name", "aurora-store recover"}, []string{"then put back", "Put back, last change first"}},
+			[]string{"Recover brings it up with what its compose files name", "aurora-store recover"}, []string{"then put back", "Put back, last change first", "Bringing it up"}},
 		// A put-back after a refusal (the guard's, Caddy's validate) made
 		// nothing again and restored nothing (PR #51's review).
 		"an update put back by the guard": {guarded, "/apps/sonarr/ops/" + opUpdateSonarr,
@@ -171,10 +188,15 @@ func TestTheNoticesNameUpdatesAndApplySettings(t *testing.T) {
 	}{
 		"an update running":      {entryOp(opUpdateSonarr, "update", "sonarr", "running", "update sonarr"), "The engine is updating sonarr"},
 		"apply-settings running": {entryOp(opApplyPlex, "apply_settings", "plex", "running", "apply plex's settings"), "The engine is applying plex's settings"},
-		"an update not put back": {entryOp(opUpdateSonarr, "update", "sonarr", "rollback_failed", "update sonarr"), "Its update of sonarr failed"},
+		"an update not put back": {entryOp(opUpdateSonarr, "update", "sonarr", "rollback_failed", "update sonarr"), "until it's dealt with"},
+		"an update being put back": {func() api.OpStatus {
+			st := entryOp(opUpdateSonarr, "update", "sonarr", "running", "update sonarr")
+			st.Error = "sonarr: it didn't answer"
+			return st
+		}(), "The engine is putting sonarr's update back"},
 		// Recover ends an apply-settings done, bringing the app up: nothing
 		// is put back (PR #51's review).
-		"apply-settings interrupted": {entryOp(opApplyPlex, "apply_settings", "plex", "interrupted", "apply plex's settings"), "until recover has brought plex up"},
+		"apply-settings interrupted": {entryOp(opApplyPlex, "apply_settings", "plex", "interrupted", "apply plex's settings"), "until recover has ended it"},
 		// The app's own page is then the op's.
 		"a Store app's update runs": {entryOp(opUpdateBazarr, "update", "bazarr", "running", "update bazarr"), "Updating Bazarr"},
 	} {
@@ -250,6 +272,25 @@ func TestEveryOpKindTheEngineStartsHasThePagesWords(t *testing.T) {
 		busyNotice(&engine.Op{Kind: "an unknown kind", App: "x"}, nil, "", zone{}).Message} {
 		if strings.Contains(strings.ToLower(w), "install") {
 			t.Errorf("an unknown kind reads as an install: %q", w)
+		}
+	}
+}
+
+// A kind the page doesn't know never reads as an install or an undo: in
+// Activity, and on an op's page were one ever shown (PR #51's review).
+func TestAnUnknownKindIsNeverAnInstallOrAnUndo(t *testing.T) {
+	st := entryOp("20261208T031700123456789-later_kind-bazarr", "later_kind", "bazarr", "done", "later")
+	page := text(newHarness(t, entryEngine(st)).do("GET", "/activity", "", as(allowed)))
+	tbody := page[strings.Index(page, "<tbody>"):]
+	mustNotHave(t, "activity", tbody, "Install", "Undo")
+	mustHave(t, "activity", tbody, "Operation")
+	for _, state := range []string{"running", "done", "rolled_back"} {
+		st.State = state
+		v := newOpView(st, &appView{ID: "bazarr", Name: "Bazarr"}, "example.com", zone{})
+		for _, w := range []string{v.Eyebrow, v.Headline, v.Lede} {
+			if strings.Contains(strings.ToLower(w), "install") || strings.Contains(strings.ToLower(w), "undo") {
+				t.Errorf("%s: %q", state, w)
+			}
 		}
 	}
 }
