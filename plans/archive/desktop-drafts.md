@@ -767,6 +767,11 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   second install was Firefox again. Its run (step 8) was on Dec 7, above.
 - Step 9 ran with no desktop installed (Firefox undone, Chrome not yet run), not with
   Firefox and Chrome kept.
+- The Dec 7 restart of all 33 containers ran without a check that no Store op was
+  unfinished, and with the Store running (the runbook for these mounts,
+  `docs/nosuid-mounts.md`, now does both). The last Activity read before it (22:06 UTC)
+  ended with Chrome's undo at 21:36; whether an op ran between then and the restart
+  isn't recorded.
 - The runbook's step 7.5 had the wrong profile path (`.mozilla`): its check found
   nothing, and the count the plan asks for was taken by hand at `.config/mozilla`.
 - The disks' mount options (step 0.3's last lines; the decision log's row says 3.2
