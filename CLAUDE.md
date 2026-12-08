@@ -607,8 +607,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   else, and the undo. Never put these options on `/` itself, which holds appdata: that
   would switch off sudo and su. A running container keeps the mounts it started with,
   so a change to these mounts needs every container restarted, as the runbook says (no
-  Store op unfinished, and the Store stopped meanwhile). The bind's `nofail` lets Docker start without it if it fails at boot, so
-  only the check shows that. `/srv/appdata` is a mount of its own: a rename or hard
+  Store op under way or unfinished, and the Store stopped meanwhile). The bind's
+  `nofail` lets Docker start without it if it fails at boot, so only the check shows
+  that. `/srv/appdata` is a mount of its own: a rename or hard
   link between it and the rest of `/` fails.
 - Run `setup.sh` from a root login, never through `sudo` (nor from a shell `sudo`
   started, which keeps `SUDO_USER`): its `create_user` adds `$SUDO_USER` to the `media`
@@ -658,8 +659,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     `/root/dd32-backup/lumi-*`, its `.env` among them) until the next deploy of Lumi,
     each of which takes its own first: never `rm -r` the whole folder for one half. Its
     `install.sh.before` and `lumi-install.sh.before` were taken with a plain `cp -p` and
-    never compared: compare them before a rollback leans on them (the ClickUp follow-up
-    says with what). Once a later Lumi deploy has run, R1 doesn't (and can't once
+    never compared: before a rollback leans on them, compare each by sha256 with what
+    it should be a copy of (first `src.before/deploy/install.sh`, and Lumi's
+    `install.sh` at #76's merge). Once a later Lumi deploy has run, R1 doesn't (and can't once
     Lumi's half is gone), and R2 and R3 may run alone: #38's engine then refuses the
     desktop drafts that Lumi proposes (their new fields), and takes the rest.
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
