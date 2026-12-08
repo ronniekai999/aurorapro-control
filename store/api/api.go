@@ -675,7 +675,7 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("no such operation"))
 		return
 	}
-	shownState(&op, held)
+	s.shownState(&op, held)
 	forCaller(r, &op)
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
 }
@@ -884,7 +884,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		ops = []engine.Op{}
 	}
 	for i := range ops {
-		shownState(&ops[i], held)
+		s.shownState(&ops[i], held)
 		forCaller(r, &ops[i])
 	}
 	reply(w, 200, ops)
@@ -933,10 +933,11 @@ func (s *Server) heldNow() map[string]bool {
 // one at once. One the journal still shows as running that nothing is
 // working on reads as interrupted: the engine stopped during it, its
 // put-back stopped, or recover is putting it back now.
-func shownState(op *engine.Op, held map[string]bool) {
+func (s *Server) shownState(op *engine.Op, held map[string]bool) {
 	switch {
 	case held[op.ID]:
 		op.State = "running"
+		op.PuttingBack = op.Kind == "update" && (op.Error != "" || s.Engine.UpdatePutBackRunning(op.ID))
 	case op.State == "running":
 		op.State = "interrupted"
 	}

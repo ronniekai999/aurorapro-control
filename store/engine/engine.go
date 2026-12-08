@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
@@ -107,6 +108,8 @@ type Engine struct {
 	// (settle).
 	recovering bool
 	umu        sync.Mutex // guards unsaved for OpByID, which runs without mu
+	// The active update put-back's ID, read by status without the engine lock.
+	puttingBackUpdate atomic.Pointer[string]
 
 	// Reg asks the registry, through the Docker daemon, for a reference's
 	// current digest (container updates, rule 1); nil: every entry reads

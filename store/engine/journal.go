@@ -134,7 +134,9 @@ type Op struct {
 	Steps    []Step           `json:"steps"`
 	Undo     []Undo           `json:"undo"` // taken back last first
 	Error    string           `json:"error,omitempty"`
-	Warnings []string         `json:"warnings,omitempty"`
+	// PuttingBack is live status from the API, never set in the journal.
+	PuttingBack bool     `json:"putting_back,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
 	// Left is what a failed put-back couldn't take back yet. A retry
 	// replaces it, and clears it once everything is back.
 	Left []string `json:"left,omitempty"`
@@ -305,9 +307,21 @@ func (e *Engine) backup(op *Op, path string) (string, error) {
 	}
 }
 
+// UpdatePutBackRunning reports whether the engine is putting this update
+// back, including before the rollback has saved its first journal change.
+func (e *Engine) UpdatePutBackRunning(id string) bool {
+	active := e.puttingBackUpdate.Load()
+	return active != nil && *active == id
+}
+
 // rollback takes the op's changes back, last first. It goes on past a
 // failure, so as much as possible is put back, and reports every failure.
 func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
+	if op.Kind == "update" {
+		id := op.ID
+		e.puttingBackUpdate.Store(&id)
+		defer e.puttingBackUpdate.Store(nil)
+	}
 	if op.Error == "" {
 		op.Error = cause.Error() // a retry keeps the first cause
 	}

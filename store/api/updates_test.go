@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -257,6 +258,83 @@ func TestAnOpRecoverPutsBackReadsAsRunningMeanwhile(t *testing.T) {
 	srv.Wait()
 	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &st); err != nil || st.State != "rolled_back" {
 		t.Fatalf("after recover: %s %v", st.State, err)
+	}
+}
+
+func TestUpdatePutBackShowsInStatusBeforeTheJournalRecordsTheError(t *testing.T) {
+	root := t.TempDir()
+	e := engine.New(root, root, fakeRun{}, nil)
+	logs := &LogBook{Dir: filepath.Join(root, "journal")}
+	gate := &Gate{}
+	gate.Set(nil)
+	uid := 0
+	srv := &Server{Engine: e, Ctx: context.Background(), Logs: logs, PageUID: pageUID, Gate: gate,
+		Peer: func(*http.Request) (int, error) { return uid, nil }}
+	t.Cleanup(srv.Wait)
+	handler := srv.Handler()
+	read := func(path string, out any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+		if err := json.NewDecoder(w.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "20261208T031700123456789-update-sonarr"
+	dir := filepath.Join(logs.Dir, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	op := `{"id":"` + id + `","kind":"update","app":"sonarr","state":"running"}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	var let sync.Once
+	letGo := func() { let.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	e.Log = func(op, line string) {
+		logs.Append(op, line)
+		if op == id && line == "→ putting things back" {
+			close(reached)
+			<-release
+		}
+	}
+
+	path := "/v1/ops/" + id
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("POST", "/v1/recover", nil))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("POST /v1/recover: %d %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("recover never reached the update's put-back")
+	}
+
+	uid = pageUID
+	var during OpStatus
+	read(path, &during)
+	if during.State != "running" || !during.PuttingBack || during.Error != "" {
+		t.Fatalf("while recover starts putting back: %+v", during)
+	}
+	var ops []engine.Op
+	read("/v1/activity", &ops)
+	if len(ops) != 1 || !ops[0].PuttingBack {
+		t.Fatalf("activity while recover starts putting back: %+v", ops)
+	}
+
+	letGo()
+	srv.Wait()
+	var after OpStatus
+	read(path, &after)
+	if after.State != "rolled_back" || after.PuttingBack || after.Error == "" {
+		t.Fatalf("after recover: %+v", after)
 	}
 }
 

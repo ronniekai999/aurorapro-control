@@ -14,6 +14,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,10 @@ var opIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}-(install|remove|tilekey|upd
 // entryKind says an op is of an entry on the update list, not an app's
 // install: an update or an apply-settings.
 func entryKind(kind string) bool { return kind == "update" || kind == "apply_settings" }
+
+func updatePutBackDone(op engine.Op) bool {
+	return slices.ContainsFunc(op.Undo, func(u engine.Undo) bool { return u.Kind == "put_back" && u.Done })
+}
 
 // hashRE is a review's hash (sha256, hex).
 var hashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -100,6 +105,7 @@ type opView struct {
 	Running           bool
 	Tone              string // "run", "ok", "bad", "warn"
 	Eyebrow, Headline string
+	PutBackHeadline   string
 	Lede              string
 	Steps             []stepView
 	Working           string // what it's doing now, while it runs
@@ -140,6 +146,7 @@ var putBackTitles = map[string]string{
 	"compose_up":   "Started the container again",
 	"caddy_reload": "Caddy reloaded",
 	"put_back":     "Put the old image and its databases back",
+	"settings_up":  "Start the app with its Compose settings",
 }
 
 type stepView struct {
@@ -154,11 +161,12 @@ type logLine struct {
 
 // opStatus is the op's status for the page's script.
 type opStatus struct {
-	State   string     `json:"state"`
-	Running bool       `json:"running"`
-	Steps   []stepView `json:"steps"`
-	Working string     `json:"working"`
-	Log     []logLine  `json:"log"`
+	State       string     `json:"state"`
+	Running     bool       `json:"running"`
+	PuttingBack bool       `json:"putting_back,omitempty"`
+	Steps       []stepView `json:"steps"`
+	Working     string     `json:"working"`
+	Log         []logLine  `json:"log"`
 }
 
 // lookupApp finds App ID id, with the nav's counts: a catalog app, or an
@@ -262,8 +270,7 @@ func busyNotice(op *engine.Op, apps map[string]string, current string, z zone) *
 		what = "saving " + name + "'s tile key"
 	case "update":
 		what = "updating " + name
-		if op.Error != "" {
-			// Its put-back, live or recover's (PR #51's review).
+		if op.PuttingBack {
 			what = "putting " + name + "'s update back"
 		}
 	case "apply_settings":
@@ -966,7 +973,7 @@ func (p *Page) opStatusJSON(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	steps, working, log := stepsAndLog(st, p.zone(r.Context()))
-	b, _ := json.Marshal(opStatus{State: st.State, Running: st.State == "running", Steps: steps, Working: working, Log: log})
+	b, _ := json.Marshal(opStatus{State: st.State, Running: st.State == "running", PuttingBack: st.PuttingBack, Steps: steps, Working: working, Log: log})
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
 }
@@ -1056,7 +1063,7 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		for i := len(st.Undo) - 1; i >= 0; i-- { // taken back last first
 			u := st.Undo[i]
 			title := putBackTitles[u.Kind]
-			if u.Kind == "put_back" && (st.Update == nil || len(st.Update.Restored) == 0) {
+			if u.Kind == "put_back" && (!u.Done || st.Update == nil || len(st.Update.Restored) == 0) {
 				// Its databases were restored only where the update had
 				// copied them and the new version ran (PR #51's review).
 				title = "Put the update back"
@@ -1157,21 +1164,21 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 	case "running":
 		v.Tone, v.Eyebrow = "run", "In progress"
 		v.Headline = "Applying " + a.Name + "'s settings"
-		switch {
-		case update && st.Error != "":
-			// Its put-back, live or recover's (PR #51's review).
-			v.Headline = "Putting " + a.Name + "'s update back"
-		case update:
+		if update {
+			v.PutBackHeadline = "Putting " + a.Name + "'s update back"
 			v.Headline = "Updating " + a.Name
+			if st.PuttingBack {
+				v.Headline = v.PutBackHeadline
+			}
 		}
 		v.Lede = "Each step and the log show here as it goes. You can leave this page: it carries on until it ends."
 	case "done":
 		v.Tone = "ok"
 		if update {
 			v.Eyebrow, v.Headline = "Updated", a.Name+" runs its new image"
-			v.Lede = "Its old image is kept for a week, with the copies of its databases when it has any."
+			v.Lede = "The Store keeps its rollback tag and any database copies for at least a week."
 			if st.Update != nil && !st.Update.Cleaned.IsZero() {
-				v.Lede = "Its old image and the copies of its databases were kept a week, then removed."
+				v.Lede = "The Store removed the rollback tag and any database copies that it kept from this update."
 			}
 		} else if len(st.Warnings) > 0 {
 			// Done with warnings may mean nothing was applied, or the app
@@ -1187,8 +1194,12 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 			v.Lede += " Read what's below: it didn't all go as planned."
 		}
 	case "rolled_back":
-		v.Tone, v.Eyebrow, v.Headline = "bad", "Not updated", "The update was put back"
-		v.Lede = "A step failed, so the update was put back: its old image is on its tag again and its containers run it (made again, with its databases restored, only where the update had changed them). What failed is below."
+		v.Tone, v.Eyebrow, v.Headline = "bad", "Not updated", "The update didn't finish"
+		v.Lede = "The update stopped before it changed the app's image tag or containers. What failed is below."
+		if updatePutBackDone(st.Op) {
+			v.Headline = "The update was put back"
+			v.Lede = "The Store put the old image back on its tag. The steps and log show what happened to the containers. What failed is below."
+		}
 		if len(st.Warnings) > 0 {
 			v.Lede += " Read what's below: it didn't all go as planned."
 		}

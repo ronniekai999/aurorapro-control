@@ -9,7 +9,7 @@
 <div class="status-circle" aria-hidden="true">{{if eq $o.Tone "run"}}<span class="spinner"></span>{{else if eq $o.Tone "ok"}}{{template "icon-check-large"}}{{else if eq $o.Tone "bad"}}{{template "icon-x-large"}}{{else}}{{template "icon-warn-large"}}{{end}}</div>
 <div class="banner-text">
 <span class="eyebrow">{{$o.Eyebrow}}</span>
-<h1 id="op-title">{{$o.Headline}}</h1>
+<h1 id="op-title"{{if $o.PutBackHeadline}} data-put-back-title="{{$o.PutBackHeadline}}" aria-live="polite"{{end}}>{{$o.Headline}}</h1>
 {{if and (eq $o.Kind "install") (eq $o.State "done")}}<p class="banner-host"><a class="mono" href="{{$o.Address}}" target="_blank" rel="noopener noreferrer">{{$o.Host}}</a> · behind Tinyauth · tile added to {{$o.Group}}</p>{{end}}
 {{if $o.Lede}}<p class="lede">{{$o.Lede}}</p>{{end}}
 {{if $o.Next}}<ul class="facts next">{{range $i, $n := $o.Next}}<li class="fact">{{template "icon-info"}}<span>{{$n}}{{if and $o.TileKey (eq (len $o.Next) (inc $i))}} <a href="/apps/{{$a.ID}}#tile-key">Save it on {{$a.Name}}'s page</a>{{end}}</span></li>{{end}}</ul>{{end}}

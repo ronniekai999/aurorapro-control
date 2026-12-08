@@ -188,6 +188,9 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 	switch op.State {
 	case "running":
 		av.State, av.Tone = "Running", "run"
+		if op.PuttingBack {
+			av.State = "Putting back"
+		}
 	case "done":
 		av.State, av.Tone = "Done", "ok"
 		if entryKind(op.Kind) && len(op.Warnings) > 0 {
@@ -196,6 +199,9 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 		}
 	case "rolled_back":
 		av.State, av.Tone = "Failed, put back", "bad"
+		if op.Kind == "update" && !updatePutBackDone(op) {
+			av.State = "Failed"
+		}
 	case "rollback_failed":
 		av.State, av.Tone = "Put-back failed: needs the server", "bad"
 	case "interrupted":
