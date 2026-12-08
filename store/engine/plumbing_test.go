@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -197,7 +198,7 @@ func TestCaddysUpdateValidatesItsConfigThenChecksTheGuards(t *testing.T) {
 		t.Fatalf("update: %v (%s)", err, op.State)
 	}
 	tag := d.callIndex([]string{"tag " + iid("e") + " example.com/caddy:latest"}, "")
-	validate := d.callIndex([]string{"run --rm --no-deps -T --pull=never caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile"}, "")
+	validate := d.callIndex([]string{"run --rm --no-deps -T --pull=never --entrypoint /bin/sh caddy -c " + validateScript}, "")
 	up := d.callIndex([]string{"up -d --no-deps caddy"}, "--dry-run")
 	if tag < 0 || validate < tag || up < validate {
 		t.Errorf("the tag, the validate and the recreate: %d, %d, %d", tag, validate, up)
@@ -226,7 +227,7 @@ func TestCaddysValidateRefusingPutsItBackWithNothingStopped(t *testing.T) {
 			if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "validate") {
 				t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
 			}
-			if !d.saw("compose-caddy.yaml run --rm --no-deps -T --pull=never caddy caddy validate") {
+			if !d.saw("compose-caddy.yaml run --rm --no-deps -T --pull=never --entrypoint /bin/sh caddy -c " + validateScript) {
 				t.Error("the old image wasn't asked")
 			}
 			if d.saw(" stop caddy") || d.callIndex([]string{"up -d --no-deps caddy"}, "--dry-run") >= 0 {
@@ -708,7 +709,7 @@ func TestRecoveringTinyauthChecksTheGateAfterStartingTheExistingContainer(t *tes
 		t.Fatalf("interrupted apply-settings: %v, page closed: %v", err, g.isSuspended())
 	}
 	e.crash = nil
-	d.composeVersion = "5.9.0" // settings_up uses the verified existing container
+	d.dryExtra = "unexpected dry-run output\n" // settings_up uses the verified existing container
 	c := d.containers["tinyauth"]
 	c.running = false
 	d.containers["tinyauth"] = c
@@ -779,12 +780,13 @@ func nothingStopped(t *testing.T, d *updDocker, old updContainer) {
 	}
 }
 
-// A validate that doesn't end with its own exit status (Docker or compose not
-// run, a command killed, another exit status than caddy validate's 1) can't
-// tell whether the image takes the config: put back with nothing stopped, the
-// entry left update with those words, never failed last time, whatever the
-// old image would say (PR #54's review: an error on the first run followed by
-// a pass on the second marked a good Caddy failed).
+// A validate that doesn't end with its script's refusal status (Docker or
+// compose not run, a command killed, compose's or the docker CLI's own error,
+// an image with no /bin/sh, any other status) can't tell whether the image
+// takes the config: put back with nothing stopped, the entry left update with
+// those words, never failed last time, whatever the old image would say (PR
+// #54's review: an error on the first run followed by a pass on the second
+// marked a good Caddy failed).
 func TestACaddyValidateThatCantTellLeavesTheEntryUpdate(t *testing.T) {
 	for name, c := range map[string]struct {
 		first, second error // the new image's validate, the old one's
@@ -792,8 +794,10 @@ func TestACaddyValidateThatCantTellLeavesTheEntryUpdate(t *testing.T) {
 	}{
 		"no exit status":                      {errors.New("exec: \"docker\": executable file not found in $PATH"), nil, false},
 		"killed":                              {exitStatus(-1), nil, false},
-		"another exit status":                 {exitStatus(125), nil, false},
-		"the new refuses, the old can't tell": {exitStatus(1), errors.New("signal: killed"), true},
+		"compose's own error, or no /bin/sh":  {exitStatus(1), nil, false},
+		"the docker CLI's own error":          {exitStatus(125), nil, false},
+		"another exit status":                 {exitStatus(3), nil, false},
+		"the new refuses, the old can't tell": {exitStatus(validateRefused), exitStatus(1), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, d, oldAsked := validateFixture(t, func(_ context.Context, old bool) (string, error, bool) {
@@ -823,7 +827,7 @@ func TestACaddyValidateThatCantTellLeavesTheEntryUpdate(t *testing.T) {
 // reports (a signal's -1, or a status of its own), so a hung validate never
 // holds the update, or a stop, until compose's own 15 minutes.
 func TestAHungCaddyValidateIsCutShort(t *testing.T) {
-	for _, killed := range []exitStatus{-1, 1} {
+	for _, killed := range []exitStatus{-1, validateRefused} {
 		t.Run(killed.Error(), func(t *testing.T) {
 			var cut atomic.Bool
 			e, d, oldAsked := validateFixture(t, func(ctx context.Context, _ bool) (string, error, bool) {
@@ -865,7 +869,7 @@ func TestAStopCutsACaddyValidateShort(t *testing.T) {
 			cut.Store(true)
 			return "", exitStatus(-1), true
 		case <-time.After(5 * time.Second):
-			return "", exitStatus(1), true
+			return "", exitStatus(validateRefused), true
 		}
 	})
 	e.Stopping, e.ValidateTimeout = stop, time.Minute
@@ -888,7 +892,7 @@ func TestAStopDuringACaddyValidateThatRefusesAsksNoMore(t *testing.T) {
 	e, d, oldAsked := validateFixture(t, func(_ context.Context, old bool) (string, error, bool) {
 		if !old {
 			close(stop)
-			return "Error: adapting config using caddyfile: something", exitStatus(1), true
+			return "Error: adapting config using caddyfile: something", exitStatus(validateRefused), true
 		}
 		return "Valid configuration\n", nil, true
 	})
@@ -918,5 +922,49 @@ func assertStoppedValidate(t *testing.T, e *Engine, d *updDocker, op Op, old upd
 	nothingStopped(t, d, old)
 	if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" || strings.Contains(s.Reason, "validate") {
 		t.Errorf("a stop isn't the image's fault, nor the config's: %+v", s)
+	}
+}
+
+// The validate's shell script (Ronnie, Dec 8) maps caddy validate's own
+// refusal, its exit status 1, to validateRefused, a status compose and the
+// docker CLI never give for their own errors, and leaves every other status
+// as it was: 0 passes, and caddy missing (the shell's 127), a panic (2) or a
+// kill (137) stay can't tell. Run here by the host's /bin/sh with a fake
+// caddy on the PATH; the real-Docker test runs it in Alpine's.
+func TestTheCaddyValidateScriptMapsOnlyCaddysRefusal(t *testing.T) {
+	if validateRefused == 1 || validateRefused == 2 || validateRefused >= 125 {
+		t.Fatalf("validateRefused %d is a status compose, the docker CLI or a shell gives", validateRefused)
+	}
+	for _, c := range []struct {
+		caddy string // the fake caddy's body; "" for none on the PATH
+		want  int
+	}{
+		{"exit 0", 0},
+		{"exit 1", validateRefused},
+		{"exit 2", 2},
+		{"exit 3", 3},
+		{"kill -9 $$", 137},
+		{"", 127},
+	} {
+		dir := t.TempDir()
+		if c.caddy != "" {
+			must(t, os.WriteFile(filepath.Join(dir, "caddy"), []byte("#!/bin/sh\n"+c.caddy+"\n"), 0o755))
+		}
+		cmd := exec.Command("/bin/sh", "-c", validateScript)
+		cmd.Env = []string{"PATH=" + dir}
+		err := cmd.Run()
+		got := 0
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			got = ee.ExitCode()
+		} else if err != nil {
+			t.Fatalf("%q: %v", c.caddy, err)
+		}
+		if got != c.want {
+			t.Errorf("caddy %q: the script exits %d, want %d", c.caddy, got, c.want)
+		}
+	}
+	if !strings.HasPrefix(validateScript, "caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile;") {
+		t.Errorf("the script doesn't run setup.sh's validate first: %q", validateScript)
 	}
 }

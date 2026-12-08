@@ -345,13 +345,20 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   running. A failure mark can be a registry digest or the image ID. Any initial doubt
   (no registry answer, no room, a read that fails) leaves it failed last time.
   While that tag still names the failed image, its mark stays beside the offered image,
-  so every later check offers that image again, never the failed one, and a check in
-  doubt (the registry silent, a read or download that fails) reads `unreadable` with the
-  offer, its tag and its mark kept (PR #49's review);
-  updating to it leaves the failed image with only its digest reference, which nothing
-  of the Store's removes (a known leak, rare). And an entry that has read `missing` or
+  so a later check offers what the registry names then (the same fix, not downloaded
+  again, or a newer one, which replaces it), never the failed image; one that finds the
+  registry naming the failed image or the running one withdraws the offer (the fix goes
+  as a replaced candidate does) and reads failed last time again; and a check in doubt
+  (the registry silent, a read or download that fails, no room for a newer one) reads
+  `unreadable` with the offer, its tag and its mark kept (PR #49's review). Once a fix
+  has been offered, any move of the app's tag off the failed image (an update to the fix
+  that ends done, a pull outside the Store of the fix or of anything else, or the fix's
+  update put back, which tags the running image back on) leaves the failed image named
+  by its digest reference alone, which nothing of the Store's removes (a known leak,
+  rare; PR #49's review). And an entry that has read `missing` or
   `stopped` (either) for over a week (`since` in `updates.json`) has its candidate tag
-  taken off and the image removed as above (Plex's after `stack remove plex`; a pinned
+  taken off and the image removed as above, and a recorded candidate the tag no longer
+  names too, at any check (Plex's after `stack remove plex`; a pinned
   entry's too, which compose pulls again by its digest when it next makes it); its
   failed-last-time mark stays. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
@@ -432,11 +439,13 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `rollback_failed` or abandoned. Files a put-back set aside stay until someone removes
   them. `stack update`, `setup.sh` and `stack install` take no Store lock: never run them
   while a Store op runs or one is `rollback_failed`. CI's `real-docker` job runs the
-  scenarios against real Docker (the runner's daemon on the containerd image store,
-  compose 5.8.1, registry:2, buildx, bindfs). That daemon is whatever the runner image
-  brings (28.0.4 on Dec 7), not the server's 29.10.1: run the suite on a scratch
-  daemon of the server's major version too before a deploy (the header of
-  `store/engine/realupdate_test.go` says how).
+  scenarios against real Docker: the server's 29.10.1 (Docker's static binaries, by
+  their published sha256, in place of the runner's own under its systemd units, the
+  job checking the daemon's version and its containerd's and runc's) on the
+  containerd image store, compose 5.8.1, disposable registry:2 containers, the scratch
+  daemon's built-in BuildKit through buildx, and bindfs. A Docker upgrade
+  on the server moves that pin with it. The tests' clean-up removes only what they
+  made (their own compose projects' containers, and images by this run's label).
 - Container updates, from step 1.2b: apply-settings is an op (kind `apply_settings`) of
   one entry, asked only by root (`aurora-store updates apply-settings <name>`,
   `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
@@ -466,9 +475,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   supports a raw start. A failed probe, live or in recover, and
   anything that keeps `settings_up` from bringing a container up produce warnings. The op ends `done`,
   never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
-  settings stay. Its end reads the entry again as a check does (the registry asked, a
-  newer image downloaded as the check would) and adds the entry if it wasn't cached.
-  An engine stop cuts the refresh short and leaves the list as it was for the next check.
+  settings stay. Apply-settings names a temporary container left by an interrupted
+  recreate and says how to finish by hand. A temporary container holding the old
+  container's anonymous volume is preserved. The next apply-settings names any
+  leftover temporary container before running the dry-run guard. Its end reads the
+  entry again as a check does and adds it if it wasn't cached. An engine stop cuts
+  the refresh short and leaves the list as it was for the next check.
 - Container updates, from step 1.3: Caddy, Tinyauth, wg-easy and the monitoring entries
   update and apply settings too. wg-easy's probe is its web port's front page on the
   address Docker publishes (127.0.0.1:51821; a redirect to its login answers); the
@@ -476,43 +488,46 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   after its new version may have run warns that any monitors it deleted can be made again
   from its files, and deleted monitors lose their history. Caddy (rule 4.5): before
   anything stops, its live config is validated with the candidate on its tag while the
-  old Caddy runs (`docker compose run --rm --no-deps -T --pull=never caddy caddy
-  validate --config /etc/caddy/Caddyfile --adapter caddyfile`, setup.sh's way; its
-  output never logged); on a refusal, again with the old image (the scratch override
+  old Caddy runs: setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
+  caddyfile` in the image's own shell (`docker compose run --rm --no-deps -T
+  --pull=never --entrypoint /bin/sh caddy -c` with `validateScript`; its output never
+  read or logged), which turns caddy validate's refusal, its exit 1, into 86 (Ronnie,
+  Dec 8): compose's own errors exit 1 too (no daemon, no such image or service, a file
+  it can't read, a container it can't start, an image with no `/bin/sh`) and the docker
+  CLI's 125 to 127 (compose 5.8.1, measured Dec 8), while compose hands a container's
+  status through as it is. On a refusal, again with the old image (the scratch override
   naming the rollback tag); either way it's put back with nothing stopped, the entry
   `failed last time` when the old image passes and `update` ("Caddy's config doesn't
   validate") when both refuse. Each validate gets 2 minutes (`ValidateTimeout`) and an
-  engine stop cuts it short; a refusal is caddy validate's own exit status, 1, alone: a
-  validate cut short, not run (no exit status), or ending with another status can't
-  tell, and is put back with nothing stopped and the entry `update` with those words
-  (or, once the engine is stopping, put back for the stop). Compose's own errors (no
-  daemon, no such image, a file it can't read, a container it can't start) exit 1 too
-  (compose 5.8.1, measured Dec 8), so they still read as a refusal: a known gap. Docker
-  removes the one-off container when its command exits (compose sets `AutoRemove`), also
-  after compose itself was killed (an engine killed mid-validate, or a validate cut
-  short), which leaves it running until then. It troubles nothing meanwhile: compose's
-  dry run doesn't name a one-off, whether the service is up to date or to be recreated
-  (compose 5.8.1 on Docker 29.9.3, checked Dec 8;
-  `TestARealCaddyValidateRunsInAOneOffContainer`), and an engine killed mid-validate
-  leaves the op at `tagged`, whose put-back runs no compose while the old Caddy runs as
-  it was. Caddy's probe is the Store tile's route through Caddy on the host
-  (`https://store.<DOMAIN>/api/summary`, any HTTP answer: the page's, its fixed 503
-  included, or Caddy's own 502), and once it answers the update is judged by the guard
-  checks: Tinyauth answering on 127.0.0.1:3010 first, then `https://store.<DOMAIN>/`,
-  `/API/SUMMARY`, `/api/summary?x` and `https://<DOMAIN>/sonarr/`, each asked as a
-  browser would and answered by Tinyauth's login for that host and path
-  (`system.HTTP.Guarded`, an install's address check). The Store page's route has its
-  `forward_auth` inside an explicit `route`, so its order is fixed; the stack's domain's
-  (`forward_auth @tinyauth_admin`, a matcher-scoped one ahead of its `handle` blocks),
-  DASH_HOST's, VPN_HOST's and every Store app's route's run first only by Caddy's
-  default directive order, which `/sonarr/` stands for (Tinyauth answers it before
-  anything is proxied, whether or not Sonarr runs), so a new Caddy that changes that
-  order or its matcher handling fails there. Tinyauth's probe is its health path
-  (`/api/healthcheck`, from Tinyauth's API docs) on 127.0.0.1:3010, the Caddyfile's
-  `forward_auth` (it runs on the host network and publishes no port); once it answers,
-  the guard checks, then the Store page's local-users check (`store/api`'s gate, which
-  `cmd/aurora-store` hands the engine before its start-up recover, `Engine.Gate`),
-  against what that check said before the update: on before and off after (an OAuth or
+  engine stop cuts it short; only 86 is a refusal: a validate cut short, not run (no
+  exit status), or ending with any other status (compose's 1, another of caddy's, the
+  shell's 127 when the image has no caddy) can't tell, and is put back with nothing
+  stopped and the entry `update` with those words, never `failed last time` (or, once
+  the engine is stopping, put back for the stop). Docker removes the one-off container
+  when its command exits (compose sets `AutoRemove`), also after compose itself was
+  killed (an engine killed mid-validate, or a validate cut short), which leaves it
+  running until then. It troubles nothing meanwhile: compose's dry run doesn't name a
+  one-off, whether the service is up to date or to be recreated (compose 5.8.1 on Docker
+  29.9.3, checked Dec 8; `TestARealCaddyValidateRunsInAOneOffContainer`), and an engine
+  killed mid-validate leaves the op at `tagged`, whose put-back runs no compose while
+  the old Caddy runs as it was. Caddy's probe is the Store tile's route through Caddy on
+  the host (`https://store.<DOMAIN>/api/summary`, any HTTP answer: the page's, its fixed
+  503 included, or Caddy's own 502), and once it answers the update is judged by the
+  guard checks: Tinyauth answering on 127.0.0.1:3010 first, then
+  `https://store.<DOMAIN>/`, `/API/SUMMARY`, `/api/summary?x` and
+  `https://<DOMAIN>/sonarr/`, each asked as a browser would and answered by Tinyauth's
+  login for that host and path (`system.HTTP.Guarded`, an install's address check). The
+  Store page's route has its `forward_auth` inside an explicit `route`, so its order is
+  fixed; the stack's domain's (`forward_auth @tinyauth_admin`, a matcher-scoped one
+  ahead of its `handle` blocks), DASH_HOST's, VPN_HOST's and every Store app's route's
+  run first only by Caddy's default directive order, which `/sonarr/` stands for
+  (Tinyauth answers it before anything is proxied, whether or not Sonarr runs), so a new
+  Caddy that changes that order or its matcher handling fails there. Tinyauth's probe is
+  its health path (`/api/healthcheck`, from Tinyauth's API docs) on 127.0.0.1:3010, the
+  Caddyfile's `forward_auth` (it runs on the host network and publishes no port); once
+  it answers, the guard checks, then the Store page's local-users check (`store/api`'s
+  gate, which `cmd/aurora-store` hands the engine before its start-up recover,
+  `Engine.Gate`), against what that check said before the update: on before and off after (an OAuth or
   LDAP setting, or a config file the new version reads, which the gate's check can't
   read: `store/api`'s `ConfigFileError`) fails it. On before and can't tell after puts it
   back without marking the image. The gate comparison allows off or can't tell before.

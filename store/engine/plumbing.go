@@ -273,24 +273,41 @@ func (e *Engine) validateTimeout() time.Duration {
 	return validateTimeout
 }
 
+// Caddy's validate runs setup.sh's command in the image's own shell (Ronnie,
+// Dec 8), so a refused config has an exit status of its own: caddy validate
+// exits 1 for a config it refuses, and so do compose's own errors (no daemon,
+// no such image or service, a file it can't read, a container it can't start,
+// an image with no /bin/sh: compose 5.8.1, measured Dec 8), so the script
+// turns caddy's 1 alone into validateRefused and leaves every other status as
+// it was. 86 is a status none of them gives for its own errors: compose's
+// are 1 and the docker CLI's 125 to 127 (measured), a shell's 2, 126 and 127,
+// a signal's 128 and up (an interrupted compose client 130), caddy's own 1 to
+// 3, and the sysexits some tools use 64 to 78; compose hands a container's
+// status through as it is. The script's output, like compose's, is never
+// read or logged (rule 9).
+const (
+	validateRefused = 86
+	validateScript  = `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile; s=$?; if [ "$s" -eq 1 ]; then exit 86; fi; exit "$s"`
+)
+
 // validated is what one of Caddy's validates says.
 type validated int
 
 const (
 	validatePasses   validated = iota
-	validateRefuses            // its own exit status: caddy validate exits 1 for a config it refuses
+	validateRefuses            // the script's validateRefused: caddy validate refused the config
 	validateCantTell           // anything else: see caddyValidates
 )
 
 // exitCoder is a command's error carrying its exit status (system.Exec's
 // *exec.ExitError); a command not run has none, and one killed by a signal
-// has ExitCode -1.
+// has ExitCode -1. compose run exits with its container's status.
 type exitCoder interface{ ExitCode() int }
 
 // validateCaddy is rule 4.5: with the candidate on Caddy's tag and the old
 // Caddy still running, its live config validated by the new image (compose
-// run, as setup.sh does, so its environment and mounts are the service's
-// own); on a refusal, again with the old image (a scratch override naming
+// run, setup.sh's command in the image's shell, so its environment and
+// mounts are the service's own); on a refusal, again with the old image (a scratch override naming
 // its rollback tag). Either way a refusal is put back with nothing stopped:
 // failed last time when the old image passes, `update` when both refuse. A
 // validate that can't tell (caddyValidates) is put back too, the entry left
@@ -330,20 +347,20 @@ func (e *Engine) validateCaddy(ctx context.Context, op *Op) error {
 
 // What a validate that can't tell says (cantTell: the entry stays update).
 const (
-	errValidateNew = cantTell("couldn't tell whether Caddy's config validates with the new image (Docker or compose didn't run the validate to its end, or it was cut short), so nothing was stopped")
-	errValidateOld = cantTell("couldn't tell whether Caddy's config validates: the new image refused it, but Docker or compose didn't run the old image's validate to its end (or it was cut short), so nothing was stopped")
+	errValidateNew = cantTell("couldn't tell whether Caddy's config validates with the new image (Docker or compose didn't run the validate to its end in the image's shell, or it was cut short), so nothing was stopped")
+	errValidateOld = cantTell("couldn't tell whether Caddy's config validates: the new image refused it, but Docker or compose didn't run the old image's validate to its end in its shell (or it was cut short), so nothing was stopped")
 )
 
-// caddyValidates runs one validate, with image named by a scratch override
-// ("": the candidate on Caddy's own tag), bounded (validateTimeout) and cut
-// short by an engine stop. It passes when the validate exits 0, and refuses
-// only on caddy validate's own exit status, 1. Anything else can't tell: no
-// exit status (docker not run, the validate killed by its bound or a stop),
-// another exit status (a container killed, 137, say), or the scratch override
-// not written. Compose's own errors (no daemon, no such image, a file it
-// can't read, a container it can't start) exit 1 too (compose 5.8.1,
-// measured Dec 8), so those still read as a refusal: an exit status can't
-// tell them from the validate's.
+// caddyValidates runs one validate (validateScript, in the image's /bin/sh as
+// the one-off's entrypoint, with the service's own environment and mounts),
+// with image named by a scratch override ("": the candidate on Caddy's own
+// tag), bounded (validateTimeout) and cut short by an engine stop. It passes
+// when the validate exits 0, and refuses only on validateRefused. Anything
+// else can't tell: no exit status (docker not run, the validate killed by its
+// bound or a stop), compose's own 1 (its errors, an image with no /bin/sh),
+// the docker CLI's own, another of caddy's (a panic's 2, caddy missing: the
+// shell's 127), a container killed (137, say), or the scratch override not
+// written.
 func (e *Engine) caddyValidates(ctx context.Context, ent UpdateEntry, image string) validated {
 	svc := ent.Services[0]
 	args := ent.composeArgs()
@@ -355,8 +372,7 @@ func (e *Engine) caddyValidates(ctx context.Context, ent UpdateEntry, image stri
 		defer os.Remove(scratch)
 		args = append(args, "-f", scratch)
 	}
-	args = append(args, "run", "--rm", "--no-deps", "-T", pullNever, svc,
-		"caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile")
+	args = append(args, "run", "--rm", "--no-deps", "-T", pullNever, "--entrypoint", "/bin/sh", svc, "-c", validateScript)
 	c, cancel := e.untilStopping(ctx)
 	defer cancel()
 	c, cancelBound := context.WithTimeout(c, e.validateTimeout())
@@ -368,7 +384,7 @@ func (e *Engine) caddyValidates(ctx context.Context, ent UpdateEntry, image stri
 		return validatePasses
 	case c.Err() != nil:
 		return validateCantTell // cut short: its bound, or an engine stop
-	case errors.As(err, &st) && st.ExitCode() == 1:
+	case errors.As(err, &st) && st.ExitCode() == validateRefused:
 		return validateRefuses
 	}
 	return validateCantTell

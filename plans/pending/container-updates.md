@@ -176,12 +176,17 @@ These rules hold in every step below.
    again from the containers as they are; in 1.2 a put-back that ends `rollback_failed`, and
    an abandon, leave the entry as it was until the next check, and the next update of it is
    refused by its ids, rule 4), so the tab, the tile and Lumi never offer an
-   update that's already applied. `failed last time` is a mark on the candidate's digest:
-   every rewrite (a check's, a recover's, an abandon's) keeps it while that digest is still
-   the candidate and the entry doesn't run it, and while the entry is pinned, whatever it
-   runs then (rule 1: so the same image is still marked if it's unpinned); a check of the
-   unpinned entry that finds another digest drops it, and so does an update of that digest
-   that ends `done` (an entry running its candidate reads `current`).
+   update that's already applied. `failed last time` is a mark on the candidate's digest
+   (its image id when it has none): every rewrite (a check's, a recover's, an abandon's)
+   keeps it while that digest is still the candidate and the entry doesn't run it, and
+   while the entry is pinned, whatever it runs then (rule 1: so the same image is still
+   marked if it's unpinned). A check that ends at a state before the registry is asked
+   (`missing`, `stopped`, `not root's`, `unreadable`, `split`, `settings changed`), or in
+   doubt (`unreadable`), keeps it as it was, and so does one that offers a fix while the
+   app's own tag names the image that failed (step 1.2b: the mark stays beside the fix
+   offered). Otherwise a check of the unpinned entry that finds another candidate, or
+   none (`current`), drops it, and so does an update of that digest that ends `done` (an
+   entry running its candidate reads `current`).
 3. **Settings changed**: the hash compose would give the service with its image set to the
    reference the running container was made from (`docker compose config --hash <service>`
    with a scratch override in the engine's own folder naming the container's own
@@ -203,7 +208,9 @@ These rules hold in every step below.
    container by full ID, then runs the same guarded recreate, checks, start and probe.
    If the journal predates recording the project name, recovery needs a surviving
    container from before the operation with the expected service, working directory and
-   image to infer it. Its
+   image to infer it. Apply-settings names any temporary container left by an
+   interrupted recreate and gives the operator the next step. Before the dry run,
+   apply-settings refuses and names any existing temporary container. Its
    `settings_up` only brings the service up and probes; a failed probe there, live or in
    recover, is a warning, never a
    put-back failure. A failed probe keeps the new settings (there's nothing to put back: the
@@ -296,9 +303,13 @@ These rules hold in every step below.
       naming its rollback tag). Either way a refusal runs the put-back and stops an Update
       all run; the entry reads `failed last time` when the old image passes (this image
       refuses the config), and `update` with "Caddy's config doesn't validate" when both
-      refuse (the config is what's wrong, not the image). A validate that can't tell (cut
-      short by its 2 minutes or a stop, not run, or ending with another exit status than
-      caddy validate's 1) is put back the same way, the entry `update` with those words;
+      refuse (the config is what's wrong, not the image). The validate runs setup.sh's
+      command in the image's own shell, which turns caddy validate's refusal (its exit 1)
+      into a status of its own, 86, that compose and Docker never give for their errors
+      (theirs are 1 and 125 to 127; Ronnie, Dec 8); a validate that can't tell (cut short
+      by its 2 minutes or a stop, not run, or ending with any other status, compose's 1
+      and an image with no `/bin/sh` included) is put back the same way, the entry
+      `update` with those words;
    6. for an entry whose row copies nothing (Caddy, Homepage, Dozzle, the Beszel agent),
       skip this step. Otherwise: stop the container(s), check rule 6's paths and room
       again, stream and sync every database copy (rule 6), check each container is still
@@ -558,7 +569,11 @@ These rules hold in every step below.
    by its id), only when it has no tags left, no container uses it and its digest
    references are all in one repository (rule 1), with rule 1's caveat for the containerd
    image store. Candidates of entries gone from the list (an app
-   removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
+   removed) go the same way, and so, from step 1.2b, does the candidate of an entry that
+   has read `missing` or `stopped` for over 7 days (`since` in `updates.json`; any check
+   does it, not only the nightly one): its tag, by name, and the image as rule 1 removes
+   one, with a recorded candidate the tag no longer names (its failed-last-time mark
+   stays). Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check, and, for one whose catalog has
    `FirstLogin.Made` (Speedtest Tracker's `migrate:status --pending=1`), that command too,
@@ -752,7 +767,12 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     old container gone, the new one not yet made), brought up by recover; a failed probe,
     ending `done` with the warning and the Store not locked; `settings_up` in recover with
     the container made but not started, and already running (the guard passes, the probe
-    runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them).
+    runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them). PR #49's
+    review, round 3, adds: recover's `settings_up` that can't run compose (the reference
+    moved after a kill mid-recreate) and a pair's live one (compose ended at its first
+    failure) keep the app running past its grace period; and the words for a temporary
+    container holding the old one's anonymous volume, followed, leave it running with
+    that volume, taken by compose as its own.
   - Rule 2, a moved tag onto the failed image (Ronnie, Dec 7): when the image on an
     entry's tag is the one marked failed last time, the check asks the registry anyway
     and offers its image when it differs. The mark can be a registry digest or an image ID.
@@ -781,15 +801,19 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 
 #### Step 1.3: plumbing and monitoring (Size: M)
 - Acceptance criteria:
-  - Caddy (rule 4.5): `docker compose run --rm --no-deps -T caddy caddy validate --config
-    /etc/caddy/Caddyfile --adapter caddyfile` (setup.sh's way, so its environment and mounts
-    are the service's own) with the candidate on the tag and the old Caddy still running;
+  - Caddy (rule 4.5): setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
+    caddyfile` in the image's own shell, `docker compose run --rm --no-deps -T --pull=never
+    --entrypoint /bin/sh caddy -c '<it>; s=$?; if [ "$s" -eq 1 ]; then exit 86; fi; exit
+    "$s"'` (so its environment and mounts are the service's own) with the candidate on
+    the tag and the old Caddy still running;
     on a refusal, the same command with a scratch override naming the rollback tag, as rule
-    4.5 says. Each validate is bounded (2 minutes) and cut short by an engine stop; only
-    caddy validate's own exit status (1) is a refusal, and anything else (cut short, no
-    exit status, another status) can't tell: put back, the entry `update` with those
-    words (compose's own errors exit 1 too, so they still read as a refusal; PR #54's
-    review round 1 leaves that open). The one-off container a killed compose client
+    4.5 says. Each validate is bounded (2 minutes) and cut short by an engine stop. Only
+    86, the script's status for caddy validate's own refusal (its exit 1), is a refusal:
+    compose's own errors exit 1 too, an image with no `/bin/sh` included, and the docker
+    CLI's 125 to 127 (measured on compose 5.8.1, Dec 8), so the shell gives the refusal
+    a status of its own (Ronnie, Dec 8). Anything else (cut short, no exit status,
+    another status) can't tell: put back, the entry `update` with those words, never
+    `failed last time`. The one-off container a killed compose client
     leaves runs until its command exits, when Docker removes it, and compose's dry run
     never names it (checked on compose 5.8.1, Dec 8). Its probe: the Store tile's
     `/api/summary` through Caddy on the host (any HTTP answer on
@@ -1098,6 +1122,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune (implementer's choice, for Ronnie's sign-off) | A week for a manual rollback, like the Recycling Bin |
 | Tinyauth's page check when it couldn't tell before the update | Doesn't count, as a page already off doesn't: only on before and off or can't tell after puts it back (implementer's choice, Dec 8) | The update can't have changed what an earlier check couldn't read; refusing instead would block every Tinyauth update while Docker can't be read |
 | Caddy's rule 4.1 one try | The whole of its update's judgement (Tinyauth, the summary route, the guarded paths), not the summary route alone (implementer's choice, Dec 8) | A guard already failing with the old Caddy would otherwise mark the new image failed |
+| How Caddy's validate tells a refused config from compose's own errors | setup.sh's validate run in the image's own shell (`--entrypoint /bin/sh`), which turns caddy validate's exit 1 into 86; only 86 is a refusal, and every other outcome (compose's 1, no `/bin/sh` in the image, a timeout, a stop) can't tell, the entry left `update` (Ronnie, Dec 8) | Compose's own errors exit 1 as caddy validate's refusal does (measured on compose 5.8.1), so a compose or Docker error followed by the old image's pass marked a good Caddy failed (PR #54's review round 1); the other options (a control run, reading the output, a kept container) were inexact or left the engine a container to remove |
 | Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
@@ -1123,12 +1148,10 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 - Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010): `/api/healthcheck`, from
   Tinyauth's API docs (tinyauth.app/docs/reference/api); Phase 1's runbook checks it on
   the server before the deploy.
-- Step 1.3: how Caddy's validate tells compose's own errors from caddy validate's
-  refusal: both exit 1 (compose 5.8.1, Dec 8), so a compose or Docker failure on the
-  new image's validate followed by a pass on the old image's still marks a good Caddy
-  `failed last time` (PR #54's review round 1; the options are in that PR).
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
+- Step 1.3, how Caddy's validate tells a refused config from compose's own errors:
+  answered by Ronnie, Dec 8 (the decision log's row).
 
 ## Always / Never
 

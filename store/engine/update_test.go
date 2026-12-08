@@ -235,24 +235,36 @@ type exitStatus int
 func (s exitStatus) Error() string { return "exit status " + strconv.Itoa(int(s)) }
 func (s exitStatus) ExitCode() int { return int(s) }
 
-// composeRun is compose's run --rm --no-deps -T --pull=never <service>
-// <command>, for Caddy's validate (step 1.3): it refuses (exit status 1, as
-// caddy validate exits) when the image it runs, the one its compose files
-// (or a scratch override of the engine's) name, is in refuses.
+// composeRun is compose's run --rm --no-deps -T --pull=never --entrypoint
+// /bin/sh <service> -c <validateScript>, Caddy's validate (step 1.3): it
+// refuses (the script's validateRefused, as caddy validate's exit 1 makes it)
+// when the image it runs, the one its compose files (or a scratch override of
+// the engine's) name, is in refuses. Compose's own errors exit 1.
 func (d *updDocker) composeRun(args []string) (string, error, bool) {
 	run := slices.Index(args, "run")
 	rest := args[run+1:]
+	entrypoint := ""
 	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
-		if rest[0] != "--pull=never" && rest[0] != "--rm" && rest[0] != "--no-deps" && rest[0] != "-T" {
-			return "unexpected flag " + rest[0], errors.New("exit 1"), true
+		switch rest[0] {
+		case "--pull=never", "--rm", "--no-deps", "-T":
+		case "--entrypoint":
+			if len(rest) < 2 {
+				return "--entrypoint needs a value", exitStatus(1), true
+			}
+			entrypoint, rest = rest[1], rest[1:]
+		default:
+			return "unexpected flag " + rest[0], exitStatus(1), true
 		}
 		rest = rest[1:]
 	}
 	if !hasArg(args[run:], "--pull=never") {
-		return "compose run without --pull=never: it may pull", errors.New("exit 1"), true
+		return "compose run without --pull=never: it may pull", exitStatus(1), true
 	}
 	if len(rest) == 0 {
-		return "no service", errors.New("exit 1"), true
+		return "no service", exitStatus(1), true
+	}
+	if entrypoint != "/bin/sh" || len(rest) != 3 || rest[1] != "-c" || rest[2] != validateScript {
+		return "not Caddy's validate in its shell", exitStatus(1), true
 	}
 	svc := rest[0]
 	ref := d.compose[svc]
@@ -272,7 +284,7 @@ func (d *updDocker) composeRun(args []string) (string, error, bool) {
 		}
 	}
 	if d.refuses[d.images[ref]] {
-		return "Error: adapting config using caddyfile: something", exitStatus(1), true
+		return "Error: adapting config using caddyfile: something", exitStatus(validateRefused), true
 	}
 	return "Valid configuration\n", nil, true
 }
@@ -2894,7 +2906,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.mu.Unlock()
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") ||
+			!strings.Contains(errs[0].Error(), "(rename it sonarr, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {
@@ -2906,7 +2919,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir, started: true}}
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) || !strings.Contains(errs[0].Error(), "it has run") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) ||
+			!strings.Contains(errs[0].Error(), "it has run, so it's left for you (docker rm it once you know what it ran on, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {
