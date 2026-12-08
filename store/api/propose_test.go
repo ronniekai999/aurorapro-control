@@ -58,7 +58,7 @@ func TestTheProposersSocketAnswersTheProposerOnly(t *testing.T) {
 		}
 	}
 	uid.Store(proposerUID)
-	for _, pat := range []string{"GET /v1/catalog", "GET /v1/installed", "GET /v1/drafts"} {
+	for _, pat := range []string{"GET /v1/catalog", "GET /v1/installed", "GET /v1/drafts", "GET /v1/updates"} {
 		method, path, _ := strings.Cut(pat, " ")
 		if w := call(h, method, path, nil); w.Code != 200 {
 			t.Errorf("the proposer's %s: %d %s", pat, w.Code, w.Body)
@@ -75,16 +75,16 @@ func TestTheProposersSocketAnswersTheProposerOnly(t *testing.T) {
 	}
 }
 
-// The positive list is these four, written out: a route added to it is a
+// The positive list is written out: a route added to it is a
 // change to this test, never a slip.
-func TestTheProposersRoutesAreTheFour(t *testing.T) {
-	want := []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts"}
+func TestTheProposersRoutes(t *testing.T) {
+	want := []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts", "GET /v1/updates"}
 	if strings.Join(ProposeRoutes, "|") != strings.Join(want, "|") {
 		t.Errorf("ProposeRoutes: %q", ProposeRoutes)
 	}
 }
 
-// As the proposer, every route of the main socket but the four is refused,
+// As the proposer, every main socket route outside the positive list is refused,
 // read from the main socket's own list, so a route added there later is
 // refused here too; so is any other path or method.
 func TestTheProposersSocketRefusesEveryOtherRoute(t *testing.T) {
@@ -109,10 +109,32 @@ func TestTheProposersSocketRefusesEveryOtherRoute(t *testing.T) {
 	if n < 10 {
 		t.Fatalf("only %d other routes checked", n)
 	}
-	for _, rq := range [][2]string{{"POST", "/v1/catalog"}, {"DELETE", "/v1/drafts"}, {"GET", "/v1/propose"}, {"GET", "/"}, {"GET", "/v1/catalog/x"}, {"GET", "/V1/CATALOG"}} {
+	for _, rq := range [][2]string{{"POST", "/v1/catalog"}, {"DELETE", "/v1/drafts"}, {"GET", "/v1/propose"}, {"GET", "/"}, {"GET", "/v1/catalog/x"}, {"GET", "/V1/CATALOG"}, {"POST", "/v1/update-all"}, {"POST", "/v1/updates"}} {
 		if w := call(h, rq[0], rq[1], nil); w.Code != 403 {
 			t.Errorf("%s %s: %d", rq[0], rq[1], w.Code)
 		}
+	}
+}
+
+func TestProposerUpdatesOnlyExposeCachedFacts(t *testing.T) {
+	h, e, _ := proposeHandler(t)
+	w := call(h, "GET", "/v1/updates", nil)
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"entries":[]}` {
+		t.Fatalf("no saved check: %d %s", w.Code, w.Body)
+	}
+	const fixture = `{"checked":"2026-12-07T08:17:00Z","asked":"person","note":"internal",
+		"entries":[{"name":"sonarr","state":"update","ref":"private.example/sonarr","candidate":"sha256:test","reason":"internal"},
+		{"name":"radarr","state":"unrecognized internal text"}]}`
+	if err := os.MkdirAll(e.StateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.StateDir, "updates.json"), []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w = call(h, "GET", "/v1/updates", nil)
+	const want = `{"checked":"2026-12-07T08:17:00Z","entries":[{"app":"sonarr","state":"update"},{"app":"radarr","state":"unknown"}]}`
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
+		t.Fatalf("cached update result: %d %s", w.Code, w.Body)
 	}
 }
 
@@ -410,7 +432,7 @@ func TestTheProposerGetsNoEnginePaths(t *testing.T) {
 	}
 }
 
-// A HEAD of the proposer's three GET routes is answered as the GET, with no
+// A HEAD of the proposer's GET routes is answered as the GET, with no
 // body (the server drops it); propose's isn't (it's a POST route), nor any
 // other.
 func TestTheProposersHEADs(t *testing.T) {
@@ -427,7 +449,7 @@ func TestTheProposersHEADs(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		return r.StatusCode, len(b)
 	}
-	for _, path := range []string{"/v1/catalog", "/v1/installed", "/v1/drafts"} {
+	for _, path := range []string{"/v1/catalog", "/v1/installed", "/v1/drafts", "/v1/updates"} {
 		if code, n := head(path); code != 200 || n != 0 {
 			t.Errorf("HEAD %s: %d, %d bytes", path, code, n)
 		}
