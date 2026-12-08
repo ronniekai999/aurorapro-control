@@ -691,30 +691,14 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   ```
   `findmnt --verify` was clean (but for the swap file's usual warning) and the old fstab
   is kept as `/root/fstab.before-nosuid`. All 33 running containers were restarted (about
-  23:42, with no Store op running), since a running one keeps the mounts it started
-  with. Then `findmnt` showed
+  23:42), since a running one keeps the mounts it started with. Then `findmnt` showed
   `nosuid,nodev` on both, `srv-appdata.mount` was active, none of the 33 had an appdata or
   `/data` mount without both (a check over each container's `/proc/<pid>/mountinfo`,
   which had listed 21 of them before the restart), and none was left stopped. A reboot
   hasn't tested the bind yet: with `nofail`, one that fails at boot lets Docker start
-  without it rather than hold the server, so the check is run again after the next
-  reboot. The check (prints each running container with an appdata or `/data` mount
-  that lacks either option, then the count checked):
-  ```
-  for m in /data /srv/appdata; do findmnt -no TARGET,OPTIONS "$m"; done
-  dd=$(mountpoint -d /data); rd=$(mountpoint -d /)
-  for c in $(docker ps --format '{{.Names}}'); do
-    p=$(docker inspect -f '{{.State.Pid}}' "$c")
-    awk -v dd="$dd" -v rd="$rd" -v c="$c" '($3==dd || ($3==rd && $4 ~ /^\/srv\/appdata(\/|$)/)) && ($6 !~ /(^|,)nosuid(,|$)/ || $6 !~ /(^|,)nodev(,|$)/) {n++} END {if (n) print c": "n" without nosuid,nodev"}' /proc/$p/mountinfo
-  done; echo "checked $(docker ps -q | wc -l) containers"
-  ```
-  If it lists any: when `findmnt` shows no `/srv/appdata`, `systemctl start
-  srv-appdata.mount` first; then, with no Store op running (`grep -lE '"state":
-  "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc
-  -l` prints `0`), `docker restart` the containers it lists, and check again. To undo
-  the change: `cp -p /root/fstab.before-nosuid /etc/fstab && systemctl daemon-reload &&
-  umount /srv/appdata && mount -o remount,suid,dev /data`, then restart every container
-  the same way.
+  without it rather than hold the server. `docs/nosuid-mounts.md` is the runbook for
+  these mounts from now on: the check (to run after the next reboot), what to do when it
+  shows anything else, and the undo.
 - Firefox from Lumi's draft, run twice: Lumi proposed it twice, and the Store installed it
   at 02:57 and 03:09 UTC on Dec 7 (Dec 6 in Indianapolis) and undid each from the Store
   page (03:02, 03:27), on purpose (Ronnie, Dec 7). Which run the checks below came from
@@ -759,10 +743,11 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's
   programs, and Lumi's (`lumi:before-dd32`, and `/root/dd32-backup/lumi-*`: its source,
   `install.sh`, `lumi.yaml`, `compose.yaml` and `.env`) until the next deploy of Lumi.
-- The deploy needed no second try, so the five lows from #46's last runbook review
-  (each about a second try) close, on the 3.2 ClickUp task, unless a rollback is ever run
-  from this runbook: one of them is that its copies of `install.sh` (`install.sh.before`,
-  `lumi-install.sh.before`) were taken with a plain `cp -p` and never compared.
+- The deploy needed no second try, so four of the five lows from #46's last runbook
+  review (each about a second try) close, on the 3.2 ClickUp task. The fifth stays open
+  (below): this deploy's copies of `install.sh` (`install.sh.before`,
+  `lumi-install.sh.before`), which a rollback puts back, were taken with a plain `cp -p`
+  and never compared.
 - The morning after (Dec 7, with no desktop installed): the check read `asked by the
   schedule` at 08:17 UTC, with
   1623.4 GiB free and nine candidates (radarr, speedtest-tracker, dozzle, sonarr, sabnzbd,
@@ -805,8 +790,10 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
 - Whether Selkies' page checks where a `postMessage` comes from, and whether it acts on
   query or fragment parameters beyond the sharing roles. Both stay known gaps, behind
   Tinyauth.
-- After the next reboot: the appdata bind mount and every container's `nosuid,nodev`
-  checked again (above).
+- After the next reboot: the check in `docs/nosuid-mounts.md`.
+- This deploy's copies of `install.sh` (`install.sh.before` in `/root/dd32-backup`,
+  and `lumi-install.sh.before`) were taken with a plain `cp -p` and never compared with
+  what they copied: compare them before a rollback leans on them.
 - The two desktops' folders (`/srv/appdata/firefox` and `/srv/appdata/chrome`, with
   their browser profiles and the test sessions' cookies) stay after the undos, as the
   Store never deletes app data, and a later install of either draft reuses them; whether

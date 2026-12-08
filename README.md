@@ -16,7 +16,8 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
 - `docs/`: runbooks for deploying on the server (`store-drafts-deploy.md`: Store drafts'
   Phase 1; `store-s34l-deploy.md`: the first-admin check's lows, #38;
   `desktop-drafts-deploy.md`: desktop drafts' step 3.2, with container updates 1.1 and
-  Lumi #78, run Dec 6 and 7).
+  Lumi #78, run Dec 6 and 7; `nosuid-mounts.md`: the `nosuid,nodev` mounts of
+  `/srv/appdata` and `/data`, since Dec 7, with their check and undo).
 - The Store (`store/`, `cmd/`, `deploy/`): a root engine on the server
   (`cmd/aurora-store`) that reviews, installs and removes apps from a built-in catalog
   (Bazarr, Speedtest Tracker and Dozzle), and the Store page (`cmd/aurora-store-page`,
