@@ -114,11 +114,12 @@ func replace(name, body string) {
 }
 
 func main() {
-	// Caddy's validate as compose run runs it (step 1.3): an image whose
-	// REFUSE is set refuses its config; one whose VALIDATE_SLEEP names a
-	// duration takes that long first, and one whose VALIDATE_EXIT names a
-	// status exits with it.
-	if len(os.Args) > 2 && os.Args[1] == "caddy" && os.Args[2] == "validate" {
+	// Caddy's validate as its shell runs it (step 1.3: the fake app is caddy
+	// on the PATH too, in an image with a shell): an image whose REFUSE is
+	// set refuses its config (exit 1, as caddy validate does); one whose
+	// VALIDATE_SLEEP names a duration takes that long first, and one whose
+	// VALIDATE_EXIT names a status exits with it.
+	if filepath.Base(os.Args[0]) == "caddy" && len(os.Args) > 1 && os.Args[1] == "validate" {
 		if d, err := time.ParseDuration(os.Getenv("VALIDATE_SLEEP")); err == nil {
 			time.Sleep(d)
 		}
@@ -227,6 +228,19 @@ func fakeAppDir(t *testing.T) string {
 }
 
 // dockerfile is the fake app's image with env (KEY=value pairs).
+// registryImage is registry:2 as CI's real-docker job runs it, pinned by its
+// index digest (the scratch daemons' registry:2 is the same image).
+const registryImage = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+
+// shellDockerfile is dockerfile with a shell and the fake app as caddy on the
+// PATH, for Caddy's validate (step 1.3: it runs in the image's /bin/sh): Alpine's
+// /bin and /lib, taken from registryImage onto scratch, without the
+// registry's own volume or entrypoint.
+func shellDockerfile(env ...string) string {
+	return "FROM " + registryImage + " AS shell\n" + dockerfile(env...) +
+		"COPY --from=shell /bin/ /bin/\nCOPY --from=shell /lib/ /lib/\nCOPY fakeapp-${TARGETARCH} /usr/local/bin/caddy\n"
+}
+
 func dockerfile(env ...string) string {
 	var b strings.Builder
 	b.WriteString("FROM scratch\nARG TARGETARCH\nCOPY fakeapp-${TARGETARCH} /fakeapp\n")
@@ -525,6 +539,7 @@ func (r *realStack) killedDuring(start func(a *Engine, started func(string)), ma
 type realOpts struct {
 	services []string
 	images   map[string][]string // "v1", "v2", ... → their env
+	shell    map[string]bool     // images built with a shell and caddy (shellDockerfile)
 	ref      string              // the reference compose names (default localhost/fakeapp:latest)
 	appdata  string              // where APPDATA is (default a temp dir)
 	grace    string              // each service's stop_grace_period (default 120s)
@@ -577,7 +592,11 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	ctxDir := fakeAppDir(t)
 	for name, env := range o.images {
 		df := filepath.Join(t.TempDir(), "Dockerfile")
-		must(t, os.WriteFile(df, []byte(dockerfile(env...)), 0o644))
+		body := dockerfile(env...)
+		if o.shell[name] {
+			body = shellDockerfile(env...)
+		}
+		must(t, os.WriteFile(df, []byte(body), 0o644))
 		tag := "localhost/fakeapp:" + name
 		r.sh("build", "-q", "-f", df, "-t", tag, ctxDir)
 		r.img[name] = r.sh("image", "inspect", "--format", "{{.Id}}", tag)
@@ -2577,10 +2596,12 @@ func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
 }
 
 // Caddy's validate (rule 4.5) through real compose 5.8.1: compose run takes
-// --pull=never and the engine's scratch override naming another image, its
-// exit says whether the image takes the config (1, caddy validate's own, a
-// refusal; another status can't tell), the one-off container it makes is gone
-// after (so the dry-run guard that follows passes), and the service's own
+// --pull=never, the image's /bin/sh as its entrypoint and the engine's
+// scratch override naming another image. The script's own status
+// (validateRefused, for caddy validate's 1) is a refusal; anything else can't
+// tell: another status of caddy's, an image with no /bin/sh (compose exits 1),
+// compose's own error (no such service, 1). The one-off container it makes is
+// gone after (so the dry-run guard that follows passes), and the service's own
 // container is never touched. A validate cut short by its bound can't tell,
 // and the one-off it leaves running (its compose client killed) troubles
 // nothing: the dry-run guard passes beside it, and Docker removes it once its
@@ -2588,7 +2609,9 @@ func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
 func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
 	r := newReal(t, realOpts{services: []string{"homepage"},
 		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "REFUSE=1"},
-			"v3": {"APPV=3", "VALIDATE_EXIT=3"}, "v4": {"APPV=4", "VALIDATE_SLEEP=8s"}}})
+			"v3": {"APPV=3", "VALIDATE_EXIT=3"}, "v4": {"APPV=4", "VALIDATE_SLEEP=8s"},
+			"v5": {"APPV=5", "REFUSE=1"}},
+		shell: map[string]bool{"v1": true, "v2": true, "v3": true, "v4": true}})
 	before, ok := r.live("homepage")
 	if !ok || !before.Running {
 		t.Fatalf("homepage: %+v", before)
@@ -2604,13 +2627,26 @@ func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
 	}
 	r.sh("tag", r.img["v2"], r.ref) // the candidate on the reference, as rule 4.3 leaves it
 	if v := r.e.caddyValidates(r.ctx, ent, ""); v != validateRefuses {
-		t.Errorf("v2, on the reference: %d", v)
+		t.Errorf("v2, on the reference, refusing: %d", v)
 	}
-	if v := r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v1"); v != validatePasses {
-		t.Errorf("v1, named by the scratch override: %d", v)
+	for _, c := range []struct {
+		image string
+		want  validated
+		what  string
+	}{
+		{"localhost/fakeapp:v1", validatePasses, "v1, named by the scratch override"},
+		{"localhost/fakeapp:v2", validateRefuses, "v2, named by the scratch override, refusing"},
+		{"localhost/fakeapp:v3", validateCantTell, "v3, caddy exiting 3"},
+		{"localhost/fakeapp:v5", validateCantTell, "v5, refusing, but with no /bin/sh"},
+	} {
+		if v := r.e.caddyValidates(r.ctx, ent, c.image); v != c.want {
+			t.Errorf("%s: %d, want %d", c.what, v, c.want)
+		}
 	}
-	if v := r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v3"); v != validateCantTell {
-		t.Errorf("v3, exiting 3: %d", v)
+	missing := ent
+	missing.Services = []string{"nosuchservice"}
+	if v := r.e.caddyValidates(r.ctx, missing, ""); v != validateCantTell {
+		t.Errorf("compose's own error (no such service): %d", v)
 	}
 	if o := oneOffs(); o != "" {
 		t.Errorf("one-off containers left: %s", o)

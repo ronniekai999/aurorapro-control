@@ -264,9 +264,13 @@ These rules hold in every step below.
       naming its rollback tag). Either way a refusal runs the put-back and stops an Update
       all run; the entry reads `failed last time` when the old image passes (this image
       refuses the config), and `update` with "Caddy's config doesn't validate" when both
-      refuse (the config is what's wrong, not the image). A validate that can't tell (cut
-      short by its 2 minutes or a stop, not run, or ending with another exit status than
-      caddy validate's 1) is put back the same way, the entry `update` with those words;
+      refuse (the config is what's wrong, not the image). The validate runs setup.sh's
+      command in the image's own shell, which turns caddy validate's refusal (its exit 1)
+      into a status of its own, 86, that compose and Docker never give for their errors
+      (theirs are 1 and 125 to 127; Ronnie, Dec 8); a validate that can't tell (cut short
+      by its 2 minutes or a stop, not run, or ending with any other status, compose's 1
+      and an image with no `/bin/sh` included) is put back the same way, the entry
+      `update` with those words;
    6. for an entry whose row copies nothing (Caddy, Homepage, Dozzle, the Beszel agent),
       skip this step. Otherwise: stop the container(s), check rule 6's paths and room
       again, stream and sync every database copy (rule 6), check each container is still
@@ -730,15 +734,19 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 
 #### Step 1.3: plumbing and monitoring (Size: M)
 - Acceptance criteria:
-  - Caddy (rule 4.5): `docker compose run --rm --no-deps -T caddy caddy validate --config
-    /etc/caddy/Caddyfile --adapter caddyfile` (setup.sh's way, so its environment and mounts
-    are the service's own) with the candidate on the tag and the old Caddy still running;
+  - Caddy (rule 4.5): setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
+    caddyfile` in the image's own shell, `docker compose run --rm --no-deps -T --pull=never
+    --entrypoint /bin/sh caddy -c '<it>; s=$?; if [ "$s" -eq 1 ]; then exit 86; fi; exit
+    "$s"'` (so its environment and mounts are the service's own) with the candidate on
+    the tag and the old Caddy still running;
     on a refusal, the same command with a scratch override naming the rollback tag, as rule
-    4.5 says. Each validate is bounded (2 minutes) and cut short by an engine stop; only
-    caddy validate's own exit status (1) is a refusal, and anything else (cut short, no
-    exit status, another status) can't tell: put back, the entry `update` with those
-    words (compose's own errors exit 1 too, so they still read as a refusal; PR #54's
-    review round 1 leaves that open). The one-off container a killed compose client
+    4.5 says. Each validate is bounded (2 minutes) and cut short by an engine stop. Only
+    86, the script's status for caddy validate's own refusal (its exit 1), is a refusal:
+    compose's own errors exit 1 too, an image with no `/bin/sh` included, and the docker
+    CLI's 125 to 127 (measured on compose 5.8.1, Dec 8), so the shell gives the refusal
+    a status of its own (Ronnie, Dec 8). Anything else (cut short, no exit status,
+    another status) can't tell: put back, the entry `update` with those words, never
+    `failed last time`. The one-off container a killed compose client
     leaves runs until its command exits, when Docker removes it, and compose's dry run
     never names it (checked on compose 5.8.1, Dec 8). Its probe: the Store tile's
     `/api/summary` through Caddy on the host (any HTTP answer on
@@ -1043,6 +1051,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune (implementer's choice, for Ronnie's sign-off) | A week for a manual rollback, like the Recycling Bin |
 | Tinyauth's page check when it couldn't tell before the update | Doesn't count, as a page already off doesn't: only on before and off or can't tell after puts it back (implementer's choice, Dec 8) | The update can't have changed what an earlier check couldn't read; refusing instead would block every Tinyauth update while Docker can't be read |
 | Caddy's rule 4.1 one try | The whole of its update's judgement (Tinyauth, the summary route, the guarded paths), not the summary route alone (implementer's choice, Dec 8) | A guard already failing with the old Caddy would otherwise mark the new image failed |
+| How Caddy's validate tells a refused config from compose's own errors | setup.sh's validate run in the image's own shell (`--entrypoint /bin/sh`), which turns caddy validate's exit 1 into 86; only 86 is a refusal, and every other outcome (compose's 1, no `/bin/sh` in the image, a timeout, a stop) can't tell, the entry left `update` (Ronnie, Dec 8) | Compose's own errors exit 1 as caddy validate's refusal does (measured on compose 5.8.1), so a compose or Docker error followed by the old image's pass marked a good Caddy failed (PR #54's review round 1); the other options (a control run, reading the output, a kept container) were inexact or left the engine a container to remove |
 | Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
@@ -1068,12 +1077,10 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 - Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010): `/api/healthcheck`, from
   Tinyauth's API docs (tinyauth.app/docs/reference/api); Phase 1's runbook checks it on
   the server before the deploy.
-- Step 1.3: how Caddy's validate tells compose's own errors from caddy validate's
-  refusal: both exit 1 (compose 5.8.1, Dec 8), so a compose or Docker failure on the
-  new image's validate followed by a pass on the old image's still marks a good Caddy
-  `failed last time` (PR #54's review round 1; the options are in that PR).
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
+- Step 1.3, how Caddy's validate tells a refused config from compose's own errors:
+  answered by Ronnie, Dec 8 (the decision log's row).
 
 ## Always / Never
 

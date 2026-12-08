@@ -451,58 +451,62 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   after its new version ran says its Uptime Kuma monitors may have been made again from
   its monitor files, their history lost (its `put_back_note`). Caddy (rule 4.5): before
   anything stops, its live config is validated with the candidate on its tag while the
-  old Caddy runs (`docker compose run --rm --no-deps -T --pull=never caddy caddy
-  validate --config /etc/caddy/Caddyfile --adapter caddyfile`, setup.sh's way; its
-  output never logged); on a refusal, again with the old image (the scratch override
+  old Caddy runs: setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
+  caddyfile` in the image's own shell (`docker compose run --rm --no-deps -T
+  --pull=never --entrypoint /bin/sh caddy -c` with `validateScript`; its output never
+  read or logged), which turns caddy validate's refusal, its exit 1, into 86 (Ronnie,
+  Dec 8): compose's own errors exit 1 too (no daemon, no such image or service, a file
+  it can't read, a container it can't start, an image with no `/bin/sh`) and the docker
+  CLI's 125 to 127 (compose 5.8.1, measured Dec 8), while compose hands a container's
+  status through as it is. On a refusal, again with the old image (the scratch override
   naming the rollback tag); either way it's put back with nothing stopped, the entry
   `failed last time` when the old image passes and `update` ("Caddy's config doesn't
   validate") when both refuse. Each validate gets 2 minutes (`ValidateTimeout`) and an
-  engine stop cuts it short; a refusal is caddy validate's own exit status, 1, alone: a
-  validate cut short, not run (no exit status), or ending with another status can't
-  tell, and is put back with nothing stopped and the entry `update` with those words
-  (or, once the engine is stopping, put back for the stop). Compose's own errors (no
-  daemon, no such image, a file it can't read, a container it can't start) exit 1 too
-  (compose 5.8.1, measured Dec 8), so they still read as a refusal: a known gap. Docker
-  removes the one-off container when its command exits (compose sets `AutoRemove`), also
-  after compose itself was killed (an engine killed mid-validate, or a validate cut
-  short), which leaves it running until then. It troubles nothing meanwhile: compose's
-  dry run doesn't name a one-off, whether the service is up to date or to be recreated
-  (compose 5.8.1 on Docker 29.9.3, checked Dec 8;
-  `TestARealCaddyValidateRunsInAOneOffContainer`), and an engine killed mid-validate
-  leaves the op at `tagged`, whose put-back runs no compose while the old Caddy runs as
-  it was. Caddy's probe is the Store tile's route through Caddy on the host
-  (`https://store.<DOMAIN>/api/summary`, any HTTP answer: the page's, its fixed 503
-  included, or Caddy's own 502), and once it answers the update is judged by the guard
-  checks: Tinyauth answering on 127.0.0.1:3010 first, then `https://store.<DOMAIN>/`,
-  `/API/SUMMARY`, `/api/summary?x` and `https://<DOMAIN>/sonarr/`, each asked as a
-  browser would and answered by Tinyauth's login for that host and path
-  (`system.HTTP.Guarded`, an install's address check). The Store page's route has its
-  `forward_auth` inside an explicit `route`, so its order is fixed; the stack's domain's
-  (`forward_auth @tinyauth_admin`, a matcher-scoped one ahead of its `handle` blocks),
-  DASH_HOST's, VPN_HOST's and every Store app's route's run first only by Caddy's
-  default directive order, which `/sonarr/` stands for (Tinyauth answers it before
-  anything is proxied, whether or not Sonarr runs), so a new Caddy that changes that
-  order or its matcher handling fails there. Tinyauth's probe is its health path
-  (`/api/healthcheck`, from Tinyauth's API docs) on 127.0.0.1:3010, the Caddyfile's
-  `forward_auth` (it runs on the host network and publishes no port); once it answers,
-  the guard checks, then the Store page's local-users check (`store/api`'s gate, which
-  `cmd/aurora-store` hands the engine before its start-up recover, `Engine.Gate`),
-  against what that check said before the update: on before and off after (an OAuth or
-  LDAP setting, or a config file the new version reads, which the gate's check can't
-  read: `store/api`'s `ConfigFileError`) fails it; off or can't tell before doesn't
-  count; can't tell after puts it back. Whatever keeps a check from telling (Tinyauth
-  not answering for Caddy's update, Caddy not answering for Tinyauth's, the page's check
-  unable to read Tinyauth's settings) puts the update back with those words and the
-  entry `update`, never `failed last time`, so an outage of one never marks a good image
-  of the other bad. A put-back's probe is the summary route alone (Caddy) or the health
-  path alone (Tinyauth), so an outage of the other never turns it `rollback_failed`, and
-  a Tinyauth put-back runs the page's check once more, whatever it ends with, so the
-  failed version's answer doesn't keep the page off for an hour. Rule 4.1 asks Caddy
-  what its update will (Tinyauth, the summary route, the guarded addresses) and Tinyauth
-  its health path; a Tinyauth update is refused when the engine has no gate.
-  Apply-settings of Caddy or Tinyauth runs the guard checks, and for Tinyauth the page's
-  check (handed to the gate), as warnings. Updating Caddy or Tinyauth cuts the Store
-  page's connection for a moment (Tinyauth asks for a login again); the op runs on.
+  engine stop cuts it short; only 86 is a refusal: a validate cut short, not run (no
+  exit status), or ending with any other status (compose's 1, another of caddy's, the
+  shell's 127 when the image has no caddy) can't tell, and is put back with nothing
+  stopped and the entry `update` with those words, never `failed last time` (or, once
+  the engine is stopping, put back for the stop). Docker removes the one-off container
+  when its command exits (compose sets `AutoRemove`), also after compose itself was
+  killed (an engine killed mid-validate, or a validate cut short), which leaves it
+  running until then. It troubles nothing meanwhile: compose's dry run doesn't name a
+  one-off, whether the service is up to date or to be recreated (compose 5.8.1 on Docker
+  29.9.3, checked Dec 8; `TestARealCaddyValidateRunsInAOneOffContainer`), and an engine
+  killed mid-validate leaves the op at `tagged`, whose put-back runs no compose while
+  the old Caddy runs as it was. Caddy's probe is the Store tile's route through Caddy on
+  the host (`https://store.<DOMAIN>/api/summary`, any HTTP answer: the page's, its fixed
+  503 included, or Caddy's own 502), and once it answers the update is judged by the
+  guard checks: Tinyauth answering on 127.0.0.1:3010 first, then
+  `https://store.<DOMAIN>/`, `/API/SUMMARY`, `/api/summary?x` and
+  `https://<DOMAIN>/sonarr/`, each asked as a browser would and answered by Tinyauth's
+  login for that host and path (`system.HTTP.Guarded`, an install's address check). The
+  Store page's route has its `forward_auth` inside an explicit `route`, so its order is
+  fixed; the stack's domain's (`forward_auth @tinyauth_admin`, a matcher-scoped one
+  ahead of its `handle` blocks), DASH_HOST's, VPN_HOST's and every Store app's route's
+  run first only by Caddy's default directive order, which `/sonarr/` stands for
+  (Tinyauth answers it before anything is proxied, whether or not Sonarr runs), so a new
+  Caddy that changes that order or its matcher handling fails there. Tinyauth's probe is
+  its health path (`/api/healthcheck`, from Tinyauth's API docs) on 127.0.0.1:3010, the
+  Caddyfile's `forward_auth` (it runs on the host network and publishes no port); once
+  it answers, the guard checks, then the Store page's local-users check (`store/api`'s
+  gate, which `cmd/aurora-store` hands the engine before its start-up recover,
+  `Engine.Gate`), against what that check said before the update: on before and off
+  after (an OAuth or LDAP setting, or a config file the new version reads, which the
+  gate's check can't read: `store/api`'s `ConfigFileError`) fails it; off or can't tell
+  before doesn't count; can't tell after puts it back. Whatever keeps a check from
+  telling (Tinyauth not answering for Caddy's update, Caddy not answering for
+  Tinyauth's, the page's check unable to read Tinyauth's settings) puts the update back
+  with those words and the entry `update`, never `failed last time`, so an outage of one
+  never marks a good image of the other bad. A put-back's probe is the summary route
+  alone (Caddy) or the health path alone (Tinyauth), so an outage of the other never
+  turns it `rollback_failed`, and a Tinyauth put-back runs the page's check once more,
+  whatever it ends with, so the failed version's answer doesn't keep the page off for an
+  hour. Rule 4.1 asks Caddy what its update will (Tinyauth, the summary route, the
+  guarded addresses) and Tinyauth its health path; a Tinyauth update is refused when the
+  engine has no gate. Apply-settings of Caddy or Tinyauth runs the guard checks, and for
+  Tinyauth the page's check (handed to the gate), as warnings. Updating Caddy or
+  Tinyauth cuts the Store page's connection for a moment (Tinyauth asks for a login
+  again); the op runs on.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the
