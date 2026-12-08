@@ -53,14 +53,22 @@ func TestAPhaseCrashComesBeforeItsPhaseIsSaved(t *testing.T) {
 			}
 			return ""
 		}},
-		{phaseProbing, func(_ *Engine, _ *updDocker, _ Op, _ string) string { return "" }},
+		{phase: phaseProbing},
 	}
 	order := []string{"", phaseTagged, phaseStopping, phaseCopying, phaseRecreating, phaseProbing}
 	for _, c := range cases {
 		t.Run("before "+c.phase, func(t *testing.T) {
-			e, d, _, _, oldID := copyFixture(t)
+			e, d, p, _, oldID := copyFixture(t)
 			e.crash = func(step string) bool { return step == "phase "+c.phase }
 			s := stateOf(t, e, "sonarr")
+			var probedCandidate bool
+			p.answer = func(_, _ string) error {
+				// The precheck probes the running version, which is expected.
+				if d.container("sonarr").id == s.Candidate || d.container("sonarr4k").id == s.Candidate {
+					probedCandidate = true
+				}
+				return nil
+			}
 			op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
 			e.crash = nil
 			if !errors.Is(err, errCrash) {
@@ -75,8 +83,13 @@ func TestAPhaseCrashComesBeforeItsPhaseIsSaved(t *testing.T) {
 			if saved.State != "running" || saved.Update == nil || saved.Update.Phase != want {
 				t.Fatalf("saved %s at phase %q, want running at %q", saved.State, saved.Update.Phase, want)
 			}
-			if what := c.ran(e, d, op, oldID); what != "" {
-				t.Errorf("crashed before %s, but %s", c.phase, what)
+			if c.ran != nil {
+				if what := c.ran(e, d, op, oldID); what != "" {
+					t.Errorf("crashed before %s, but %s", c.phase, what)
+				}
+			}
+			if probedCandidate {
+				t.Errorf("crashed before %s, but the candidate was probed", c.phase)
 			}
 		})
 	}

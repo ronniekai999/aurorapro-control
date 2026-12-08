@@ -67,18 +67,17 @@ import (
 // daemon. Without STORE_COMPOSE, TestARealComposeReadsNoEnvFileTheEngineMisses
 // fails under STORE_REAL_ALL; without STORE_SCRATCH_IMAGE,
 // TestOldCandidatesGoOnARealDaemon pulls from Docker Hub. Never run two suites
-// on one daemon at once: they use the same names (the fake app's
-// localhost/fakeapp tags, the Store's aurora-store/candidate:<entry> tags,
-// the containers the stack names). The check refuses to download with under
-// 10 GiB free on the daemon's disk.
+// on one daemon at once: they use the same container names and Store candidate
+// tags. The check refuses to download with under 10 GiB free on the daemon's disk.
 //
 // The clean-up removes only what the tests made: the containers of their own
 // compose projects (each stack in a folder named for this run, so its
 // project's name is its own), and the images this run built, by the label
 // each carries (testLabel), under whatever names they have then: the tests'
 // tags, the Store's candidate and rollback tags, and a pull's digest
-// references. A container name or network a test makes that's already taken
-// fails the test rather than being used or removed.
+// references. Fixture image names are unique to the run. The real nightly check
+// refuses to run if it finds another run's candidate tags or containers it
+// would check outside its own stack.
 
 // The fake app. Its version is the image's APPV, or, on VERSION latest, the
 // one /config/newest names (Plex downloads the newest version at start). At
@@ -530,7 +529,7 @@ func (r *realStack) killedAt(entry string, match func(args []string) bool, parti
 type realOpts struct {
 	services []string
 	images   map[string][]string // "v1", "v2", ... → their env
-	ref      string              // the reference compose names (default localhost/fakeapp:latest)
+	ref      string              // the reference compose names (default the stack's local latest tag)
 	appdata  string              // where APPDATA is (default a temp dir)
 	grace    string              // each service's stop_grace_period (default 120s)
 	state    string              // the engine's StateDir (default a temp dir)
@@ -568,9 +567,6 @@ func needs(t *testing.T, format string, args ...any) {
 func newReal(t *testing.T, o realOpts) *realStack {
 	t.Helper()
 	host := scratchHost(t)
-	if o.ref == "" {
-		o.ref = "localhost/fakeapp:latest"
-	}
 	if o.appdata == "" {
 		o.appdata = filepath.Join(t.TempDir(), "appdata")
 	}
@@ -587,6 +583,9 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	r := &realStack{t: t, ctx: context.Background(), d: realDocker{host: host}, stackDir: stackDir,
 		appdata: o.appdata, ref: o.ref, services: o.services, ports: map[string]int{},
 		env: map[string]map[string]string{}, img: map[string]string{}, grace: o.grace}
+	if r.ref == "" {
+		r.ref = r.localRef("latest")
+	}
 	r.run = &hookRunner{realDocker: r.d}
 	r.freeNames(r.services...)
 	t.Cleanup(r.cleanup)
@@ -594,7 +593,7 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	for name, env := range o.images {
 		df := filepath.Join(t.TempDir(), "Dockerfile")
 		must(t, os.WriteFile(df, []byte(dockerfileWith(o.volume, env...)), 0o644))
-		tag := "localhost/fakeapp:" + name
+		tag := r.localRef(name)
 		r.sh("build", "-q", "--label", testLabel(), "-f", df, "-t", tag, ctxDir)
 		r.img[name] = r.sh("image", "inspect", "--format", "{{.Id}}", tag)
 	}
@@ -645,6 +644,10 @@ func newReal(t *testing.T, o realOpts) *realStack {
 		}
 	}
 	return r
+}
+
+func (r *realStack) localRef(tag string) string {
+	return "localhost/" + filepath.Base(r.stackDir) + "/fakeapp:" + tag
 }
 
 // newPair is the Sonarr pair on v1, with a v2 that answers (or fails, its
@@ -772,10 +775,57 @@ func (r *realStack) pend(entry, candidate string) {
 	if err != nil || !ok {
 		r.t.Fatalf("%s: %v", entry, err)
 	}
-	r.sh("tag", r.img[candidate], candidateTag(entry))
+	ref := candidateTag(entry)
+	must(r.t, checkScratchCandidates(r.ctx, r.d, ref))
+	r.sh("tag", r.img[candidate], ref)
 	must(r.t, r.e.writeUpdates(Updates{Checked: time.Now(), Asked: "person", Entries: []EntryState{{
 		Name: entry, Group: ent.Group, Services: ent.Services, State: StateUpdate, Reason: ReasonNewImage,
 		Ref: r.ref, Running: r.img["v1"], Candidate: r.img[candidate]}}}))
+}
+
+// checkScratchCandidates protects the Store's shared candidate tag names.
+// The filter names either one tag the fixture will set or the whole repository
+// that the real nightly clean-up sweeps. A failed lookup also stops mutation.
+func checkScratchCandidates(ctx context.Context, d outputter, filter string) error {
+	out, err := d.Output(ctx, "docker", "image", "ls", "--format", "{{.Tag}}", filter)
+	if err != nil {
+		return fmt.Errorf("list scratch candidates (%s): %w", filter, err)
+	}
+	for _, tag := range strings.Fields(out) {
+		if !catalogTagRE.MatchString(tag) {
+			continue
+		}
+		ref := candidateTag(tag)
+		label, err := d.Output(ctx, "docker", "image", "inspect", "--format", `{{index .Config.Labels "aurora-store-test"}}`, ref)
+		if err != nil {
+			return fmt.Errorf("inspect scratch candidate %s: %w", ref, err)
+		}
+		if strings.TrimSpace(label) != testRun {
+			return fmt.Errorf("scratch candidate %s belongs to another run or user", ref)
+		}
+	}
+	return nil
+}
+
+func (r *realStack) nightlyCheck() error {
+	// Check scans every known entry and sweeps candidates for missing entries.
+	// The scratch fixture must own every candidate and every container scanned.
+	if err := checkScratchCandidates(r.ctx, r.d, candidateRepo); err != nil {
+		return err
+	}
+	entries, err := r.e.Entries()
+	if err != nil {
+		return err
+	}
+	containers := strings.Fields(r.sh("ps", "-a", "--format", "{{.Names}}"))
+	for _, ent := range entries {
+		for _, svc := range ent.Services {
+			if slices.Contains(containers, svc) && !r.ours(r.ctx, svc) {
+				return fmt.Errorf("scratch container %s belongs to another project", svc)
+			}
+		}
+	}
+	return r.e.NightlyCheck(r.ctx)
 }
 
 func (r *realStack) update(entry string) (Op, error) {
@@ -915,8 +965,12 @@ func (r *realStack) logged(sub string) bool {
 // would be left alone and the test would run against it.
 func (r *realStack) freeNames(names ...string) {
 	r.t.Helper()
+	if len(names) == 0 {
+		return
+	}
+	containers := strings.Fields(r.sh("ps", "-a", "--format", "{{.Names}}"))
 	for _, n := range names {
-		if _, err := r.d.Output(r.ctx, "docker", "inspect", "--type", "container", n); err == nil {
+		if slices.Contains(containers, n) {
 			r.t.Fatalf("a container named %s is already on the scratch daemon; remove it (this test makes its own of that name)", n)
 		}
 	}
@@ -970,18 +1024,6 @@ func (r *realStack) cleanup() {
 	removeOurImages(ctx, r.d)
 }
 
-// freeNetworks fails the test when a network already has one of the names
-// it makes networks under (a Store app's project's default network): the
-// test removes those it made.
-func (r *realStack) freeNetworks(names ...string) {
-	r.t.Helper()
-	for _, n := range names {
-		if _, err := r.d.Output(r.ctx, "docker", "network", "inspect", n); err == nil {
-			r.t.Fatalf("a network named %s is already on the scratch daemon; remove it (this test makes its own of that name)", n)
-		}
-	}
-}
-
 func freePort(t *testing.T) int {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1016,9 +1058,9 @@ func TestARealUpdateThatAnswers(t *testing.T) {
 	}
 	// Rule 7, a week on: the rollback tag goes, and with it the image it
 	// alone held, and the database copies; the app's own files stay.
-	r.sh("image", "rm", "localhost/fakeapp:v1")
+	r.sh("image", "rm", r.localRef("v1"))
 	r.e.Now = func() time.Time { return op.Ended.Add(8 * 24 * time.Hour) }
-	must(t, r.e.cleanUpdates(r.ctx))
+	must(t, r.e.cleanOldUpdates(r.ctx))
 	if out, err := r.d.Output(r.ctx, "docker", "image", "inspect", r.img["v1"]); err == nil {
 		t.Errorf("the old image stays: %.200s", out)
 	}
@@ -1082,7 +1124,8 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 	if reg == "" {
 		needs(t, "set STORE_SCRATCH_REGISTRY to a registry:2 the scratch daemon reaches (host:port) to run this")
 	}
-	ref := reg + "/fakeapp:latest"
+	repo := reg + "/aurora-store-test-" + testRun + "/fakeapp"
+	ref := repo + ":latest"
 	d := realDocker{host: host}
 	run := func(args ...string) {
 		t.Helper()
@@ -1101,15 +1144,37 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 	run("pull", "-q", ref)
 	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, ref: ref})
 	r.img["v1"] = r.sh("image", "inspect", "--format", "{{.Id}}", ref)
+	// Give the daemon an unrelated candidate. The check must leave it in place
+	// and stop before the engine's sweep can remove it.
+	foreignTag := candidateTag("foreign-" + testRun)
+	df := filepath.Join(t.TempDir(), "Dockerfile")
+	must(t, os.WriteFile(df, []byte(dockerfile("APPV=foreign-"+testRun)), 0o644))
+	r.sh("build", "-q", "-f", df, "-t", foreignTag, fakeAppDir(t))
+	foreignID := r.sh("image", "inspect", "--format", "{{.Id}}", foreignTag)
+	removeForeign := func() {
+		ctx := context.Background()
+		id, err := d.Output(ctx, "docker", "image", "inspect", "--format", "{{.Id}}", foreignTag)
+		if err == nil && strings.TrimSpace(id) == foreignID {
+			d.cmd(ctx, "docker", "image", "rm", foreignTag).Run()
+		}
+	}
+	t.Cleanup(removeForeign)
+	if err := r.nightlyCheck(); err == nil || !strings.Contains(err.Error(), foreignTag) {
+		t.Fatalf("check with a foreign candidate: %v", err)
+	}
+	if id := r.sh("image", "inspect", "--format", "{{.Id}}", foreignTag); id != foreignID {
+		t.Fatalf("foreign candidate %s changed from %s to %s", foreignTag, foreignID, id)
+	}
+	removeForeign()
 	// A new version reaches the registry alone: buildx's push through the
 	// daemon would also move the local tag (and on the containerd store the
 	// image it named would go), so v2 is pushed under a tag of its own,
 	// named latest in the registry only, and its local tag removed, so the
 	// check pulls it.
-	push(reg+"/fakeapp:v2", "APPV=2")
-	run("buildx", "imagetools", "create", "-t", ref, reg+"/fakeapp:v2")
-	run("image", "rm", reg+"/fakeapp:v2")
-	if err := r.e.NightlyCheck(r.ctx); err != nil {
+	push(repo+":v2", "APPV=2")
+	run("buildx", "imagetools", "create", "-t", ref, repo+":v2")
+	run("image", "rm", repo+":v2")
+	if err := r.nightlyCheck(); err != nil {
 		t.Fatalf("check: %v", err)
 	}
 	s := stateOf(t, r.e, "sonarr")
@@ -1124,7 +1189,7 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 	r.runs("sonarr", "v2")
 	r.runs("sonarr4k", "v2")
 	r.tagNames(ref, "v2")
-	if err := r.e.NightlyCheck(r.ctx); err != nil {
+	if err := r.nightlyCheck(); err != nil {
 		t.Fatalf("check again: %v", err)
 	}
 	if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent {
@@ -1149,7 +1214,8 @@ func TestARealCurrentEntryIsDownloadedOnce(t *testing.T) {
 			t.Fatalf("docker %v: %v\n%s", args, err, out)
 		}
 	}
-	a, b := reg+"/fakeapp:latest", reg+"/fakeapp-other:latest"
+	repo := reg + "/aurora-store-test-" + testRun + "/"
+	a, b := repo+"current:latest", repo+"current-other:latest"
 	df := filepath.Join(t.TempDir(), "Dockerfile")
 	must(t, os.WriteFile(df, []byte(dockerfile("APPV=1")), 0o644))
 	run("buildx", "build", "-q", "--label", testLabel(), "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", a, fakeAppDir(t))
@@ -1167,7 +1233,7 @@ func TestARealCurrentEntryIsDownloadedOnce(t *testing.T) {
 		return nil
 	})
 	for i := 1; i <= 2; i++ {
-		if err := r.e.NightlyCheck(r.ctx); err != nil {
+		if err := r.nightlyCheck(); err != nil {
 			t.Fatalf("check %d: %v", i, err)
 		}
 		if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent {
@@ -1375,7 +1441,7 @@ func TestARealPairSplitAcrossTwoImagesIsRefused(t *testing.T) {
 		t.Fatalf("not refused by its ids: %v", err)
 	}
 	// A check reads the pair split, and an update of it is refused.
-	must(t, r.e.NightlyCheck(r.ctx))
+	must(t, r.nightlyCheck())
 	if s := stateOf(t, r.e, "sonarr"); s.State != StateSplit {
 		t.Fatalf("the check read %+v", s)
 	}
@@ -1955,7 +2021,7 @@ func TestARealReferenceChangeIsPutBackToTheOldReference(t *testing.T) {
 				images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "WAL=1"}, "v3": {"APPV=3"}}})
 			r.both("fail-2", "")
 			r.pend("sonarr", "v2")
-			next := "localhost/fakeapp:next"
+			next := r.localRef("next")
 			if named {
 				r.sh("tag", r.img["v3"], next)
 			}
@@ -1998,23 +2064,24 @@ func TestARealDraftCopiesItsWholeFolder(t *testing.T) {
 	must(t, os.MkdirAll(appDir, 0o755))
 	rec, _ := json.Marshal(Record{App: "freshrss", Draft: sd.ID, HostPort: port, Installed: time.Now(), Op: "test"})
 	must(t, os.WriteFile(filepath.Join(appDir, "store.json"), rec, 0o600))
-	compose := fmt.Sprintf("services:\n  freshrss:\n    image: %s\n    container_name: freshrss\n    environment: {PORT: \"80\", DBFILES: \"data/users/db.sqlite\"}\n    ports: [\"127.0.0.1:%d:80\"]\n    volumes: [%q]\n",
-		r.ref, port, dir+":/config")
-	must(t, os.WriteFile(filepath.Join(appDir, "compose.yaml"), []byte(compose), 0o600))
 	r.freeNames("freshrss")
-	r.freeNetworks("freshrss_default")
 	r.services = append(r.services, "freshrss")
-	// Its project is the app's id, as a Store app's is: removed by its
-	// container's name (when it's this test's) and its network, which this
-	// test made, never by compose down, which takes a project's every
-	// container.
+	// Give the Store app fixture its own project and default network. The
+	// successful create gives cleanup the ID of the network it owns.
+	network := filepath.Base(r.stackDir) + "-freshrss"
+	netID := r.sh("network", "create", network)
 	t.Cleanup(func() {
 		ctx := context.Background()
 		if r.ours(ctx, "freshrss") {
 			r.d.cmd(ctx, "docker", "rm", "-f", "-v", "freshrss").Run()
 		}
-		r.d.cmd(ctx, "docker", "network", "rm", "freshrss_default").Run()
+		if out, err := r.d.Run(ctx, "docker", "network", "rm", netID); err != nil {
+			t.Errorf("remove fixture network %s: %v %s", network, err, strings.TrimSpace(out))
+		}
 	})
+	compose := fmt.Sprintf("name: %s\nservices:\n  freshrss:\n    image: %s\n    container_name: freshrss\n    environment: {PORT: \"80\", DBFILES: \"data/users/db.sqlite\"}\n    ports: [\"127.0.0.1:%d:80\"]\n    volumes: [%q]\nnetworks:\n  default:\n    external: true\n    name: %s\n",
+		network, r.ref, port, dir+":/config", network)
+	must(t, os.WriteFile(filepath.Join(appDir, "compose.yaml"), []byte(compose), 0o600))
 	if out, err := r.d.Run(r.ctx, "docker", "compose", "-f", filepath.Join(appDir, "compose.yaml"), "up", "-d"); err != nil {
 		t.Fatalf("compose up: %v %s", err, out)
 	}
@@ -2429,7 +2496,7 @@ func TestARealServiceThatAlwaysPullsIsUpdatedWithoutAPull(t *testing.T) {
 		t.Run(fmt.Sprintf("put back %v", fail), func(t *testing.T) {
 			r := newReal(t, realOpts{services: []string{"homepage"},
 				images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
-			// localhost/fakeapp has no registry: a pull fails.
+			// The fixture's local reference has no registry: a pull fails.
 			r.more = map[string]string{"homepage": "    pull_policy: always\n"}
 			r.writeCompose()
 			r.compose("up", "-d", "--pull=never")
@@ -2582,6 +2649,7 @@ func TestARealAnonymousVolumeIsCarriedThroughThePutBack(t *testing.T) {
 // the label compose's own hash gives it; the service left off is never made,
 // and Homepage isn't touched.
 func TestARealStackWithProfilesAndAnOverride(t *testing.T) {
+	t.Setenv("COMPOSE_PROJECT_NAME", "other-project")
 	for _, fail := range []bool{false, true} {
 		t.Run(fmt.Sprintf("put back %v", fail), func(t *testing.T) {
 			r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k", "homepage"},
@@ -2599,6 +2667,9 @@ func TestARealStackWithProfilesAndAnOverride(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(r.stackDir, ".env"), append(env, "COMPOSE_PROFILES=arr\n"...), 0o640))
 			home, _ := r.live("homepage")
 			r.composeAsServer("up", "-d", "--pull=never")
+			if got := r.sh("inspect", "--type", "container", "--format", `{{index .Config.Labels "com.docker.compose.project"}}`, "sonarr"); got != filepath.Base(r.stackDir) {
+				t.Fatalf("sonarr belongs to Compose project %s, want %s", got, filepath.Base(r.stackDir))
+			}
 			ent, ok, err := r.e.Entry("sonarr")
 			if err != nil || !ok {
 				t.Fatalf("sonarr's entry: %v %v", ok, err)
@@ -2665,6 +2736,10 @@ func TestARealPlexRestoredAgainIsMadeAfreshWithItsSettingsUnchanged(t *testing.T
 	if !ok || was.Image != r.img["v1"] {
 		t.Fatalf("plex after the put-back: %+v", was)
 	}
+	// Keep the migration prefix so a fresh v1 start leaves this write alone.
+	// Recovery must restore the database a second time to remove it.
+	r.restored("plex", r.plexDB(), "migrated by 1.40.0")
+	r.put("plex", r.plexDB(), "migrated by 1.40.0\nwritten after the first restore")
 	must(t, os.Remove(r.path("plex", "fail-1.40.0")))
 	n := r.logLen()
 	r.recover()

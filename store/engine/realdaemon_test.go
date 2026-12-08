@@ -57,8 +57,31 @@ type realDocker struct{ host string }
 
 func (r realDocker) cmd(ctx context.Context, name string, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, name, args...)
-	c.Env = append(os.Environ(), "DOCKER_HOST="+r.host)
+	// Select the scratch daemon and let each fixture's own files choose its
+	// Compose project, profiles and environment. Keep DOCKER_CONFIG for plugins.
+	c.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "COMPOSE_") || strings.HasPrefix(kv, "DOCKER_CONTEXT=") || strings.HasPrefix(kv, "DOCKER_HOST=")
+	})
+	c.Env = append(c.Env, "DOCKER_HOST="+r.host)
 	return c
+}
+
+func TestScratchDockerSelectsItsOwnDaemonAndComposeFiles(t *testing.T) {
+	t.Setenv("DOCKER_HOST", "unix:///other.sock")
+	t.Setenv("DOCKER_CONTEXT", "other")
+	t.Setenv("DOCKER_CONFIG", "/scratch/plugins")
+	t.Setenv("COMPOSE_PROJECT_NAME", "other-project")
+	t.Setenv("COMPOSE_PROFILES", "other-profile")
+	d := realDocker{host: "unix:///scratch.sock"}
+	env := d.cmd(context.Background(), "docker", "compose", "config").Env
+	if !slices.Contains(env, "DOCKER_HOST="+d.host) || !slices.Contains(env, "DOCKER_CONFIG=/scratch/plugins") {
+		t.Fatal("scratch daemon or CLI plugin configuration missing")
+	}
+	for _, setting := range []string{"DOCKER_HOST=unix:///other.sock", "DOCKER_CONTEXT=other", "COMPOSE_PROJECT_NAME=other-project", "COMPOSE_PROFILES=other-profile"} {
+		if slices.Contains(env, setting) {
+			t.Errorf("inherited %s", setting)
+		}
+	}
 }
 
 func (r realDocker) Run(ctx context.Context, name string, args ...string) (string, error) {
@@ -103,7 +126,7 @@ func TestOldCandidatesGoOnARealDaemon(t *testing.T) {
 			t.Fatalf("docker pull %s: %v: %s", ref, err, strings.TrimSpace(out))
 		}
 	}
-	const entry = "zz-scratch-test"
+	entry := "zz-scratch-test-" + testRun
 	img := os.Getenv("STORE_SCRATCH_IMAGE") // a tag on a local registry, say, away from Docker Hub's limit
 	if img == "" {
 		img = "hello-world:latest"

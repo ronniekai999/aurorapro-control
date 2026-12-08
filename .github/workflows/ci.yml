@@ -258,7 +258,7 @@ jobs:
           sudo docker image ls --filter label=aurora-store-test --format '{{.ID}} {{.Repository}}:{{.Tag}}' > /tmp/left-images
           if [ -s /tmp/left-images ]; then cat /tmp/left-images; left=1; fi
           sudo docker network ls --format '{{.Name}}' > /tmp/left-networks
-          if grep -E '^aurora-store-test-|^freshrss_default$' /tmp/left-networks; then left=1; fi
+          if grep -E '^aurora-store-test-' /tmp/left-networks; then left=1; fi
           sudo docker volume ls -q --filter dangling=true > /tmp/left-volumes
           if [ -s /tmp/left-volumes ]; then xargs sudo docker volume inspect --format '{{.Name}} {{json .Labels}} {{.CreatedAt}}' < /tmp/left-volumes; left=1; fi
           [ "$left" = 0 ] || { echo "the tests' clean-up left the above"; exit 1; }
