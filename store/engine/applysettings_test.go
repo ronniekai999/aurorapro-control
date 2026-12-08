@@ -269,6 +269,109 @@ func TestACrashMidRecreateIsBroughtUpByRecover(t *testing.T) {
 	}
 }
 
+// An engine killed mid-recreate leaves what compose 5.8.1's recreate made
+// under its temporary name (PR #49's review): settings_up removes it when it
+// never started, as a put-back does, so the guard passes and compose makes
+// the container. One that has run is left, named in a warning, and the op
+// still ends done.
+func TestSettingsUpRemovesWhatACutShortRecreateLeft(t *testing.T) {
+	const temp = "0123456789ab_homepage"
+	for _, c := range []struct {
+		name         string
+		oldThere     bool
+		started      bool
+		madeAfter    bool
+		tempAfter    bool
+		warningAbout string
+	}{
+		{name: "the old container gone", madeAfter: true},
+		{name: "the old container still there", oldThere: true, madeAfter: true},
+		{name: "one that has run", oldThere: true, started: true, tempAfter: true, warningAbout: "it has run"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, d, _, op := crashedApply(t, false)
+			d.mu.Lock()
+			d.temps = map[string]tempContainer{temp: {service: "homepage", dir: e.StackDir, started: c.started}}
+			if c.oldThere {
+				d.containers["homepage"] = updContainer{image: "example.com/homepage:latest", id: op.Apply.Running, hash: hh("c"), running: true}
+			}
+			d.mu.Unlock()
+			if errs := e.Recover(context.Background()); len(errs) != 0 {
+				t.Fatalf("recover: %v", errs)
+			}
+			got, _, _ := e.OpByID(op.ID)
+			if got.State != "done" {
+				t.Fatalf("after recover: %s (%s)", got.State, got.Error)
+			}
+			d.mu.Lock()
+			_, tempThere := d.temps[temp]
+			d.mu.Unlock()
+			if tempThere != c.tempAfter {
+				t.Errorf("the temporary container there after: %v", tempThere)
+			}
+			if after := d.container("homepage"); c.madeAfter && (after.hash != hh("d") || !after.running) {
+				t.Errorf("homepage: %+v", after)
+			}
+			if c.warningAbout != "" && !strings.Contains(strings.Join(got.Warnings, " "), c.warningAbout) {
+				t.Errorf("its warnings: %q", got.Warnings)
+			}
+		})
+	}
+}
+
+// The op's end reads the entry again as a check does, a download included,
+// and an engine stop cuts that short as it cuts a check's (PR #49's review):
+// the op still ends done, and the list isn't rewritten with what a cut-short
+// read found.
+func TestAStopCutsTheEndOfOpReadShort(t *testing.T) {
+	e, d, _ := applyFixture(t)
+	ref := "example.com/homepage:latest"
+	d.mu.Lock()
+	d.pulls["example.com/homepage@"+dg("b")] = iid("e")
+	d.hangPull = make(chan struct{})
+	d.mu.Unlock()
+	e.Reg.(*updRegistry).digests[ref] = dg("b")
+	stopping := make(chan struct{})
+	e.Stopping = stopping
+	go func() { <-d.hangPull; close(stopping) }()
+	done := make(chan Op, 1)
+	go func() {
+		op, _ := e.ApplySettings(context.Background(), "homepage", Root, nil)
+		done <- op
+	}()
+	select {
+	case op := <-done:
+		if op.State != "done" {
+			t.Errorf("the op: %s %q", op.State, op.Warnings)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stop didn't cut the download at the op's end short")
+	}
+	if s := stateOf(t, e, "homepage"); s.State != StateSettings {
+		t.Errorf("the list was rewritten from a cut-short read: %+v", s)
+	}
+}
+
+// A save of its record that fails is said as an error, never a nil one the
+// API would have to word (PR #49's review), and nothing is made again.
+func TestApplySettingsWhoseRecordCantBeSavedSaysSo(t *testing.T) {
+	e, d, _ := applyFixture(t)
+	n := 0
+	e.failSave = func(op *Op) error {
+		if n++; n == 2 {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}
+	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Fatalf("apply-settings: %v (%s)", err, op.State)
+	}
+	if d.callIndex([]string{"up -d --no-deps homepage"}, "--dry-run") >= 0 {
+		t.Error("something was made again")
+	}
+}
+
 // settings_up in recover with the container made but not started, and with
 // it already running: the guard passes and the probe runs.
 func TestSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {

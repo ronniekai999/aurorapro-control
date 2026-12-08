@@ -327,9 +327,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   time, the check still asks the registry, and offers (downloads and tags as the
   candidate) the image it names when that's neither the failed image nor the one
   running; any doubt (no answer, no room, a read that fails) leaves it failed last time.
-  And an entry that has read `missing` or `stopped` (either) for over a week (`since` in
-  `updates.json`) has its candidate tag taken off and the image removed as above (Plex's
-  after `stack remove plex`); its failed-last-time mark stays. `GET /v1/updates` is root's until the page's tab (step 2.1).
+  While that tag still names the failed image, its mark stays beside the offered image,
+  so every later check offers that image again, never the failed one (PR #49's review);
+  updating to it leaves the failed image with only its digest reference, which nothing
+  of the Store's removes (a known leak, rare). And an entry that has read `missing` or
+  `stopped` (either) for over a week (`since` in `updates.json`) has its candidate tag
+  taken off and the image removed as above (Plex's after `stack remove plex`; a pinned
+  entry's too, which compose pulls again by its digest when it next makes it); its
+  failed-last-time mark stays. `GET /v1/updates` is root's until the page's tab (step 2.1).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
   only by root (`aurora-store updates apply <name>`, `POST /v1/updates/apply`, with the
   running image and candidate ids it read from `updates.json`). Caddy, Tinyauth, wg-easy
@@ -415,14 +420,21 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   container missing or stopped, settings unchanged, rule 9, and a reference that no
   longer names the image the containers run, which would bring that image in with no
   copies). It copies nothing and keeps nothing to put back: its one undo, `settings_up`,
-  pushed in the save that records the op, runs the same compose up behind the guard (it
-  makes a container a cut-short recreate left missing, starts one left stopped, or
-  leaves one running), then the probe. A failed probe, live or in recover, and anything
-  that stops `settings_up` (the reference moved, rule 9, the guard, compose failing; it
-  then starts a stopped container as it is with `docker start`, and names a missing one)
-  are warnings: the op always ends `done`, never `rolled_back` or `rollback_failed`, so
-  it never locks the Store, and the new settings stay. Its end reads the entry again as
-  a check does (the registry asked, a newer image downloaded as the check would).
+  pushed in the save that records the op (one saved earlier, by the op's start alone,
+  ends `done` with "its settings weren't applied"), first removes what a cut-short
+  recreate left under compose's temporary name when it never started, as a put-back does
+  (one that has run is left and named: compose's dry run names it, so the guard refuses
+  until a person removes it), then runs the same compose up behind the guard (it makes a
+  container a cut-short recreate left missing, starts one left stopped, makes again one
+  still on its old settings, whose own stop ends a stop the killed recreate left under
+  way, or leaves one running), then the probe. A failed probe, live or in recover, and
+  anything that stops `settings_up` (the temporary container, the reference moved, rule
+  9, the guard, compose failing; it then starts a stopped container as it is with
+  `docker start`, and names a missing one) are warnings: the op always ends `done`,
+  never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
+  settings stay. Its end reads the entry again as a check does (the registry asked, a
+  newer image downloaded as the check would), cut short by an engine stop, which leaves
+  the list as it was for the next check.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the
@@ -693,9 +705,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
     recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
-    can't undo those), and check no `update` op is running or `rollback_failed` (an
-    engine from before container updates 1.2 can't put one back; check it before every
-    deploy of the programs too). Then
+    can't undo those), and check no `update` op is running or `rollback_failed`, and no
+    `apply_settings` op is running (an engine from before container updates 1.2 can't
+    put an update back, and one from before 1.2b can't finish an apply-settings: its
+    `settings_up` undo is unknown to it, so it ends `rollback_failed` and locks the
+    Store; check it before every deploy of the programs too). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and

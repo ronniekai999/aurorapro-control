@@ -72,9 +72,14 @@ func (e *Engine) ApplySettings(ctx context.Context, name string, by Who, started
 	op.Apply = run
 	op.Undo = []Undo{{Kind: "settings_up", App: name}}
 	if err := e.save(op); err != nil {
-		// Nothing was recorded or made again: nothing to bring up.
+		// Nothing was recorded or made again: nothing to bring up. The op
+		// ends done with a warning, so the error is said here (PR #49's
+		// review: the API took a nil error for a refusal it had to word).
 		op.Apply, op.Undo = nil, nil
-		return *op, e.rollback(ctx, op, err)
+		if rerr := e.rollback(ctx, op, err); rerr != nil {
+			return *op, rerr
+		}
+		return *op, fmt.Errorf("its record couldn't be saved (%v), so nothing was made again", err)
 	}
 	if started != nil {
 		started(op.ID)
@@ -252,18 +257,25 @@ func (e *Engine) rollbackApply(ctx context.Context, op *Op, cause error) error {
 	return e.finish(op)
 }
 
-// settingsUp is apply-settings' undo: docker compose up -d --no-deps for the
-// entry's services with the scratch override naming the reference they were
-// made from, which makes a container compose's recreate left missing and
-// starts one left stopped, behind the dry-run guard, then the probe. It
-// never fails the op: whatever stops it is a warning. When compose can't be
-// run (the reference names another image now, rule 9, or the guard), a
-// container left stopped is started as it is (docker start, no compose).
+// settingsUp is apply-settings' undo: first what a recreate cut short left
+// under compose's temporary name (halfMade, as a put-back does: removed when
+// it never started, else left and named), then docker compose up -d
+// --no-deps for the entry's services with the scratch override naming the
+// reference they were made from, which makes a container compose's
+// recreate left missing, starts one left stopped, and makes again one whose
+// old settings it still runs (compose's own stop then ends a stop the
+// killed recreate left under way), behind the dry-run guard, then the
+// probe. It never fails the op: whatever stops it is a warning. When
+// compose can't be run (the temporary container, the reference names
+// another image now, rule 9, or the guard), a container left stopped is
+// started as it is (docker start, no compose).
 func (e *Engine) settingsUp(ctx context.Context, op *Op) {
 	run := op.Apply
 	ent := run.Entry
 	why := ""
-	if id, ok, err := e.imageID(ctx, run.Made); err != nil || !ok || id != run.Running {
+	if err := e.halfMade(ctx, op, ent); err != nil {
+		why = err.Error()
+	} else if id, ok, err := e.imageID(ctx, run.Made); err != nil || !ok || id != run.Running {
 		why = "its reference names another image than it ran (or can't be read), so compose wasn't run: that would bring the image in with no copies"
 	} else if !ent.Own && e.rootOnly(ent) != nil {
 		why = ReasonNotRoots + ", so compose wasn't run"
@@ -303,8 +315,12 @@ func (e *Engine) startStopped(ctx context.Context, op *Op, ent UpdateEntry) {
 
 // recheckEntry reads one entry again as a check does (rule 2: every op that
 // touches an entry rewrites it in updates.json when it ends), so the list
-// never offers settings already applied.
+// never offers settings already applied. An engine stop cuts it short, as it
+// cuts a check's download (PR #49's review), and then the list stays as it
+// was: the next check reads the entry again.
 func (e *Engine) recheckEntry(ctx context.Context, name string) {
+	ctx, cancel := e.untilStopping(ctx)
+	defer cancel()
 	ent, ok, err := e.Entry(name)
 	if err != nil || !ok {
 		return
@@ -316,7 +332,12 @@ func (e *Engine) recheckEntry(ctx context.Context, name string) {
 	}
 	for i := range u.Entries {
 		if u.Entries[i].Name == name {
-			u.Entries[i] = e.checkEntry(ctx, ent, u.Entries[i], &pullRoom{e: e})
+			s := e.checkEntry(ctx, ent, u.Entries[i], &pullRoom{e: e})
+			if e.stopping() {
+				e.logf("", "! %s: the engine is stopping, so the update list wasn't read again; the next check reads it", name)
+				return
+			}
+			u.Entries[i] = s
 			if err := e.writeUpdates(u); err != nil {
 				e.logf("", "! %s: the update list couldn't be written (%v); the next check reads it again", name, err)
 			}

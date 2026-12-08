@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -282,6 +283,20 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 		d.containers[s] = updContainer{image: ref, id: id, hash: d.hashes[s], running: true, cid: fmt.Sprintf("c-%s-%d", s, d.seq), version: d.versions[s]}
 	}
 	if dry {
+		// Compose's dry run names a container a cut-short recreate left in
+		// the project under its temporary name (5.8.1), so the guard refuses
+		// while one is there.
+		dir := ""
+		for i, a := range args[:up] {
+			if a == "--project-directory" && i+1 < up {
+				dir = args[i+1]
+			}
+		}
+		for name, tc := range d.temps {
+			if tc.dir == dir && slices.Contains(svcs, tc.service) {
+				line(name, "Recreate")
+			}
+		}
 		out.WriteString(d.dryExtra)
 	} else if d.onUp != nil {
 		d.onUp(svcs)

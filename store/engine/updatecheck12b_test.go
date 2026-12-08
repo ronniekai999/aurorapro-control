@@ -31,15 +31,69 @@ func TestAFixShippedAfterAFailedImageCameBackOnTheTagIsOffered(t *testing.T) {
 		if err := e.NightlyCheck(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		s := stateOf(t, e, "sonarr")
-		if s.State != StateUpdate || s.Candidate != iid("f") || s.Digest != dg("c") || s.Failed != "" || s.Reason != ReasonNewImage {
-			t.Fatalf("sonarr: %+v", s)
+		// The mark stays while the app's tag names the image that failed, so
+		// the next checks offer the fix again rather than that image (PR #49's
+		// review: a second check took the candidate tag back to it, removed
+		// the fix, and offered the failed image as a plain update).
+		for i := 1; i <= 3; i++ {
+			if i > 1 {
+				if err := e.NightlyCheck(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := stateOf(t, e, "sonarr")
+			if s.State != StateUpdate || s.Candidate != iid("f") || s.Digest != dg("c") || s.Failed != dg("b") || s.Reason != ReasonNewImage {
+				t.Fatalf("check %d: sonarr: %+v", i, s)
+			}
+			if d.image(candidateTag("sonarr")) != iid("f") {
+				t.Errorf("check %d: the candidate tag names %s", i, d.image(candidateTag("sonarr")))
+			}
+			if d.image(ref) != iid("e") {
+				t.Errorf("check %d: the app's own tag moved", i)
+			}
+			if d.removed[iid("f")] {
+				t.Fatalf("check %d: the fix was removed", i)
+			}
 		}
-		if d.image(candidateTag("sonarr")) != iid("f") {
-			t.Errorf("the candidate tag names %s", d.image(candidateTag("sonarr")))
+		if n := d.count(" pull ", ""); n != 1 {
+			t.Errorf("the fix was downloaded %d times", n)
 		}
-		if d.image(ref) != iid("e") {
-			t.Error("the app's own tag moved")
+		// Once the registry names the failed image again, it reads failed
+		// last time again, and the fix it no longer names goes.
+		reg.digests[ref] = dg("b")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Candidate != iid("e") || s.Failed != dg("b") {
+			t.Errorf("once the registry names the failed image: %+v", s)
+		}
+		if !d.removed[iid("f")] {
+			t.Error("the fix the registry no longer names stayed")
+		}
+	})
+	t.Run("a fix, then the update fails", func(t *testing.T) {
+		// The fix's own failure is what the entry reads after it.
+		e, d, reg := setup(t)
+		reg.digests[ref] = dg("c")
+		d.pulls["example.com/sonarr@"+dg("c")] = iid("f")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		u, err := e.readUpdates()
+		must(t, err)
+		for i := range u.Entries {
+			if u.Entries[i].Name == "sonarr" {
+				s := &u.Entries[i]
+				s.State, s.Failed = StateFailed, s.candidateKey()
+			}
+		}
+		must(t, e.writeUpdates(u))
+		d.images[ref] = d.containers["sonarr"].id // the put-back tags the old image back
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateFailed || s.Candidate != iid("f") || s.Failed != dg("c") {
+			t.Errorf("sonarr: %+v", s)
 		}
 	})
 	for what, set := range map[string]func(*updRegistry){

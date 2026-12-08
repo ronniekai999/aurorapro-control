@@ -2473,6 +2473,55 @@ func TestARealApplySettingsCrashMidRecreateIsBroughtUpByRecover(t *testing.T) {
 	}
 }
 
+// Killed mid-recreate as compose 5.8.1 does it (the new container made under
+// its temporary name, then the old one stopped, slow to stop): recover's
+// settings_up removes the temporary container (it never started), which the
+// guard would otherwise refuse on every pass, and compose makes the
+// container with the new settings; its own stop of the old one ends the stop
+// the killed recreate left under way, so nothing goes down after the op
+// reads done (PR #49's review).
+func TestARealApplySettingsKilledMidComposesRecreate(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, grace: "8s", images: map[string][]string{"v1": {"APPV=1"}}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	r.put("homepage", "slowstop", "")
+	var temp string
+	killed := time.Now()
+	op := r.killedApplyAt("homepage", isUp, func(args []string) {
+		since := time.Now()
+		c := r.d.cmd(r.ctx, "docker", args...)
+		must(t, c.Start())
+		temp = r.waitTemp("homepage")
+		r.waitTerm("homepage", since) // compose's stop of the old one sent: the daemon carries it on
+		c.Process.Kill()
+		c.Wait()
+		killed = time.Now()
+	})
+	if op.State != "running" {
+		t.Fatalf("after the kill: %s", op.State)
+	}
+	r.recover()
+	got := r.op(op.ID)
+	if got.State != "done" || strings.Contains(strings.Join(got.Warnings, " "), "didn't answer") ||
+		strings.Contains(strings.Join(got.Warnings, " "), "dry run") {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	// Past the old container's grace period, when the stop the killed
+	// recreate had under way would have landed.
+	time.Sleep(time.Until(killed.Add(10 * time.Second)))
+	r.applied(before)
+	if _, err := r.d.Output(r.ctx, "docker", "inspect", "--type", "container", temp); err == nil {
+		t.Errorf("%s is still there", temp)
+	}
+	if !r.logged("removed " + temp + ", which compose made for homepage and never started") {
+		t.Error("the op's log doesn't say so")
+	}
+}
+
 // settings_up in recover with the new container made but not started, and
 // already running: the guard passes, compose starts it or leaves it, and the
 // probe runs.

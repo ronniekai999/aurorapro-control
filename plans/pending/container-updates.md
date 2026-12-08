@@ -193,7 +193,9 @@ These rules hold in every step below.
    `apply_settings`, journaled) that pushes its own undo, `settings_up` (`docker compose up
    -d --no-deps <service>` with the same scratch override, which makes a container that
    compose's recreate left missing and starts one left stopped, then the probe; nothing
-   else), before recreating (so a crash mid-recreate is brought up and probed by recover,
+   else; first, as a put-back does, it removes what a cut-short recreate left under
+   compose's temporary name when it never started, since compose's dry run names it: PR
+   #49's review), before recreating (so a crash mid-recreate is brought up and probed by recover,
    never left missing or stopped), recreates the service, and waits for its probe. Its
    `settings_up` only brings the service up and probes; a failed probe there, live or in
    recover, is a warning, never a
@@ -699,7 +701,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   - Rule 2, a moved tag onto the failed image (Ronnie, Dec 7): when the image on an
     entry's tag is the one marked failed last time, the check asks the registry anyway
     and offers its image when it differs (today the entry reads `failed last time` until
-    someone pulls again, even after upstream ships a fix).
+    someone pulls again, even after upstream ships a fix). The mark stays while the tag
+    names the failed image, so later checks offer the fix again, never the failed image
+    (PR #49's review).
   - Rule 7, more candidates (Ronnie, Dec 7): an entry that has read `missing` or `stopped`
     for over 7 days has its candidate untagged and removed as rule 1 removes one (Plex's
     after `stack remove plex`); pinned entries are already handled (#44).
