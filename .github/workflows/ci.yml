@@ -249,3 +249,16 @@ jobs:
           for t in $tests; do
             grep -q -- "^--- PASS: $t " /tmp/real-test.log || { echo "$t didn't run and pass"; exit 1; }
           done
+          # The clean-up removes what the tests made, and only that: no
+          # container left but the registry, no image of the tests' label, no
+          # network of their projects, no volume no container uses.
+          left=0
+          sudo docker ps -a --format '{{.Names}}' > /tmp/left-containers
+          if grep -vx scratch-registry /tmp/left-containers; then left=1; fi
+          sudo docker image ls --filter label=aurora-store-test --format '{{.ID}} {{.Repository}}:{{.Tag}}' > /tmp/left-images
+          if [ -s /tmp/left-images ]; then cat /tmp/left-images; left=1; fi
+          sudo docker network ls --format '{{.Name}}' > /tmp/left-networks
+          if grep -E '^aurora-store-test-|^freshrss_default$' /tmp/left-networks; then left=1; fi
+          sudo docker volume ls -q --filter dangling=true > /tmp/left-volumes
+          if [ -s /tmp/left-volumes ]; then cat /tmp/left-volumes; left=1; fi
+          [ "$left" = 0 ] || { echo "the tests' clean-up left the above"; exit 1; }
