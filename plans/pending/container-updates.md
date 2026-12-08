@@ -944,7 +944,7 @@ Each step deploys from merged `main` in order, with its own runbook, after copyi
 Store's programs (`.bak-u<step>`, as earlier deploys did). Steps 1.1 to 1.4 (with 1.2b and
 1.2c) ship as one deploy, from `main` at 1.4's merge: a deliberate choice, not CLAUDE.md's
 rule for steps merged together (each of these merges on its own), so there's one backup of
-the programs and one runbook, and no deploy with updates but without 1.3's probes. The one
+the programs and one runbook (`docs/container-updates-deploy.md`), and no deploy with updates but without 1.3's probes. The one
 exception (Ronnie, Dec 5): step 1.1 alone reaches the server earlier, with
 `plans/archive/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
 the check and no update op, so that deploy needs no probes, and 1.2 merges only after it. Its
