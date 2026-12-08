@@ -93,6 +93,9 @@ type updDocker struct {
 	// the version the guard pins).
 	composeVersion string
 	failHash       bool // compose config --hash fails
+	// refuses: image ids whose Caddy refuses its config (compose run's
+	// caddy validate exits 1; step 1.3).
+	refuses map[string]bool
 }
 
 type tempContainer struct {

@@ -83,6 +83,11 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 		return errors.New("the operation has no update record")
 	}
 	ent := run.Entry
+	if plumbingKind(ent) == probeTinyauth {
+		// Once more after the put-back, whatever it ends with, so the failed
+		// version's answer doesn't keep the Store page off for an hour.
+		defer e.gateAfterPutBack(ctx, op)
+	}
 	if err := e.halfMade(ctx, op, ent); err != nil {
 		return err
 	}
@@ -176,6 +181,11 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 			continue
 		}
 		return fmt.Errorf("%s didn't answer after it was put back: %v", svc, err)
+	}
+	newRan := run.NewRan || run.Phase == phaseRecreating || run.Phase == phaseProbing
+	if ent.PutBackNote != "" && newRan {
+		op.Warnings = append(op.Warnings, ent.PutBackNote)
+		e.logf(op.ID, "! %s", ent.PutBackNote)
 	}
 	return nil
 }

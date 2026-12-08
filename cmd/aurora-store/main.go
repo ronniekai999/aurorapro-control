@@ -183,6 +183,17 @@ func serve(args []string) error {
 	opCtx, cancelOps := context.WithCancel(context.Background())
 	defer cancelOps()
 	eng.Stopping = closedWhenDone(ctx)
+	// The page is answered only while Tinyauth has local users only: checked
+	// before the engine serves anyone (below), then every hour (within a
+	// minute after any check that couldn't tell), and again right before a
+	// page install or remove. The engine gets the check before its start-up
+	// recover (container updates 1.3): a Tinyauth update put back there hands
+	// its result to the gate.
+	gate := &api.Gate{
+		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
+		Log:   func(l string) { fmt.Println(l) },
+	}
+	eng.Gate = gate
 
 	for _, err := range eng.RecoverAtStart(opCtx) {
 		fmt.Fprintln(os.Stderr, "recover:", err)
@@ -198,14 +209,6 @@ func serve(args []string) error {
 	fmt.Println(note)
 	pageUID, note := lookupPageUser(*pageUser)
 	fmt.Println(note)
-	// The page is answered only while Tinyauth has local users only: checked
-	// now, before the engine serves anyone, then every hour (within a minute
-	// after any check that couldn't tell), and again right before a page
-	// install or remove.
-	gate := &api.Gate{
-		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
-		Log:   func(l string) { fmt.Println(l) },
-	}
 	gate.Check(ctx)
 	go gate.Watch(ctx, time.Hour, time.Minute)
 	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs, PageUID: pageUID, Gate: gate}

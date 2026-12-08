@@ -149,6 +149,8 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return last + "\n", nil, true
 	case args[0] == "compose" && hasArg(args, "up"):
 		return d.composeUp(args)
+	case args[0] == "compose" && hasArg(args, "run"):
+		return d.composeRun(args)
 	case args[0] == "ps" && len(args) > 3 && strings.HasPrefix(args[3], "name=_"):
 		svc := strings.TrimSuffix(strings.TrimPrefix(args[3], "name=_"), "$")
 		var names []string
@@ -179,6 +181,48 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return "", nil, true
 	}
 	return "", nil, false
+}
+
+// composeRun is compose's run --rm --no-deps -T --pull=never <service>
+// <command>, for Caddy's validate (step 1.3): it refuses (exit 1) when the
+// image it runs, the one its compose files (or a scratch override of the
+// engine's) name, is in refuses.
+func (d *updDocker) composeRun(args []string) (string, error, bool) {
+	run := slices.Index(args, "run")
+	rest := args[run+1:]
+	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+		if rest[0] != "--pull=never" && rest[0] != "--rm" && rest[0] != "--no-deps" && rest[0] != "-T" {
+			return "unexpected flag " + rest[0], errors.New("exit 1"), true
+		}
+		rest = rest[1:]
+	}
+	if !hasArg(args[run:], "--pull=never") {
+		return "compose run without --pull=never: it may pull", errors.New("exit 1"), true
+	}
+	if len(rest) == 0 {
+		return "no service", errors.New("exit 1"), true
+	}
+	svc := rest[0]
+	ref := d.compose[svc]
+	for i, a := range args[:run] {
+		if a == "-f" && strings.Contains(args[i+1], string(filepath.Separator)+"compose-") {
+			b, err := os.ReadFile(args[i+1])
+			if err != nil {
+				return "", err, true
+			}
+			for _, l := range strings.Split(string(b), "\n") {
+				if v, ok := strings.CutPrefix(l, "    image: "); ok {
+					if ref, err = strconv.Unquote(v); err != nil {
+						return "", err, true
+					}
+				}
+			}
+		}
+	}
+	if d.refuses[d.images[ref]] {
+		return "Error: adapting config using caddyfile: something", errors.New("exit 1"), true
+	}
+	return "Valid configuration\n", nil, true
 }
 
 // composeUp is compose's up -d --no-deps [--dry-run] <services>: each
@@ -311,6 +355,7 @@ type updProbe struct {
 	calls   []string
 	answer  func(addr, path string) error // nil: every app answers 200
 	version string                        // what Plex's /identity reports
+	guard   func(host, path string) error // nil: Tinyauth guards every path asked (step 1.3)
 }
 
 func (p *updProbe) Health(ctx context.Context, port int, path string) error {
@@ -564,9 +609,6 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 				d.mu.Unlock()
 			},
 			want: "isn't running"},
-		{name: "plumbing waits for its probes",
-			run:  func(s EntryState) (string, string, string) { return "caddy", s.Running, s.Candidate },
-			want: string(errLaterProbes)},
 		{name: "a name not on the list",
 			run:  func(s EntryState) (string, string, string) { return "lumi", s.Running, s.Candidate },
 			want: "isn't on the Store's update list"},
@@ -577,9 +619,6 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 				d.mu.Unlock()
 			},
 			want: "changed since"},
-		{name: "monitoring waits for its probes",
-			run:  func(s EntryState) (string, string, string) { return "autokuma", s.Running, s.Candidate },
-			want: string(errLaterProbes)},
 		{name: "what to copy isn't known",
 			set: func(e *Engine, _ *updDocker, _ *updProbe) {
 				// An installed draft whose draft file is gone: no catalog

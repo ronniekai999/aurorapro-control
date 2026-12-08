@@ -119,9 +119,7 @@ func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
 			set:  func(_ *Engine, d *updDocker) { d.composeVersion = "5.9.0" },
 			want: "isn't 5.8.1",
 		},
-		"not on the list":               {name: "nothing-like-it", want: "isn't on the Store's update list"},
-		"caddy before 1.3":              {name: "caddy", want: "comes with a later step"},
-		"a monitoring entry before 1.3": {name: "diun", want: "comes with a later step"},
+		"not on the list": {name: "nothing-like-it", want: "isn't on the Store's update list"},
 	}
 	for what, c := range cases {
 		t.Run(what, func(t *testing.T) {

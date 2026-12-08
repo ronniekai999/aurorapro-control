@@ -1026,6 +1026,8 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Projects not root's alone | Read `not root's` and refused (implementer's choice) | Compose there would act on files someone else may change |
 | What a put-back replaces | Renamed aside in the app's own folder and kept, listed on the op's page (implementer's choice) | The Store never deletes app data |
 | Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune (implementer's choice, for Ronnie's sign-off) | A week for a manual rollback, like the Recycling Bin |
+| Tinyauth's page check when it couldn't tell before the update | Doesn't count, as a page already off doesn't: only on before and off or can't tell after puts it back (implementer's choice, Dec 8) | The update can't have changed what an earlier check couldn't read; refusing instead would block every Tinyauth update while Docker can't be read |
+| Caddy's rule 4.1 one try | The whole of its update's judgement (Tinyauth, the summary route, the guarded paths), not the summary route alone (implementer's choice, Dec 8) | A guard already failing with the old Caddy would otherwise mark the new image failed |
 | Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
@@ -1048,7 +1050,9 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
   `DRY-RUN MODE` prefix; up to date `Running`, on the candidate `Recreate`, `Recreated`,
   `Starting`, `Started`), and the lines for making a missing container (`Creating`,
   `Created`) captured by the real-Docker job on 5.8.1, Dec 7.
-- Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010).
+- Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010): `/api/healthcheck`, from
+  Tinyauth's API docs (tinyauth.app/docs/reference/api); Phase 1's runbook checks it on
+  the server before the deploy.
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
 
@@ -1070,7 +1074,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 1.2 update one | merged (#47, Dec 7) |
 | 1.2b apply-settings | in review |
 | 1.2c the deployed page names the new ops | planned |
-| 1.3 plumbing and monitoring | planned |
+| 1.3 plumbing and monitoring | in review |
 | 1.4 update all | planned |
 | 2.1 Updates tab | planned |
 | 2.2 tile count | planned |

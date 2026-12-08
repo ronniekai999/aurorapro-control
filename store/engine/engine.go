@@ -85,6 +85,10 @@ type Engine struct {
 	// holding the stop for up to HealthTimeout. The server closes it on
 	// SIGTERM; nil never ends a wait.
 	Stopping <-chan struct{}
+	// Gate runs the Store page's local-users check and hands its result to
+	// the API's gate (container updates 1.3: a Tinyauth update is judged by
+	// it); nil, and Tinyauth isn't updated.
+	Gate PageGate
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's

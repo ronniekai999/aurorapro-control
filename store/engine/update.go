@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/render"
 )
 
 const (
@@ -109,6 +110,9 @@ type UpdateRun struct {
 	// Cleaned is when rule 7 took off its rollback tags and removed its
 	// database copies, a week after it ended.
 	Cleaned time.Time `json:"cleaned,omitzero"`
+	// PageBefore is, for Tinyauth (step 1.3), what the Store page's check
+	// said before the update: on, off or cant_tell.
+	PageBefore string `json:"page_before,omitempty"`
 }
 
 // RestoredContainer is a container rule 5.1 restored the copies under.
@@ -118,10 +122,6 @@ type RestoredContainer struct {
 }
 
 func rollbackTag(entry, op string) string { return rollbackRepo + ":" + entry + "-" + op }
-
-// errLaterProbes refuses the entries whose probes come with step 1.3, so an
-// engine with 1.2 alone can't update them with only a 60-second probe.
-const errLaterProbes = fixedErr("the Store can't update this entry yet: its probe comes with a later step")
 
 // errSettingsUnknown refuses an entry whose copies aren't known.
 const errSettingsUnknown = fixedErr("what to copy before updating it isn't known, so the Store doesn't update it")
@@ -185,15 +185,10 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		return nil, err
 	case !ok:
 		return nil, fmt.Errorf("%s isn't on the Store's update list", clipID(name))
-	case ent.Group == GroupPlumbing || ent.Group == GroupMonitoring:
-		return nil, errLaterProbes
 	case ent.Settings == SettingsUnknown:
 		return nil, errSettingsUnknown
-	}
-	for _, p := range ent.Probes {
-		if p.Kind == "later" {
-			return nil, errLaterProbes
-		}
+	case plumbingKind(ent) == probeTinyauth && e.Gate == nil:
+		return nil, errNoGate
 	}
 	u, err := e.readUpdates()
 	if err != nil {
@@ -275,6 +270,11 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		}
 	}
 	run := &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest, Containers: containers}
+	if plumbingKind(ent) == probeTinyauth {
+		// What the Store page's check says before the update (step 1.3): a
+		// page on now and off after counts as a failure.
+		run.PageBefore = e.Gate.CheckNow(ctx).word()
+	}
 	for _, svc := range ent.Services {
 		self, err := e.selfUpdating(ctx, ent, svc)
 		if err != nil {
@@ -442,6 +442,13 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	if err := e.step(op, "compose's dry run shows only this entry's containers recreated"); err != nil {
 		return err
 	}
+	// 4.5: Caddy's config, validated with the new image while the old Caddy
+	// runs.
+	if plumbingKind(ent) == probeCaddy {
+		if err := e.validateCaddy(ctx, op); err != nil {
+			return err
+		}
+	}
 	// 4.6: stop, copy, and check nothing started it meanwhile.
 	if !ent.Copies.empty() {
 		if err := e.copyDatabases(ctx, op); err != nil {
@@ -487,7 +494,11 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 			return fmt.Errorf("%s: %v", svc, err)
 		}
 	}
-	return e.step(op, "the new version answers")
+	if err := e.step(op, "the new version answers"); err != nil {
+		return err
+	}
+	// Caddy and Tinyauth: the guard checks, and Tinyauth's page check.
+	return e.plumbingAfter(ctx, op)
 }
 
 // setPhase saves how far the update got, before the step's command runs.
@@ -633,8 +644,44 @@ func (e *Engine) probeOnce(ctx context.Context, ent UpdateEntry, svc string) err
 		return e.healthAt(ctx, addr, p.Path)
 	case "running":
 		return e.runningNow(ctx, svc)
+	case probeFront:
+		addr, ok, err := e.published(ctx, svc, p.Port)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return e.runningNow(ctx, svc)
+		}
+		return e.frontAt(ctx, addr)
+	case probeCaddy:
+		// Rule 4.1 for Caddy: Tinyauth answering, the tile's route, and the
+		// guarded paths, as its update will be judged.
+		return e.guardChecks(ctx, probeCaddy)
+	case probeTinyauth:
+		return e.healthAt(ctx, render.TinyauthAddr, p.Path)
 	}
-	return errLaterProbes
+	return errNoProbe
+}
+
+func (e *Engine) frontAt(ctx context.Context, addr string) error {
+	fp, ok := e.Probe.(FrontProber)
+	if !ok {
+		return fixedErr("its front page can't be asked on its published address")
+	}
+	return fp.FrontPageAt(ctx, addr)
+}
+
+// summaryAnswers is Caddy's probe: the Store tile's route answers through it.
+func (e *Engine) summaryAnswers(ctx context.Context) error {
+	rp, ok := e.Probe.(RouteProber)
+	if !ok {
+		return fixedErr("Caddy's routes can't be asked")
+	}
+	st, err := e.stack()
+	if err != nil {
+		return fixedErr("the stack's domain couldn't be read")
+	}
+	return rp.Answers(ctx, storeHost(st.Domain), summaryPath)
 }
 
 // entryApp is a Store app's catalog entry (or its draft's), for its probe.
@@ -730,8 +777,27 @@ func (e *Engine) waitEntry(ctx context.Context, ent UpdateEntry, svc string) err
 		}
 	case "running":
 		probe = func(c context.Context) error { return e.ranFor(c, svc) }
+	case probeFront:
+		probe = func(c context.Context) error {
+			addr, ok, err := e.published(c, svc, p.Port)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return e.ranFor(c, svc)
+			}
+			return e.frontAt(c, addr)
+		}
+	case probeCaddy:
+		// The summary route alone: an update's guard checks come after
+		// (plumbingAfter), and a put-back's probe is this alone, so a
+		// Tinyauth outage never turns it rollback_failed.
+		probe = e.summaryAnswers
+	case probeTinyauth:
+		// Its health path alone, for the same reason.
+		probe = func(c context.Context) error { return e.healthAt(c, render.TinyauthAddr, p.Path) }
 	default:
-		return errLaterProbes
+		return errNoProbe
 	}
 	e.ranSince = map[string]time.Time{}
 	if err := e.waitFor(ctx, svc, probe); err != nil {

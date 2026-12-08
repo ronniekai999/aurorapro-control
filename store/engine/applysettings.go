@@ -105,13 +105,6 @@ func (e *Engine) applyPrecheck(ctx context.Context, name string) (*ApplyRun, err
 		return nil, err
 	case !ok:
 		return nil, fmt.Errorf("%s isn't on the Store's update list", clipID(name))
-	case ent.Group == GroupPlumbing || ent.Group == GroupMonitoring:
-		return nil, errLaterProbes
-	}
-	for _, p := range ent.Probes {
-		if p.Kind == "later" {
-			return nil, errLaterProbes
-		}
 	}
 	var made, running string
 	cs := map[string]container{}
@@ -213,6 +206,9 @@ func (e *Engine) probeApplied(ctx context.Context, op *Op, when string) {
 			e.applyWarn(op, fmt.Sprintf("%s didn't answer after its settings were applied%s: %v; its new settings stay (there's nothing to put back: fix them and run apply-settings again)", svc, when, err))
 		}
 	}
+	// Caddy and Tinyauth (step 1.3): the guard checks, and Tinyauth's page
+	// check, as warnings.
+	e.plumbingApplied(ctx, op)
 }
 
 func (e *Engine) applyWarn(op *Op, w string) {

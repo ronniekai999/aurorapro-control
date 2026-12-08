@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 // The Store page trusts Tinyauth's Remote-User, which is the same for a
@@ -112,6 +114,23 @@ func (g *Gate) Check(ctx context.Context) error {
 		}
 	}
 	return err
+}
+
+// CheckNow is Check as the engine reads it (container updates 1.3: a
+// Tinyauth update is judged by it, and the check after its put-back clears
+// what a failed version left): on, off (an OAuth or LDAP setting), or can't
+// tell (anything else, a check cut short included). The gate keeps the
+// result, as it keeps any check's.
+func (g *Gate) CheckNow(ctx context.Context) engine.GateState {
+	err := g.Check(ctx)
+	var nl NotLocalError
+	switch {
+	case err == nil:
+		return engine.GateOn
+	case errors.As(err, &nl):
+		return engine.GateOff
+	}
+	return engine.GateCantTell
 }
 
 // isCantTell says whether a result is "can't tell" (an error that isn't a

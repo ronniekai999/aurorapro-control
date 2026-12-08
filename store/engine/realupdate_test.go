@@ -114,6 +114,16 @@ func replace(name, body string) {
 }
 
 func main() {
+	// Caddy's validate as compose run runs it (step 1.3): an image whose
+	// REFUSE is set refuses its config.
+	if len(os.Args) > 2 && os.Args[1] == "caddy" && os.Args[2] == "validate" {
+		if os.Getenv("REFUSE") != "" {
+			fmt.Fprintln(os.Stderr, "Error: adapting config using caddyfile: refused")
+			os.Exit(1)
+		}
+		fmt.Println("Valid configuration")
+		os.Exit(0)
+	}
 	v := os.Getenv("APPV")
 	if os.Getenv("VERSION") == "latest" {
 		if n := read(cfg + "newest"); n != "" {
@@ -2553,5 +2563,44 @@ func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
 				t.Error("the probe didn't run")
 			}
 		})
+	}
+}
+
+// Caddy's validate (rule 4.5) through real compose 5.8.1: compose run takes
+// --pull=never and the engine's scratch override naming another image, its
+// exit says whether the image takes the config, the one-off container it
+// makes is gone after (so the dry-run guard that follows passes), and the
+// service's own container is never touched.
+func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"},
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "REFUSE=1"}}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	ent, _, err := r.e.Entry("homepage")
+	must(t, err)
+	oneOffs := func() string {
+		return r.sh("ps", "-a", "-q", "--filter", "label=com.docker.compose.oneoff=True",
+			"--filter", "label=com.docker.compose.project.working_dir="+r.stackDir)
+	}
+	if !r.e.caddyValidates(r.ctx, ent, "") {
+		t.Error("v1, on the reference, refused")
+	}
+	r.sh("tag", r.img["v2"], r.ref) // the candidate on the reference, as rule 4.3 leaves it
+	if r.e.caddyValidates(r.ctx, ent, "") {
+		t.Error("v2, on the reference, passed")
+	}
+	if !r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v1") {
+		t.Error("v1, named by the scratch override, refused")
+	}
+	if o := oneOffs(); o != "" {
+		t.Errorf("one-off containers left: %s", o)
+	}
+	if after, ok := r.live("homepage"); !ok || after.ID != before.ID || !after.Running {
+		t.Errorf("homepage was touched: %+v (was %+v)", after, before)
+	}
+	if err := r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardUpdate); err != nil {
+		t.Errorf("the dry-run guard after the validates: %v", err)
 	}
 }

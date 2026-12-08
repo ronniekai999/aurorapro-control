@@ -862,3 +862,18 @@ func TestTheEnginesStartRecoversWithRecoverAtStart(t *testing.T) {
 		t.Error("main.go's start doesn't recover with RecoverAtStart alone")
 	}
 }
+
+// The engine gets the Store page's check before its start-up recover
+// (container updates 1.3): a Tinyauth update put back at start hands its
+// result to the gate, which must exist by then.
+func TestTheEngineGetsThePagesCheckBeforeItRecovers(t *testing.T) {
+	b, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	made, handed, recovers := strings.Index(src, "gate := &api.Gate{"), strings.Index(src, "eng.Gate = gate"), strings.Index(src, "eng.RecoverAtStart(opCtx)")
+	if made < 0 || handed < made || recovers < handed {
+		t.Errorf("the gate is made at %d, handed to the engine at %d, and the engine recovers at %d", made, handed, recovers)
+	}
+}

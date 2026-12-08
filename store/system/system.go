@@ -101,10 +101,13 @@ func (h HTTP) HealthAt(ctx context.Context, addr, path string) error {
 	return nil
 }
 
-// The engine asks for HealthAt and PlexVersion through these interfaces.
+// The engine asks for HealthAt, PlexVersion, Caddy's routes and a published
+// front page through these interfaces.
 var (
 	_ engine.AddrProber    = HTTP{}
 	_ engine.VersionProber = HTTP{}
+	_ engine.RouteProber   = HTTP{}
+	_ engine.FrontProber   = HTTP{}
 )
 
 // PlexVersion asks Plex's /identity on addr which version it runs: the
@@ -142,6 +145,32 @@ func (h HTTP) PlexVersion(ctx context.Context, addr string) (string, error) {
 func (h HTTP) FrontPage(ctx context.Context, port int) error {
 	c := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if !frontPageOK(resp.StatusCode) {
+		return fmt.Errorf("answered %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// FrontPageAt is FrontPage on addr (host:port, from docker inspect): an
+// update's probe of wg-easy's web port.
+func (h HTTP) FrontPageAt(ctx context.Context, addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || net.ParseIP(host) == nil {
+		return fmt.Errorf("%q isn't an address and port", addr)
+	}
+	if p, err := strconv.Atoi(port); err != nil || p <= 0 || p > 65535 {
+		return fmt.Errorf("%q isn't an address and port", addr)
+	}
+	c := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/", nil)
 	if err != nil {
 		return err
 	}
@@ -196,6 +225,33 @@ func (h HTTP) Key(ctx context.Context, port int, path, key string) error {
 // X-Tinyauth-Location header; never by the app. When public, the health path must reach the app (200)
 // without a login.
 func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool) error {
+	c, done := h.viaCaddy(host)
+	defer done()
+	if err := guarded(ctx, c, host, "/"); err != nil {
+		return err
+	}
+	if !public {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+healthPath, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("its health check through Caddy answered %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// viaCaddy is a client that dials Caddy on the host (CaddyAddr) for host's
+// https:// addresses, with host's real certificate checked; done closes its
+// connections.
+func (h HTTP) viaCaddy(host string) (*http.Client, func()) {
 	addr := h.CaddyAddr
 	if addr == "" {
 		addr = "127.0.0.1:443"
@@ -208,10 +264,15 @@ func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool)
 		TLSClientConfig:   &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: h.RootCAs},
 		ForceAttemptHTTP2: true,
 	}
-	defer tr.CloseIdleConnections()
-	c := &http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: noRedirect}
+	return &http.Client{Timeout: 10 * time.Second, Transport: tr, CheckRedirect: noRedirect}, tr.CloseIdleConnections
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/", nil)
+// guarded asks https://<host><path> as a browser would (Tinyauth tells
+// browsers from API clients by their User-Agent and Accept), and it must be
+// answered by Tinyauth: a redirect to its login page that names this address
+// to come back to, or a 401 carrying Tinyauth's X-Tinyauth-Location header.
+func guarded(ctx context.Context, c *http.Client, host, path string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+path, nil)
 	if err != nil {
 		return err
 	}
@@ -237,20 +298,33 @@ func (h HTTP) Address(ctx context.Context, host, healthPath string, public bool)
 	default:
 		return fmt.Errorf("answered %d without asking for the Tinyauth login", resp.StatusCode)
 	}
-	if !public {
-		return nil
-	}
-	req, err = http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+healthPath, nil)
+	return nil
+}
+
+// Answers asks Caddy on the host for https://<host><path> (container updates
+// 1.3: Caddy's probe, the Store tile's route) and takes any HTTP answer: the
+// page's own, its fixed 503 included, or Caddy's own 502 while the page's
+// socket is down. Only no answer (or a certificate that isn't host's) fails.
+func (h HTTP) Answers(ctx context.Context, host, path string) error {
+	c, done := h.viaCaddy(host)
+	defer done()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+path, nil)
 	if err != nil {
 		return err
 	}
-	resp, err = c.Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return err
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("its health check through Caddy answered %d", resp.StatusCode)
-	}
 	return nil
+}
+
+// Guarded asks Caddy on the host for https://<host><path>, as sent, as a
+// browser would, and takes only Tinyauth's answer for this address
+// (container updates 1.3: the guard checks).
+func (h HTTP) Guarded(ctx context.Context, host, path string) error {
+	c, done := h.viaCaddy(host)
+	defer done()
+	return guarded(ctx, c, host, path)
 }

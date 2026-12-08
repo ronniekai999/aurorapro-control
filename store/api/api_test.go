@@ -759,6 +759,36 @@ func TestTheTinyauthTemplatesPrintNamesOnly(t *testing.T) {
 // Check logs one line per change of result, naming the setting only, and
 // Watch checks again every interval, or within the retry while the last
 // result was "can't tell".
+// CheckNow is the gate's check as the engine reads it (container updates 1.3:
+// a Tinyauth update is judged by it): on, off for an OAuth or LDAP setting,
+// can't tell otherwise, and the gate keeps each result.
+func TestTheGateCheckNowAsTheEngineReadsIt(t *testing.T) {
+	var result error
+	g := &Gate{Probe: func(context.Context) error { return result }}
+	var _ engine.PageGate = g
+	for _, c := range []struct {
+		result error
+		want   engine.GateState
+	}{
+		{nil, engine.GateOn},
+		{NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, engine.GateOff},
+		{errors.New("Docker didn't answer"), engine.GateCantTell},
+	} {
+		result = c.result
+		if got := g.CheckNow(context.Background()); got != c.want {
+			t.Errorf("%v: %v", c.result, got)
+		}
+		if (g.Err() == nil) != (c.want == engine.GateOn) {
+			t.Errorf("%v: the gate says %v", c.result, g.Err())
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := g.CheckNow(ctx); got != engine.GateCantTell {
+		t.Errorf("a check cut short: %v", got)
+	}
+}
+
 func TestTheGateChecks(t *testing.T) {
 	var mu sync.Mutex
 	results := []error{nil, nil, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, nil}

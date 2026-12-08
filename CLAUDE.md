@@ -158,7 +158,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   installed, review, install, remove, tile key, ops, activity, drafts, discard), so a new
   route is root's until it's marked; any other caller nothing. It answers the page only
   while Tinyauth has local users only, which it checks by setting names (never values) at
-  its start, every hour, within a minute after any check that couldn't tell, and again
+  its start, every hour, within a minute after any check that couldn't tell, before and
+  after a Tinyauth update and after its put-back (container updates 1.3), and again
   right before a page install, remove, discard or tile key (on its own lifetime and bound;
   only a check that found local users only lets it run): an OAuth or LDAP setting, a
   config file, or no answer from Docker means 503 `page_off` for the page. Each op
@@ -246,7 +247,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   image before, untags that reference: on the containerd store that also takes the
   candidate's digest reference in the same repository, the image staying under its
   candidate tag); stops, starts and recreates that entry's containers in their project (compose for
-  its services alone, behind the dry-run guard; from step 1.2b, apply-settings too), and, in a put-back, removes a stopped
+  its services alone, behind the dry-run guard; from step 1.2b, apply-settings too), for
+  Caddy's update (from step 1.3) runs its config's validate in a one-off container of
+  the stack's project (`compose run --rm`, which Docker removes when it exits), and, in a put-back, removes a stopped
   container not made from the rollback image (or a stopped self-updating one, Plex's,
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
@@ -338,7 +341,7 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
   only by root (`aurora-store updates apply <name>`, `POST /v1/updates/apply`, with the
   running image and candidate ids it read from `updates.json`). Caddy, Tinyauth, wg-easy
-  and the monitoring entries are refused until step 1.3 adds their probes. Rule 4.1's
+  and the monitoring entries update from step 1.3, with the probes below. Rule 4.1's
   checks (the ids still the list's, every container on that image, the candidate tag,
   rule 9's root's-alone check, settings unchanged, the app answering, the copies' paths,
   a test rename and room) refuse before anything is journaled or changed. The dry-run
@@ -399,7 +402,7 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `aurora-store recover` (`POST /v1/recover` answers once it starts; `GET /v1/recover`,
   root's, gives the last recover's end and problems). The journal's database copies
   hold what the apps keep there (API keys, password hashes; wg-easy's WireGuard private
-  keys once 1.3 lets it update): root's 0600 in 0700 folders, never logged; rule 7 removes
+  keys, from step 1.3): root's 0600 in 0700 folders, never logged; rule 7 removes
   them and the rollback tags a week after the op ended, never for one running,
   `rollback_failed` or abandoned. Files a put-back set aside stay until someone removes
   them. `stack update`, `setup.sh` and `stack install` take no Store lock: never run them
@@ -416,8 +419,7 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (`docker compose up -d --no-deps <its services>`, a pair's two together, with the
   scratch override naming the reference they were made from, `--pull=never`) and waits
   for the probe. Its checks refuse before anything is journaled, its dry-run guard's
-  included (Caddy, Tinyauth, wg-easy and the monitoring entries until step 1.3, a
-  container missing or stopped, settings unchanged, rule 9, and a reference that no
+  included (a container missing or stopped, settings unchanged, rule 9, and a reference that no
   longer names the image the containers run, which would bring that image in with no
   copies). It copies nothing and keeps nothing to put back: its one undo, `settings_up`,
   pushed in the save that records the op (one saved earlier, by the op's start alone,
@@ -435,6 +437,46 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   settings stay. Its end reads the entry again as a check does (the registry asked, a
   newer image downloaded as the check would), cut short by an engine stop, which leaves
   the list as it was for the next check.
+- Container updates, from step 1.3: Caddy, Tinyauth, wg-easy and the monitoring entries
+  update and apply settings too. wg-easy's probe is its web port's front page on the
+  address Docker publishes (127.0.0.1:51821; a redirect to its login answers); the
+  monitoring entries' is running without a restart for 60 s, and a put-back of AutoKuma
+  after its new version ran says its Uptime Kuma monitors may have been made again from
+  its monitor files, their history lost (its `put_back_note`). Caddy (rule 4.5): before
+  anything stops, its live config is validated with the candidate on its tag while the
+  old Caddy runs (`docker compose run --rm --no-deps -T --pull=never caddy caddy validate
+  --config /etc/caddy/Caddyfile --adapter caddyfile`, setup.sh's way; its output never
+  logged); on a refusal, again with the old image (the scratch override naming the
+  rollback tag); either way it's put back with nothing stopped, the entry `failed last
+  time` when the old image passes and `update` ("Caddy's config doesn't validate") when
+  both refuse. Docker removes the one-off container when it exits (compose sets
+  `AutoRemove`); while one is there, compose's dry run names it and the guard refuses,
+  so an engine killed mid-validate and started again within that second leaves recover's
+  put-back `rollback_failed` until it's gone (run recover again). Caddy's probe is the
+  Store tile's route through Caddy on the host (`https://store.<DOMAIN>/api/summary`, any
+  HTTP answer: the page's, its fixed 503 included, or Caddy's own 502), and once it
+  answers the update is judged by the guard checks: Tinyauth answering on 127.0.0.1:3010
+  first, then `https://store.<DOMAIN>/`, `/API/SUMMARY` and `/api/summary?x`, each asked
+  as a browser would and answered by Tinyauth's login (`system.HTTP.Guarded`, an
+  install's address check). Tinyauth's probe is its health path (`/api/healthcheck`, from
+  Tinyauth's API docs) on 127.0.0.1:3010, the Caddyfile's `forward_auth` (it runs on the
+  host network and publishes no port); once it answers, the guard checks, then the Store
+  page's local-users check (`store/api`'s gate, which `cmd/aurora-store` hands the engine
+  before its start-up recover, `Engine.Gate`), against what that check said before the
+  update: on before and off after fails it; off or can't tell before doesn't count; can't
+  tell after puts it back. Whatever keeps a check from telling (Tinyauth not answering
+  for Caddy's update, Caddy not answering for Tinyauth's, the page's check unable to read
+  Tinyauth's settings) puts the update back with those words and the entry `update`,
+  never `failed last time`, so an outage of one never marks a good image of the other
+  bad. A put-back's probe is the summary route alone (Caddy) or the health path alone
+  (Tinyauth), so an outage of the other never turns it `rollback_failed`, and a Tinyauth
+  put-back runs the page's check once more, whatever it ends with, so the failed
+  version's answer doesn't keep the page off for an hour. Rule 4.1 asks Caddy what its
+  update will (Tinyauth, the summary route, the guarded paths) and Tinyauth its health
+  path; a Tinyauth update is refused when the engine has no gate. Apply-settings of Caddy
+  or Tinyauth runs the guard checks, and for Tinyauth the page's check (handed to the
+  gate), as warnings. Updating Caddy or Tinyauth cuts the Store page's connection for a
+  moment (Tinyauth asks for a login again); the op runs on.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the
