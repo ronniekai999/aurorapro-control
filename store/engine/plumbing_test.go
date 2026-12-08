@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // Container updates 1.3: Caddy, Tinyauth, wg-easy and the monitoring entries,
@@ -20,9 +22,11 @@ import (
 // fakeGate is the Store page's Tinyauth check as the engine sees it: each
 // CheckNow answers the next of states (the last one stays).
 type fakeGate struct {
-	mu     sync.Mutex
-	states []GateState
-	calls  int
+	mu                sync.Mutex
+	states            []GateState
+	calls             int
+	suspended         bool
+	journalUnreadable bool
 }
 
 func (g *fakeGate) CheckNow(context.Context) GateState {
@@ -43,6 +47,30 @@ func (g *fakeGate) count() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.calls
+}
+
+func (g *fakeGate) Suspend() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.suspended = true
+}
+
+func (g *fakeGate) Resume() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.suspended = false
+}
+
+func (g *fakeGate) SetJournalReadable(readable bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.journalUnreadable = !readable
+}
+
+func (g *fakeGate) isSuspended() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.suspended
 }
 
 // plumbingFixture is updFixture with a prober, short waits, the stack's
@@ -165,7 +193,7 @@ func guardedAsks() []string {
 	return asks
 }
 
-// Caddy (rule 4.5): its config validated with the candidate on its tag while
+// Caddy (rule 4.5): its config validated with the candidate's image ID while
 // the old Caddy runs, before anything is stopped or made; then its probe is
 // the Store tile's summary route through Caddy, and the guard checks:
 // Tinyauth answering first, then the Store page, and its summary route in
@@ -182,12 +210,92 @@ func TestCaddysUpdateValidatesItsConfigThenChecksTheGuards(t *testing.T) {
 	if tag < 0 || validate < tag || up < validate {
 		t.Errorf("the tag, the validate and the recreate: %d, %d, %d", tag, validate, up)
 	}
-	if d.saw("compose-caddy.yaml run") {
-		t.Error("the first validate names a scratch override (it should use the candidate on the tag)")
+	if !d.saw("compose-caddy.yaml run") {
+		t.Error("the first validate didn't pin the candidate in a scratch override")
 	}
 	p.askedAll(t, append([]string{"https://store.example.com/api/summary", "127.0.0.1:3010/api/healthcheck"}, guardedAsks()...)...)
 	if s := stateOf(t, e, "caddy"); s.State != StateCurrent {
 		t.Errorf("the list after it: %+v", s)
+	}
+}
+
+func TestCaddyValidatesTheRecordedImageWhenTheTagMoves(t *testing.T) {
+	e, d, _, _ := plumbingFixture(t, "caddy")
+	old := d.container("caddy")
+	other := iid("f")
+	d.refuses = map[string]bool{other: true}
+	d.validate = func(_ context.Context, image string) (string, error, bool) {
+		if image != iid("e") {
+			t.Errorf("validate used %s instead of the recorded candidate", image)
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.images["example.com/caddy:latest"] = other
+		return "", nil, false
+	}
+	op, err := updateOf(t, e, "caddy")
+	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, string(errCaddyRefMoved)) {
+		t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+	}
+	nothingStopped(t, d, old)
+	if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" {
+		t.Fatalf("the unrelated image's validation affected the list: %+v", s)
+	}
+}
+
+func TestCaddyNeverStartsAnUnvalidatedImageWhenTheTagMovesAtCreate(t *testing.T) {
+	e, d, _, _ := plumbingFixture(t, "caddy")
+	old := d.container("caddy")
+	other := iid("f")
+	var moved, staged bool
+	d.preUp = func([]string) {
+		if moved {
+			return
+		}
+		moved = true
+		if call := d.calls[len(d.calls)-1]; !strings.Contains(call, "--no-start") || !strings.Contains(call, "--no-build") {
+			t.Errorf("the candidate wasn't staged: %s", call)
+		}
+		d.images["example.com/caddy:latest"] = other
+	}
+	d.onUp = func([]string) {
+		c := d.containers["caddy"]
+		if c.id == other {
+			staged = true
+			if c.running || c.image != old.image {
+				t.Errorf("recreate started the unvalidated image or changed the service reference: %+v", c)
+			}
+		}
+	}
+	d.preStart = func(id string) {
+		c := d.containers["caddy"]
+		if c.id == other {
+			t.Errorf("Docker start %q would start the unvalidated image", id)
+		}
+	}
+	op, err := updateOf(t, e, "caddy")
+	if err == nil || op.State != "rolled_back" || !moved || !staged {
+		t.Fatalf("update: %v (%s %q), moved=%v, staged=%v", err, op.State, op.Error, moved, staged)
+	}
+	if c := d.container("caddy"); !c.running || c.id != old.id || d.images[old.image] != old.id {
+		t.Fatalf("Caddy wasn't restored: %+v, reference now points to %s", c, d.images[old.image])
+	}
+	if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" {
+		t.Fatalf("the candidate was blamed for the external retag: %+v", s)
+	}
+}
+
+func TestCaddyRefusesComposeOnlyStartupBeforeRecreating(t *testing.T) {
+	e, d, _, _ := plumbingFixture(t, "caddy")
+	old := d.container("caddy")
+	d.startOptions = map[string]map[string]any{"caddy": {"post_start": []any{map[string]any{"command": "true"}}}}
+	op, err := updateOf(t, e, "caddy")
+	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "requires compose startup") {
+		t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+	}
+	nothingStopped(t, d, old)
+	if d.saw("compose-caddy.yaml run") {
+		t.Error("the validation container ran despite Compose-only startup settings")
 	}
 }
 
@@ -296,8 +404,13 @@ func TestTinyauthsUpdateChecksTheGateBeforeAndAfter(t *testing.T) {
 		"can't tell, then off": {[]GateState{GateCantTell, GateOff}, "done", StateCurrent, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
-			e, _, p, g := plumbingFixture(t, "tinyauth")
+			e, d, p, g := plumbingFixture(t, "tinyauth")
 			g.states = c.states
+			d.onUp = func([]string) {
+				if !g.isSuspended() {
+					t.Error("the page was open while a Tinyauth container was coming up")
+				}
+			}
 			op, _ := updateOf(t, e, "tinyauth")
 			if op.State != c.state {
 				t.Fatalf("update: %s (%s)", op.State, op.Error)
@@ -307,6 +420,9 @@ func TestTinyauthsUpdateChecksTheGateBeforeAndAfter(t *testing.T) {
 			}
 			if n := g.count(); n != c.checks {
 				t.Errorf("the gate was checked %d times, want %d", n, c.checks)
+			}
+			if g.isSuspended() {
+				t.Error("the operation finished without restoring normal gate checks")
 			}
 			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary"}, guardedAsks()...)...)
 		})
@@ -355,6 +471,9 @@ func TestATinyauthPutBackAtStartReachesTheGate(t *testing.T) {
 	if _, err := updateOf(t, e, "tinyauth"); !errors.Is(err, errCrash) {
 		t.Fatalf("update: %v", err)
 	}
+	if !g.isSuspended() {
+		t.Fatal("the page was open during an interrupted update")
+	}
 	e.crash = nil
 	before := g.count()
 	if errs := e.RecoverAtStart(context.Background()); len(errs) != 0 {
@@ -363,8 +482,73 @@ func TestATinyauthPutBackAtStartReachesTheGate(t *testing.T) {
 	if g.count() <= before {
 		t.Error("the start-up put-back didn't check the gate")
 	}
+	if g.isSuspended() {
+		t.Error("normal gate checks didn't resume after recovery")
+	}
 	if c := d.container("tinyauth"); c.id == iid("e") || !c.running {
 		t.Errorf("tinyauth: %+v", c)
+	}
+}
+
+func TestAnUnresolvedTinyauthPutBackKeepsThePageClosedAfterRestart(t *testing.T) {
+	e, _, _, g := plumbingFixture(t, "tinyauth")
+	op, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
+	must(t, err)
+	entry, _, err := e.Entry("tinyauth")
+	must(t, err)
+	op.Update = &UpdateRun{Entry: entry}
+	op.State = "rollback_failed"
+	must(t, e.save(op))
+	corrupt, err := e.newOp("update", "homepage", catalog.Settings{}, Root)
+	must(t, err)
+	file := filepath.Join(e.journalDir(), corrupt.ID, "op.json")
+	must(t, os.WriteFile(file, []byte("{"), 0o600))
+	if errs := e.RecoverAtStart(context.Background()); len(errs) != 1 || !g.journalUnreadable {
+		t.Fatalf("startup with a corrupt journal: %v, blocked: %v", errs, g.journalUnreadable)
+	}
+	must(t, os.Remove(file))
+	if errs := e.RecoverAtStart(context.Background()); len(errs) != 1 || !g.isSuspended() {
+		t.Fatalf("start with an unresolved Tinyauth update: %v, page closed: %v", errs, g.isSuspended())
+	}
+	if g.journalUnreadable {
+		t.Error("the repaired journal still blocks the gate after recovery")
+	}
+	must(t, e.Abandon(op.ID, "handled by the operator"))
+	if g.isSuspended() {
+		t.Error("explicit abandonment did not resume normal gate checks")
+	}
+}
+
+func TestAPlumbingDependencyCanDropDuringAGuardedRequest(t *testing.T) {
+	for _, entry := range []string{"caddy", "tinyauth"} {
+		t.Run(entry, func(t *testing.T) {
+			e, d, p, _ := plumbingFixture(t, entry)
+			var active, authDown atomic.Bool
+			d.onUp = func([]string) { active.Store(true) }
+			p.answer = func(addr, _ string) error {
+				if addr == "127.0.0.1:3010" && authDown.Load() {
+					return errors.New("connection refused")
+				}
+				return nil
+			}
+			p.guard = func(_, _ string) error {
+				if !active.Load() {
+					return nil
+				}
+				if entry == "caddy" {
+					authDown.Store(true)
+					return errors.New("answered 502 without asking for Tinyauth's login")
+				}
+				return ErrGuardUnavailable
+			}
+			op, err := updateOf(t, e, entry)
+			if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "couldn't tell") {
+				t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+			}
+			if s := stateOf(t, e, entry); s.State != StateUpdate || s.Failed != "" {
+				t.Fatalf("the candidate was blamed for the dependency's outage: %+v", s)
+			}
+		})
 	}
 }
 
@@ -581,16 +765,29 @@ func TestApplySettingsOfTinyauthChecksTheGuardsAndTheGate(t *testing.T) {
 		warn string // "" for none
 	}{
 		"on":         {GateOn, ""},
-		"off":        {GateOff, "finds an OAuth or LDAP setting in Tinyauth now"},
+		"off":        {GateOff, "finds an OAuth or LDAP setting or a config file in Tinyauth now"},
 		"can't tell": {GateCantTell, "couldn't read Tinyauth's settings now"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e, d, p, g := plumbingFixture(t, "tinyauth")
 			g.states = []GateState{c.gate}
+			d.onUp = func([]string) {
+				if !g.isSuspended() {
+					t.Error("the page was open while Tinyauth's settings were taking effect")
+				}
+			}
+			d.preStart = func(string) {
+				if !g.isSuspended() {
+					t.Error("the page was open when Docker started Tinyauth with its new settings")
+				}
+			}
 			before := g.count()
 			op := applyPlumbing(t, e, d, "tinyauth")
 			if n := g.count() - before; n != 1 {
 				t.Errorf("the gate was checked %d times, want 1", n)
+			}
+			if g.isSuspended() {
+				t.Error("apply-settings finished without restoring normal gate checks")
 			}
 			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary"}, guardedAsks()...)...)
 			warnings := strings.Join(op.Warnings, " | ")
@@ -598,6 +795,35 @@ func TestApplySettingsOfTinyauthChecksTheGuardsAndTheGate(t *testing.T) {
 				t.Errorf("its warnings: %q", op.Warnings)
 			}
 		})
+	}
+}
+
+func TestRecoveringTinyauthChecksTheGateAfterStartingTheExistingContainer(t *testing.T) {
+	e, d, _, g := plumbingFixture(t, "tinyauth")
+	d.hashes["tinyauth"] = hh("d")
+	e.crash = func(step string) bool { return step == "made tinyauth's containers with their new settings" }
+	op, err := e.ApplySettings(context.Background(), "tinyauth", Root, nil)
+	if !errors.Is(err, errCrash) || !g.isSuspended() {
+		t.Fatalf("interrupted apply-settings: %v, page closed: %v", err, g.isSuspended())
+	}
+	e.crash = nil
+	d.dryExtra = "unexpected dry-run output\n" // settings_up uses the verified existing container
+	c := d.containers["tinyauth"]
+	c.running = false
+	d.containers["tinyauth"] = c
+	startWhileClosed := false
+	d.preStart = func(string) { startWhileClosed = g.isSuspended() }
+	g.states = []GateState{GateOff}
+	if errs := e.RecoverAtStart(context.Background()); len(errs) != 0 {
+		t.Fatalf("recovery: %v", errs)
+	}
+	if !startWhileClosed || g.isSuspended() || g.count() != 1 {
+		t.Fatalf("fallback: started closed=%v, still suspended=%v, %d checks", startWhileClosed, g.isSuspended(), g.count())
+	}
+	got, _, err := e.OpByID(op.ID)
+	must(t, err)
+	if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), "the page is off") {
+		t.Fatalf("recovered apply-settings: %s %q", got.State, got.Warnings)
 	}
 }
 
@@ -631,10 +857,14 @@ func validateFixture(t *testing.T, answer func(ctx context.Context, old bool) (s
 	t.Helper()
 	e, d, _, _ := plumbingFixture(t, "caddy")
 	var oldAsked atomic.Bool
+	oldImage := d.container("caddy").id
 	d.mu.Lock()
-	d.validate = func(ctx context.Context, old bool) (string, error, bool) {
+	d.validate = func(ctx context.Context, image string) (string, error, bool) {
+		old := image == oldImage
 		if old {
 			oldAsked.Store(true)
+		} else if image != iid("e") {
+			t.Errorf("validate used an unexpected image %q", image)
 		}
 		return answer(ctx, old)
 	}

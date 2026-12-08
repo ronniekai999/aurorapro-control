@@ -161,10 +161,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   route is root's until it's marked; any other caller nothing. It answers the page only
   while Tinyauth has local users only, which it checks by setting names (never values) at
   its start, every hour, within a minute after any check that couldn't tell, before and
-  after a Tinyauth update and after its put-back, after a Tinyauth apply-settings has
-  made its container again and waited for its probe, and after its `settings_up` has,
-  when that brings it up with compose (container updates 1.3; none when an engine stop
-  ends that wait), and again
+  after a Tinyauth update, after its put-back, and after apply-settings or `settings_up`
+  (container updates 1.3). The page stays closed during each Tinyauth container change
+  and put-back. Ordinary checks cannot reopen it during that time. A failed put-back
+  keeps it closed pending recovery or abandonment, including across an engine restart.
+  An unreadable journal also keeps the page closed until a later recovery can read it.
+  The engine also checks
   right before a page install, remove, discard or tile key (on its own lifetime and bound;
   only a check that found local users only lets it run): an OAuth or LDAP setting, a
   config file, or no answer from Docker means 503 `page_off` for the page. Each op
@@ -272,10 +274,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   container not made from the rollback image (or a stopped self-updating one, Plex's,
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
-  name in the entry's project that never started (never its volumes, never forced; from
-  step 1.2b apply-settings' `settings_up` removes one too, and starts a container left
-  stopped as it is, with `docker start`, when compose can't be run, in recover and for a
-  pair stopping the entry's running containers first); a
+  name in the entry's project that never started (by full ID, without volumes or force).
+  Apply-settings' `settings_up` can also remove one. When it has verified that the
+  trusted Compose project supports a raw start, it can stop and start the entry's
+  verified containers by full ID. A
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
@@ -354,7 +356,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   1.2b (Ronnie, Dec 7): when the image on an entry's tag is the one marked failed last
   time, the check still asks the registry, and offers (downloads and tags as the
   candidate) the image it names when that's neither the failed image nor the one
-  running; any doubt (no answer, no room, a read that fails) leaves it failed last time.
+  running. A failure mark can be a registry digest or the image ID. Any initial doubt
+  (no registry answer, no room, a read that fails) leaves it failed last time.
   While that tag still names the failed image, its mark stays beside the offered image,
   so a later check offers what the registry names then (the same fix, not downloaded
   again, or a newer one, which replaces it), never the failed image; one that finds the
@@ -460,10 +463,16 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates, from step 1.2b: apply-settings is an op (kind `apply_settings`) of
   one entry, asked only by root (`aurora-store updates apply-settings <name>`,
   `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
-  that reads `settings changed` (rule 3). It makes the entry's containers again
-  (`docker compose up -d --no-deps <its services>`, a pair's two together, with the
-  scratch override naming the reference they were made from, `--pull=never`) and waits
-  for the probe. Its checks refuse before anything is journaled, its dry-run guard's
+  that reads `settings changed` (rule 3). It makes the entry's containers again in one
+  `docker compose up -d --no-deps <its services> --pull=never --no-build --no-start`,
+  with the scratch override naming the original reference. The effective project name
+  must match the original containers and is passed as `--project-name` to the guard and
+  recreate. Services with `pre_start`, `post_start` or `use_api_socket` require Compose
+  startup and are refused, including in recovery. It checks each container's
+  Compose service, project and working directory, original reference and immutable image ID
+  before using `docker start` with the full container ID. A container made from a tag that
+  moved to another image during recreate stays stopped. The op then waits for the probe.
+  Its checks refuse before anything is journaled, its dry-run guard's
   included (a container missing or stopped, settings unchanged, rule 9, and a reference that no
   longer names the image the containers run, which would bring that image in with no
   copies). It copies nothing and keeps nothing to put back: its one undo, `settings_up`,
@@ -471,50 +480,48 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   ends `done` with "its settings weren't applied"), first removes what a cut-short
   recreate left under compose's temporary name when it never started, as a put-back does
   (one that has run is left and named: compose's dry run names it, so the guard refuses
-  until a person removes it), then runs the same compose up behind the guard (it makes a
-  container a cut-short recreate left missing, starts one left stopped, makes again one
-  still on its old settings, whose own stop ends a stop the killed recreate left under
-  way, or leaves one running), then the probe. A failed probe, live or in recover, and
-  anything that stops `settings_up` (the temporary container, the reference moved, rule
-  9, the guard, compose failing; it then starts a stopped container as it is with
-  `docker start`, and names a missing one) are warnings: the op always ends `done`,
+  until a person removes it), then runs the same guarded recreate, checks, start and
+  probe. Recovery checks the project and startup options before removing a temporary
+  container or recreating anything. For a journal without a recorded project name it
+  infers the name only when a surviving container predates the operation and matches
+  the original image and expected service and working directory. If the guard or recreate fails, `settings_up`
+  starts only verified stopped containers for a project whose trusted Compose config
+  supports a raw start. A failed probe, live or in recover, and
+  anything that keeps `settings_up` from bringing a container up produce warnings. The op ends `done`,
   never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
-  settings stay. When compose can't be run, `settings_up` in recover, and for a pair,
-  first stops the entry's running containers (as an update's recover does), then starts
-  them: a stop under way in the daemon goes on after its client is gone (a killed
-  engine's compose or `docker stop`; for a pair, compose's up makes both at once and
-  ends at its first failure, its stop of the other's old container still under way) and
-  would take the app down once the op reads `done` (PR #49's review); compose's recreate
-  of one container has ended by the time the live `settings_up` runs, so it stops
-  nothing then. What it leaves to a person is worded for an op that has ended `done`
-  (never `aurora-store recover`, which does nothing for it): a temporary container that
-  has run is removed once they know what it ran on, then `aurora-store updates
-  apply-settings <name>` (or, with the service's own container gone, compose makes it:
-  `docker compose up -d --no-deps <service>`, the words for any missing one); one
-  holding its old container's anonymous volume, the old one gone, is renamed to the
-  service's name and started (`docker start`), which is what compose's recreate would
-  have left (a real test follows those words). A temporary container its own compose
-  left when it failed is named in its warning, and apply-settings' checks refuse while
-  one is there, naming it with what to do (the guard would refuse with nothing naming
-  it). Its end reads the entry again as a check does (the registry asked, a
-  newer image downloaded as the check would), cut short by an engine stop, which leaves
-  the list as it was for the next check.
+  settings stay. If Compose can't run, recovery and a live failure of a pair first
+  settle any stops still in progress by stopping the verified running containers by
+  full ID, then start the verified stopped containers. A live failure of one service
+  only starts a verified stopped container. The op names any temporary container left
+  behind and says how to finish by hand. A temporary container holding the old
+  container's anonymous volume is preserved. The warning gives the rename and start
+  steps when it has the expected image, or tells the operator to recreate from the
+  original image while keeping the volume. Apply-settings refuses while a temporary
+  container is present and names it so the operator can resolve it. The op refreshes
+  or adds the cached entry without advancing the last full check. An engine stop can
+  cut the refresh short and leave the cache for the next check.
 - Container updates, from step 1.3: Caddy, Tinyauth, wg-easy and the monitoring entries
   update and apply settings too. wg-easy's probe is its web port's front page on the
   address Docker publishes (127.0.0.1:51821; a redirect to its login answers); the
-  monitoring entries' is running without a restart for 60 s, and a put-back of AutoKuma
-  after its new version ran says its Uptime Kuma monitors may have been made again from
-  its monitor files, their history lost (its `put_back_note`). Caddy (rule 4.5): before
-  anything stops, its live config is validated with the candidate on its tag while the
-  old Caddy runs: setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
+  monitoring entries' is running without a restart for 60 s. A put-back of AutoKuma
+  after its new version may have run warns that any monitors it deleted can be made again
+  from its files, and deleted monitors lose their history. Caddy (rule 4.5): before
+  anything stops, the live config is validated using the recorded candidate's immutable
+  Docker image ID while the old Caddy runs. A scratch override passes that ID to
+  Compose. The command is setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
   caddyfile` in the image's own shell (`docker compose run --rm --no-deps -T
   --pull=never --entrypoint /bin/sh caddy -c` with `validateScript`; its output never
   read or logged), which turns caddy validate's refusal, its exit 1, into 86 (Ronnie,
   Dec 8): compose's own errors exit 1 too (no daemon, no such image or service, a file
   it can't read, a container it can't start, an image with no `/bin/sh`) and the docker
   CLI's 125 to 127 (compose 5.8.1, measured Dec 8), while compose hands a container's
-  status through as it is. On a refusal, again with the old image (the scratch override
-  naming the rollback tag); either way it's put back with nothing stopped, the entry
+  status through as it is. On refusal the same command uses the recorded old image ID.
+  After a pass, the engine checks that the service's tag still names the validated
+  candidate. It stages the recreate under the original reference with `--no-build`
+  and `--no-start`, verifies the project, service, reference and immutable image ID,
+  then starts by full container ID. Projects requiring Compose startup are refused.
+  A validation refusal puts the update back
+  with nothing stopped. The entry reads
   `failed last time` when the old image passes and `update` ("Caddy's config doesn't
   validate") when both refuse. Each validate gets 2 minutes (`ValidateTimeout`) and an
   engine stop cuts it short; only 86 is a refusal: a validate cut short, not run (no
@@ -545,23 +552,21 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   Caddyfile's `forward_auth` (it runs on the host network and publishes no port); once
   it answers, the guard checks, then the Store page's local-users check (`store/api`'s
   gate, which `cmd/aurora-store` hands the engine before its start-up recover,
-  `Engine.Gate`), against what that check said before the update: on before and off
-  after (an OAuth or LDAP setting, or a config file the new version reads, which the
-  gate's check can't read: `store/api`'s `ConfigFileError`) fails it; off or can't tell
-  before doesn't count; can't tell after puts it back. Whatever keeps a check from
-  telling (Tinyauth not answering for Caddy's update, Caddy not answering for
-  Tinyauth's, the page's check unable to read Tinyauth's settings) puts the update back
-  with those words and the entry `update`, never `failed last time`, so an outage of one
-  never marks a good image of the other bad. A put-back's probe is the summary route
-  alone (Caddy) or the health path alone (Tinyauth), so an outage of the other never
-  turns it `rollback_failed`, and a Tinyauth put-back runs the page's check once more,
-  whatever it ends with, so the failed version's answer doesn't keep the page off for an
-  hour. Rule 4.1 asks Caddy what its update will (Tinyauth, the summary route, the
-  guarded addresses) and Tinyauth its health path; a Tinyauth update is refused when the
-  engine has no gate. Apply-settings of Caddy or Tinyauth runs the guard checks, and for
-  Tinyauth the page's check (handed to the gate), as warnings. Updating Caddy or
-  Tinyauth cuts the Store page's connection for a moment (Tinyauth asks for a login
-  again); the op runs on.
+  `Engine.Gate`), against what that check said before the update: on before and off after (an OAuth or
+  LDAP setting, or a config file the new version reads, which the gate's check can't
+  read: `store/api`'s `ConfigFileError`) fails it. On before and can't tell after puts it
+  back without marking the image. The gate comparison allows off or can't tell before.
+  When a dependency stops answering during guard checks, the update puts the old image
+  back and leaves the entry `update` with the reason. A put-back's probe is the summary
+  route alone (Caddy) or the health
+  path alone (Tinyauth), so an outage of the other never turns it `rollback_failed`, and
+  a Tinyauth put-back runs the page's check once more, whatever it ends with, so the
+  failed version's answer doesn't keep the page off for an hour. Rule 4.1 asks Caddy
+  what its update will (Tinyauth, the summary route, the guarded addresses) and Tinyauth
+  its health path; a Tinyauth update is refused when the engine has no gate.
+  Apply-settings of Caddy or Tinyauth runs the guard checks, and for Tinyauth the page's
+  check (handed to the gate), as warnings. Updating Caddy or Tinyauth cuts the Store
+  page's connection for a moment (Tinyauth asks for a login again); the op runs on.
 - Container updates, from step 1.4: Update all is a run (`update_all`), asked only by
   root until step 2.1 (`aurora-store updates apply --all`, `POST /v1/update-all` with
   each entry's running and candidate ids as the caller read them; 202 with the run's

@@ -2642,6 +2642,46 @@ func TestARealApplySettingsAppliesSettingsChangedByHand(t *testing.T) {
 	}
 }
 
+func TestARealApplySettingsDoesNotStartAnImageFromAMovedTag(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, images: map[string][]string{
+		"v1": {"APPV=1"}, "v2": {"APPV=2"},
+	}})
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	var moved bool
+	r.run.setBefore(func(args []string) error {
+		if isUp(args) && !moved {
+			moved = true
+			_, err := r.d.Run(r.ctx, "docker", "tag", r.img["v2"], r.ref)
+			return err
+		}
+		return nil
+	})
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err != nil || !moved || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "another image") {
+		t.Fatalf("apply-settings: %v (tag moved: %t, state: %s, warnings: %q)", err, moved, op.State, op.Warnings)
+	}
+	if c, ok := r.live("homepage"); !ok || c.Image != r.img["v2"] || c.Running {
+		t.Fatalf("the container made from the moved tag: %+v", c)
+	}
+	if at := r.sh("inspect", "--format", "{{.State.StartedAt}}", "homepage"); !strings.HasPrefix(at, "0001-01-01") {
+		t.Fatalf("the unexpected image already ran: started at %s", at)
+	}
+}
+
+func TestARealApplySettingsRefusesAComposePostStartHook(t *testing.T) {
+	r, before := newHomepage(t)
+	r.more = map[string]string{"homepage": "    post_start:\n      - command: 'true'\n"}
+	r.writeCompose()
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err == nil || !strings.Contains(err.Error(), "requires compose startup") || op.ID != "" {
+		t.Fatalf("apply-settings: %v (op: %s)", err, op.ID)
+	}
+	if c, ok := r.live("homepage"); !ok || c.ID != before.ID || !c.Running {
+		t.Fatalf("the precheck changed the original container: %+v", c)
+	}
+}
+
 // A failed probe keeps the new settings and ends the op done with a warning,
 // the Store not locked.
 func TestARealApplySettingsWhoseAppFailsEndsDoneWithAWarning(t *testing.T) {
@@ -2762,10 +2802,10 @@ func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
 
 // Caddy's validate (rule 4.5) through real compose 5.8.1: compose run takes
 // --pull=never, the image's /bin/sh as its entrypoint and the engine's
-// scratch override naming another image. The script's own status
+// scratch override naming an immutable image ID. The script's own status
 // (validateRefused, for caddy validate's 1) is a refusal; anything else can't
 // tell: another status of caddy's, an image with no /bin/sh (compose exits 1),
-// compose's own error (no such service, 1). The one-off container it makes is
+// compose's own error (no such image, 1). The one-off container it makes is
 // gone after (so the dry-run guard that follows passes), and the service's own
 // container is never touched. A validate cut short by its bound can't tell,
 // and the one-off it leaves running (its compose client killed) troubles
@@ -2787,37 +2827,34 @@ func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
 		return r.sh("ps", "-a", "-q", "--filter", "label=com.docker.compose.oneoff=True",
 			"--filter", "label=com.docker.compose.project.working_dir="+r.stackDir)
 	}
-	if v := r.e.caddyValidates(r.ctx, ent, ""); v != validatePasses {
-		t.Errorf("v1, on the reference: %d", v)
+	if v := r.e.caddyValidates(r.ctx, ent, r.img["v1"]); v != validatePasses {
+		t.Errorf("v1 by image ID: %d", v)
 	}
 	r.sh("tag", r.img["v2"], r.ref) // the candidate on the reference, as rule 4.3 leaves it
-	if v := r.e.caddyValidates(r.ctx, ent, ""); v != validateRefuses {
-		t.Errorf("v2, on the reference, refusing: %d", v)
+	if v := r.e.caddyValidates(r.ctx, ent, r.img["v2"]); v != validateRefuses {
+		t.Errorf("v2 by image ID, refusing: %d", v)
 	}
 	for _, c := range []struct {
 		image string
 		want  validated
 		what  string
 	}{
-		{r.localRef("v1"), validatePasses, "v1, named by the scratch override"},
-		{r.localRef("v2"), validateRefuses, "v2, named by the scratch override, refusing"},
-		{r.localRef("v3"), validateCantTell, "v3, caddy exiting 3"},
-		{r.localRef("v5"), validateCantTell, "v5, refusing, but with no /bin/sh"},
+		{r.img["v1"], validatePasses, "v1, even with the service tag pointing to v2"},
+		{r.img["v3"], validateCantTell, "v3, caddy exiting 3"},
+		{r.img["v5"], validateCantTell, "v5, refusing, but with no /bin/sh"},
 	} {
 		if v := r.e.caddyValidates(r.ctx, ent, c.image); v != c.want {
 			t.Errorf("%s: %d, want %d", c.what, v, c.want)
 		}
 	}
-	missing := ent
-	missing.Services = []string{"nosuchservice"}
-	if v := r.e.caddyValidates(r.ctx, missing, ""); v != validateCantTell {
-		t.Errorf("compose's own error (no such service): %d", v)
+	if v := r.e.caddyValidates(r.ctx, ent, iid("0")); v != validateCantTell {
+		t.Errorf("compose's own error (no such image): %d", v)
 	}
 	if o := oneOffs(); o != "" {
 		t.Errorf("one-off containers left: %s", o)
 	}
 	r.e.ValidateTimeout = 2 * time.Second
-	if v := r.e.caddyValidates(r.ctx, ent, r.localRef("v4")); v != validateCantTell {
+	if v := r.e.caddyValidates(r.ctx, ent, r.img["v4"]); v != validateCantTell {
 		t.Errorf("v4, cut short: %d", v)
 	}
 	if o := oneOffs(); o == "" {

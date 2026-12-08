@@ -195,6 +195,9 @@ func (e *Engine) updateLocked(ctx context.Context, name, running, candidate stri
 		}
 		return *op, e.rollback(ctx, op, err)
 	}
+	if gate := e.tinyauthGate(run.Entry); gate != nil {
+		gate.Resume()
+	}
 	if err := e.setEntryAfter(op, StateCurrent); err != nil {
 		e.logf(op.ID, "! the update list couldn't be written (%v); the next check reads it again", err)
 	}
@@ -312,6 +315,9 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		// What the Store page's check says before the update (step 1.3): a
 		// page on now and off after counts as a failure.
 		run.PageBefore = e.Gate.CheckNow(ctx).word()
+		if ctx.Err() != nil {
+			return nil, fixedErr("the Store page's check didn't finish within the update's preflight time limit")
+		}
 	}
 	for _, svc := range ent.Services {
 		self, err := e.selfUpdating(ctx, ent, svc)
@@ -464,6 +470,9 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	if err := e.setPhase(op, phaseTagged); err != nil {
 		return err
 	}
+	if gate := e.tinyauthGate(ent); gate != nil {
+		gate.Suspend()
+	}
 	if _, err := e.Run.Run(ctx, "docker", "tag", run.Candidate, run.Ref); err != nil {
 		return fixedErr("its new image couldn't be tagged onto its reference")
 	}
@@ -480,7 +489,14 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	}
 	// 4.5: Caddy's config, validated with the new image while the old Caddy
 	// runs.
+	var caddy *ApplyRun
 	if plumbingKind(ent) == probeCaddy {
+		plan, err := e.caddyRecreatePlan(ctx, run)
+		if err != nil {
+			run.Reason = err.Error()
+			return err
+		}
+		caddy = plan
 		if err := e.validateCaddy(ctx, op); err != nil {
 			return err
 		}
@@ -499,7 +515,16 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	if err := e.setPhase(op, phaseRecreating); err != nil {
 		return err
 	}
-	if err := e.composeUp(ctx, ent, ent.Services, ""); err != nil {
+	if caddy != nil {
+		if err := e.makeAndStartApplied(ctx, caddy); err != nil {
+			run.Failed = errors.Is(err, errStartApplied)
+			if run.Failed {
+				return fixedErr("the validated Caddy container couldn't be started")
+			}
+			run.Reason = err.Error()
+			return err
+		}
+	} else if err := e.composeUp(ctx, ent, ent.Services, ""); err != nil {
 		run.Failed = true
 		return fixedErr("its new containers couldn't be made")
 	}
@@ -584,13 +609,20 @@ const pinnedCompose = "5.8.1"
 
 const errComposeVersion = fixedErr("this server's docker compose isn't 5.8.1, the version the Store's dry-run guard was checked with, so nothing was run; a reviewed change must pin the new version's lines first")
 
+func (e *Engine) verifyComposeVersion(ctx context.Context) error {
+	if v, err := e.stdout(ctx, "docker", "compose", "version", "--short"); err != nil || strings.TrimSpace(v) != pinnedCompose {
+		return errComposeVersion
+	}
+	return nil
+}
+
 // dryRunGuard runs compose's dry run of up -d --no-deps for svcs (with the
 // scratch override naming image, when image isn't "") and refuses unless
 // every line is one pinned for kind, naming only svcs' containers, and every
 // one of them is named. Compose's output is never logged (rule 9).
 func (e *Engine) dryRunGuard(ctx context.Context, ent UpdateEntry, svcs []string, image string, kind guardKind) error {
-	if v, err := e.stdout(ctx, "docker", "compose", "version", "--short"); err != nil || strings.TrimSpace(v) != pinnedCompose {
-		return errComposeVersion
+	if err := e.verifyComposeVersion(ctx); err != nil {
+		return err
 	}
 	args := ent.composeArgs()
 	if image != "" {

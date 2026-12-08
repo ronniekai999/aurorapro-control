@@ -195,16 +195,22 @@ These rules hold in every step below.
    `com.docker.compose.config-hash` label. An image reference change alone is therefore an
    `update`, never `settings changed`. An update refuses it, with the reason. It's applied on
    the server only, with `aurora-store updates apply-settings <name>`: an op (kind
-   `apply_settings`, journaled) that pushes its own undo, `settings_up` (`docker compose up
-   -d --no-deps <service>` with the same scratch override, which makes a container that
-   compose's recreate left missing and starts one left stopped, then the probe; nothing
-   else; first, as a put-back does, it removes what a cut-short recreate left under
-   compose's temporary name when it never started, since compose's dry run names it: PR
-   #49's review; one it leaves, and one its own compose left when it failed, it names with
-   what finishes the op by hand, never `aurora-store recover`, since the op has ended
-   `done` by then, and apply-settings refuses, naming it, while one is there: PR #49's
-   review, round 3), before recreating (so a crash mid-recreate is brought up and probed by recover,
-   never left missing or stopped), recreates the service, and waits for its probe. Its
+   `apply_settings`, journaled) that pushes its own undo, `settings_up`, before recreating.
+   The resolved Compose project name must match the original containers, and services
+   that use `pre_start`, `post_start` or `use_api_socket` require Compose startup and
+   are refused. The engine pins `--project-name` on both the guard and the recreate.
+   Compose uses the scratch override with the original reference and runs `up -d --no-deps
+   --pull=never --no-build --no-start` for the entry's services. Before starting a container
+   by its full Docker ID, the engine verifies its Compose service, project and working
+   directory, original image reference and immutable image ID. If a pull outside the Store
+   moves the tag during recreate, a container made from the unexpected image stays stopped.
+   Recover verifies the project and startup options before removing an eligible temporary
+   container by full ID, then runs the same guarded recreate, checks, start and probe.
+   If the journal predates recording the project name, recovery needs a surviving
+   container from before the operation with the expected service, working directory and
+   image to infer it. Apply-settings refuses if a temporary container is already
+   there and names it. Recovery names temporary containers it leaves in place or that
+   its own failed recreate produced, with instructions to finish by hand. Its
    `settings_up` only brings the service up and probes; a failed probe there, live or in
    recover, is a warning, never a
    put-back failure. A failed probe keeps the new settings (there's nothing to put back: the
@@ -224,13 +230,12 @@ These rules hold in every step below.
    change deployed meanwhile (a network's settings) is in no service's hash; its pinned lines
    include compose's lines for making a missing container, and for starting or leaving
    running an up-to-date container of the named service, as well as recreating one. A
-   put-back's refusal is rule 5.3's; `settings_up`'s starts a container left stopped (`docker
-   start`, no compose) and ends the op `done` with a warning naming the refusal (and a
-   missing container, if one is). Whenever `settings_up` can't run compose, in recover and
-   for a pair it first stops the entry's running containers, as rule 5's recover does (a
-   stop under way in the daemon, which a killed engine's compose left, or a pair's compose
-   that ended at its first failure with its stop of the other's old container under way,
-   would otherwise take the app down once the op reads `done`: PR #49's review, round 3).
+   put-back's refusal is rule 5.3's. `settings_up` may start a stopped container by
+   full ID after verifying the trusted project supports a raw start and checking the
+   container's project, service, reference, and image. Recovery and live failure of a
+   pair first stop the verified running containers by full ID, then restart any verified
+   stopped containers, so an in-flight stop cannot land after the operation ends.
+   `settings_up` ends `done` with warnings about anything it couldn't bring up.
    After a compose upgrade on the server the guard refuses
    every update until a PR adds that version's lines, and the hash may change for every
    entry (both in the runbook).
@@ -296,9 +301,14 @@ These rules hold in every step below.
    4. the dry-run guard (rule 3); a refusal runs the put-back and leaves the entry `update`
       with the guard's reason, and stops an Update all run (compose would do something the
       plan doesn't expect);
-   5. Caddy only: validate the live config with it while the old Caddy keeps running
-      (step 1.3); when it refuses, validate again with the old image (a scratch override
-      naming its rollback tag). Either way a refusal runs the put-back and stops an Update
+   5. Caddy only: validate the live config with the recorded candidate image ID while
+      the old Caddy keeps running (step 1.3). On refusal, validate again with the recorded
+      old image ID. Both commands use a scratch override. After a pass, verify that the
+      service's reference still names the validated candidate. Caddy's recreate keeps
+      the service reference and creates without starting or building. The Store starts
+      the new container by full ID only after verifying its project, service, reference
+      and immutable image. It refuses projects requiring Compose startup hooks or an
+      API socket. A refusal runs the put-back and stops an Update
       all run; the entry reads `failed last time` when the old image passes (this image
       refuses the config), and `update` with "Caddy's config doesn't validate" when both
       refuse (the config is what's wrong, not the image). The validate runs setup.sh's
@@ -758,6 +768,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     recover's probe passes (`done` too, never `rolled_back`: the settings were applied, not
     put back), and its refusal while the reference names another image. Caddy, Tinyauth,
     wg-easy and the monitoring entries are refused until step 1.3, as updates are.
+  - Apply and recovery verify the Compose project and refuse services that require
+    Compose startup. Finishing a settings operation adds an entry to the cached list if
+    it wasn't there yet, without recording a full check.
   - The real-Docker job adds: settings changed by hand, applied; a crash mid-recreate (the
     old container gone, the new one not yet made), brought up by recover; a failed probe,
     ending `done` with the warning and the Store not locked; `settings_up` in recover with
@@ -770,10 +783,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     that volume, taken by compose as its own.
   - Rule 2, a moved tag onto the failed image (Ronnie, Dec 7): when the image on an
     entry's tag is the one marked failed last time, the check asks the registry anyway
-    and offers its image when it differs (today the entry reads `failed last time` until
-    someone pulls again, even after upstream ships a fix). The mark stays while the tag
-    names the failed image, so later checks offer the fix again, never the failed image
-    (PR #49's review).
+    and offers its image when it differs. The mark can be a registry digest or an image ID.
+    It stays while the tag names the failed image, so later checks keep offering the fix.
   - Rule 7, more candidates (Ronnie, Dec 7): an entry that has read `missing` or `stopped`
     for over 7 days has its candidate untagged and removed as rule 1 removes one (Plex's
     after `stack remove plex`); pinned entries are already handled (#44).
@@ -808,10 +819,10 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   - Caddy (rule 4.5): setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
     caddyfile` in the image's own shell, `docker compose run --rm --no-deps -T --pull=never
     --entrypoint /bin/sh caddy -c '<it>; s=$?; if [ "$s" -eq 1 ]; then exit 86; fi; exit
-    "$s"'` (so its environment and mounts are the service's own) with the candidate on
-    the tag and the old Caddy still running;
-    on a refusal, the same command with a scratch override naming the rollback tag, as rule
-    4.5 says. Each validate is bounded (2 minutes) and cut short by an engine stop. Only
+    "$s"'` (so its environment and mounts are the service's own) with a scratch override
+    naming the candidate's immutable image ID while the old Caddy is running. On a
+    refusal, the override names the recorded old image ID as rule 4.5 says. Each
+    validate is bounded (2 minutes) and cut short by an engine stop. Only
     86, the script's status for caddy validate's own refusal (its exit 1), is a refusal:
     compose's own errors exit 1 too, an image with no `/bin/sh` included, and the docker
     CLI's 125 to 127 (measured on compose 5.8.1, Dec 8), so the shell gives the refusal
@@ -831,7 +842,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     `forward_auth @tinyauth_admin`, DASH_HOST's, VPN_HOST's and every Store app's route run
     first only by Caddy's default directive order, which `/sonarr/` stands for; Tinyauth
     answers it whether or not Sonarr runs). The guard checks first
-    ask Tinyauth itself (127.0.0.1:3010): when it doesn't answer, they read "can't tell",
+    ask Tinyauth itself (127.0.0.1:3010), and ask it again if a guarded route fails.
+    When it doesn't answer, they read "can't tell",
     and the update ends put back with that reason, leaving the entry `update` rather than
     `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
     put-back's probe of the old Caddy is the summary route alone, so a Tinyauth outage
@@ -843,12 +855,17 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     to the gate (through a callback the API gives the engine at start: `api` imports
     `engine`, not the other way; `cmd/aurora-store/main.go` makes the gate and hands the
     engine that callback before the engine's start-up `Recover`, which today runs first,
-    so a Tinyauth put-back run at start has a gate to hand its result to); a change from page-on before the update to page-off after
-    it counts as a failure and is put back (a page already off before it doesn't count, and
-    "can't tell" puts it back with that reason, leaving the entry `update`; a config file
-    the new version reads counts as off, as an OAuth or LDAP setting does), and the check runs
-    once more after the put-back, its result handed to the gate, so the failed version's
-    answer doesn't keep the page off for an hour.
+    so a Tinyauth put-back run at start can check the restored container). When the page
+    was on before the update, off after counts as a failure and "can't tell" after puts
+    it back with that reason, leaving the entry `update`. A config file counts as off,
+    as an OAuth or LDAP setting does. A result of off or "can't tell" before the update
+    allows it to proceed. Caddy not answering a guarded request while judging Tinyauth
+    also counts as "can't tell". Keep the Store page closed throughout a Tinyauth
+    replacement, apply-settings or put-back, even if a periodic check runs meanwhile.
+    After the change, check the active Tinyauth again before resuming page access.
+    A failed put-back keeps the page closed until recovery or abandonment.
+    An unreadable journal also keeps it closed until recovery can check for outstanding
+    operations. Root recovery remains available.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
     override file (Dec 5), and its `env_file: ./wg-easy-init.env` (`required: false`) is
     deleted by setup.sh after setup; either can read `settings changed`, which

@@ -155,6 +155,48 @@ func TestAFixShippedAfterAFailedImageCameBackOnTheTagIsOffered(t *testing.T) {
 	}
 }
 
+func TestAFixIsOfferedWhenTheFailedTagWasRecordedByImageID(t *testing.T) {
+	e, d, reg := updFixture(t)
+	const ref = "example.com/sonarr:latest"
+	failed, fixed := iid("e"), iid("f")
+	mark := "id:" + failed
+	must(t, e.writeUpdates(Updates{Entries: []EntryState{{Name: "sonarr", Failed: mark, Candidate: failed}}}))
+	d.images[ref] = failed
+	d.images[candidateTag("sonarr")] = failed
+	reg.digests[ref] = dg("c")
+	d.pulls["example.com/sonarr@"+dg("c")] = fixed
+
+	for _, want := range []string{StateUpdate, StateUpdate, StateUnreadable, StateUpdate} {
+		if want == StateUnreadable {
+			delete(reg.digests, ref)
+		} else {
+			reg.digests[ref] = dg("c")
+		}
+		must(t, e.NightlyCheck(context.Background()))
+		s := stateOf(t, e, "sonarr")
+		if s.State != want || s.Candidate != fixed || s.Digest != dg("c") || s.Failed != mark {
+			t.Fatalf("want %s, got %+v", want, s)
+		}
+		if d.image(candidateTag("sonarr")) != fixed || d.image(ref) != failed {
+			t.Fatal("the fix lost its candidate tag or the app's tag moved")
+		}
+	}
+	if n := d.count(" pull ", ""); n != 1 {
+		t.Errorf("downloaded the fix %d times", n)
+	}
+
+	// Docker can refuse the tag move for a newly downloaded replacement.
+	// The existing fix must remain available for a subsequent check.
+	reg.digests[ref] = dg("d")
+	d.pulls["example.com/sonarr@"+dg("d")] = iid("9")
+	d.failTag = true
+	must(t, e.NightlyCheck(context.Background()))
+	s := stateOf(t, e, "sonarr")
+	if s.State != StateUnreadable || s.Candidate != fixed || s.Failed != mark || d.image(candidateTag("sonarr")) != fixed {
+		t.Fatalf("after a failed retag: %+v", s)
+	}
+}
+
 // Rule 7: an entry that has read missing or stopped for over a week has its
 // candidate untagged and removed, as rule 1 removes one (Plex's after stack
 // remove plex). Its failed-last-time mark stays: it names the image, so it

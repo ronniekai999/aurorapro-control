@@ -112,9 +112,12 @@ type UpdateEntry struct {
 	SelfUpdating bool `json:"self_updating,omitempty"`
 	// Own is a Store app: the engine's own project (apps/<id>).
 	Own bool `json:"own,omitempty"`
-	// PutBackNote is what a put-back says once its new version has run
-	// (AutoKuma's: its monitors made again, their history lost; rule 8).
+	// PutBackNote is the warning shown if the update may have started the
+	// new image. AutoKuma can lose the history of any monitors it deletes.
 	PutBackNote string `json:"put_back_note,omitempty"`
+	// composeProject pins commands to a verified project during apply-settings.
+	// The project name itself is journaled on ApplyRun.
+	composeProject string
 }
 
 func probeHTTP(port int, path string) UpdateProbe {
@@ -144,7 +147,7 @@ func (e *Engine) stackEntries() []UpdateEntry {
 			Settings: settings, Copies: stackRows[name], Probes: one(name, probeRunning)}
 	}
 	autokuma := monitoring("autokuma", "/data")
-	autokuma.PutBackNote = "AutoKuma's new version ran: if it deleted the Uptime Kuma monitors it made (ON_DELETE: delete), the old one has made them again from its monitor files, with their history lost"
+	autokuma.PutBackNote = "If the new AutoKuma deleted Uptime Kuma monitors (ON_DELETE: delete), the old version can recreate them from its monitor files. Their previous history is lost if they were deleted."
 	caddy := media("caddy", []string{"caddy"}, "", one("caddy", UpdateProbe{Kind: probeCaddy}))
 	caddy.Group = GroupPlumbing
 	wg := media("wg-easy", []string{"wg-easy"}, "/etc/wireguard", one("wg-easy", UpdateProbe{Kind: probeFront, Port: 51821}))

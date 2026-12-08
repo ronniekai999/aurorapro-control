@@ -89,9 +89,9 @@ type Engine struct {
 	// holding the stop for up to HealthTimeout. The server closes it on
 	// SIGTERM; nil never ends a wait.
 	Stopping <-chan struct{}
-	// Gate runs the Store page's local-users check and hands its result to
-	// the API's gate (container updates 1.3: a Tinyauth update is judged by
-	// it); nil, and Tinyauth isn't updated.
+	// Gate closes Store page access while Tinyauth changes and checks the
+	// active container before resuming access. Operations that would change
+	// Tinyauth require a gate.
 	Gate PageGate
 	// runActive is set while an Update all run holds the lock (step 1.4): the
 	// nightly check is skipped then, and nightlySkippedAt (when it was due,

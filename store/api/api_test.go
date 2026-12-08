@@ -801,6 +801,90 @@ func TestTheGateCheckNowAsTheEngineReadsIt(t *testing.T) {
 	}
 }
 
+func TestGateStaysClosedDuringTinyauthChange(t *testing.T) {
+	started, release, result := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	var calls atomic.Int32
+	g := &Gate{Probe: func(context.Context) error {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return nil
+	}}
+	g.Set(nil)
+	go func() { result <- g.Check(context.Background()) }()
+	<-started
+	g.Suspend()
+	close(release)
+	if err := <-result; !errors.Is(err, errGateSuspended) {
+		t.Fatalf("check of the old container finished with %v", err)
+	}
+	if err := g.Check(context.Background()); !errors.Is(err, errGateSuspended) || calls.Load() != 1 {
+		t.Fatalf("ordinary check during replacement: %v, %d probes", err, calls.Load())
+	}
+	if state := g.CheckNow(context.Background()); state != engine.GateOn || !errors.Is(g.Err(), errGateSuspended) {
+		t.Fatalf("explicit check during replacement: %v, page: %v", state, g.Err())
+	}
+	g.Resume()
+	if err := g.Err(); err != nil {
+		t.Fatalf("page after verified replacement: %v", err)
+	}
+	g.Suspend()
+	g.Resume()
+	if err := g.Err(); !errors.Is(err, errNotChecked) {
+		t.Fatalf("page without a fresh result: %v", err)
+	}
+}
+
+func TestGateCheckHonorsDeadlineWhileAnotherCheckRuns(t *testing.T) {
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	g := &Gate{Probe: func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}}
+	go func() {
+		defer close(done)
+		g.Check(context.Background())
+	}()
+	<-started
+	defer func() { close(release); <-done }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	result := make(chan engine.GateState, 1)
+	go func() { result <- g.CheckNow(ctx) }()
+	select {
+	case state := <-result:
+		if state != engine.GateCantTell {
+			t.Fatalf("check after its deadline: %v", state)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the check waited for the earlier probe past its deadline")
+	}
+}
+
+func TestGateKeepsJournalAndTinyauthHoldsSeparate(t *testing.T) {
+	g := &Gate{Probe: func(context.Context) error { return nil }}
+	g.Set(nil)
+	g.SetJournalReadable(false)
+	if err := g.Check(context.Background()); !errors.Is(err, errGateJournal) {
+		t.Fatalf("ordinary check with an unreadable journal: %v", err)
+	}
+	g.SetJournalReadable(true)
+	if err := g.Err(); !errors.Is(err, errNotChecked) {
+		t.Fatalf("after reading the journal, before the fresh check: %v", err)
+	}
+	if err := g.Check(context.Background()); err != nil {
+		t.Fatalf("a fresh check after the journal is readable: %v", err)
+	}
+	g.SetJournalReadable(false)
+	g.Suspend()
+	g.SetJournalReadable(true)
+	if err := g.Check(context.Background()); !errors.Is(err, errGateSuspended) {
+		t.Fatalf("journal repair reopened an unresolved Tinyauth change: %v", err)
+	}
+}
+
 // Check logs one line per change of result, naming the setting only, and
 // Watch checks again every interval, or within the retry while the last
 // result was "can't tell".

@@ -189,9 +189,9 @@ func serve(args []string) error {
 	// The page is answered only while Tinyauth has local users only: checked
 	// before the engine serves anyone (below), then every hour (within a
 	// minute after any check that couldn't tell), and again right before a
-	// page install or remove. The engine gets the check before its start-up
-	// recover (container updates 1.3): a Tinyauth update put back there hands
-	// its result to the gate.
+	// page install or remove. The engine gets the gate before start-up
+	// recovery so it can keep the page closed during Tinyauth changes and
+	// inspect the restored container before serving requests.
 	gate := &api.Gate{
 		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
 		Log:   func(l string) { fmt.Println(l) },
