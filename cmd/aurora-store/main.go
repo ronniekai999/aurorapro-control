@@ -95,7 +95,7 @@ func usage(code int) {
   aurora-store install <app> [settings] [-y]
   aurora-store remove <app> [-y]        takes it out; its settings are kept
   aurora-store activity                 recent installs and removes
-  aurora-store status <op>              one operation's steps and log
+  aurora-store status <op>              one operation's steps and log (or an Update all run's outcomes)
   aurora-store recover [--restore-again <op>]
                                         put back an operation that didn't end cleanly
                                         (--restore-again: an update's copies, restored regardless)
@@ -885,6 +885,9 @@ func status(args []string) error {
 	if len(args) != 1 {
 		usage(2)
 	}
+	if engine.IsRunID(args[0]) {
+		return runStatus(args[0])
+	}
 	var s api.OpStatus
 	if err := client().Do(context.Background(), "GET", "/v1/ops/"+args[0], nil, &s); err != nil {
 		return err
@@ -1043,7 +1046,7 @@ func followRun(id string) error {
 	for {
 		var run engine.Run
 		if err := c.Do(context.Background(), "GET", "/v1/ops/"+id, nil, &run); err != nil {
-			return err
+			return fmt.Errorf("%v; once the engine answers, aurora-store status %s shows how the run went", err, id)
 		}
 		for _, o := range run.Entries {
 			if o.Op != "" && !said[o.Entry] {
@@ -1084,6 +1087,31 @@ func followRun(id string) error {
 		}
 		return fmt.Errorf("the run stopped before it ended (the engine stopping?); the rest weren't reached (run %s)", id)
 	}
+}
+
+// runStatus prints an Update all run's record: its state and each entry's
+// outcome (aurora-store status <op> on one of its ops has the op's log).
+func runStatus(id string) error {
+	var run engine.Run
+	if err := client().Do(context.Background(), "GET", "/v1/ops/"+id, nil, &run); err != nil {
+		return err
+	}
+	fmt.Printf("update_all: %s (started %s", run.State, run.Started.Local().Format("2006-01-02 15:04"))
+	if !run.Ended.IsZero() {
+		fmt.Printf(", ended %s", run.Ended.Local().Format("15:04"))
+	}
+	fmt.Println(")")
+	for _, o := range run.Entries {
+		line := "  " + o.Entry + ": " + o.Outcome
+		if o.Op != "" {
+			line += " (journal: " + o.Op + ")"
+		}
+		if o.Reason != "" {
+			line += " (" + o.Reason + ")"
+		}
+		fmt.Println(line)
+	}
+	return nil
 }
 
 func outcomeLine(o engine.RunOutcome) string {

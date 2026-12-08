@@ -501,21 +501,31 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   copies are, and `GET /v1/ops/{run id}` answers it on the main socket (not yet the
   proposer's: Lumi starts no run before step 3.1). It holds the engine's one-op lock from
   its start to its end, so every other op, review, Check now and recover answers busy
-  meanwhile, and the nightly check is skipped (the list's note says so once the run
-  ends). An entry that reads anything but `update` (`failed last time` included: its
-  own Update tries it again), whose ids changed since they were read, or whose update
-  is refused before anything is journaled (rule 4.1), is `skipped`, with a reason in
-  fixed words (the engine's log has the whole refusal), and the run goes on; the first
-  update that ends otherwise stops the run (`stopped`), the rest `not reached`: `put
-  back` (its op `rolled_back`), `not put back` (`rollback_failed`: recover first) or `left
-  for recover` (the engine stopped mid-update; its next start puts it back). An engine
-  stop ends the run `stopped`; a crash leaves it `running` until recover (the engine's
-  start-up one included) marks it `stopped`, each entry with an op taking its outcome
-  from that op. The API holds each of the run's ops in its set of running ops while it
-  runs (`RunHooks`), so Activity never reads it as interrupted, and tracks the run's
-  goroutine as an op's. The command line sends only the entries that read `update`
-  (it names the `failed last time` ones it leaves out) and follows the run, each op's
-  log and each entry's outcome, ending in an error when the run stopped.
+  meanwhile, and a nightly check that comes then is skipped, the list's note naming its
+  date once the run ends (a run refused before it started notes it itself), joined to
+  any note the last check left. Each entry starts only as a lone Update could
+  (`ready()` before each: never with the journal unable to record an op's end, or an op
+  left unfinished). An entry that reads anything but `update` (`failed last time`
+  included: its own Update tries it again), whose ids changed since they were read, or
+  whose update is refused before anything is journaled (rule 4.1), is `skipped`, with a
+  reason in fixed words (the engine's log has the whole refusal), and the run goes on;
+  the first update that ends otherwise stops the run (`stopped`), the rest `not
+  reached`: `put back` (its op `rolled_back`), `not put back` (`rollback_failed`:
+  recover first), `left for recover` (the engine stopped mid-update; its next start
+  puts it back), or `done` with the reason that its end couldn't be recorded (recover
+  records it rather than putting it back; with the run stopped, no second ending can
+  replace it), and an op journaled whose start was never told (its record's first save
+  failed) is named in the run, never `skipped`. An engine stop ends the run `stopped`; a
+  crash leaves it `running` until recover (the engine's start-up one included) marks it
+  `stopped`, each entry with an op taking its outcome from that op. A run whose end the
+  list couldn't record still reads as it ended from this engine (`GET /v1/ops/{run
+  id}`), and recover records that end. The API holds each of the run's ops in its set of
+  running ops from its start (`RunHooks`: before the run writes its record, as
+  `Server.start` holds an op), so Activity reads it as running, never interrupted, and
+  tracks the run's goroutine as an op's. The command line sends only the entries that
+  read `update` (it names the `failed last time` ones it leaves out) and follows the
+  run, each op's log and each entry's outcome, ending in an error when the run stopped;
+  `aurora-store status <run id>` prints a run's outcomes afterwards.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

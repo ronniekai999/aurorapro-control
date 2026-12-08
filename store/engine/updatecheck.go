@@ -99,8 +99,16 @@ func (e *Engine) NightlyCheck(ctx context.Context) error {
 	if e.runActive.Load() {
 		// An Update all run holds the lock for hours, maybe: skipped, and the
 		// run says so in the list's note when it ends (step 1.4).
-		e.nightlySkipped.Store(true)
-		return errors.New("skipped: an Update all run is under way")
+		at := e.Now().UnixNano()
+		e.nightlySkippedAt.Store(at)
+		if e.runActive.Load() {
+			return errors.New("skipped: an Update all run is under way")
+		}
+		// The run ended meanwhile: checked after all, unless the run already
+		// took the mark to note it.
+		if !e.nightlySkippedAt.CompareAndSwap(at, 0) {
+			return errors.New("skipped: an Update all run was under way")
+		}
 	}
 	e.mu.Lock()
 	// The lock goes before the check's mark, as in CheckNow.

@@ -158,18 +158,29 @@ func (s *Server) updateAll(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
+	runAll := s.runAll
+	if runAll == nil {
+		runAll = s.Engine.UpdateAll
+	}
 	startedCh := make(chan string, 1)
 	errCh := make(chan error, 1)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		_, err := s.Engine.UpdateAll(s.Ctx, req.Entries, by, s.runHooks(func(id string) { startedCh <- id }))
+		_, err := runAll(s.Ctx, req.Entries, by, s.runHooks(func(id string) { startedCh <- id }))
 		errCh <- err
 	}()
 	select {
 	case id := <-startedCh:
 		reply(w, 202, RunStarted{Run: id})
 	case err := <-errCh:
+		select {
+		case id := <-startedCh:
+			// It was recorded, and ended before this read its start.
+			reply(w, 202, RunStarted{Run: id})
+			return
+		default:
+		}
 		code := 400
 		if errors.Is(err, engine.ErrBusy) {
 			code = 409

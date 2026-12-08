@@ -94,6 +94,16 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 		return Run{}, ErrBusy
 	}
 	defer e.mu.Unlock()
+	// The run counts as under way from the lock on, so a nightly check that
+	// comes meanwhile is skipped rather than waiting hours for the lock; one
+	// skipped while the run was refused is noted on its own.
+	e.runActive.Store(true)
+	defer func() { // before the unlock: the lock is still held
+		e.runActive.Store(false)
+		if at := e.nightlySkippedAt.Swap(0); at != 0 {
+			e.noteNightlySkipped(at)
+		}
+	}()
 	if err := e.ready(); err != nil {
 		return Run{}, err
 	}
@@ -127,8 +137,6 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 	if err := e.saveRun(run, ""); err != nil {
 		return Run{}, fmt.Errorf("the run couldn't be recorded in the update list: %v", err)
 	}
-	e.runActive.Store(true)
-	defer e.runActive.Store(false)
 	if hooks.Started != nil {
 		hooks.Started(run.ID)
 	}
@@ -138,24 +146,41 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 			run.State = RunStopped
 			break
 		}
+		if err := e.ready(); err != nil {
+			// Each entry starts only as a lone Update would: never with the
+			// journal broken or an op left unfinished.
+			o.Reason = "a new operation couldn't start: " + readyWords(err)
+			e.logf("", "update all %s: stopped before %s: %v", run.ID, o.Entry, err)
+			run.State = RunStopped
+			break
+		}
 		w := wanted[o.Entry]
 		if reason := e.runSkip(w); reason != "" {
 			o.Outcome, o.Reason = OutcomeSkipped, reason
 			e.saveRunLogged(run)
 			continue
 		}
+		held := false
 		op, err := e.updateLocked(ctx, w.Name, w.Running, w.Candidate, by, run.ID, func(id string) {
 			o.Op = id
-			e.saveRunLogged(run)
+			// Held before the run's record is written: Activity reads an
+			// op the journal shows running and nobody holds as interrupted.
 			if hooks.OpStarted != nil {
 				hooks.OpStarted(id)
 			}
+			held = true
+			e.saveRunLogged(run)
 		})
-		if o.Op != "" && hooks.OpEnded != nil {
+		if held && hooks.OpEnded != nil {
 			hooks.OpEnded(o.Op)
 		}
 		if errors.Is(err, errCrash) {
 			return run, err // a test's crash: the run is left as the journal has it
+		}
+		if o.Op == "" && op.ID != "" {
+			// Journaled, but its first save failed before its start was
+			// told: never a skip.
+			o.Op = op.ID
 		}
 		stop := true
 		switch {
@@ -165,6 +190,11 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 		case o.Op == "":
 			o.Outcome, o.Reason, stop = OutcomeSkipped, skipWords(err), false
 			e.logf("", "update all %s: %s skipped: %v", run.ID, o.Entry, err)
+		case op.State == "done" && err != nil:
+			// Updated, but the journal couldn't record its end: recover
+			// records it (and it alone, so nothing more starts).
+			o.Outcome, o.Reason = OutcomeDone, "its end couldn't be recorded in the journal; aurora-store recover records it"
+			e.logf("", "update all %s: %s: %v", run.ID, o.Entry, err)
 		case op.State == "done":
 			o.Outcome, stop = OutcomeDone, false
 		case op.State == "rolled_back":
@@ -184,14 +214,60 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 		run.State = RunDone
 	}
 	run.Ended = e.Now().UTC()
+	// Kept in memory too: a run whose end the list couldn't record still
+	// reads as ended to its follower, and recover records it as it ended.
+	ended := run
+	ended.Entries = append([]RunOutcome(nil), run.Entries...)
+	e.lastRun.Store(&ended)
+	e.runActive.Store(false)
 	note := ""
-	if e.nightlySkipped.Swap(false) {
-		note = "The nightly check of " + e.Now().In(nightlyLoc()).Format("Jan 2") + " was skipped: an Update all run was under way."
+	if at := e.nightlySkippedAt.Swap(0); at != 0 {
+		note = skippedNote(at)
 	}
 	if err := e.saveRun(run, note); err != nil {
 		e.logf("", "! update all %s: its end couldn't be recorded in the update list (%v)", run.ID, err)
 	}
 	return run, nil
+}
+
+// skippedNote is the list's note for a nightly check a run kept from
+// running (at: when it was due, in Unix nanoseconds).
+func skippedNote(at int64) string {
+	return "The nightly check of " + time.Unix(0, at).In(nightlyLoc()).Format("Jan 2") + " was skipped: an Update all run was under way."
+}
+
+// noteNightlySkipped puts skippedNote in the list's note when no run record
+// carries it (called with mu held).
+func (e *Engine) noteNightlySkipped(at int64) {
+	u, err := e.readUpdates()
+	if err == nil {
+		u.Note = joinNotes(u.Note, skippedNote(at))
+		err = e.writeUpdates(u)
+	}
+	if err != nil {
+		e.logf("", "! the nightly check's skip couldn't be noted in the update list (%v)", err)
+	}
+}
+
+func joinNotes(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case strings.Contains(a, b):
+		return a
+	}
+	return a + " " + b
+}
+
+// readyWords is ready()'s refusal in fixed words, for a run's record.
+func readyWords(err error) string {
+	switch {
+	case errors.Is(err, errNotNow):
+		return "the engine is stopping"
+	case strings.HasPrefix(err.Error(), "the journal couldn't record"):
+		return "the journal couldn't record how an operation ended (aurora-store recover records it)"
+	}
+	return "an operation wasn't finished or put back (aurora-store activity says which)"
 }
 
 // runID is a run's id, like an op's: the time it began, then -update_all.
@@ -266,7 +342,7 @@ func (e *Engine) saveRun(run Run, note string) error {
 	}
 	u.Runs = keepRuns(append(dropRun(u.Runs, run.ID), run), e.Now())
 	if note != "" {
-		u.Note = note
+		u.Note = joinNotes(u.Note, note)
 	}
 	return e.writeUpdates(u)
 }
@@ -305,12 +381,29 @@ func (e *Engine) RunByID(id string) (Run, bool, error) {
 	if !IsRunID(id) {
 		return Run{}, false, nil
 	}
+	// A run this engine ended reads as it ended even when the list couldn't
+	// record that (or can't be read now).
+	ended := func() (Run, bool) {
+		r := e.lastRun.Load()
+		if r == nil || r.ID != id {
+			return Run{}, false
+		}
+		out := *r
+		out.Entries = append([]RunOutcome(nil), r.Entries...)
+		return out, true
+	}
 	u, err := e.readUpdates()
 	if err != nil {
+		if r, ok := ended(); ok {
+			return r, true, nil
+		}
 		return Run{}, false, err
 	}
 	for _, r := range u.Runs {
 		if r.ID == id {
+			if last, ok := ended(); ok && r.State == RunRunning {
+				return last, true, nil
+			}
 			return r, true, nil
 		}
 	}
@@ -340,6 +433,13 @@ func (e *Engine) stopStaleRuns() error {
 	for i := range u.Runs {
 		r := &u.Runs[i]
 		if r.State != RunRunning {
+			continue
+		}
+		if last := e.lastRun.Load(); last != nil && last.ID == r.ID {
+			// It ended in this engine, but the list couldn't record that.
+			*r = *last
+			r.Entries = append([]RunOutcome(nil), last.Entries...)
+			e.logf("", "→ update all %s: its end recorded", r.ID)
 			continue
 		}
 		for j := range r.Entries {

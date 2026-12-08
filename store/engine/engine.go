@@ -91,9 +91,13 @@ type Engine struct {
 	// it); nil, and Tinyauth isn't updated.
 	Gate PageGate
 	// runActive is set while an Update all run holds the lock (step 1.4): the
-	// nightly check is skipped then, and nightlySkipped tells the run to say
-	// so in the list's note when it ends.
-	runActive, nightlySkipped atomic.Bool
+	// nightly check is skipped then, and nightlySkippedAt (when it was due,
+	// Unix nanoseconds) tells the run to say so in the list's note. lastRun
+	// is the last run this engine ended, as it ended, for its follower and
+	// recover when the list couldn't record that end.
+	runActive        atomic.Bool
+	nightlySkippedAt atomic.Int64
+	lastRun          atomic.Pointer[Run]
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's

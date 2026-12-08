@@ -119,6 +119,9 @@ type Server struct {
 	// nil), the page's routes answer the page 503 with ReasonPageOff.
 	Gate *Gate
 
+	// runAll runs an Update all run: the engine's UpdateAll, or a test's.
+	runAll func(ctx context.Context, list []engine.RunEntry, by engine.Who, hooks engine.RunHooks) (engine.Run, error)
+
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	running map[string]bool // ops whose goroutine hasn't returned (the engine still holds its lock)

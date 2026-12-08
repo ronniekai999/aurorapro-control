@@ -393,3 +393,67 @@ func TestARunsOpsReadAsRunningInActivityWhileTheRunHoldsThem(t *testing.T) {
 	}
 	srv.Wait()
 }
+
+// The route hands the run hooks that hold each op while it runs: Activity,
+// read in the middle of a run, reads the run's op as running, and once the
+// run lets it go (its record still saying running) as interrupted.
+func TestActivityInTheMiddleOfARunReadsItsOpRunning(t *testing.T) {
+	c, e, srv, _ := setupAs(t, nil)
+	ctx := context.Background()
+	const run, id = "20261208T031700000000000-update_all", "20261208T031700123456789-update-sonarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	op := `{"id":"` + id + `","kind":"update","app":"sonarr","state":"running","run":"` + run + `","undo":[]}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	srv.runAll = func(_ context.Context, _ []engine.RunEntry, _ engine.Who, h engine.RunHooks) (engine.Run, error) {
+		h.Started(run)
+		h.OpStarted(id)
+		close(held)
+		<-release
+		h.OpEnded(id)
+		return engine.Run{ID: run, State: engine.RunDone}, nil
+	}
+	read := func() string {
+		var ops []engine.Op
+		if err := c.Do(ctx, "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 {
+			t.Fatalf("activity: %v %+v", err, ops)
+		}
+		return ops[0].State
+	}
+	var started RunStarted
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, &started); err != nil || started.Run != run {
+		t.Fatalf("%+v %v", started, err)
+	}
+	<-held
+	if got := read(); got != "running" {
+		t.Errorf("in the middle of the run: %s", got)
+	}
+	close(release)
+	srv.Wait()
+	if got := read(); got != "interrupted" {
+		t.Errorf("once the run let it go: %s", got)
+	}
+}
+
+// A run that ends before the handler reads its start is still answered 202
+// with its id, never as refused (both channels ready: Go picks at random).
+func TestARunThatEndsAtOnceIsStillAnsweredStarted(t *testing.T) {
+	c, _, srv, _ := setupAs(t, nil)
+	const run = "20261208T031700000000000-update_all"
+	srv.runAll = func(_ context.Context, _ []engine.RunEntry, _ engine.Who, h engine.RunHooks) (engine.Run, error) {
+		h.Started(run)
+		return engine.Run{ID: run, State: engine.RunDone}, nil
+	}
+	for i := 0; i < 50; i++ {
+		var started RunStarted
+		if err := c.Do(context.Background(), "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, &started); err != nil || started.Run != run {
+			t.Fatalf("try %d: %+v %v", i, started, err)
+		}
+		srv.Wait()
+	}
+}
