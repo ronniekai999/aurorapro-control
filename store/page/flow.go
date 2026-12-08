@@ -145,7 +145,7 @@ var putBackTitles = map[string]string{
 	"compose_down": "Stopped and removed the container",
 	"compose_up":   "Started the container again",
 	"caddy_reload": "Caddy reloaded",
-	"put_back":     "Put the old image and its databases back",
+	"put_back":     "Put the update back",
 	"settings_up":  "Start the app with its Compose settings",
 }
 
@@ -1063,11 +1063,6 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		for i := len(st.Undo) - 1; i >= 0; i-- { // taken back last first
 			u := st.Undo[i]
 			title := putBackTitles[u.Kind]
-			if u.Kind == "put_back" && (!u.Done || st.Update == nil || len(st.Update.Restored) == 0) {
-				// Its databases were restored only where the update had
-				// copied them and the new version ran (PR #51's review).
-				title = "Put the update back"
-			}
 			if title == "" {
 				title = strings.ReplaceAll(u.Kind, "_", " ")
 			}
@@ -1178,7 +1173,7 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 			v.Eyebrow, v.Headline = "Updated", a.Name+" runs its new image"
 			v.Lede = "The Store keeps its rollback tag and any database copies for at least a week."
 			if st.Update != nil && !st.Update.Cleaned.IsZero() {
-				v.Lede = "The Store removed the rollback tag and any database copies that it kept from this update."
+				v.Lede = "The rollback tag and any database copies from this update are gone."
 			}
 		} else if len(st.Warnings) > 0 {
 			// Done with warnings may mean nothing was applied, or the app
