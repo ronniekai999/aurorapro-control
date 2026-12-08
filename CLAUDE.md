@@ -63,7 +63,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   by its App ID (from its record alone; step 1.4), and, for an app that needs it, its
   first admin's password, typed at install; to read status, activity and the drafts
   (their list, with each one's proposer: Lumi or the command line, never a Tinyauth name;
-  step 1.6); and to save a key an app's tile needs. With each review, install, remove,
+  step 1.6; an update op without its copies' and folders' record, their names, owners,
+  modes and hashes, which only root's answer carries); and to save a key an app's tile
+  needs. With each review, install, remove,
   discard or tile key it passes the signed-in Tinyauth name, for the record only. It
   never sends an image, a path or compose text. The password
   is one secret, sent only for an app whose catalog entry asks for it (`FirstLogin`), and
@@ -176,11 +178,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   it only when the `aurora-store-propose` user and group are there (install.sh makes
   them: a system user in its own group alone, and nobody else in that group) and the
   folder is tmpfiles' own (not a link, root's and that group's, 0750). It answers that
-  user's uid alone, never root (which has the main socket) or 65532, and four routes on
+  user's uid alone, never root (which has the main socket) or 65532, and five routes on
   a positive list: the catalog (its App IDs and the names a draft can't take, none of
   its text), what's installed (App IDs only), propose (recorded as Lumi's) and the
-  drafts list. Every other route of the main socket, and any other path or method, is
-  refused there (`OPTIONS *` too); a HEAD of its three GET routes is answered as the GET,
+  drafts list, plus the cached update list (app ID, state and time of the last
+  check only). Update checks and execution use the main socket. Every other route of the main socket,
+  and any other path or method, is refused there (`OPTIONS *` too). A HEAD of its four GET routes is answered as the GET,
   without the body. It has read and write timeouts and takes at most 4 connections at once
   (each connection's caller is still read with `SO_PEERCRED` through that cap; a failed
   accept gives its place back). install.sh checks, last, that it answers the proposer
@@ -259,7 +262,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   owner, group and mode (each written first as `.aurora-store-restore-<random>` beside its
   place, then renamed over it: an engine killed in between leaves that file, a copy,
   partial if it was killed mid-write, for a person to remove), makes again a folder the new version removed (with its
-  recorded owner, group and mode), renames aside each file it replaces
+  recorded owner, group and mode) and sets one still there back to them when the new
+  version changed them (a folder under the settings folder that a copied file was in,
+  the op's log saying what it had left; the settings folder itself isn't recorded, so
+  it's left as it is), renames aside each file it replaces
   (`<name>.aurora-store-<op>`, kept; a name too long for that keeps what fits of its start,
   then `~` and 8 hex of its hash, and on a filesystem with shorter names, 8 hex of the
   name's hash, the mark and 8 hex of the op's), and makes and removes one empty
@@ -343,9 +349,18 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   only by root (`aurora-store updates apply <name>`, `POST /v1/updates/apply`, with the
   running image and candidate ids it read from `updates.json`). Caddy, Tinyauth, wg-easy
   and the monitoring entries are refused until step 1.3 adds their probes. Rule 4.1's
-  checks (the ids still the list's, every container on that image, the candidate tag,
+  checks (no container name or image reference Docker could read as the start of an id,
+  lowercase hex alone, since Docker falls back to an id's start for a name it doesn't
+  find; the ids still the list's, every container on that image, the candidate tag,
   rule 9's root's-alone check, settings unchanged, the app answering, the copies' paths,
-  a test rename and room) refuse before anything is journaled or changed. The dry-run
+  a test rename and room, all within 20 s, the folders' walk included) refuse before
+  anything is journaled or changed. Room is counted by filesystem (`st_dev`) for each
+  listed file's folder, a mount inside a settings folder included (Plex's `Library` on
+  another disk), added up where files, the pair's folders and the journal share one;
+  a restore's own check (rule 5.1) adds up what it writes across a pair's folders
+  before any is written. A bind mount shares its filesystem's `st_dev` (exact on the
+  server's ext4); a btrfs subvolume or ZFS dataset has its own while sharing its pool's
+  space, so there room would be counted short (the plan's rule 4.1). The dry-run
   guard (`docker compose up -d --no-deps --dry-run`, before anything stops and before
   each compose a put-back runs) refuses unless every line is one `dryLineRE` pins (the
   lines of compose 5.8.1, the server's version on Dec 6; a real-Docker test sees each):

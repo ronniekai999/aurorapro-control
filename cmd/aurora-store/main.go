@@ -323,7 +323,7 @@ func startPropose(sock, proposer string, lookupUser, lookupGroup func(string) (i
 // proposeConns is how many connections the proposer's socket takes at once.
 const proposeConns = 4
 
-// proposeHTTP is the proposer's socket's server: its four routes for uid,
+// proposeHTTP is the proposer's socket's server: its allowlisted routes for uid,
 // each connection's caller read from the socket (SO_PEERCRED), with read,
 // write and idle timeouts and a small header limit, so a slow or stuck
 // caller can't hold it.
