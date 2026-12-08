@@ -236,10 +236,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   attention notices), and its op links take their ids. It offers neither. An op of an
   update list entry the catalog doesn't have (the stack's sonarr, plex) has its page
   found by the op itself (`entryOpApp`: the op's app is the entry's name), since
-  `GET /v1/updates` is root's until the Updates tab. From 1.4, an update that was part
-  of an Update all run says so in Activity and on its page; a run has no line of its
-  own, and no page route reads a run until step 2.1 (a run's id on an app's op page is
-  a 404).
+  `GET /v1/updates` is root's until the Updates tab. The page reads the journal, so
+  the engine saves an op's error before its put-back's first undo (a failed save is
+  logged and never stops it): an update being put back reads so from its start. A
+  failed put-back whose new version ran before its copies were complete
+  (`NewRanUncopied`) gives `aurora-store abandon`, as its error does, never recover.
+  From 1.4, an update that was part of an Update all run says so in Activity and on its
+  page; a run has no line of its own, and no page route reads a run until step 2.1 (a
+  run's id on an app's op page is a 404).
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),

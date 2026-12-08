@@ -319,11 +319,23 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		e.logf(op.ID, "✗ %s", cause)
 		return e.rollbackApply(ctx, op, cause)
 	}
-	if op.Error == "" {
+	caused := op.Error == ""
+	if caused {
 		op.Error = cause.Error() // a retry keeps the first cause
 	}
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
+	if caused {
+		// Saved before the first undo runs, so the journal (what the page and
+		// aurora-store status read) names the put-back from its start: an
+		// update's put-back may save nothing before its probe (an entry with
+		// nothing to copy), and read as the update itself until it ended (PR
+		// #51's review). A failed save never stops a put-back: the next save
+		// tries again, and stops it as before when that one fails too.
+		if err := e.save(op); err != nil {
+			e.logf(op.ID, "! the journal couldn't record that it's putting things back (%v); it goes on", err)
+		}
+	}
 	var failed []string
 	kept := false // something it left in place: a key in use, a folder not empty
 	for i := len(op.Undo) - 1; i >= 0; i-- {

@@ -109,6 +109,7 @@ type opView struct {
 	Left              []string
 	PutBack           []putBackView // what a failed op took back, in the order it did
 	BringsUp          bool          // PutBack is an apply-settings' settings_up, which brings its app up
+	PutBackHead       string        // PutBack's heading
 	PutBackDone       bool          // something in PutBack was done
 	Commands          []string      // to run on the server
 	Current           bool          // its app is installed by this op (Open and Undo are offered)
@@ -298,12 +299,19 @@ func opWhat(op *engine.Op) string {
 
 func attentionNotice(op *engine.Op) *notice {
 	then := ". New installs and undos wait until it's put back. Look at it, then put it back, on the server:"
-	switch op.Kind {
-	case "apply_settings":
+	commands := []string{"aurora-store status " + op.ID, "aurora-store recover"}
+	switch {
+	case op.Kind == "apply_settings":
 		// Recover ends it done, bringing the app up with its new settings
 		// as best it can: nothing is put back (PR #51's review).
 		then = ". New installs and undos wait until recover has ended it. Look at it, then run recover, on the server:"
-	case "update":
+	case op.Kind == "update" && op.State == "rollback_failed" && op.Update.NewRanUncopied():
+		// Its new version ran before its copies were complete: recover would
+		// only stop it again, so it's set aside (engine leaveNewRan; PR #51's
+		// review, round 3).
+		then = ". Its new version ran on its files before their copies were complete, so the Store won't start the old version on them. New installs and undos wait until it's set aside. Look at it, then set it aside on the server, and start the new version or put back your own backup of its files:"
+		commands = []string{"aurora-store status " + op.ID, "aurora-store abandon " + op.ID}
+	case op.Kind == "update":
 		// Recover can't put back every update (one whose new version ran
 		// before its copies were complete is abandoned): its status says.
 		then = ". New installs and undos wait until it's dealt with. Look at it on the server; its status says what to run (usually recover):"
@@ -313,7 +321,7 @@ func attentionNotice(op *engine.Op) *notice {
 			"interrupted":     "stopped before it ended (the engine stopped during it)",
 			"rollback_failed": "failed, and putting things back didn't finish",
 		}[op.State] + then,
-		Commands: []string{"aurora-store status " + op.ID, "aurora-store recover"},
+		Commands: commands,
 		Link:     opLink(op), LinkText: "See what it did"}
 }
 
@@ -1069,7 +1077,20 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 			v.PutBackDone = v.PutBackDone || u.Done
 		}
 		// An apply-settings' undo brings its app up; nothing is put back.
+		// Recover runs it only for an op it still takes (one interrupted, or
+		// whose put-back failed), never once it's set aside (PR #51's review,
+		// round 3).
 		v.BringsUp = st.Kind == "apply_settings"
+		switch {
+		case !v.BringsUp:
+			v.PutBackHead = "Put back, last change first"
+		case st.State == "interrupted" || st.State == "rollback_failed":
+			v.PutBackHead = "Recover brings it up with what its compose files name"
+		case v.PutBackDone:
+			v.PutBackHead = "Brought up with what its compose files name"
+		default:
+			v.PutBackHead = "Not brought up: nothing more runs on it"
+		}
 	}
 	server := []string{"aurora-store status " + st.ID, "aurora-store recover"}
 	install := st.Kind == "install"
@@ -1175,7 +1196,10 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 			v.Eyebrow, v.Headline = "Updated", a.Name+" runs its new image"
 			v.Lede = "Its old image is kept for a week, with the copies of its databases when it has any."
 			if st.Update != nil && !st.Update.Cleaned.IsZero() {
-				v.Lede = "Its old image and the copies of its databases were kept a week, then removed."
+				// Rule 7 (engine cleanOldUpdates): its rollback tags come off
+				// and its copies go; the image goes only when removeIfUnused
+				// finds nothing else holding it.
+				v.Lede = "A week after it ended, the Store took off its rollback tag and removed the copies of its databases, where it had any. Its old image went with the tag only if nothing else held it: another tag or name, or a container."
 			}
 		} else if len(st.Warnings) > 0 {
 			// Done with warnings may mean nothing was applied, or the app
@@ -1193,13 +1217,28 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 	case "rolled_back":
 		v.Tone, v.Eyebrow, v.Headline = "bad", "Not updated", "The update was put back"
 		v.Lede = "A step failed, so the update was put back: its old image is on its tag again and its containers run it (made again, with its databases restored, only where the update had changed them). What failed is below."
+		if len(st.Undo) == 0 {
+			// It failed before its one undo was pushed (its running image
+			// couldn't be tagged to keep it): only the engine's own tags may
+			// have been added, and nothing was put back (PR #51's review,
+			// round 3).
+			v.Headline = "The update stopped before it changed anything"
+			v.Lede = "A step failed before the update changed anything of " + a.Name + "'s: it runs its old image as it did, and its tag still names that image. What failed is below."
+		}
 		if len(st.Warnings) > 0 {
 			v.Lede += " Read what's below: it didn't all go as planned."
 		}
 	case "rollback_failed":
 		v.Tone, v.Eyebrow, v.Headline = "bad", "Needs you on the server", "Putting the update back didn't finish"
-		v.Lede = "The update failed, and putting it back failed too: its containers may be stopped; never start them by hand before recover or abandon. Nothing new starts until it's dealt with. Look at it on the server; what failed, below, says what to run (usually recover):"
+		// What to run is in what wasn't put back yet (Left), not in what
+		// failed (the update's own cause) (PR #51's review, round 3).
+		v.Lede = "The update failed, and putting it back failed too: its containers may be stopped; never start them by hand before recover or abandon. Nothing new starts until it's dealt with. Look at it on the server; what wasn't put back yet, below, says what to run (usually recover):"
 		v.Commands = server
+		if update && st.Update.NewRanUncopied() {
+			// Recover would only stop it again (engine leaveNewRan).
+			v.Lede = "The update failed, and its new version ran on its files before their copies were complete, so the Store won't start the old version on them: recover would only stop its containers again. Nothing new starts until it's set aside. Look at it and at what wasn't put back yet, below, then set it aside on the server, and start the new version (its reference still names it) or put back your own backup of its files:"
+			v.Commands = []string{"aurora-store status " + st.ID, "aurora-store abandon " + st.ID}
+		}
 	case "interrupted":
 		v.Tone, v.Eyebrow, v.Headline = "warn", "Needs you on the server", "It stopped before it ended"
 		v.Lede = "The engine stopped while this " + verb(st.Kind) + " ran (a restart?), and nothing is working on it now. Nothing new starts until it's dealt with. Look at it, then run recover, on the server:"
