@@ -45,6 +45,14 @@ const errRestoredTwice = fixedErr("a container was started on its restored datab
 // update's own recreate, with no copies taken yet (rule 5.1).
 const newRanWords = "the new version ran before its copies were complete, so the old version isn't started on its files"
 
+// NewRanUncopied says the new version ran on the entry's files before their
+// copies were complete (rule 5.1): its put-back never starts the old version
+// on them, and ends rollback_failed for a person, who abandons the op
+// (leaveNewRan). The page gives abandon, not recover, then.
+func (r *UpdateRun) NewRanUncopied() bool {
+	return r != nil && r.NewRan && !r.CopiesComplete && !r.Entry.Copies.empty()
+}
+
 // leaveNewRan ends a put-back whose new version ran on files with no
 // complete copy (rule 5.1; Ronnie, Dec 7): the old version is never started
 // on what the new one may have migrated (Sonarr and Radarr refuse a newer
@@ -114,7 +122,7 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 			}
 		}
 	}
-	if run.NewRan && !run.CopiesComplete && !ent.Copies.empty() {
+	if run.NewRanUncopied() {
 		return e.leaveNewRan(ctx, op)
 	}
 	p := &pass{restored: map[string]bool{}}

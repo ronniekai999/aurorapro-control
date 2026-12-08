@@ -317,16 +317,26 @@ func (e *Engine) UpdatePutBackRunning(id string) bool {
 // rollback takes the op's changes back, last first. It goes on past a
 // failure, so as much as possible is put back, and reports every failure.
 func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
-	if op.Kind == "update" {
+	update := op.Kind == "update"
+	if update {
 		id := op.ID
 		e.puttingBackUpdate.Store(&id)
 		defer e.puttingBackUpdate.Store(nil)
 	}
-	if op.Error == "" {
+	firstFailure := op.Error == ""
+	if firstFailure {
 		op.Error = cause.Error() // a retry keeps the first cause
 	}
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
+	if update && firstFailure {
+		// Preserve the first cause and any failed-candidate mark for recover.
+		// With nothing to copy, the put-back may save nothing before its
+		// probe. This save is best effort so a failure cannot stop the undo.
+		if err := e.save(op); err != nil {
+			e.logf(op.ID, "! the journal couldn't record that it's putting things back (%v); it goes on", err)
+		}
+	}
 	var failed []string
 	kept := false // something it left in place: a key in use, a folder not empty
 	for i := len(op.Undo) - 1; i >= 0; i-- {

@@ -57,7 +57,7 @@
 {{if and (not $o.Steps) (not $o.Working)}}<li class="step step-none"><span class="step-text"><span class="step-detail">No step had finished.</span></span></li>{{end}}
 </ol>
 {{if $o.PutBack}}
-<h3 class="putback-head">{{if $o.BringsUp}}Recover brings it up with what its compose files name{{else}}Put back, last change first{{end}}</h3>
+<h3 class="putback-head">{{$o.PutBackListTitle}}</h3>
 <ol class="steps steps-putback">
 {{range $o.PutBack}}<li class="step {{if .Done}}step-back{{else}}step-left{{end}}"><span class="step-dot" aria-hidden="true">{{if .Done}}{{template "icon-undo"}}{{else}}{{template "icon-x"}}{{end}}</span><span class="step-text"><span class="step-title">{{.Title}}{{if not .Done}} (not done){{end}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
 {{end}}</ol>

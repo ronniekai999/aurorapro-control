@@ -937,6 +937,8 @@ func (s *Server) shownState(op *engine.Op, held map[string]bool) {
 	switch {
 	case held[op.ID]:
 		op.State = "running"
+		// The running engine knows before the journal save completes, or if
+		// that save fails. The journal also covers an op just released by it.
 		op.PuttingBack = op.Kind == "update" && (op.Error != "" || s.Engine.UpdatePutBackRunning(op.ID))
 	case op.State == "running":
 		op.State = "interrupted"
