@@ -301,9 +301,11 @@ These rules hold in every step below.
    4. the dry-run guard (rule 3); a refusal runs the put-back and leaves the entry `update`
       with the guard's reason, and stops an Update all run (compose would do something the
       plan doesn't expect);
-   5. Caddy only: validate the live config with it while the old Caddy keeps running
-      (step 1.3); when it refuses, validate again with the old image (a scratch override
-      naming its rollback tag). Either way a refusal runs the put-back and stops an Update
+   5. Caddy only: validate the live config with the recorded candidate image ID while
+      the old Caddy keeps running (step 1.3). On refusal, validate again with the recorded
+      old image ID. Both commands use a scratch override. After a pass, verify that the
+      service's reference still names the validated candidate before trying to recreate
+      it. A refusal runs the put-back and stops an Update
       all run; the entry reads `failed last time` when the old image passes (this image
       refuses the config), and `update` with "Caddy's config doesn't validate" when both
       refuse (the config is what's wrong, not the image). The validate runs setup.sh's
@@ -807,10 +809,10 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   - Caddy (rule 4.5): setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
     caddyfile` in the image's own shell, `docker compose run --rm --no-deps -T --pull=never
     --entrypoint /bin/sh caddy -c '<it>; s=$?; if [ "$s" -eq 1 ]; then exit 86; fi; exit
-    "$s"'` (so its environment and mounts are the service's own) with the candidate on
-    the tag and the old Caddy still running;
-    on a refusal, the same command with a scratch override naming the rollback tag, as rule
-    4.5 says. Each validate is bounded (2 minutes) and cut short by an engine stop. Only
+    "$s"'` (so its environment and mounts are the service's own) with a scratch override
+    naming the candidate's immutable image ID while the old Caddy is running. On a
+    refusal, the override names the recorded old image ID as rule 4.5 says. Each
+    validate is bounded (2 minutes) and cut short by an engine stop. Only
     86, the script's status for caddy validate's own refusal (its exit 1), is a refusal:
     compose's own errors exit 1 too, an image with no `/bin/sh` included, and the docker
     CLI's 125 to 127 (measured on compose 5.8.1, Dec 8), so the shell gives the refusal
@@ -852,6 +854,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     replacement, apply-settings or put-back, even if a periodic check runs meanwhile.
     After the change, check the active Tinyauth again before resuming page access.
     A failed put-back keeps the page closed until recovery or abandonment.
+    An unreadable journal also keeps it closed until recovery can check for outstanding
+    operations. Root recovery remains available.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
     override file (Dec 5), and its `env_file: ./wg-easy-init.env` (`required: false`) is
     deleted by setup.sh after setup; either can read `settings changed`, which

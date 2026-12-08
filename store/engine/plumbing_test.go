@@ -22,10 +22,11 @@ import (
 // fakeGate is the Store page's Tinyauth check as the engine sees it: each
 // CheckNow answers the next of states (the last one stays).
 type fakeGate struct {
-	mu        sync.Mutex
-	states    []GateState
-	calls     int
-	suspended bool
+	mu                sync.Mutex
+	states            []GateState
+	calls             int
+	suspended         bool
+	journalUnreadable bool
 }
 
 func (g *fakeGate) CheckNow(context.Context) GateState {
@@ -58,6 +59,12 @@ func (g *fakeGate) Resume() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.suspended = false
+}
+
+func (g *fakeGate) SetJournalReadable(readable bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.journalUnreadable = !readable
 }
 
 func (g *fakeGate) isSuspended() bool {
@@ -186,7 +193,7 @@ func guardedAsks() []string {
 	return asks
 }
 
-// Caddy (rule 4.5): its config validated with the candidate on its tag while
+// Caddy (rule 4.5): its config validated with the candidate's image ID while
 // the old Caddy runs, before anything is stopped or made; then its probe is
 // the Store tile's summary route through Caddy, and the guard checks:
 // Tinyauth answering first, then the Store page, and its summary route in
@@ -203,12 +210,36 @@ func TestCaddysUpdateValidatesItsConfigThenChecksTheGuards(t *testing.T) {
 	if tag < 0 || validate < tag || up < validate {
 		t.Errorf("the tag, the validate and the recreate: %d, %d, %d", tag, validate, up)
 	}
-	if d.saw("compose-caddy.yaml run") {
-		t.Error("the first validate names a scratch override (it should use the candidate on the tag)")
+	if !d.saw("compose-caddy.yaml run") {
+		t.Error("the first validate didn't pin the candidate in a scratch override")
 	}
 	p.askedAll(t, append([]string{"https://store.example.com/api/summary", "127.0.0.1:3010/api/healthcheck"}, guardedAsks()...)...)
 	if s := stateOf(t, e, "caddy"); s.State != StateCurrent {
 		t.Errorf("the list after it: %+v", s)
+	}
+}
+
+func TestCaddyValidatesTheRecordedImageWhenTheTagMoves(t *testing.T) {
+	e, d, _, _ := plumbingFixture(t, "caddy")
+	old := d.container("caddy")
+	other := iid("f")
+	d.refuses = map[string]bool{other: true}
+	d.validate = func(_ context.Context, image string) (string, error, bool) {
+		if image != iid("e") {
+			t.Errorf("validate used %s instead of the recorded candidate", image)
+		}
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.images["example.com/caddy:latest"] = other
+		return "", nil, false
+	}
+	op, err := updateOf(t, e, "caddy")
+	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, string(errCaddyRefMoved)) {
+		t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+	}
+	nothingStopped(t, d, old)
+	if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" {
+		t.Fatalf("the unrelated image's validation affected the list: %+v", s)
 	}
 }
 
@@ -412,8 +443,19 @@ func TestAnUnresolvedTinyauthPutBackKeepsThePageClosedAfterRestart(t *testing.T)
 	op.Update = &UpdateRun{Entry: entry}
 	op.State = "rollback_failed"
 	must(t, e.save(op))
+	corrupt, err := e.newOp("update", "homepage", catalog.Settings{}, Root)
+	must(t, err)
+	file := filepath.Join(e.journalDir(), corrupt.ID, "op.json")
+	must(t, os.WriteFile(file, []byte("{"), 0o600))
+	if errs := e.RecoverAtStart(context.Background()); len(errs) != 1 || !g.journalUnreadable {
+		t.Fatalf("startup with a corrupt journal: %v, blocked: %v", errs, g.journalUnreadable)
+	}
+	must(t, os.Remove(file))
 	if errs := e.RecoverAtStart(context.Background()); len(errs) != 1 || !g.isSuspended() {
 		t.Fatalf("start with an unresolved Tinyauth update: %v, page closed: %v", errs, g.isSuspended())
+	}
+	if g.journalUnreadable {
+		t.Error("the repaired journal still blocks the gate after recovery")
 	}
 	must(t, e.Abandon(op.ID, "handled by the operator"))
 	if g.isSuspended() {
@@ -759,10 +801,14 @@ func validateFixture(t *testing.T, answer func(ctx context.Context, old bool) (s
 	t.Helper()
 	e, d, _, _ := plumbingFixture(t, "caddy")
 	var oldAsked atomic.Bool
+	oldImage := d.container("caddy").id
 	d.mu.Lock()
-	d.validate = func(ctx context.Context, old bool) (string, error, bool) {
+	d.validate = func(ctx context.Context, image string) (string, error, bool) {
+		old := image == oldImage
 		if old {
 			oldAsked.Store(true)
+		} else if image != iid("e") {
+			t.Errorf("validate used an unexpected image %q", image)
 		}
 		return answer(ctx, old)
 	}

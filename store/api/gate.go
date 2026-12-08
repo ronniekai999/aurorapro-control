@@ -37,16 +37,18 @@ type Gate struct {
 	initCheck sync.Once
 	checking  chan struct{} // a check can time out waiting its turn
 
-	mu         sync.Mutex
-	err        error
-	set        bool
-	suspended  bool
-	generation uint64        // discards checks spanning a container replacement
-	wake       chan struct{} // told when a result is "can't tell", so Watch retries soon
+	mu                sync.Mutex
+	err               error
+	set               bool
+	suspended         bool
+	journalUnreadable bool
+	generation        uint64        // discards checks spanning a gate change
+	wake              chan struct{} // told when a result is "can't tell", so Watch retries soon
 }
 
 var errNotChecked = errors.New("the engine hasn't checked Tinyauth's settings yet")
 var errGateSuspended = errors.New("Tinyauth is being changed or waiting to be put back")
+var errGateJournal = errors.New("the engine couldn't read the operation journal to check whether Tinyauth is waiting to be put back")
 
 // Err is why the page may not be answered now, or nil.
 func (g *Gate) Err() error {
@@ -59,6 +61,9 @@ func (g *Gate) Err() error {
 }
 
 func (g *Gate) errLocked() error {
+	if g.journalUnreadable {
+		return errGateJournal
+	}
 	if g.suspended {
 		return errGateSuspended
 	}
@@ -74,7 +79,7 @@ func (g *Gate) errLocked() error {
 func (g *Gate) Set(err error) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.suspended {
+	if g.suspended || g.journalUnreadable {
 		return false
 	}
 	return g.setLocked(err)
@@ -125,6 +130,24 @@ func (g *Gate) Resume() {
 	}
 }
 
+// SetJournalReadable holds the page closed when recovery cannot determine
+// whether a Tinyauth update is pending. Clearing it leaves any separate
+// Tinyauth hold in effect.
+func (g *Gate) SetJournalReadable(readable bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	unreadable := !readable
+	if g.journalUnreadable == unreadable {
+		return
+	}
+	g.journalUnreadable = unreadable
+	g.generation++
+	if unreadable {
+		g.err, g.set = nil, false
+	}
+	g.wakeWatch()
+}
+
 func (g *Gate) wakeLocked() chan struct{} {
 	if g.wake == nil {
 		g.wake = make(chan struct{}, 1)
@@ -161,10 +184,11 @@ func (g *Gate) check(ctx context.Context, explicit bool) error {
 		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
 	}
 	g.mu.Lock()
-	suspended, generation := g.suspended, g.generation
+	blocked, generation := g.suspended || g.journalUnreadable, g.generation
+	blockedReason := g.errLocked()
 	g.mu.Unlock()
-	if suspended && !explicit {
-		return errGateSuspended
+	if blocked && !explicit {
+		return blockedReason
 	}
 	c, cancel := context.WithTimeout(ctx, time.Minute)
 	err := g.Probe(c)
@@ -179,7 +203,7 @@ func (g *Gate) check(ctx context.Context, explicit bool) error {
 	}
 	changed := g.setLocked(err)
 	g.mu.Unlock()
-	if changed && !suspended {
+	if changed && !blocked {
 		g.logResult(err)
 	}
 	return err
@@ -228,7 +252,7 @@ func isCantTell(err error) bool {
 // cantTell says whether the last result was "can't tell".
 func (g *Gate) cantTell() bool {
 	err := g.Err()
-	return err != errGateSuspended && isCantTell(err)
+	return err != errGateSuspended && err != errGateJournal && isCantTell(err)
 }
 
 // Watch checks again until ctx ends: every interval, or after retry while

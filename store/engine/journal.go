@@ -648,7 +648,13 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 	// the engine can't tell whether it ended well, so it takes the safe side.
 	ops, err := e.ops()
 	if err != nil {
+		if e.Gate != nil {
+			e.Gate.SetJournalReadable(false)
+		}
 		return []error{err}
+	}
+	if e.Gate != nil {
+		defer e.Gate.SetJournalReadable(true)
 	}
 	newest := map[string]string{}
 	for _, op := range ops {
@@ -660,6 +666,11 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 			continue
 		}
 		if newest[op.App] != op.ID {
+			if op.Update != nil {
+				if gate := e.tinyauthGate(op.Update.Entry); gate != nil {
+					gate.Suspend()
+				}
+			}
 			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
 			continue
 		}
@@ -709,8 +720,11 @@ func (e *Engine) ops() ([]*Op, error) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(e.journalDir(), d.Name(), "op.json"))
-		if err != nil {
+		if os.IsNotExist(err) {
 			continue // an op folder whose record was never written has nothing to undo
+		}
+		if err != nil {
+			return nil, fmt.Errorf("journal %s: %w", d.Name(), err)
 		}
 		var op Op
 		if err := json.Unmarshal(b, &op); err != nil {

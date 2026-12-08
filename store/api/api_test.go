@@ -863,6 +863,28 @@ func TestGateCheckHonorsDeadlineWhileAnotherCheckRuns(t *testing.T) {
 	}
 }
 
+func TestGateKeepsJournalAndTinyauthHoldsSeparate(t *testing.T) {
+	g := &Gate{Probe: func(context.Context) error { return nil }}
+	g.Set(nil)
+	g.SetJournalReadable(false)
+	if err := g.Check(context.Background()); !errors.Is(err, errGateJournal) {
+		t.Fatalf("ordinary check with an unreadable journal: %v", err)
+	}
+	g.SetJournalReadable(true)
+	if err := g.Err(); !errors.Is(err, errNotChecked) {
+		t.Fatalf("after reading the journal, before the fresh check: %v", err)
+	}
+	if err := g.Check(context.Background()); err != nil {
+		t.Fatalf("a fresh check after the journal is readable: %v", err)
+	}
+	g.SetJournalReadable(false)
+	g.Suspend()
+	g.SetJournalReadable(true)
+	if err := g.Check(context.Background()); !errors.Is(err, errGateSuspended) {
+		t.Fatalf("journal repair reopened an unresolved Tinyauth change: %v", err)
+	}
+}
+
 // Check logs one line per change of result, naming the setting only, and
 // Watch checks again every interval, or within the retry while the last
 // result was "can't tell".

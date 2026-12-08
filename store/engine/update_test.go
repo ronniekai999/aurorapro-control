@@ -274,27 +274,34 @@ func (d *updDocker) composeRun(args []string) (string, error, bool) {
 	if entrypoint != "/bin/sh" || len(rest) != 3 || rest[1] != "-c" || rest[2] != validateScript {
 		return "not Caddy's validate in its shell", exitStatus(1), true
 	}
-	svc := rest[0]
-	ref := d.compose[svc]
-	for i, a := range args[:run] {
+	image, err := validateImage(args[:run])
+	if err != nil {
+		return "", err, true
+	}
+	if !strings.HasPrefix(image, "sha256:") || !d.known(image) {
+		return "validate needs a known immutable image", exitStatus(1), true
+	}
+	if d.refuses[image] {
+		return "Error: adapting config using caddyfile: something", exitStatus(validateRefused), true
+	}
+	return "Valid configuration\n", nil, true
+}
+
+func validateImage(args []string) (string, error) {
+	for i, a := range args {
 		if a == "-f" && strings.Contains(args[i+1], string(filepath.Separator)+"compose-") {
 			b, err := os.ReadFile(args[i+1])
 			if err != nil {
-				return "", err, true
+				return "", err
 			}
 			for _, l := range strings.Split(string(b), "\n") {
 				if v, ok := strings.CutPrefix(l, "    image: "); ok {
-					if ref, err = strconv.Unquote(v); err != nil {
-						return "", err, true
-					}
+					return strconv.Unquote(v)
 				}
 			}
 		}
 	}
-	if d.refuses[d.images[ref]] {
-		return "Error: adapting config using caddyfile: something", exitStatus(validateRefused), true
-	}
-	return "Valid configuration\n", nil, true
+	return "", errors.New("validate has no image override")
 }
 
 func (c updContainer) inspectID(name string) string {

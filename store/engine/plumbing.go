@@ -115,6 +115,7 @@ type PageGate interface {
 	CheckNow(ctx context.Context) GateState
 	Suspend()
 	Resume()
+	SetJournalReadable(readable bool)
 }
 
 // cantTell is a check that couldn't tell (Tinyauth or Caddy not answering,
@@ -245,8 +246,13 @@ func (e *Engine) judgeGate(ctx context.Context, op *Op) error {
 // put-back, so the failed version's answer doesn't keep the page off for an
 // hour (the gate's next check).
 func (e *Engine) gateAfterPutBack(ctx context.Context, op *Op, gate PageGate, err error) {
-	e.logf(op.ID, "→ the Store page's check after the put-back: %s", gateWords(gate.CheckNow(ctx).word()))
-	if err == nil {
+	if e.stopping() {
+		return
+	}
+	c, cancel := e.untilStopping(ctx)
+	defer cancel()
+	e.logf(op.ID, "→ the Store page's check after the put-back: %s", gateWords(gate.CheckNow(c).word()))
+	if err == nil && c.Err() == nil {
 		gate.Resume()
 	}
 }
@@ -304,11 +310,11 @@ const (
 // has ExitCode -1. compose run exits with its container's status.
 type exitCoder interface{ ExitCode() int }
 
-// validateCaddy is rule 4.5: with the candidate on Caddy's tag and the old
-// Caddy still running, its live config validated by the new image (compose
+// validateCaddy is rule 4.5: while the old Caddy still runs, its live config
+// is validated by the recorded candidate image (compose
 // run, setup.sh's command in the image's shell, so its environment and
-// mounts are the service's own); on a refusal, again with the old image (a scratch override naming
-// its rollback tag). Either way a refusal is put back with nothing stopped:
+// mounts are the service's own). On refusal, the recorded old image tries
+// the same config. Either way a refusal is put back with nothing stopped:
 // failed last time when the old image passes, `update` when both refuse. A
 // validate that can't tell (caddyValidates) is put back too, the entry left
 // `update` with those words, never failed last time; an engine stop during
@@ -316,8 +322,13 @@ type exitCoder interface{ ExitCode() int }
 // logged (rule 9).
 func (e *Engine) validateCaddy(ctx context.Context, op *Op) error {
 	run := op.Update
-	first := e.caddyValidates(ctx, run.Entry, "")
+	first := e.caddyValidates(ctx, run.Entry, run.Candidate)
 	if first == validatePasses {
+		id, ok, err := e.imageID(ctx, run.Ref)
+		if err != nil || !ok || id != run.Candidate {
+			run.Reason = string(errCaddyRefMoved)
+			return errCaddyRefMoved
+		}
 		return e.step(op, "Caddy's config validates with the new image")
 	}
 	if e.stopping() {
@@ -327,7 +338,7 @@ func (e *Engine) validateCaddy(ctx context.Context, op *Op) error {
 		run.Reason = string(errValidateNew)
 		return errValidateNew
 	}
-	switch e.caddyValidates(ctx, run.Entry, run.Rollback) {
+	switch e.caddyValidates(ctx, run.Entry, run.Running) {
 	case validatePasses:
 		run.Failed = true
 		return errCaddyRefuses
@@ -347,14 +358,15 @@ func (e *Engine) validateCaddy(ctx context.Context, op *Op) error {
 
 // What a validate that can't tell says (cantTell: the entry stays update).
 const (
-	errValidateNew = cantTell("couldn't tell whether Caddy's config validates with the new image (Docker or compose didn't run the validate to its end in the image's shell, or it was cut short), so nothing was stopped")
-	errValidateOld = cantTell("couldn't tell whether Caddy's config validates: the new image refused it, but Docker or compose didn't run the old image's validate to its end in its shell (or it was cut short), so nothing was stopped")
+	errValidateNew   = cantTell("couldn't tell whether Caddy's config validates with the new image (Docker or compose didn't run the validate to its end in the image's shell, or it was cut short), so nothing was stopped")
+	errValidateOld   = cantTell("couldn't tell whether Caddy's config validates: the new image refused it, but Docker or compose didn't run the old image's validate to its end in its shell (or it was cut short), so nothing was stopped")
+	errCaddyRefMoved = fixedErr("Caddy's reference no longer names the candidate that was validated, so nothing was stopped")
 )
 
 // caddyValidates runs one validate (validateScript, in the image's /bin/sh as
 // the one-off's entrypoint, with the service's own environment and mounts),
-// with image named by a scratch override ("": the candidate on Caddy's own
-// tag), bounded (validateTimeout) and cut short by an engine stop. It passes
+// with the immutable image ID in a scratch override, bounded (validateTimeout)
+// and cut short by an engine stop. It passes
 // when the validate exits 0, and refuses only on validateRefused. Anything
 // else can't tell: no exit status (docker not run, the validate killed by its
 // bound or a stop), compose's own 1 (its errors, an image with no /bin/sh),
@@ -363,21 +375,18 @@ const (
 // written.
 func (e *Engine) caddyValidates(ctx context.Context, ent UpdateEntry, image string) validated {
 	svc := ent.Services[0]
-	args := ent.composeArgs()
-	if image != "" {
-		scratch, err := e.scratchOverride(ent, []string{svc}, image)
-		if err != nil {
-			return validateCantTell
-		}
-		defer os.Remove(scratch)
-		args = append(args, "-f", scratch)
+	scratch, err := e.scratchOverride(ent, []string{svc}, image)
+	if err != nil {
+		return validateCantTell
 	}
-	args = append(args, "run", "--rm", "--no-deps", "-T", pullNever, "--entrypoint", "/bin/sh", svc, "-c", validateScript)
+	defer os.Remove(scratch)
+	args := ent.composeArgs()
+	args = append(args, "-f", scratch, "run", "--rm", "--no-deps", "-T", pullNever, "--entrypoint", "/bin/sh", svc, "-c", validateScript)
 	c, cancel := e.untilStopping(ctx)
 	defer cancel()
 	c, cancelBound := context.WithTimeout(c, e.validateTimeout())
 	defer cancelBound()
-	_, err := e.Run.Run(c, "docker", args...)
+	_, err = e.Run.Run(c, "docker", args...)
 	var st exitCoder
 	switch {
 	case err == nil:
@@ -405,14 +414,18 @@ func (e *Engine) plumbingApplied(ctx context.Context, op *Op) {
 // fall back to starting the existing container, or its health check failed.
 func (e *Engine) gateAfterApply(ctx context.Context, op *Op) {
 	gate := e.tinyauthGate(op.Apply.Entry)
-	if gate == nil {
+	if gate == nil || e.stopping() {
 		return
 	}
-	switch gate.CheckNow(ctx) {
+	c, cancel := e.untilStopping(ctx)
+	defer cancel()
+	switch gate.CheckNow(c) {
 	case GateOff:
 		e.applyWarn(op, "the Store page's check finds an OAuth or LDAP setting or a config file in Tinyauth now, so the page is off")
 	case GateCantTell:
 		e.applyWarn(op, "the Store page's check couldn't read Tinyauth's settings now, so the page is off until it can")
 	}
-	gate.Resume()
+	if c.Err() == nil {
+		gate.Resume()
+	}
 }

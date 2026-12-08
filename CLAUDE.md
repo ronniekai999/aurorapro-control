@@ -165,6 +165,7 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (container updates 1.3). The page stays closed during each Tinyauth container change
   and put-back. Ordinary checks cannot reopen it during that time. A failed put-back
   keeps it closed pending recovery or abandonment, including across an engine restart.
+  An unreadable journal also keeps the page closed until a later recovery can read it.
   The engine also checks
   right before a page install, remove, discard or tile key (on its own lifetime and bound;
   only a check that found local users only lets it run): an OAuth or LDAP setting, a
@@ -492,16 +493,19 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   monitoring entries' is running without a restart for 60 s. A put-back of AutoKuma
   after its new version may have run warns that any monitors it deleted can be made again
   from its files, and deleted monitors lose their history. Caddy (rule 4.5): before
-  anything stops, its live config is validated with the candidate on its tag while the
-  old Caddy runs: setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
+  anything stops, the live config is validated using the recorded candidate's immutable
+  Docker image ID while the old Caddy runs. A scratch override passes that ID to
+  Compose. The command is setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
   caddyfile` in the image's own shell (`docker compose run --rm --no-deps -T
   --pull=never --entrypoint /bin/sh caddy -c` with `validateScript`; its output never
   read or logged), which turns caddy validate's refusal, its exit 1, into 86 (Ronnie,
   Dec 8): compose's own errors exit 1 too (no daemon, no such image or service, a file
   it can't read, a container it can't start, an image with no `/bin/sh`) and the docker
   CLI's 125 to 127 (compose 5.8.1, measured Dec 8), while compose hands a container's
-  status through as it is. On a refusal, again with the old image (the scratch override
-  naming the rollback tag); either way it's put back with nothing stopped, the entry
+  status through as it is. On refusal the same command uses the recorded old image ID.
+  After a pass, the engine checks that the service's tag still names the validated
+  candidate before trying to recreate the service. A refusal puts the update back
+  with nothing stopped. The entry reads
   `failed last time` when the old image passes and `update` ("Caddy's config doesn't
   validate") when both refuse. Each validate gets 2 minutes (`ValidateTimeout`) and an
   engine stop cuts it short; only 86 is a refusal: a validate cut short, not run (no
