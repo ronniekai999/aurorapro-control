@@ -771,3 +771,122 @@ func TestTheNightlyCheckDuringARun(t *testing.T) {
 		}
 	})
 }
+
+// ---- PR #55's review, round 3 ----
+
+// The list's answer overlays a run whose end it couldn't record, so the
+// command line never says a finished run is under way.
+func TestTheListReadsARunWhoseEndItCouldntRecordAsEnded(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	path := filepath.Join(e.StateDir, updatesFile)
+	var kept []byte
+	r, err := e.UpdateAll(context.Background(), runList(t, e, "homepage"), Root, RunHooks{OpEnded: func(string) {
+		b, err := os.ReadFile(path)
+		must(t, err)
+		kept = b
+		must(t, os.Remove(path))
+		must(t, os.MkdirAll(filepath.Join(path, "x"), 0o700))
+	}})
+	must(t, err)
+	must(t, os.RemoveAll(path))
+	must(t, os.WriteFile(path, kept, 0o600))
+	u, err := e.UpdateList()
+	must(t, err)
+	for _, run := range u.Runs {
+		if run.ID == r.ID && run.State != RunDone {
+			t.Errorf("the list reads it %s", run.State)
+		}
+	}
+}
+
+// Two runs whose ends the list couldn't record both read as ended.
+func TestTwoRunsWhoseEndsCantBeRecordedBothReadEnded(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage", "beszel-agent")
+	path := filepath.Join(e.StateDir, updatesFile)
+	var kept []byte
+	broken := func(string) {
+		b, err := os.ReadFile(path)
+		must(t, err)
+		kept = b
+		must(t, os.Remove(path))
+		must(t, os.MkdirAll(filepath.Join(path, "x"), 0o700))
+	}
+	restore := func() {
+		must(t, os.RemoveAll(path))
+		must(t, os.WriteFile(path, kept, 0o600))
+	}
+	first, err := e.UpdateAll(context.Background(), runList(t, e, "homepage"), Root, RunHooks{OpEnded: broken})
+	must(t, err)
+	restore()
+	second, err := e.UpdateAll(context.Background(), runList(t, e, "beszel-agent"), Root, RunHooks{OpEnded: broken})
+	must(t, err)
+	restore()
+	for _, id := range []string{first.ID, second.ID} {
+		if r, _, _ := e.RunByID(id); r.State != RunDone {
+			t.Errorf("%s: %s", id, r.State)
+		}
+	}
+}
+
+// A run the engine's stop ends says so on the entry it didn't reach.
+func TestARunStoppedByTheEngineSaysSo(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage", "beszel-agent")
+	stop := make(chan struct{})
+	e.Stopping = stop
+	r, err := e.UpdateAll(context.Background(), runList(t, e, "homepage", "beszel-agent"), Root, RunHooks{
+		OpEnded: func(string) { close(stop) },
+	})
+	must(t, err)
+	if r.State != RunStopped || r.Entries[1].Outcome != OutcomeNotReached || !strings.Contains(r.Entries[1].Reason, "stopping") {
+		t.Errorf("%+v", r)
+	}
+}
+
+// Every entry of the Store's update list has a name a run takes: one that
+// didn't would refuse every Update all from the command line.
+func TestEveryEntryNameIsOneARunTakes(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	ents, err := e.Entries()
+	must(t, err)
+	for _, ent := range ents {
+		if !catalog.ValidID(ent.Name) {
+			t.Errorf("%q", ent.Name)
+		}
+	}
+	if len(ents) > maxRunEntries/2 {
+		t.Errorf("%d entries: the bound (%d) has too little room", len(ents), maxRunEntries)
+	}
+}
+
+// A nightly check waiting for another op's lock ends at the engine's stop
+// and at its context's end, without waiting out its poll.
+func TestANightlyCheckWaitingForTheLockEnds(t *testing.T) {
+	for _, what := range []string{"stop", "context"} {
+		t.Run(what, func(t *testing.T) {
+			e, _, _ := runFixture(t, "homepage")
+			e.nightlyPoll = time.Hour
+			stop := make(chan struct{})
+			e.Stopping = stop
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			done := make(chan error, 1)
+			go func() { done <- e.NightlyCheck(ctx) }()
+			time.Sleep(20 * time.Millisecond)
+			if what == "stop" {
+				close(stop)
+			} else {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Error("no error")
+				}
+			case <-time.After(5 * time.Second):
+				t.Error("it waited out its poll")
+			}
+		})
+	}
+}

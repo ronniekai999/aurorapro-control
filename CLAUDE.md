@@ -578,8 +578,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   reason}]}`) is in `updates.json`'s `runs`, kept a week after it ends as its ops'
   copies are, and `GET /v1/ops/{run id}` answers it on the main socket (not yet the
   proposer's: Lumi starts no run before step 3.1). Its list is refused, nothing recorded,
-  unless each name is an entry's name (`catalog.ValidID`) and there are at most 64, so
-  its record never holds the caller's own text. It holds the engine's one-op lock from
+  unless each name has an App ID's shape (`catalog.ValidID`, as every entry's name has:
+  a test pins it) and there are at most 64, so what its record keeps of the caller's
+  text is bounded (a name off the list is recorded `skipped`). It holds the engine's one-op lock from
   its start to its end, so every other op, review, Check now and recover answers busy
   meanwhile (`aurora-store updates` names a run under way), and a nightly check that
   comes then, or that was waiting for another op's lock when the run took it, is
@@ -601,7 +602,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `stopped`, each entry with an op taking its outcome from that op (each op names its run
   from its first save). Each run whose end the list couldn't record still reads as it
   ended from this engine (`GET /v1/ops/{run id}`), until recover records that end (an
-  engine restart forgets it: recover then marks it `stopped`). The API holds each of the
+  engine restart forgets it: recover then marks it `stopped`); `GET /v1/updates` reads
+  it so too. An entry the engine's stop kept the run from reads `not reached` with the
+  reason "the engine was stopping". The API holds each of the
   run's ops in its set of running ops from its start (`RunHooks`: before the run writes
   its record), so Activity reads it as running, as a lone update's op, but for the
   moment between the op's first journal saves and its hold (`heldAround`), and tracks

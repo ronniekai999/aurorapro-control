@@ -19,9 +19,13 @@ import (
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
-// maxRunEntries bounds a run's list: more than the Store's update list could
-// ever hold.
+// maxRunEntries bounds a run's list: twice the Store's update list today
+// (TestEveryEntryNameIsOneARunTakes keeps that room).
 const maxRunEntries = 64
+
+// reasonStopping is an entry's reason when the engine's stop ended the run
+// before it.
+const reasonStopping = "the engine was stopping"
 
 const runKind = "update_all"
 
@@ -158,6 +162,7 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 	for i := range run.Entries {
 		o := &run.Entries[i]
 		if e.stopping() {
+			o.Reason = reasonStopping
 			run.State = RunStopped
 			break
 		}
@@ -201,6 +206,7 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 		switch {
 		case o.Op == "" && e.stopping():
 			// ready()'s refusal while stopping isn't a skip.
+			o.Reason = reasonStopping
 			run.State = RunStopped
 		case o.Op == "":
 			o.Outcome, o.Reason, stop = OutcomeSkipped, skipWords(err), false
@@ -424,10 +430,6 @@ func (e *Engine) RunByID(id string) (Run, bool, error) {
 	return Run{}, false, nil
 }
 
-// stopStaleRuns marks every run still running stopped (called by recover,
-// with the lock held: a run holds it from its start to its end, so one
-// recover finds running was cut short by a crash). Each entry with an op of
-// the run takes its outcome from that op as recover left it.
 // endedRun is a run this engine ended whose end the list couldn't record.
 func (e *Engine) endedRun(id string) (Run, bool) {
 	e.endedMu.Lock()
@@ -439,6 +441,11 @@ func (e *Engine) endedRun(id string) (Run, bool) {
 	return r, ok
 }
 
+// stopStaleRuns marks every run still running stopped (called by recover,
+// with the lock held: a run holds it from its start to its end, so one
+// recover finds running was cut short by a crash). Each entry with an op of
+// the run takes its outcome from that op as recover left it; a run this
+// engine ended (endedRuns) is recorded as it ended.
 func (e *Engine) stopStaleRuns() error {
 	u, err := e.readUpdates()
 	if err != nil {

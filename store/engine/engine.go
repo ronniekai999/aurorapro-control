@@ -99,7 +99,7 @@ type Engine struct {
 	runActive        atomic.Bool
 	nightlySkippedAt atomic.Int64
 	// endedRuns holds each run this engine ended whose end the list
-	// couldn't record, by id, until recover records it (lastRun's map).
+	// couldn't record, by id, until recover records it.
 	endedMu   sync.Mutex
 	endedRuns map[string]Run
 	// nightlyPoll is how often a nightly check waiting for another op's

@@ -92,9 +92,6 @@ func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 	}, now, nil
 }
 
-// NightlyCheck is the scheduled check (rule 1): it waits for an op to end,
-// then checks, then cleans up (rule 7). It's skipped, saying why, while an
-// op wasn't finished or put back (ready()).
 // lockForNightly takes the engine's lock for the nightly check, waiting
 // for another op's end, but never for an Update all run's (step 1.4): one
 // under way, or one that takes the lock while the check waits, skips the
@@ -129,11 +126,17 @@ func (e *Engine) lockForNightly(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-e.Stopping:
+			return errNotNow
 		case <-time.After(poll):
 		}
 	}
 }
 
+// NightlyCheck is the scheduled check (rule 1): it waits for an op to end,
+// then checks, then cleans up (rule 7). It's skipped, saying why, while an
+// op wasn't finished or put back (ready()), or while an Update all run holds
+// the lock (lockForNightly).
 func (e *Engine) NightlyCheck(ctx context.Context) error {
 	if err := e.lockForNightly(ctx); err != nil {
 		return err

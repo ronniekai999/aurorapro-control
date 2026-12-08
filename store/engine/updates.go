@@ -387,6 +387,11 @@ func (e *Engine) UpdateList() (Updates, error) {
 	if err != nil {
 		return u, err
 	}
+	for i, r := range u.Runs {
+		if ended, ok := e.endedRun(r.ID); ok && r.State == RunRunning {
+			u.Runs[i] = ended // it ended; the list couldn't record that
+		}
+	}
 	e.checks.mu.Lock()
 	if !e.checks.started.IsZero() {
 		u.Checking, u.Started = true, e.checks.started

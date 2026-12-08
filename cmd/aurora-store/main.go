@@ -1085,7 +1085,7 @@ func followRun(id string) error {
 			}
 			return fmt.Errorf("the run stopped at %s: see aurora-store status %s (run %s)", outcomeLine(o), o.Op, id)
 		}
-		return fmt.Errorf("the run stopped before its last entry; the lines above say why (aurora-store status %s shows the run)", id)
+		return fmt.Errorf("the run stopped; the lines above say why (aurora-store status %s shows the run)", id)
 	}
 }
 
