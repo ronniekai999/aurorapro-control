@@ -131,8 +131,11 @@ type Engine struct {
 	// engine's lock and before it clears its mark.
 	checkUnlocked func()
 	ownerUID      int
+	// precheckFor is rule 4.1's bound in tests (0: updatePrecheck).
+	precheckFor time.Duration
 	// ranSince is when an update's wait first saw each container running
-	// (ranFor), by service and restart count; used with mu held.
+	// (ranFor), by service and run (its restart count and StartedAt); used
+	// with mu held.
 	ranSince map[string]time.Time
 
 	// Test seams: crash makes a step return as if the process died there

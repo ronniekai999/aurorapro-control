@@ -51,6 +51,22 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 			status, code = "exited", 1
 		}
 		return fmt.Sprintf("%d %s %d\n", c.restarts, status, code), nil, true
+	case args[0] == "inspect" && len(args) > 4 && args[4] == runFormat:
+		if other, ok := d.answerAs[last]; ok {
+			last = other // Docker read the name as the start of another's id
+		}
+		c, ok := d.containers[last]
+		if !ok {
+			return noSuch()
+		}
+		status, started := "running", c.started
+		if !c.running {
+			status = "exited"
+		}
+		if started == "" {
+			started = "2026-12-07T00:00:00Z"
+		}
+		return fmt.Sprintf("%q %d %q %q\n", "/"+last, c.restarts, status, started), nil, true
 	case args[0] == "inspect" && len(args) > 4 && args[4] == "{{json .NetworkSettings.Ports}}":
 		if _, ok := d.containers[last]; !ok {
 			return noSuch()
@@ -144,7 +160,12 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		if !ok {
 			return noSuch()
 		}
-		c.running = true
+		if !c.running {
+			// Docker records StartedAt at every start; RestartCount counts only
+			// its restart policy's restarts (a docker start resets it).
+			d.seq++
+			c.running, c.restarts, c.started = true, 0, fmt.Sprintf("2026-12-07T01:00:%02dZ", d.seq)
+		}
 		d.containers[last] = c
 		return last + "\n", nil, true
 	case args[0] == "compose" && hasArg(args, "up"):
@@ -338,12 +359,16 @@ func (d *updDocker) composeUp(args []string) (string, error, bool) {
 			// Compose leaves an up-to-date container as it is, starting it
 			// when it's stopped (its dry run's Starting and Started): it makes
 			// one afresh only when the image or the settings differ.
-			c.running = true
+			if !c.running {
+				d.seq++
+				c.running, c.restarts, c.started = true, 0, fmt.Sprintf("2026-12-07T01:00:%02dZ", d.seq)
+			}
 			d.containers[s] = c
 			continue
 		}
 		d.seq++
-		d.containers[s] = updContainer{image: ref, id: id, hash: d.hashes[s], running: true, cid: fmt.Sprintf("c-%s-%d", s, d.seq), version: d.versions[s]}
+		d.containers[s] = updContainer{image: ref, id: id, hash: d.hashes[s], running: true, cid: fmt.Sprintf("c-%s-%d", s, d.seq), version: d.versions[s],
+			started: fmt.Sprintf("2026-12-07T01:00:%02dZ", d.seq)}
 	}
 	if dry {
 		// Compose's dry run names a container a cut-short recreate left in
@@ -647,6 +672,36 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 			},
 			run:  func(s EntryState) (string, string, string) { return "ghost", s.Running, s.Candidate },
 			want: string(errSettingsUnknown)},
+		// Docker reads a name it doesn't know as the start of an id: a
+		// docker stop, start or rm of a container named "cafe" that isn't
+		// there names another container whose id starts so (the plan's 1.2
+		// lows, item 8). Refused before any docker command names it.
+		{name: "a container named like an id",
+			set: func(e *Engine, _ *updDocker, _ *updProbe) {
+				must(t, os.MkdirAll(e.appDir("cafe"), 0o755))
+				must(t, os.WriteFile(e.recordPath("cafe"), []byte(`{"app":"cafe"}`), 0o600))
+			},
+			run:  func(s EntryState) (string, string, string) { return "cafe", s.Running, s.Candidate },
+			want: string(errIDLike)},
+		// Each reference on its own (the 1.2 lows' review, L3): the one
+		// its compose files name (an update to another reference), and the
+		// one its container was made from.
+		{name: "a compose reference like an id",
+			set: func(_ *Engine, d *updDocker, _ *updProbe) {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				d.compose["homepage"] = "abcdef"
+			},
+			want: string(errIDLike)},
+		{name: "a container made from a reference like an id",
+			set: func(_ *Engine, d *updDocker, _ *updProbe) {
+				d.mu.Lock()
+				defer d.mu.Unlock()
+				c := d.containers["homepage"]
+				d.images["abcdef"], c.image = c.id, "abcdef"
+				d.containers["homepage"] = c
+			},
+			want: string(errIDLike)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, d, p, oldID := updateFixture(t)
@@ -668,7 +723,20 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 			if d.image("example.com/homepage:latest") != oldID || d.callIndex([]string{" tag "}, "candidate") >= 0 {
 				t.Error("a refusal moved a tag")
 			}
+			if name == "cafe" && d.callIndex([]string{"cafe"}, "") >= 0 {
+				t.Error("a docker command named a container whose name reads as an id")
+			}
 		})
+	}
+}
+
+func TestIDLikeNamesAreThoseDockerCouldReadAsAnID(t *testing.T) {
+	for s, want := range map[string]bool{"cafe": true, "0123abcdef": true, "sha256:" + hh("a"): true, "sha256:ab": true,
+		"sonarr": false, "speedtest-tracker": false, "CAFE": false, "cafe-1": false, "abcdef:latest": false,
+		"lscr.io/linuxserver/sonarr:latest": false, "aurora-store/rollback:cafe-op": false, "": false} {
+		if idLike(s) != want {
+			t.Errorf("idLike(%q) = %v", s, !want)
+		}
 	}
 }
 
@@ -1143,7 +1211,7 @@ func TestANameTheRecordCantHoldIsRefusedOrSetAside(t *testing.T) {
 		fd, err := openDirNoLinks(dir)
 		must(t, err)
 		defer syscall.Close(fd)
-		if _, _, err := listCopies(fd, CopyRow{Whole: true}); err == nil || err.Error() != string(errBadName) {
+		if _, _, err := listCopies(context.Background(), fd, CopyRow{Whole: true}); err == nil || err.Error() != string(errBadName) {
 			t.Errorf("got %v", err)
 		}
 	})
@@ -1254,7 +1322,7 @@ func TestAWholeCopyLeavesOutADesktopsCacheAndSkipsWhatIsntAFile(t *testing.T) {
 	fd, err := openDirNoLinks(dir)
 	must(t, err)
 	defer syscall.Close(fd)
-	files, skipped, err := listCopies(fd, CopyRow{Whole: true, Skip: []string{".cache"}})
+	files, skipped, err := listCopies(context.Background(), fd, CopyRow{Whole: true, Skip: []string{".cache"}})
 	must(t, err)
 	var got []string
 	for _, f := range files {
@@ -1265,6 +1333,139 @@ func TestAWholeCopyLeavesOutADesktopsCacheAndSkipsWhatIsntAFile(t *testing.T) {
 	}
 	if strings.Join(skipped, ",") != "fifo,link" {
 		t.Errorf("skipped %v", skipped)
+	}
+}
+
+// Rule 4.1's checks run within one bound (20 s), so a write on the
+// proposer's socket answers inside its 30 s: the walk of a settings folder
+// and the room check are inside it too, not only the docker commands (the
+// plan's 1.2 lows, item 5: a large desktop folder could take past it). Once
+// the bound has passed, the walk stops and room isn't asked; nothing is
+// journaled.
+func TestTheChecksBeforeTheStopStopReadingAFolderAtTheirBound(t *testing.T) {
+	e, d, _, _, oldID := copyFixture(t)
+	e.precheckFor = time.Nanosecond // passed by the time the folders are read
+	asked := false
+	e.freeSpace = func(string) (uint64, error) { asked = true; return 1 << 40, nil }
+	s := stateOf(t, e, "sonarr")
+	_, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
+	if !errors.Is(err, errSlowFolder) {
+		t.Fatalf("got %v", err)
+	}
+	if asked {
+		t.Error("room was asked after the bound")
+	}
+	if ops := updateOps(t, e); len(ops) != 0 {
+		t.Errorf("a refusal journaled %d ops", len(ops))
+	}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if c := d.container(svc); c.id != oldID || !c.running {
+			t.Errorf("%s: %+v", svc, c)
+		}
+	}
+}
+
+// countdown is a context whose Err reads as done from its n+1st look on:
+// rule 4.1's bound running out partway through a folder's walk, at a point
+// the test chooses. It counts its looks.
+type countdown struct {
+	context.Context
+	n, looks int
+}
+
+func (c *countdown) Err() error {
+	c.looks++
+	if c.looks > c.n {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func newCountdown(n int) *countdown { return &countdown{Context: context.Background(), n: n} }
+
+// manyFolders is a settings folder of 50 folders of 10 files each (a whole
+// row's: a desktop draft's), with an "a.db" and a "b.db" at its top.
+func manyFolders(t *testing.T) (dir string, fd int) {
+	t.Helper()
+	dir = t.TempDir()
+	for i := range 50 {
+		sub := filepath.Join(dir, fmt.Sprintf("d%02d", i))
+		must(t, os.MkdirAll(sub, 0o755))
+		for j := range 10 {
+			must(t, os.WriteFile(filepath.Join(sub, fmt.Sprintf("f%d", j)), []byte("x"), 0o600))
+		}
+	}
+	for _, n := range []string{"a.db", "b.db"} {
+		must(t, os.WriteFile(filepath.Join(dir, n), []byte("db"), 0o600))
+	}
+	fd, err := openDirNoLinks(dir)
+	must(t, err)
+	t.Cleanup(func() { syscall.Close(fd) })
+	return dir, fd
+}
+
+// The walk of a settings folder stops at the first look after rule 4.1's
+// bound has run out, wherever it is: in a whole row's walk, in a row's
+// listed files, in its patterns (the 1.2 lows' review, L1: only the look
+// after the walk was pinned).
+func TestAFoldersWalkStopsWhereTheBoundRunsOut(t *testing.T) {
+	_, fd := manyFolders(t)
+	for _, c := range []struct {
+		name string
+		row  CopyRow
+		n    int
+	}{
+		{"a whole row, mid-walk", CopyRow{Whole: true}, 100},
+		{"listed files", CopyRow{Files: []string{"a.db", "b.db"}}, 0},
+		{"patterns, none matching", CopyRow{Globs: []string{"*.sqlite"}}, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := newCountdown(c.n)
+			if _, _, err := listCopies(ctx, fd, c.row); !errors.Is(err, errSlowFolder) {
+				t.Fatalf("got %v", err)
+			}
+			if ctx.looks != c.n+1 {
+				t.Errorf("it went on past the bound: %d looks, the bound ran out at %d", ctx.looks, c.n+1)
+			}
+		})
+	}
+}
+
+// After the walk, rule 4.1 goes through the folders the listed files are in
+// (each once: a map, not a list searched for each of 100,000 files, which
+// took minutes on a desktop's folder; the 1.2 lows' review, M1), opening
+// each for its filesystem and the rename check. Both passes stop at the
+// first look after the bound has run out.
+func TestTheFoldersPassStopsWhereTheBoundRunsOut(t *testing.T) {
+	_, fd := manyFolders(t)
+	files, _, err := listCopies(context.Background(), fd, CopyRow{Whole: true})
+	must(t, err)
+	if len(files) != 502 {
+		t.Fatalf("listed %d files", len(files))
+	}
+	for _, c := range []struct {
+		name   string
+		n      int
+		visits int
+	}{
+		{"while it gathers the folders", len(files) / 2, 0},
+		{"while it opens them", len(files) + 3, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := newCountdown(c.n)
+			visits := 0
+			_, err := folderDevs(ctx, fd, files, func(int, uint64) error { visits++; return nil })
+			if !errors.Is(err, errSlowFolder) || visits != c.visits {
+				t.Errorf("got %v after %d folders, want the bound's refusal after %d", err, visits, c.visits)
+			}
+		})
+	}
+	// Without the bound: every folder once, "." first, each with its
+	// filesystem.
+	var opened int
+	devs, err := folderDevs(context.Background(), fd, files, func(int, uint64) error { opened++; return nil })
+	if err != nil || opened != 51 || len(devs) != 51 {
+		t.Errorf("%v: %d opened, %d read", err, opened, len(devs))
 	}
 }
 
@@ -1496,13 +1697,178 @@ func TestARestoreListsAWholeFolderPastTheCopysLimit(t *testing.T) {
 	fd, err := openDirNoLinks(dir)
 	must(t, err)
 	defer syscall.Close(fd)
-	if _, _, err := listCopies(fd, CopyRow{Whole: true}); !errors.Is(err, errTooBig) {
+	if _, _, err := listCopies(context.Background(), fd, CopyRow{Whole: true}); !errors.Is(err, errTooBig) {
 		t.Errorf("a copy: %v", err)
 	}
 	var odd []string
 	files, _, err := listCopiesTo(fd, CopyRow{Whole: true}, &odd)
 	if err != nil || len(files) != 1 {
 		t.Errorf("a restore: %v %v", files, err)
+	}
+}
+
+// onAnotherDisk makes the folder dir, and every folder in it, read as
+// another filesystem (fsOf), as a mount there would (Plex's Library on
+// another disk); the tests can't mount one.
+func onAnotherDisk(t *testing.T, dir string) {
+	t.Helper()
+	inodes := map[uint64]bool{}
+	must(t, filepath.WalkDir(dir, func(p string, de os.DirEntry, err error) error {
+		if err != nil || !de.IsDir() {
+			return err
+		}
+		var st syscall.Stat_t
+		must(t, syscall.Stat(p, &st))
+		inodes[uint64(st.Ino)] = true
+		return nil
+	}))
+	real := fsOf
+	t.Cleanup(func() { fsOf = real })
+	fsOf = func(fd int) (uint64, error) {
+		var st syscall.Stat_t
+		if err := syscall.Fstat(fd, &st); err != nil {
+			return 0, err
+		}
+		if inodes[uint64(st.Ino)] {
+			return uint64(st.Dev) ^ 0xfeed, nil
+		}
+		return real(fd)
+	}
+}
+
+// Room is counted on the filesystem each listed file's folder is on: a
+// mount inside the settings folder (Plex's Library on another disk) that
+// can't hold its files with 5 GiB left over is refused before anything
+// stops (rule 4.1), while the settings folder's and the journal's own disk
+// has room. Counted by the settings folder alone, it passed, and a full
+// nested disk was found only mid-restore (the plan's 1.2 lows, item 15).
+func TestRoomIsCountedOnAMountInsideTheSettingsFolder(t *testing.T) {
+	e, d, _, appdata, oldID := plexFixture(t)
+	lib := filepath.Join(appdata, "plex", "Library")
+	onAnotherDisk(t, lib)
+	var asked []string
+	e.freeSpace = func(path string) (uint64, error) {
+		asked = append(asked, path)
+		if strings.HasPrefix(path, lib) {
+			return copyMargin, nil // its files don't fit with the margin
+		}
+		return 1 << 40, nil
+	}
+	s := stateOf(t, e, "plex")
+	_, err := e.Update(context.Background(), "plex", s.Running, s.Candidate, Root, nil)
+	if !errors.Is(err, errNoRoom) {
+		t.Fatalf("got %v (asked %v)", err, asked)
+	}
+	if ops := updateOps(t, e); len(ops) != 0 {
+		t.Errorf("a refusal journaled %d ops", len(ops))
+	}
+	if c := d.container("plex"); c.id != oldID || !c.running {
+		t.Errorf("plex: %+v", c)
+	}
+}
+
+// The same for a restore (rule 5.1): a mount inside the settings folder
+// short of what the restore writes there, with restoreFloor left over, is
+// refused before anything is written or set aside, and the op ends
+// rollback_failed with the app stopped, rather than meeting ENOSPC halfway
+// through the folder.
+func TestARestoreCountsRoomOnAMountInsideTheSettingsFolder(t *testing.T) {
+	e, d, p, appdata, _ := plexFixture(t)
+	dir := filepath.Join(appdata, "plex")
+	lib := filepath.Join(dir, "Library")
+	onAnotherDisk(t, lib)
+	d.onUp = func(svcs []string) {
+		if d.containers["plex"].id != iid("e") {
+			return
+		}
+		for _, f := range stackRows["plex"].Files {
+			must(t, os.WriteFile(filepath.Join(dir, f), []byte("v2"), 0o644))
+		}
+	}
+	failNew(p, d, "plex")
+	e.freeSpace = func(path string) (uint64, error) {
+		if d.container("plex").id == iid("e") && strings.HasPrefix(path, lib) {
+			return restoreFloor, nil // no room for what it writes back there
+		}
+		return 1 << 40, nil
+	}
+	lines := logLines(e)
+	s := stateOf(t, e, "plex")
+	op, err := e.Update(context.Background(), "plex", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rollback_failed" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	for _, f := range stackRows["plex"].Files {
+		if got := read(t, filepath.Join(dir, f)); got != "v2" {
+			t.Errorf("%s holds %q: written before the refusal", f, got)
+		}
+	}
+	if len(op.Update.SetAside) != 0 {
+		t.Errorf("set aside before the refusal: %v", op.Update.SetAside)
+	}
+	if !hasLine(*lines, "plex's copies couldn't be restored: "+string(errNoRestoreRoom)) {
+		t.Errorf("the op's log: %q", *lines)
+	}
+	if d.container("plex").running {
+		t.Error("plex was left running on files it wasn't restored to")
+	}
+}
+
+// A folder a copied file is in that's still there, but whose owner, group or
+// mode the new version changed, is set back to the recorded ones: the old
+// version may not be able to open its databases' folder otherwise, as with
+// a file's (the plan's 1.2 lows, item 2). Both a folder a restored file is
+// written into (Plex Media Server, its Preferences.xml changed) and one
+// whose files are all as copied (the databases' folder).
+func TestARestoreSetsBackAFoldersOwnerGroupAndMode(t *testing.T) {
+	e, d, p, appdata, _ := plexFixture(t)
+	dir := filepath.Join(appdata, "plex")
+	pms := filepath.Join(dir, plexDB)
+	dbDir := filepath.Join(pms, "Plug-in Support", "Databases")
+	for _, f := range []string{pms, dbDir} {
+		must(t, os.Chmod(f, 0o750))
+	}
+	var before syscall.Stat_t
+	must(t, syscall.Stat(dbDir, &before))
+	root := os.Getuid() == 0
+	d.onUp = func(svcs []string) {
+		if d.containers["plex"].id != iid("e") {
+			return
+		}
+		must(t, os.WriteFile(filepath.Join(pms, "Preferences.xml"), []byte("v2"), 0o644))
+		for _, f := range []string{pms, dbDir} {
+			must(t, os.Chmod(f, 0o700))
+			if root {
+				must(t, os.Chown(f, 4321, 4321))
+			}
+		}
+	}
+	failNew(p, d, "plex")
+	lines := logLines(e)
+	s := stateOf(t, e, "plex")
+	op, err := e.Update(context.Background(), "plex", s.Running, s.Candidate, Root, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	// What the new version had left is in the op's log (the 1.2 lows'
+	// review, L5): set back, it's otherwise lost.
+	was := fmt.Sprintf("%d:%d 0700", before.Uid, before.Gid)
+	if root {
+		was = "4321:4321 0700"
+	}
+	want := fmt.Sprintf("plex's folder Library/Application Support/Plex Media Server/Plug-in Support/Databases back to %d:%d 0750 (the new version had left it %s)", before.Uid, before.Gid, was)
+	if !hasLine(*lines, want) {
+		t.Errorf("the op's log, without %q: %q", want, *lines)
+	}
+	if got := read(t, filepath.Join(pms, "Preferences.xml")); got != "v1" {
+		t.Errorf("Preferences.xml holds %q", got)
+	}
+	for _, f := range []string{pms, dbDir} {
+		var st syscall.Stat_t
+		must(t, syscall.Stat(f, &st))
+		if st.Mode&0o7777 != 0o750 || st.Uid != before.Uid || st.Gid != before.Gid {
+			t.Errorf("%s: mode %o, owner %d:%d", f, st.Mode&0o7777, st.Uid, st.Gid)
+		}
 	}
 }
 
@@ -2503,7 +2869,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.mu.Unlock()
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), "anonymous volume") ||
+			!strings.Contains(errs[0].Error(), "(rename it sonarr, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {
@@ -2515,7 +2882,8 @@ func TestAPutBackRemovesTheContainerACutShortRecreateLeft(t *testing.T) {
 		d.temps = map[string]tempContainer{temp: {service: "sonarr", dir: dir, started: true}}
 		errs := e.Recover(context.Background())
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) || !strings.Contains(errs[0].Error(), "it has run") {
+		if got.State != "rollback_failed" || len(errs) != 1 || !strings.Contains(errs[0].Error(), temp) ||
+			!strings.Contains(errs[0].Error(), "it has run, so it's left for you (docker rm it once you know what it ran on, then aurora-store recover)") {
 			t.Fatalf("%s: %v", got.State, errs)
 		}
 		if _, ok := d.temps[temp]; !ok {
@@ -2586,6 +2954,57 @@ func TestRanForCountsFromTheLastStart(t *testing.T) {
 	set(true)
 	if err := e.ranFor(ctx, "homepage"); err == nil {
 		t.Fatal("started again, it counted the run before its stop")
+	}
+	now = now.Add(11 * time.Second)
+	if err := e.ranFor(ctx, "homepage"); err != nil {
+		t.Fatalf("after its own 10 seconds: %v", err)
+	}
+}
+
+// ranFor reads a run from its own container's answer alone: docker inspect
+// falls back to the start of an id for a name it doesn't find, so a missing
+// container called "cafe" would read as running on another one's run (the
+// 1.2 lows' review, L3).
+func TestRanForIsntAnsweredForByAnotherContainer(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	now := time.Unix(0, 0)
+	e.Now = func() time.Time { return now }
+	e.RunningFor = 10 * time.Second
+	e.ranSince = map[string]time.Time{}
+	d.mu.Lock()
+	d.answerAs = map[string]string{"cafe": "homepage"} // homepage's id starts so, say
+	d.mu.Unlock()
+	for range 3 {
+		if err := e.ranFor(context.Background(), "cafe"); err == nil || !strings.Contains(err.Error(), "isn't running") {
+			t.Fatalf("got %v", err)
+		}
+		now = now.Add(20 * time.Second)
+	}
+}
+
+// A docker restart by hand between two looks can leave RestartCount where it
+// was (Docker counts only its restart policy's restarts, and a manual start
+// sets the count to 0, which it already was here), so the run is told by its
+// StartedAt too: on the count alone, the run before the restart counted
+// toward the new one (the plan's 1.2 lows, item 1).
+func TestRanForCountsADockerRestartAsANewRun(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	now := time.Unix(0, 0)
+	e.Now = func() time.Time { return now }
+	e.RunningFor = 10 * time.Second
+	e.ranSince = map[string]time.Time{}
+	ctx := context.Background()
+	if err := e.ranFor(ctx, "homepage"); err == nil {
+		t.Fatal("it ran long enough at once")
+	}
+	now = now.Add(20 * time.Second)
+	d.mu.Lock()
+	c := d.containers["homepage"]
+	c.started = "2026-12-07T02:00:00Z" // restarted between the looks: running both times, the count the same
+	d.containers["homepage"] = c
+	d.mu.Unlock()
+	if err := e.ranFor(ctx, "homepage"); err == nil {
+		t.Fatal("restarted, it counted the run before the restart")
 	}
 	now = now.Add(11 * time.Second)
 	if err := e.ranFor(ctx, "homepage"); err != nil {
@@ -3482,21 +3901,26 @@ func TestAContainerStartedTwiceDuringItsRestoreIsLeftStopped(t *testing.T) {
 }
 
 // A restore's room check counts only the copies it will write (those that
-// differ from the file in place) plus restoreFloor, in each settings folder:
-// exactly that much free restores, a byte less refuses before anything is
-// written (rule 5.1; PR #47's review: neither half was pinned).
+// differ from the file in place) plus restoreFloor, on each filesystem, and
+// the pair's two folders on one filesystem count its free space once: their
+// writes added up. Exactly that much free restores both; a byte less refuses
+// before either folder is written (rule 5.1; PR #47's review: neither half
+// was pinned; the plan's 1.2 lows, item 3: each folder counted the same free
+// space, so the pair passed with room for one).
 func TestARestoreNeedsRoomForWhatItWritesAndItsFloor(t *testing.T) {
 	for _, short := range []bool{false, true} {
 		t.Run(fmt.Sprintf("short %v", short), func(t *testing.T) {
 			e, d, p, appdata, _ := copyFixture(t)
 			migrate(t, appdata, d)
 			failNew(p, d, "sonarr")
+			lines := logLines(e)
 			e.freeSpace = func(path string) (uint64, error) {
 				if d.container("sonarr").id != iid("e") {
 					return 1 << 40, nil // rules 4.1 and 4.6
 				}
-				// Only sonarr.db differs ("v1 <svc>" in its copy, v2 in place).
-				need := uint64(len("v1 ") + len(filepath.Base(path)))
+				// Only sonarr.db differs in each ("v1 <svc>" in its copy, v2
+				// in place), and both folders are on one filesystem.
+				need := uint64(len("v1 sonarr") + len("v1 sonarr4k"))
 				if short {
 					need--
 				}
@@ -3504,15 +3928,25 @@ func TestARestoreNeedsRoomForWhatItWritesAndItsFloor(t *testing.T) {
 			}
 			s := stateOf(t, e, "sonarr")
 			op, err := e.Update(context.Background(), "sonarr", s.Running, s.Candidate, Root, nil)
-			db := read(t, filepath.Join(appdata, "sonarr", "sonarr.db"))
-			if short {
-				if err == nil || op.State != "rollback_failed" || !strings.Contains(err.Error(), "couldn't be restored") || db != "v2 sonarr" {
-					t.Errorf("update: %v (%s), sonarr.db holds %q", err, op.State, db)
+			for _, svc := range []string{"sonarr", "sonarr4k"} {
+				db := read(t, filepath.Join(appdata, svc, "sonarr.db"))
+				if short {
+					if err == nil || op.State != "rollback_failed" || !strings.Contains(err.Error(), "couldn't be restored") || db != "v2 "+svc {
+						t.Errorf("update: %v (%s), %s's sonarr.db holds %q", err, op.State, svc, db)
+					}
+					continue
 				}
-				return
+				if err == nil || op.State != "rolled_back" || db != "v1 "+svc {
+					t.Errorf("update: %v (%s), %s's sonarr.db holds %q", err, op.State, svc, db)
+				}
 			}
-			if err == nil || op.State != "rolled_back" || db != "v1 sonarr" {
-				t.Errorf("update: %v (%s), sonarr.db holds %q", err, op.State, db)
+			if short {
+				if len(op.Update.SetAside) != 0 {
+					t.Errorf("set aside before the refusal: %v", op.Update.SetAside)
+				}
+				if !hasLine(*lines, "sonarr and sonarr4k's copies couldn't be restored: "+string(errNoRestoreRoom)) {
+					t.Errorf("the op's log: %q", *lines)
+				}
 			}
 		})
 	}
