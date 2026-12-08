@@ -577,11 +577,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   kind, state: running|done|stopped, started, ended, entries: [{entry, op, outcome,
   reason}]}`) is in `updates.json`'s `runs`, kept a week after it ends as its ops'
   copies are, and `GET /v1/ops/{run id}` answers it on the main socket (not yet the
-  proposer's: Lumi starts no run before step 3.1). It holds the engine's one-op lock from
+  proposer's: Lumi starts no run before step 3.1). Its list is refused, nothing recorded,
+  unless each name is an entry's name (`catalog.ValidID`) and there are at most 64, so
+  its record never holds the caller's own text. It holds the engine's one-op lock from
   its start to its end, so every other op, review, Check now and recover answers busy
-  meanwhile, and a nightly check that comes then is skipped, the list's note naming its
-  date once the run ends (a run refused before it started notes it itself), joined to
-  any note the last check left. Each entry starts only as a lone Update could
+  meanwhile (`aurora-store updates` names a run under way), and a nightly check that
+  comes then, or that was waiting for another op's lock when the run took it, is
+  skipped, the list's note naming its date once the run ends (a run refused before it
+  started notes it itself), joined to any note the last check left. Each entry starts only as a lone Update could
   (`ready()` before each: never with the journal unable to record an op's end, or an op
   left unfinished). An entry that reads anything but `update` (`failed last time`
   included: its own Update tries it again), whose ids changed since they were read, or
@@ -595,12 +598,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   replace it), and an op journaled whose start was never told (its record's first save
   failed) is named in the run, never `skipped`. An engine stop ends the run `stopped`; a
   crash leaves it `running` until recover (the engine's start-up one included) marks it
-  `stopped`, each entry with an op taking its outcome from that op. A run whose end the
-  list couldn't record still reads as it ended from this engine (`GET /v1/ops/{run
-  id}`), and recover records that end. The API holds each of the run's ops in its set of
-  running ops from its start (`RunHooks`: before the run writes its record, as
-  `Server.start` holds an op), so Activity reads it as running, never interrupted, and
-  tracks the run's goroutine as an op's. The command line sends only the entries that
+  `stopped`, each entry with an op taking its outcome from that op (each op names its run
+  from its first save). Each run whose end the list couldn't record still reads as it
+  ended from this engine (`GET /v1/ops/{run id}`), until recover records that end (an
+  engine restart forgets it: recover then marks it `stopped`). The API holds each of the
+  run's ops in its set of running ops from its start (`RunHooks`: before the run writes
+  its record), so Activity reads it as running, as a lone update's op, but for the
+  moment between the op's first journal saves and its hold (`heldAround`), and tracks
+  the run's goroutine as an op's. The command line sends only the entries that
   read `update` (it names the `failed last time` ones it leaves out) and follows the
   run, each op's log and each entry's outcome, ending in an error when the run stopped;
   `aurora-store status <run id>` prints a run's outcomes afterwards.

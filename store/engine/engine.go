@@ -95,12 +95,18 @@ type Engine struct {
 	Gate PageGate
 	// runActive is set while an Update all run holds the lock (step 1.4): the
 	// nightly check is skipped then, and nightlySkippedAt (when it was due,
-	// Unix nanoseconds) tells the run to say so in the list's note. lastRun
-	// is the last run this engine ended, as it ended, for its follower and
-	// recover when the list couldn't record that end.
+	// Unix nanoseconds) tells the run to say so in the list's note.
 	runActive        atomic.Bool
 	nightlySkippedAt atomic.Int64
-	lastRun          atomic.Pointer[Run]
+	// endedRuns holds each run this engine ended whose end the list
+	// couldn't record, by id, until recover records it (lastRun's map).
+	endedMu   sync.Mutex
+	endedRuns map[string]Run
+	// nightlyPoll is how often a nightly check waiting for another op's
+	// lock looks again (whether a run has taken it meanwhile); nightlyMarked
+	// is a test's look between its skip mark and its second read.
+	nightlyPoll   time.Duration
+	nightlyMarked func()
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's

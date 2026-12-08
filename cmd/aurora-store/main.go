@@ -1085,7 +1085,7 @@ func followRun(id string) error {
 			}
 			return fmt.Errorf("the run stopped at %s: see aurora-store status %s (run %s)", outcomeLine(o), o.Op, id)
 		}
-		return fmt.Errorf("the run stopped before it ended (the engine stopping?); the rest weren't reached (run %s)", id)
+		return fmt.Errorf("the run stopped before its last entry; the lines above say why (aurora-store status %s shows the run)", id)
 	}
 }
 
@@ -1179,6 +1179,12 @@ func printUpdates(ctx context.Context) error {
 	}
 	if u.Checking {
 		fmt.Printf("a check is running (since %s)\n", u.Started.Local().Format("15:04"))
+	}
+	for _, r := range u.Runs {
+		if r.State == engine.RunRunning {
+			// It holds the engine's lock: every other operation answers busy.
+			fmt.Printf("An Update all run is under way: aurora-store status %s\n", r.ID)
+		}
 	}
 	if u.Checked.IsZero() {
 		fmt.Println("no check has run yet: aurora-store updates check")

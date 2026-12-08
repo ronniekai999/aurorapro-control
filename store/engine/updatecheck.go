@@ -95,22 +95,49 @@ func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 // NightlyCheck is the scheduled check (rule 1): it waits for an op to end,
 // then checks, then cleans up (rule 7). It's skipped, saying why, while an
 // op wasn't finished or put back (ready()).
-func (e *Engine) NightlyCheck(ctx context.Context) error {
-	if e.runActive.Load() {
-		// An Update all run holds the lock for hours, maybe: skipped, and the
-		// run says so in the list's note when it ends (step 1.4).
-		at := e.Now().UnixNano()
-		e.nightlySkippedAt.Store(at)
+// lockForNightly takes the engine's lock for the nightly check, waiting
+// for another op's end, but never for an Update all run's (step 1.4): one
+// under way, or one that takes the lock while the check waits, skips the
+// check, and the run says so in the list's note when it ends.
+func (e *Engine) lockForNightly(ctx context.Context) error {
+	poll := e.nightlyPoll
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	for {
 		if e.runActive.Load() {
-			return errors.New("skipped: an Update all run is under way")
+			at := e.Now().UnixNano()
+			e.nightlySkippedAt.Store(at)
+			if e.nightlyMarked != nil {
+				e.nightlyMarked()
+			}
+			if e.runActive.Load() {
+				return errors.New("skipped: an Update all run is under way")
+			}
+			// The run ended meanwhile: checked after all, unless the run
+			// already took the mark to note it.
+			if !e.nightlySkippedAt.CompareAndSwap(at, 0) {
+				return errors.New("skipped: an Update all run was under way")
+			}
 		}
-		// The run ended meanwhile: checked after all, unless the run already
-		// took the mark to note it.
-		if !e.nightlySkippedAt.CompareAndSwap(at, 0) {
-			return errors.New("skipped: an Update all run was under way")
+		if e.mu.TryLock() {
+			return nil
+		}
+		if e.stopping() {
+			return errNotNow
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(poll):
 		}
 	}
-	e.mu.Lock()
+}
+
+func (e *Engine) NightlyCheck(ctx context.Context) error {
+	if err := e.lockForNightly(ctx); err != nil {
+		return err
+	}
 	// The lock goes before the check's mark, as in CheckNow.
 	var n uint64 // 0: no check started (they're numbered from 1)
 	defer func() { e.unlockThenEnd(n) }()

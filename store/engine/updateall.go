@@ -15,7 +15,13 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
+
+// maxRunEntries bounds a run's list: more than the Store's update list could
+// ever hold.
+const maxRunEntries = 64
 
 const runKind = "update_all"
 
@@ -104,6 +110,15 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 			e.noteNightlySkipped(at)
 		}
 	}()
+	if len(list) > maxRunEntries {
+		return Run{}, fmt.Errorf("a run takes at most %d entries", maxRunEntries)
+	}
+	for _, w := range list {
+		// The run's record holds each name: never the caller's own text.
+		if !catalog.ValidID(w.Name) {
+			return Run{}, fmt.Errorf("%s isn't an entry's name", clipID(w.Name))
+		}
+	}
 	if err := e.ready(); err != nil {
 		return Run{}, err
 	}
@@ -214,18 +229,23 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 		run.State = RunDone
 	}
 	run.Ended = e.Now().UTC()
-	// Kept in memory too: a run whose end the list couldn't record still
-	// reads as ended to its follower, and recover records it as it ended.
-	ended := run
-	ended.Entries = append([]RunOutcome(nil), run.Entries...)
-	e.lastRun.Store(&ended)
 	e.runActive.Store(false)
 	note := ""
 	if at := e.nightlySkippedAt.Swap(0); at != 0 {
 		note = skippedNote(at)
 	}
 	if err := e.saveRun(run, note); err != nil {
+		// Kept in memory: it still reads as ended to its follower, and
+		// recover records it as it ended.
 		e.logf("", "! update all %s: its end couldn't be recorded in the update list (%v)", run.ID, err)
+		ended := run
+		ended.Entries = append([]RunOutcome(nil), run.Entries...)
+		e.endedMu.Lock()
+		if e.endedRuns == nil {
+			e.endedRuns = map[string]Run{}
+		}
+		e.endedRuns[run.ID] = ended
+		e.endedMu.Unlock()
 	}
 	return run, nil
 }
@@ -266,6 +286,8 @@ func readyWords(err error) string {
 		return "the engine is stopping"
 	case strings.HasPrefix(err.Error(), "the journal couldn't record"):
 		return "the journal couldn't record how an operation ended (aurora-store recover records it)"
+	case strings.HasPrefix(err.Error(), "couldn't read the journal"):
+		return "the journal couldn't be read (the engine's log says why)"
 	}
 	return "an operation wasn't finished or put back (aurora-store activity says which)"
 }
@@ -383,15 +405,7 @@ func (e *Engine) RunByID(id string) (Run, bool, error) {
 	}
 	// A run this engine ended reads as it ended even when the list couldn't
 	// record that (or can't be read now).
-	ended := func() (Run, bool) {
-		r := e.lastRun.Load()
-		if r == nil || r.ID != id {
-			return Run{}, false
-		}
-		out := *r
-		out.Entries = append([]RunOutcome(nil), r.Entries...)
-		return out, true
-	}
+	ended := func() (Run, bool) { return e.endedRun(id) }
 	u, err := e.readUpdates()
 	if err != nil {
 		if r, ok := ended(); ok {
@@ -414,10 +428,24 @@ func (e *Engine) RunByID(id string) (Run, bool, error) {
 // with the lock held: a run holds it from its start to its end, so one
 // recover finds running was cut short by a crash). Each entry with an op of
 // the run takes its outcome from that op as recover left it.
+// endedRun is a run this engine ended whose end the list couldn't record.
+func (e *Engine) endedRun(id string) (Run, bool) {
+	e.endedMu.Lock()
+	defer e.endedMu.Unlock()
+	r, ok := e.endedRuns[id]
+	if ok {
+		r.Entries = append([]RunOutcome(nil), r.Entries...)
+	}
+	return r, ok
+}
+
 func (e *Engine) stopStaleRuns() error {
 	u, err := e.readUpdates()
 	if err != nil {
-		return err
+		// No run to mark in a list that can't be read: the next check says
+		// so (it stops on such a list until a person fixes it).
+		e.logf("", "! the update list couldn't be read, so no Update all run was looked at (%v)", err)
+		return nil
 	}
 	stale := false
 	for _, r := range u.Runs {
@@ -435,10 +463,9 @@ func (e *Engine) stopStaleRuns() error {
 		if r.State != RunRunning {
 			continue
 		}
-		if last := e.lastRun.Load(); last != nil && last.ID == r.ID {
+		if last, ok := e.endedRun(r.ID); ok {
 			// It ended in this engine, but the list couldn't record that.
-			*r = *last
-			r.Entries = append([]RunOutcome(nil), last.Entries...)
+			*r = last
 			e.logf("", "→ update all %s: its end recorded", r.ID)
 			continue
 		}
@@ -458,5 +485,13 @@ func (e *Engine) stopStaleRuns() error {
 		r.State, r.Ended = RunStopped, e.Now().UTC()
 		e.logf("", "→ update all %s was cut short (the engine stopped or went down during it): marked stopped", r.ID)
 	}
-	return e.writeUpdates(u)
+	if err := e.writeUpdates(u); err != nil {
+		return err
+	}
+	e.endedMu.Lock()
+	for _, r := range u.Runs {
+		delete(e.endedRuns, r.ID) // recorded now
+	}
+	e.endedMu.Unlock()
+	return nil
 }

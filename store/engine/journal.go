@@ -233,13 +233,16 @@ func (u Undo) What() string {
 
 func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), id) }
 
-func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who) (*Op, error) {
+func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who, with ...func(*Op)) (*Op, error) {
 	if err := by.Check(); err != nil {
 		return nil, err
 	}
 	now := e.Now().UTC()
 	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + kind + "-" + app
 	op := &Op{ID: base, Kind: kind, App: app, Settings: s, By: by, State: "running", Started: now}
+	for _, f := range with {
+		f(op) // set before its first save (an update's run)
+	}
 	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
 		return nil, err
 	}

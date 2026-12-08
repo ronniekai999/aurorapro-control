@@ -176,7 +176,7 @@ func (e *Engine) updateLocked(ctx context.Context, name, running, candidate stri
 	if e.stopping() {
 		return Op{}, errNotNow
 	}
-	op, err := e.newOp("update", name, catalog.Settings{}, by)
+	op, err := e.newOp("update", name, catalog.Settings{}, by, func(op *Op) { op.Run = runID })
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
 	}

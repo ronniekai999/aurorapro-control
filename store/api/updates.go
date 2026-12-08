@@ -177,34 +177,33 @@ func (s *Server) updateAll(w http.ResponseWriter, r *http.Request) {
 	if runAll == nil {
 		runAll = s.Engine.UpdateAll
 	}
-	startedCh := make(chan string, 1)
-	errCh := make(chan error, 1)
+	// One channel, in order: a run's start always comes before its end, so a
+	// run that ended at once is still answered with its id.
+	type event struct {
+		id  string
+		err error
+	}
+	events := make(chan event, 2)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		_, err := runAll(s.Ctx, req.Entries, by, s.runHooks(func(id string) { startedCh <- id }))
-		errCh <- err
+		_, err := runAll(s.Ctx, req.Entries, by, s.runHooks(func(id string) { events <- event{id: id} }))
+		events <- event{err: err}
 	}()
-	select {
-	case id := <-startedCh:
-		reply(w, 202, RunStarted{Run: id})
-	case err := <-errCh:
-		select {
-		case id := <-startedCh:
-			// It was recorded, and ended before this read its start.
-			reply(w, 202, RunStarted{Run: id})
-			return
-		default:
-		}
-		code := 400
-		if errors.Is(err, engine.ErrBusy) {
-			code = 409
-		}
-		if err == nil {
-			err = errors.New("the run ended before it was recorded")
-		}
-		fail(w, code, err)
+	ev := <-events
+	if ev.id != "" {
+		reply(w, 202, RunStarted{Run: ev.id})
+		return
 	}
+	code := 400
+	if errors.Is(ev.err, engine.ErrBusy) {
+		code = 409
+	}
+	err = ev.err
+	if err == nil {
+		err = errors.New("the run ended before it was recorded")
+	}
+	fail(w, code, err)
 }
 
 // runHooks are a run's: started gets its id, and each op is held (read as

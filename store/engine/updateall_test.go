@@ -612,3 +612,162 @@ func TestARunChecksTheJournalBeforeEachEntry(t *testing.T) {
 		t.Errorf("the reason: %q", r.Entries[1].Reason)
 	}
 }
+
+// ---- PR #55's review, round 2 ----
+
+// A run's caller names only entries' names: anything else (no App ID's
+// shape, or a list longer than the Store's could be) refuses the run before
+// anything is recorded, so its record never carries the caller's text.
+func TestUpdateAllRefusesNamesThatArentEntryNames(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	long := make([]RunEntry, maxRunEntries+1)
+	for i := range long {
+		long[i] = RunEntry{Name: fmt.Sprintf("app%d", i)}
+	}
+	for what, list := range map[string][]RunEntry{
+		"a name with spaces": {{Name: "home page"}},
+		"a long name":        {{Name: strings.Repeat("a", 40)}},
+		"capitals":           {{Name: "Homepage"}},
+		"too many":           long,
+	} {
+		if _, err := e.UpdateAll(context.Background(), list, Root, RunHooks{}); err == nil {
+			t.Errorf("%s was taken", what)
+		}
+	}
+	u, err := e.readUpdates()
+	must(t, err)
+	if len(u.Runs) != 0 {
+		t.Errorf("a refused run was recorded: %+v", u.Runs)
+	}
+}
+
+// An update op names its run from its first save, so one cut short before
+// its second save is still found as the run's.
+func TestARunsOpNamesItsRunFromItsFirstSave(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	var first *Op
+	e.failSave = func(op *Op) error {
+		if first == nil && op.Kind == "update" {
+			c := *op
+			first = &c
+		}
+		return nil
+	}
+	r, err := e.UpdateAll(context.Background(), runList(t, e, "homepage"), Root, RunHooks{})
+	must(t, err)
+	if first == nil || first.Run != r.ID {
+		t.Errorf("the first save: %+v", first)
+	}
+}
+
+// Each run whose end the list couldn't record reads as it ended, a later
+// run's end replacing none of them, and recover records each.
+func TestEveryRunWhoseEndCantBeRecordedReadsEnded(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage", "beszel-agent")
+	path := filepath.Join(e.StateDir, updatesFile)
+	var kept []byte
+	broken := func(string) {
+		b, err := os.ReadFile(path)
+		must(t, err)
+		kept = b
+		must(t, os.Remove(path))
+		must(t, os.MkdirAll(filepath.Join(path, "x"), 0o700))
+	}
+	first, err := e.UpdateAll(context.Background(), runList(t, e, "homepage"), Root, RunHooks{OpEnded: broken})
+	must(t, err)
+	must(t, os.RemoveAll(path))
+	must(t, os.WriteFile(path, kept, 0o600)) // the first run's record: running
+	second, err := e.UpdateAll(context.Background(), runList(t, e, "beszel-agent"), Root, RunHooks{})
+	must(t, err)
+	for _, id := range []string{first.ID, second.ID} {
+		if r, _, _ := e.RunByID(id); r.State != RunDone {
+			t.Errorf("%s: %s", id, r.State)
+		}
+	}
+	e.mu.Lock()
+	err = e.stopStaleRuns()
+	e.mu.Unlock()
+	must(t, err)
+	u, err := e.readUpdates()
+	must(t, err)
+	for _, r := range u.Runs {
+		if r.State != RunDone {
+			t.Errorf("recover recorded %s as %s", r.ID, r.State)
+		}
+	}
+}
+
+// A list recover can't read holds no run to mark: recover says nothing of
+// it (before 1.4 recover never read the list).
+func TestStopStaleRunsLeavesAListItCantRead(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	must(t, os.WriteFile(filepath.Join(e.StateDir, updatesFile), []byte("{not json"), 0o600))
+	e.mu.Lock()
+	err := e.stopStaleRuns()
+	e.mu.Unlock()
+	if err != nil {
+		t.Errorf("%v", err)
+	}
+}
+
+// ready()'s refusals in the run's fixed words.
+func TestReadyWords(t *testing.T) {
+	for err, want := range map[error]string{
+		errNotNow: "stopping",
+		fmt.Errorf("the journal couldn't record how the last operation ended (x)"): "couldn't record how an operation ended",
+		fmt.Errorf("couldn't read the journal: x"):                                 "journal couldn't be read",
+		fmt.Errorf("operation x (update y) wasn't finished or put back fully"):     "wasn't finished",
+	} {
+		if got := readyWords(err); !strings.Contains(got, want) {
+			t.Errorf("%v: %q", err, got)
+		}
+	}
+}
+
+// A nightly check that comes while a run is under way is skipped, also one
+// already waiting for another op's lock when a run takes it; one whose run
+// ended as it marked the skip is checked after all, unless the run took the
+// mark to note it.
+func TestTheNightlyCheckDuringARun(t *testing.T) {
+	t.Run("waiting behind another op, then a run", func(t *testing.T) {
+		e, _, _ := runFixture(t, "homepage")
+		e.nightlyPoll = time.Millisecond
+		e.mu.Lock() // another op
+		done := make(chan error, 1)
+		go func() { done <- e.NightlyCheck(context.Background()) }()
+		time.Sleep(20 * time.Millisecond)
+		e.runActive.Store(true) // a run took the lock as that op let go
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "Update all") {
+				t.Errorf("%v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("the nightly check waited out the run")
+		}
+		e.runActive.Store(false)
+		e.mu.Unlock()
+	})
+	t.Run("the run ended as it was marked", func(t *testing.T) {
+		e, _, _ := runFixture(t, "homepage")
+		e.runActive.Store(true)
+		e.nightlyMarked = func() { e.runActive.Store(false) }
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Errorf("not checked after all: %v", err)
+		}
+		if e.nightlySkippedAt.Load() != 0 {
+			t.Error("the mark stayed")
+		}
+	})
+	t.Run("the run took the mark", func(t *testing.T) {
+		e, _, _ := runFixture(t, "homepage")
+		e.runActive.Store(true)
+		e.nightlyMarked = func() {
+			e.runActive.Store(false)
+			e.nightlySkippedAt.Swap(0) // the run noted it
+		}
+		if err := e.NightlyCheck(context.Background()); err == nil || !strings.Contains(err.Error(), "was under way") {
+			t.Errorf("%v", err)
+		}
+	})
+}
