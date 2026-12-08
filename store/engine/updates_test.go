@@ -30,6 +30,7 @@ type updContainer struct {
 	running         bool
 	restarts        int    // Docker's RestartCount (update_test.go's probes read it)
 	cid, finished   string // its own id and State.FinishedAt (update_test.go)
+	started         string // its State.StartedAt (update_test.go: set by a start or a compose up)
 	version         string // the VERSION it was made with ("" for none)
 }
 
@@ -93,6 +94,10 @@ type updDocker struct {
 	// the version the guard pins).
 	composeVersion string
 	failHash       bool // compose config --hash fails
+	// answerAs: a name docker inspect (runOf's read) answers for with
+	// another container, as Docker's fallback to an id's start does for a
+	// name it doesn't find.
+	answerAs map[string]string
 }
 
 type tempContainer struct {

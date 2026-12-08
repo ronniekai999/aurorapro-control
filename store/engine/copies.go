@@ -329,18 +329,22 @@ type listed struct {
 // listCopies is what the row names in the folder dirfd: every regular file,
 // with its side files, and what a whole copy skipped (links, sockets, FIFOs).
 // A link or anything but a regular file where the row names a file (or a
-// folder it goes through) refuses (errNotPlain).
-func listCopies(dirfd int, row CopyRow) (files []listed, skipped []string, err error) {
-	return listFiles(dirfd, row, wholeLimit, true)
+// folder it goes through) refuses (errNotPlain). Once ctx is done (rule
+// 4.1's bound) it stops reading (errSlowFolder).
+func listCopies(ctx context.Context, dirfd int, row CopyRow) (files []listed, skipped []string, err error) {
+	return listFiles(ctx, dirfd, row, wholeLimit, true)
 }
 
 // listFiles is listCopies with a whole row's size limit (0: none). A restore
 // lists with none: a folder that grew past the limit since its copy is still
 // restored (PR #47's review). strict refuses a name the record can't hold
 // (errBadName), as a copy must; a restore lists it, to set it aside.
-func listFiles(dirfd int, row CopyRow, limit int64, strict bool) (files []listed, skipped []string, err error) {
+func listFiles(ctx context.Context, dirfd int, row CopyRow, limit int64, strict bool) (files []listed, skipped []string, err error) {
 	seen := map[string]bool{}
 	add := func(dfd int, dir, name string, side bool) error {
+		if ctx.Err() != nil {
+			return errSlowFolder
+		}
 		rel := path.Join(dir, name)
 		if seen[rel] {
 			return nil
@@ -392,6 +396,9 @@ func listFiles(dirfd int, row CopyRow, limit int64, strict bool) (files []listed
 				return err
 			}
 			for _, n := range names {
+				if ctx.Err() != nil {
+					return errSlowFolder
+				}
 				if strings.Contains(n, setAsideMark) {
 					continue
 				}
@@ -426,6 +433,9 @@ func listFiles(dirfd int, row CopyRow, limit int64, strict bool) (files []listed
 				return err
 			}
 			for _, n := range names {
+				if ctx.Err() != nil {
+					return errSlowFolder
+				}
 				rel := path.Join(dir, n)
 				if strings.Contains(n, setAsideMark) || strings.HasPrefix(n, checkPrefix) || (dir == "" && slices.Contains(row.Skip, n)) {
 					continue
@@ -580,40 +590,134 @@ func devOf(p string) (uint64, error) {
 	return uint64(st.Dev), nil
 }
 
-// room is rule 4.1's (and 4.6's) check: the copies' total on the journal's
-// filesystem, each settings folder's own total again on its filesystem (all
-// a restore could write beside the files it sets aside), added up where
-// they share one, each with copyMargin left over.
-func (e *Engine) room(totals map[string]int64) error {
-	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
-		return err
+// fsOf is the filesystem (st_dev) a folder open at fd is on (a variable for
+// the tests: a mount inside a settings folder, Plex's Library on another
+// disk, has its own). On the server, ext4 on one disk: the journal
+// (/var/lib) and APPDATA (/srv/appdata, a bind mount of itself) read as one,
+// as a bind mount shares its filesystem's st_dev. A btrfs subvolume or a ZFS
+// dataset has its own while sharing its pool's free space, so room there
+// would count each on its own: the plan's rule 4.1 says so.
+var fsOf = func(fd int) (uint64, error) {
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return 0, err
 	}
-	need := map[uint64]int64{}
-	where := map[uint64]string{}
-	jdev, err := devOf(e.journalDir())
-	if err != nil {
-		return err
+	return uint64(st.Dev), nil
+}
+
+// disks adds bytes up by filesystem (st_dev), with a path on each for its
+// free space (the first one added: a settings folder, when it's on it).
+type disks struct {
+	need map[uint64]int64
+	at   map[uint64]string
+}
+
+func (k *disks) add(dev uint64, at string, n int64) {
+	if k.need == nil {
+		k.need, k.at = map[uint64]int64{}, map[uint64]string{}
 	}
-	where[jdev] = e.journalDir()
-	for folder, n := range totals {
-		dev, err := devOf(folder)
+	if _, ok := k.at[dev]; !ok {
+		k.at[dev] = at
+	}
+	k.need[dev] += n
+}
+
+func (k *disks) merge(o disks) {
+	for dev, n := range o.need {
+		k.add(dev, o.at[dev], n)
+	}
+}
+
+// fits says whether each filesystem has what it needs free, with margin
+// left over (errNoRoom when one hasn't).
+func (e *Engine) fits(k disks, margin uint64) error {
+	for dev, n := range k.need {
+		free, err := e.free(k.at[dev])
 		if err != nil {
 			return err
 		}
-		where[dev] = folder
-		need[jdev] += n
-		need[dev] += n
-	}
-	for dev, n := range need {
-		free, err := e.free(where[dev])
-		if err != nil {
-			return err
-		}
-		if uint64(n)+copyMargin > free {
+		if uint64(n)+margin > free {
 			return errNoRoom
 		}
 	}
 	return nil
+}
+
+// folderDevs opens each folder the listed files are in once, "." (the
+// settings folder) first, without following a link, and reads the
+// filesystem it's on (fsOf), by its path under the settings folder; visit,
+// when given, runs on each one opened (rule 4.1's rename check). The folders
+// are gathered with a map, so a whole folder of many thousand files and
+// folders goes through each once, and both passes stop at the first look
+// after ctx is done (rule 4.1's bound: errSlowFolder).
+func folderDevs(ctx context.Context, dirfd int, files []listed, visit func(dfd int, dev uint64) error) (map[string]uint64, error) {
+	dirs := []string{"."}
+	seen := map[string]bool{".": true}
+	for _, f := range files {
+		if ctx.Err() != nil {
+			return nil, errSlowFolder
+		}
+		if d := path.Dir(f.rel); !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	devs := make(map[string]uint64, len(dirs))
+	for _, d := range dirs {
+		if ctx.Err() != nil {
+			return nil, errSlowFolder
+		}
+		dfd, ok, err := openRelDir(dirfd, d)
+		if errors.Is(err, errNotPlain) {
+			return nil, errNotPlain // listed a moment ago: replaced in between
+		}
+		if err != nil || !ok {
+			// Listed a moment ago and gone now: the app (running at rule
+			// 4.1) moved it. A retry reads it as it is then.
+			return nil, fixedErr("its settings folder changed while it was read; try again")
+		}
+		dev, err := fsOf(dfd)
+		if err == nil && visit != nil {
+			err = visit(dfd, dev)
+		}
+		syscall.Close(dfd)
+		if err != nil {
+			return nil, err
+		}
+		devs[d] = dev
+	}
+	return devs, nil
+}
+
+// filesOnDisks adds each listed file's size to the filesystem of the folder
+// it's in (devs, from folderDevs: where a restore writes it back, a mount
+// inside the settings folder being its own filesystem), the settings
+// folder's own filesystem first.
+func filesOnDisks(folder string, files []listed, devs map[string]uint64, k *disks) {
+	k.add(devs["."], folder, 0)
+	for _, f := range files {
+		d := path.Dir(f.rel)
+		k.add(devs[d], filepath.Join(folder, filepath.FromSlash(d)), f.size)
+	}
+}
+
+// room is rule 4.1's (and 4.6's) check: the copies' total on the journal's
+// filesystem, and each listed file again on the filesystem of the folder
+// it's in (all a restore could write beside the files it sets aside, a
+// mount inside the settings folder included), added up where they share
+// one, each with copyMargin left over.
+func (e *Engine) room(copies int64, folders disks) error {
+	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
+		return err
+	}
+	jdev, err := devOf(e.journalDir())
+	if err != nil {
+		return err
+	}
+	var k disks
+	k.merge(folders)
+	k.add(jdev, e.journalDir(), copies)
+	return e.fits(k, copyMargin)
 }
 
 // ---- the copies ----
@@ -693,23 +797,75 @@ func syncDirs(root string) error {
 
 // ---- the restore (rules 5.1 and 6) ----
 
-// restoreDir writes the op's copies of svc back into its settings folder. An
-// identical file is left alone. For each that differs, the copy is streamed
-// into a new file in the same folder, given its recorded owner, group and
-// mode and synced; the file there now (the version the new image migrated)
-// is renamed aside (<name>.aurora-store-<op>, never replacing another: a
-// clash is numbered), then the new file is renamed into place. Side files go
-// before their main file. Every file there now that the row names but the
-// copy lacks (a whole row: every file), with its side files, is renamed
-// aside too. Nothing is deleted.
-func (e *Engine) restoreDir(op *Op, svc string) error {
+// errNoRestoreRoom refuses a restore before any folder is written (rule 5.1).
+const errNoRestoreRoom = fixedErr("there isn't room in its settings folders to restore its copies")
+
+// restoreDirs is rule 5.1's restore of svcs' settings folders. Each folder
+// is read and compared with its copies first (restorePlan); then room is
+// checked on every filesystem the copies that differ are written to (each
+// on the filesystem of the folder it's in, a mount inside the settings
+// folder included), added up across the folders where they share one (a
+// pair's two folders on one disk count its free space once), with
+// restoreFloor left over, before any folder is written; then each folder is
+// restored in turn (applyRestore). It returns which service a failure was
+// in.
+func (e *Engine) restoreDirs(op *Op, svcs []string) (string, error) {
+	var plans []*restorePlan
+	defer func() {
+		for _, p := range plans {
+			syscall.Close(p.fd)
+		}
+	}()
+	var k disks
+	for _, svc := range svcs {
+		p, err := e.planRestore(op, svc, &k)
+		if err != nil {
+			return svc, err
+		}
+		plans = append(plans, p)
+	}
+	if err := e.fits(k, restoreFloor); err != nil {
+		if errors.Is(err, errNoRoom) {
+			err = errNoRestoreRoom
+		}
+		return strings.Join(svcs, " and "), err
+	}
+	for _, p := range plans {
+		if err := e.applyRestore(op, p); err != nil {
+			return p.svc, err
+		}
+	}
+	return "", nil
+}
+
+// restorePlan is what a restore of one settings folder sets aside and
+// writes back, read before anything is written.
+type restorePlan struct {
+	svc   string
+	fd    int // the settings folder, opened without links
+	aside []string
+	write []CopiedFile
+}
+
+// planRestore reads svc's settings folder against the op's copies: an
+// identical file is left alone; each that differs is to be written back;
+// every file there now that the row names but the copy lacks (a whole row:
+// every file), with its side files, is to be set aside. What it writes is
+// added to k, by the filesystem of the folder each file goes in (the nearest
+// that's there: a folder the new version removed is made again in its
+// parent).
+func (e *Engine) planRestore(op *Op, svc string, k *disks) (*restorePlan, error) {
 	run := op.Update
 	folder := run.Folders[svc]
 	fd, err := openDirNoLinks(folder)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer syscall.Close(fd)
+	p := &restorePlan{svc: svc, fd: fd}
+	fail := func(err error) (*restorePlan, error) {
+		syscall.Close(fd)
+		return nil, err
+	}
 	copied := map[string]CopiedFile{}
 	for _, c := range run.Copies {
 		if c.Service == svc {
@@ -720,55 +876,99 @@ func (e *Engine) restoreDir(op *Op, svc string) error {
 	var odd []string
 	now, _, err := listCopiesTo(fd, run.Entry.Copies, &odd)
 	if err != nil {
-		return err
+		return fail(err)
 	}
-	var aside []string
 	for _, f := range now {
 		if _, ok := copied[f.rel]; !ok {
-			aside = append(aside, f.rel)
+			p.aside = append(p.aside, f.rel)
 		}
 	}
-	aside = append(aside, odd...)
+	p.aside = append(p.aside, odd...)
 	// What differs: written back.
-	var write []CopiedFile
-	var need int64
 	for _, c := range copied {
 		same, err := sameAs(fd, c)
 		if err != nil {
-			return err
+			return fail(err)
 		}
 		if !same {
-			write = append(write, c)
-			need += c.Size
+			p.write = append(p.write, c)
 		}
 	}
-	free, err := e.free(folder)
+	dev, err := fsOf(fd)
 	if err != nil {
-		return err
+		return fail(err)
 	}
-	if uint64(need)+restoreFloor > free {
-		return fixedErr("there isn't room in its settings folder to restore its copies")
+	k.add(dev, folder, 0)
+	for _, c := range p.write {
+		dev, at, err := nearestDev(fd, folder, path.Dir(c.Rel))
+		if err != nil {
+			return fail(err)
+		}
+		k.add(dev, at, c.Size)
 	}
-	sideFirst := func(rels []string) {
-		sort.SliceStable(rels, func(i, j int) bool { return isSide(rels[i]) && !isSide(rels[j]) })
+	return p, nil
+}
+
+// nearestDev is the filesystem of the folder rel under dirfd, or of the
+// nearest one above it that's there, with that folder's path.
+func nearestDev(dirfd int, folder, rel string) (uint64, string, error) {
+	for {
+		dfd, ok, err := openRelDir(dirfd, rel)
+		if err != nil && !errors.Is(err, errNotPlain) {
+			return 0, "", err
+		}
+		if err == nil && ok {
+			dev, err := fsOf(dfd)
+			syscall.Close(dfd)
+			return dev, filepath.Join(folder, filepath.FromSlash(rel)), err
+		}
+		if rel == "." || rel == "" {
+			return 0, "", fixedErr("its settings folder can't be opened")
+		}
+		rel = path.Dir(rel)
 	}
-	sideFirst(aside)
-	for _, rel := range aside {
-		if err := e.setAside(op, svc, fd, rel); err != nil {
+}
+
+// applyRestore carries out a plan. For each copy that differs, the copy is
+// streamed into a new file in the same folder, given its recorded owner,
+// group and mode and synced; the file there now (the version the new image
+// migrated) is renamed aside (<name>.aurora-store-<op>, never replacing
+// another: a clash is numbered), then the new file is renamed into place.
+// What the plan sets aside goes first; side files go before their main
+// file. Nothing is deleted.
+func (e *Engine) applyRestore(op *Op, p *restorePlan) error {
+	sort.SliceStable(p.aside, func(i, j int) bool { return isSide(p.aside[i]) && !isSide(p.aside[j]) })
+	for _, rel := range p.aside {
+		if err := e.setAside(op, p.svc, p.fd, rel); err != nil {
 			return err
 		}
 	}
-	sort.Slice(write, func(i, j int) bool {
-		if isSide(write[i].Rel) != isSide(write[j].Rel) {
-			return isSide(write[i].Rel)
+	// Every folder a copied file was in, as recorded (outermost first): one
+	// whose files are all as copied gets its owner, group and mode back too.
+	recs := map[string]CopiedDir{}
+	var order []string
+	for _, d := range op.Update.Dirs {
+		if d.Service == p.svc {
+			recs[d.Rel] = d
+			order = append(order, d.Rel)
 		}
-		return write[i].Rel < write[j].Rel
+	}
+	for _, rel := range order {
+		if err := e.ensureDir(op, p.svc, p.fd, rel, recs); err != nil {
+			return err
+		}
+	}
+	sort.Slice(p.write, func(i, j int) bool {
+		if isSide(p.write[i].Rel) != isSide(p.write[j].Rel) {
+			return isSide(p.write[i].Rel)
+		}
+		return p.write[i].Rel < p.write[j].Rel
 	})
-	for _, c := range write {
-		if err := e.ensureDir(op, svc, fd, path.Dir(c.Rel)); err != nil {
+	for _, c := range p.write {
+		if err := e.ensureDir(op, p.svc, p.fd, path.Dir(c.Rel), recs); err != nil {
 			return err
 		}
-		if err := e.writeBack(op, fd, c); err != nil {
+		if err := e.writeBack(op, p.fd, c); err != nil {
 			return err
 		}
 	}
@@ -786,8 +986,9 @@ func isSide(rel string) bool {
 
 // listCopiesTo is listCopies for a restore: a link or other odd entry where
 // the row names a file is put in odd (to be set aside) rather than refused.
+// A restore, once begun, finishes: no bound.
 func listCopiesTo(dirfd int, row CopyRow, odd *[]string) ([]listed, []string, error) {
-	files, skipped, err := listFiles(dirfd, row, 0, false)
+	files, skipped, err := listFiles(context.Background(), dirfd, row, 0, false)
 	if !errors.Is(err, errNotPlain) {
 		return files, skipped, err
 	}
@@ -1004,10 +1205,12 @@ func hash8(s string) string {
 }
 
 // ensureDir makes rel (a folder under dirfd) and each folder above it that
-// isn't there, with the owner, group and mode the copy recorded (the
-// folder above's when it recorded none), through folder descriptors;
-// something else standing where a folder should be is set aside first.
-func (e *Engine) ensureDir(op *Op, svc string, dirfd int, rel string) error {
+// isn't there, with the owner, group and mode the copy recorded (recs, by
+// path; the folder above's when it recorded none), through folder
+// descriptors; something else standing where a folder should be is set
+// aside first. A recorded folder that's there with another owner, group or
+// mode (the new version changed them) is set back to the recorded ones.
+func (e *Engine) ensureDir(op *Op, svc string, dirfd int, rel string, recs map[string]CopiedDir) error {
 	if rel == "." || rel == "" {
 		return nil
 	}
@@ -1034,17 +1237,20 @@ func (e *Engine) ensureDir(op *Op, svc string, dirfd int, rel string) error {
 			syscall.Close(pfd)
 			return err
 		}
-		if !there {
+		if there {
+			if err := e.setDirBack(op, svc, pfd, part, cur, recs); err != nil {
+				syscall.Close(pfd)
+				return err
+			}
+		} else {
 			var pst syscall.Stat_t
 			if err := syscall.Fstat(pfd, &pst); err != nil {
 				syscall.Close(pfd)
 				return err
 			}
-			rec := CopiedDir{UID: int(pst.Uid), GID: int(pst.Gid), Mode: uint32(pst.Mode) & 0o7777}
-			for _, d := range op.Update.Dirs {
-				if d.Service == svc && d.Rel == cur {
-					rec = d
-				}
+			rec, ok := recs[cur]
+			if !ok {
+				rec = CopiedDir{UID: int(pst.Uid), GID: int(pst.Gid), Mode: uint32(pst.Mode) & 0o7777}
 			}
 			err := syscall.Mkdirat(pfd, part, 0o700)
 			if err == nil {
@@ -1069,6 +1275,44 @@ func (e *Engine) ensureDir(op *Op, svc string, dirfd int, rel string) error {
 		}
 		syscall.Close(pfd)
 	}
+	return nil
+}
+
+// setDirBack sets the folder name under pfd (rel under the settings folder)
+// back to the owner, group and mode the copy recorded for it (recs), when
+// they differ; a folder with no record is left as it is. It's opened
+// without following a link, and changed through its descriptor.
+func (e *Engine) setDirBack(op *Op, svc string, pfd int, name, rel string, recs map[string]CopiedDir) error {
+	rec, ok := recs[rel]
+	if !ok {
+		return nil
+	}
+	fd, err := syscall.Openat(pfd, name, dirFlags, 0)
+	if err != nil {
+		return fmt.Errorf("%s's folder %s couldn't be opened: %w", svc, rel, err)
+	}
+	defer syscall.Close(fd)
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		return err
+	}
+	if int(st.Uid) == rec.UID && int(st.Gid) == rec.GID && uint32(st.Mode)&0o7777 == rec.Mode {
+		return nil
+	}
+	err = syscall.Fchown(fd, rec.UID, rec.GID)
+	if err == nil {
+		err = syscall.Fchmod(fd, rec.Mode)
+	}
+	if err == nil {
+		err = syscall.Fsync(fd)
+	}
+	if err != nil {
+		return fmt.Errorf("%s's folder %s couldn't be set back to its owner, group and mode: %w", svc, rel, err)
+	}
+	// What the new version had left goes in the op's log: once set back,
+	// it's nowhere else (owners and modes, never a secret).
+	e.logf(op.ID, "✓ set %s's folder %s back to %d:%d %04o (the new version had left it %d:%d %04o)",
+		svc, rel, rec.UID, rec.GID, rec.Mode, st.Uid, st.Gid, uint32(st.Mode)&0o7777)
 	return nil
 }
 

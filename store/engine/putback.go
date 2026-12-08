@@ -278,11 +278,9 @@ func (e *Engine) restoreCopies(ctx context.Context, op *Op, p *pass, force map[s
 			}
 			stopped[svc], there[svc] = c, ok
 		}
-		for _, svc := range todo {
-			if err := e.restoreDir(op, svc); err != nil {
-				e.logf(op.ID, "✗ %s's copies couldn't be restored: %v", svc, err)
-				return fixedErr("its databases couldn't be restored, so it's left stopped; aurora-store recover tries again")
-			}
+		if svc, err := e.restoreDirs(op, todo); err != nil {
+			e.logf(op.ID, "✗ %s's copies couldn't be restored: %v", svc, err)
+			return fixedErr("its databases couldn't be restored, so it's left stopped; aurora-store recover tries again")
 		}
 		started := false
 		for _, svc := range todo {
