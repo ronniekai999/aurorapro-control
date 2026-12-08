@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -123,6 +122,25 @@ func rollbackTag(entry, op string) string { return rollbackRepo + ":" + entry + 
 // engine with 1.2 alone can't update them with only a 60-second probe.
 const errLaterProbes = fixedErr("the Store can't update this entry yet: its probe comes with a later step")
 
+// errIDLike refuses an entry whose container name or image reference Docker
+// could read as the start of an id (lowercase hex alone): for a name it
+// doesn't find, docker stop, start, rm, image inspect and image rm (and
+// compose's look for an image) fall back to an id that starts so, so a
+// container or image missing at that moment would have another one stopped,
+// removed or read in its place.
+const errIDLike = fixedErr("its container's name or its image reference could be read by Docker as the start of another container's or image's id, so the Store doesn't update it")
+
+// idLike says whether Docker could read s as an id or the start of one:
+// lowercase hex alone, or after "sha256:" (ids are lowercase; a name or a
+// reference with anything else, a "-", "." or "/", never reads as one).
+func idLike(s string) bool { return idLikeRE.MatchString(s) }
+
+var idLikeRE = regexp.MustCompile(`^(sha256:)?[0-9a-f]+$`)
+
+// errSlowFolder refuses an update whose settings folders took past rule
+// 4.1's bound to read.
+const errSlowFolder = fixedErr("its settings folder took too long to read before anything was stopped (the checks have 20 seconds), so it isn't updated")
+
 // errSettingsUnknown refuses an entry whose copies aren't known.
 const errSettingsUnknown = fixedErr("what to copy before updating it isn't known, so the Store doesn't update it")
 
@@ -177,7 +195,11 @@ func (e *Engine) Update(ctx context.Context, name, running, candidate string, by
 // updatePrecheck is rule 4.1, before anything changes and within
 // updatePrecheck: a refusal journals nothing.
 func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate string) (*UpdateRun, error) {
-	ctx, cancel := context.WithTimeout(ctx, updatePrecheck)
+	bound := updatePrecheck
+	if e.precheckFor > 0 {
+		bound = e.precheckFor
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	ent, ok, err := e.Entry(name)
 	switch {
@@ -185,6 +207,9 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		return nil, err
 	case !ok:
 		return nil, fmt.Errorf("%s isn't on the Store's update list", clipID(name))
+	case slices.ContainsFunc(ent.Services, idLike):
+		// Before any docker command names one.
+		return nil, errIDLike
 	case ent.Group == GroupPlumbing || ent.Group == GroupMonitoring:
 		return nil, errLaterProbes
 	case ent.Settings == SettingsUnknown:
@@ -266,6 +291,9 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		// containers were made from, and Docker refuses a digest there.
 		return nil, fixedErr("its containers were made from a digest-pinned reference; make them again from its compose files first")
 	}
+	if idLike(ref) || idLike(made) {
+		return nil, errIDLike
+	}
 	if err := e.sameSettings(ctx, ent, made); err != nil {
 		return nil, err
 	}
@@ -294,77 +322,75 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 	if !ent.Copies.empty() {
 		// Rule 6's checks, once before anything stops: each settings folder,
 		// what its row names (no link, nothing but plain files), a
-		// filesystem that renames without replacing, and room.
-		totals := map[string]int64{}
+		// filesystem that renames without replacing, and room, all within
+		// the bound (a large whole folder's walk included).
+		var k disks
+		var total int64
 		run.Folders = map[string]string{}
+		seen := map[string]bool{}
 		for _, svc := range ent.Services {
 			folder, err := e.settingsFolder(ctx, ent, svc)
 			if err != nil {
 				return nil, err
 			}
-			if _, twice := totals[folder]; twice {
+			if seen[folder] {
 				return nil, fixedErr("its containers share one settings folder")
 			}
-			n, err := checkFolder(folder, ent.Copies)
+			fk, n, err := checkFolder(ctx, folder, ent.Copies)
 			if err != nil {
 				return nil, err
 			}
-			totals[folder], run.Folders[svc] = n, folder
+			k.merge(fk)
+			total += n
+			seen[folder], run.Folders[svc] = true, folder
 		}
-		if err := e.room(totals); err != nil {
+		if ctx.Err() != nil {
+			return nil, errSlowFolder
+		}
+		if err := e.room(total, k); err != nil {
 			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, errSlowFolder
 		}
 	}
 	return run, nil
 }
 
 // checkFolder is rule 4.1's look at one settings folder: what its row lists
-// (refused at a link or anything but a plain file) and its total, and that
-// each filesystem a listed file is on renames without replacing: the folder
-// itself, and any other a listed file's folder is on (a mount inside it),
-// checked in that folder, where a restore renames.
-func checkFolder(folder string, row CopyRow) (int64, error) {
+// (refused at a link or anything but a plain file), its total, each listed
+// file on the filesystem of the folder it's in (for room), and that each
+// such filesystem renames without replacing: the folder itself, and any
+// other a listed file's folder is on (a mount inside it), checked in that
+// folder, where a restore renames. Once ctx is done (rule 4.1's bound), it
+// stops (errSlowFolder).
+func checkFolder(ctx context.Context, folder string, row CopyRow) (disks, int64, error) {
 	fd, err := openDirNoLinks(folder)
 	if err != nil {
 		if errors.Is(err, errNotPlain) {
-			return 0, errNotPlain
+			return disks{}, 0, errNotPlain
 		}
-		return 0, fixedErr("its settings folder can't be opened")
+		return disks{}, 0, fixedErr("its settings folder can't be opened")
 	}
 	defer syscall.Close(fd)
-	files, _, err := listCopies(fd, row)
+	files, _, err := listCopies(ctx, fd, row)
 	if err != nil {
-		return 0, err
-	}
-	dirs := []string{"."}
-	for _, f := range files {
-		if d := path.Dir(f.rel); !slices.Contains(dirs, d) {
-			dirs = append(dirs, d)
-		}
+		return disks{}, 0, err
 	}
 	checked := map[uint64]bool{}
-	for _, d := range dirs {
-		dfd, ok, err := openRelDir(fd, d)
-		if errors.Is(err, errNotPlain) {
-			return 0, errNotPlain // listed a moment ago: replaced in between
+	devs, err := folderDevs(ctx, fd, files, func(dfd int, dev uint64) error {
+		if checked[dev] {
+			return nil
 		}
-		if err != nil || !ok {
-			// Listed a moment ago and gone now: the app (running at rule
-			// 4.1) moved it. A retry reads it as it is then.
-			return 0, fixedErr("its settings folder changed while it was read; try again")
-		}
-		var st syscall.Stat_t
-		err = syscall.Fstat(dfd, &st)
-		if err == nil && !checked[uint64(st.Dev)] {
-			checked[uint64(st.Dev)] = true
-			err = renameCheck(dfd)
-		}
-		syscall.Close(dfd)
-		if err != nil {
-			return 0, err
-		}
+		checked[dev] = true
+		return renameCheck(dfd)
+	})
+	if err != nil {
+		return disks{}, 0, err
 	}
-	return totalOf(files), nil
+	var k disks
+	filesOnDisks(folder, files, devs, &k)
+	return k, totalOf(files), nil
 }
 
 // sameSettings is rule 3: each service's settings hash, with its image set to
@@ -752,10 +778,9 @@ func (e *Engine) waitEntry(ctx context.Context, ent UpdateEntry, svc string) err
 // ranFor answers once the container has run, without a restart, for
 // RunningFor since the wait first saw it running.
 func (e *Engine) ranFor(ctx context.Context, svc string) error {
-	restarts, status, _, ok := e.containerState(ctx, svc)
-	if !ok || status != "running" {
-		// Every run it was seen in: a container started again (a docker
-		// start leaves RestartCount as it was) runs from now.
+	run, ok := e.runOf(ctx, svc)
+	if !ok {
+		// Every run it was seen in: a container started again runs from now.
 		for k := range e.ranSince {
 			if strings.HasPrefix(k, svc+"#") {
 				delete(e.ranSince, k)
@@ -763,7 +788,7 @@ func (e *Engine) ranFor(ctx context.Context, svc string) error {
 		}
 		return fixedErr("its container isn't running")
 	}
-	key := svc + "#" + strconv.Itoa(restarts)
+	key := svc + "#" + run
 	first, seen := e.ranSince[key]
 	if !seen {
 		e.ranSince[key] = e.Now()
@@ -777,6 +802,42 @@ func (e *Engine) ranFor(ctx context.Context, svc string) error {
 		return fixedErr("it hasn't run long enough yet")
 	}
 	return nil
+}
+
+// runFormat reads which run of a container is under way, with its name.
+const runFormat = `{{json .Name}} {{.RestartCount}} {{json .State.Status}} {{json .State.StartedAt}}`
+
+// runOf is which run of svc's container is under way: its restart count and
+// when it last started, since a docker restart or docker start by hand resets
+// the count (Docker counts only its restart policy's restarts) and so can't
+// tell a restart between two looks on its own. ok is false when it isn't
+// running, can't be read, or the answer is another container's (docker
+// inspect falls back to the start of an id for a name that isn't there).
+func (e *Engine) runOf(ctx context.Context, svc string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, stateTimeout)
+	defer cancel()
+	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format", runFormat, svc)
+	if err != nil {
+		return "", false
+	}
+	line := ""
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(l, `"/`) {
+			line = l
+		}
+	}
+	var name, status, started string
+	var restarts int
+	dec := json.NewDecoder(strings.NewReader(line))
+	for _, v := range []any{&name, &restarts, &status, &started} {
+		if err := dec.Decode(v); err != nil {
+			return "", false
+		}
+	}
+	if name != "/"+svc || status != "running" || started == "" || restarts < 0 {
+		return "", false
+	}
+	return strconv.Itoa(restarts) + "@" + started, true
 }
 
 // VersionProber asks Plex's /identity which version it runs (rule 4.1).
@@ -884,7 +945,10 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 	if err := e.setPhase(op, phaseCopying); err != nil {
 		return err
 	}
-	totals := map[string]int64{}
+	// Each listed file on the filesystem of the folder it's in, for room now
+	// and for a restore once the copies are written.
+	var k disks
+	var total int64
 	lists := map[string][]listed{}
 	for _, svc := range ent.Services {
 		folder, err := e.settingsFolder(ctx, ent, svc)
@@ -898,24 +962,30 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 		if err != nil {
 			return err
 		}
-		files, skipped, err := listCopies(fd, ent.Copies)
+		// No bound here: rule 4.1's is for a refusal before anything stops.
+		files, skipped, err := listCopies(context.Background(), fd, ent.Copies)
 		if err != nil {
 			syscall.Close(fd)
 			return err
 		}
 		dirs, err := dirsOf(fd, svc, files)
-		if err != nil {
-			syscall.Close(fd)
-			return err
+		var devs map[string]uint64
+		if err == nil {
+			devs, err = folderDevs(context.Background(), fd, files, nil)
 		}
 		syscall.Close(fd)
+		if err != nil {
+			return err
+		}
+		filesOnDisks(folder, files, devs, &k)
 		run.Dirs = append(run.Dirs, dirs...)
-		lists[svc], totals[folder] = files, totalOf(files)
+		lists[svc] = files
+		total += totalOf(files)
 		for _, s := range skipped {
 			run.Skipped = append(run.Skipped, svc+": "+s)
 		}
 	}
-	if err := e.room(totals); err != nil {
+	if err := e.room(total, k); err != nil {
 		return err
 	}
 	run.Copies = nil
@@ -958,25 +1028,10 @@ func (e *Engine) copyDatabases(ctx context.Context, op *Op) error {
 			return fixedErr("its container was started while its databases were copied")
 		}
 	}
-	// A restore would fit, now that the copies are written.
-	need := map[uint64]int64{}
-	where := map[uint64]string{}
-	for folder, n := range totals {
-		dev, err := devOf(folder)
-		if err != nil {
-			return err
-		}
-		need[dev] += n
-		where[dev] = folder
-	}
-	for dev, n := range need {
-		free, err := e.free(where[dev])
-		if err != nil {
-			return err
-		}
-		if uint64(n)+copyMargin > free {
-			return errNoRoom
-		}
+	// A restore would fit, now that the copies are written: each file again
+	// on the filesystem of the folder it's in.
+	if err := e.fits(k, copyMargin); err != nil {
+		return err
 	}
 	run.CopiesComplete = true
 	msg := fmt.Sprintf("copied its databases (%d %s)", len(run.Copies), plural(len(run.Copies), "file", "files"))

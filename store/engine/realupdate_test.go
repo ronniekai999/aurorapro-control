@@ -1378,6 +1378,41 @@ func TestARealFilesystemWithRoomForTheCopiesButNotARestoreIsRefused(t *testing.T
 	}
 }
 
+// A mount inside the settings folder (Plex's Library on another disk) that
+// can't hold its listed files with 5 GiB left over: refused before anything
+// stops, though the settings folder's and the journal's own filesystem has
+// plenty (the plan's 1.2 lows, item 15: room was counted by the settings
+// folder alone, and a full nested disk was found only mid-restore).
+func TestARealListedFileOnAFullMountIsRefused(t *testing.T) {
+	scratchHost(t)
+	outer := t.TempDir()
+	// The outer filesystem holds the journal and the settings folder, with
+	// room to spare (a tmpfs's size is a limit, not memory taken), so only
+	// the inner one can be short.
+	if out, err := exec.Command("mount", "-t", "tmpfs", "-o", "size=64g", "tmpfs", outer).CombinedOutput(); err != nil {
+		needs(t, "a tmpfs couldn't be mounted: %v %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("umount", "-l", outer).Run() })
+	lib := filepath.Join(outer, "appdata", "plex", "Library")
+	must(t, os.MkdirAll(lib, 0o755))
+	if out, err := exec.Command("mount", "-t", "tmpfs", "-o", "size=5g", "tmpfs", lib).CombinedOutput(); err != nil {
+		needs(t, "a tmpfs couldn't be mounted: %v %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("umount", "-l", lib).Run() })
+	r := newReal(t, realOpts{services: []string{"plex"}, appdata: filepath.Join(outer, "appdata"),
+		state: filepath.Join(outer, "state"), images: map[string][]string{"v1": {"APPV=1.40.0"}, "v2": {"APPV=1.41.0"}}})
+	r.pend("plex", "v2")
+	// Plex's library database, 100 MiB (sparse): with 5 GiB to spare it
+	// doesn't fit on its 5 GiB disk.
+	must(t, os.Truncate(r.path("plex", stackRows["plex"].Files[0]), 100<<20))
+	before := r.snapshot()
+	op, err := r.update("plex")
+	r.unchanged(op, err, before)
+	if !errors.Is(err, errNoRoom) {
+		t.Errorf("refused for %v", err)
+	}
+}
+
 // ---- a guard refusal ----
 
 // A project-level change made after the check (the default network's
