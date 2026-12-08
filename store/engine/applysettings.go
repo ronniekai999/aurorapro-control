@@ -13,9 +13,11 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
@@ -32,6 +34,12 @@ type ApplyRun struct {
 	Running string `json:"running"`
 	// Project is the Compose project name on the original containers.
 	Project string `json:"project,omitempty"`
+}
+
+func (run *ApplyRun) composeEntry() UpdateEntry {
+	ent := run.Entry
+	ent.composeProject = run.Project
+	return ent
 }
 
 const (
@@ -139,12 +147,11 @@ func (e *Engine) applyPrecheck(ctx context.Context, name string) (*ApplyRun, err
 	if err := e.verifyApplyReference(ctx, made, running); err != nil {
 		return nil, err
 	}
-	if !ent.Own {
-		if err := e.rootOnly(ent); err != nil {
-			e.logf("", "apply-settings %s: %v", name, err)
-			return nil, fixedErr(ReasonNotRoots)
-		}
+	run := &ApplyRun{Entry: ent, Made: made, Running: running, Project: project}
+	if err := e.verifyApplyProject(ctx, run); err != nil {
+		return nil, err
 	}
+	ent = run.composeEntry()
 	changed := false
 	for _, svc := range ent.Services {
 		h, err := e.settingsHash(ctx, ent, svc, made)
@@ -161,7 +168,47 @@ func (e *Engine) applyPrecheck(ctx context.Context, name string) (*ApplyRun, err
 	if err := e.dryRunGuard(ctx, ent, ent.Services, made, guardApply); err != nil {
 		return nil, err
 	}
-	return &ApplyRun{Entry: ent, Made: made, Running: running, Project: project}, nil
+	return run, nil
+}
+
+// verifyApplyProject asks Compose to resolve its project without overriding
+// its name. The resolved project must match the original containers. Start
+// hooks and API socket setup cannot be reproduced by Docker's raw start.
+func (e *Engine) verifyApplyProject(ctx context.Context, run *ApplyRun) error {
+	ent := run.Entry
+	if !ent.Own {
+		if err := e.rootOnly(ent); err != nil {
+			e.logf("", "apply-settings %s: %v", ent.Name, err)
+			return fixedErr(ReasonNotRoots)
+		}
+	}
+	if err := e.verifyComposeVersion(ctx); err != nil {
+		return err
+	}
+	var cfg struct {
+		Name     string `json:"name"`
+		Services map[string]struct {
+			PreStart     []json.RawMessage `json:"pre_start"`
+			PostStart    []json.RawMessage `json:"post_start"`
+			UseAPISocket bool              `json:"use_api_socket"`
+		} `json:"services"`
+	}
+	if err := e.readComposeConfig(ctx, ent, &cfg, ent.Services...); err != nil {
+		return err
+	}
+	if cfg.Name == "" || cfg.Name != run.Project {
+		return fixedErr("the compose project name doesn't match the original containers, so the Store left them alone")
+	}
+	for _, svc := range ent.Services {
+		service, ok := cfg.Services[svc]
+		if !ok {
+			return fixedErr(svc + " isn't in the resolved compose project")
+		}
+		if len(service.PreStart) != 0 || len(service.PostStart) != 0 || service.UseAPISocket {
+			return fixedErr(svc + " requires compose startup (pre_start, post_start or use_api_socket), so the Store left it alone")
+		}
+	}
+	return nil
 }
 
 func (e *Engine) verifyApplyReference(ctx context.Context, made, running string) error {
@@ -219,7 +266,10 @@ func (e *Engine) applySettings(ctx context.Context, op *Op) error {
 // can still move after the last check, so create without starting and verify
 // each container's immutable image ID before starting any of them by ID.
 func (e *Engine) makeAndStartApplied(ctx context.Context, run *ApplyRun) error {
-	ent := run.Entry
+	if err := e.verifyApplyProject(ctx, run); err != nil {
+		return err
+	}
+	ent := run.composeEntry()
 	if err := e.verifyApplyReference(ctx, run.Made, run.Running); err != nil {
 		return err
 	}
@@ -237,6 +287,11 @@ func (e *Engine) makeAndStartApplied(ctx context.Context, run *ApplyRun) error {
 		}
 		if !c.Running {
 			stopped = append(stopped, c.ID)
+		}
+	}
+	if len(stopped) != 0 {
+		if err := e.verifyApplyProject(ctx, run); err != nil {
+			return err
 		}
 	}
 	for _, id := range stopped {
@@ -318,17 +373,23 @@ func (e *Engine) rollbackApply(ctx context.Context, op *Op, cause error) error {
 // are started as they are. A recovery problem ends the op with a warning.
 func (e *Engine) settingsUp(ctx context.Context, op *Op) {
 	run := op.Apply
-	ent := run.Entry
-	if gate := e.tinyauthGate(ent); gate != nil {
+	if gate := e.tinyauthGate(run.Entry); gate != nil {
 		gate.Suspend()
 	}
+	if err := e.inferApplyProject(ctx, op); err != nil {
+		e.applyWarn(op, err.Error())
+		return
+	}
+	if err := e.verifyApplyProject(ctx, run); err != nil {
+		e.applyWarn(op, err.Error())
+		return
+	}
+	ent := run.composeEntry()
 	why := ""
 	if err := e.halfMade(ctx, op, ent); err != nil {
 		why = err.Error()
 	} else if err := e.verifyApplyReference(ctx, run.Made, run.Running); err != nil {
 		why = "its reference names another image than it ran (or can't be read), so compose wasn't run: that would bring the image in with no copies"
-	} else if !ent.Own && e.rootOnly(ent) != nil {
-		why = ReasonNotRoots + ", so compose wasn't run"
 	} else if err := e.dryRunGuard(ctx, ent, ent.Services, run.Made, guardPutBack); err != nil {
 		why = err.Error()
 	} else if err := e.makeAndStartApplied(ctx, run); err != nil {
@@ -343,10 +404,45 @@ func (e *Engine) settingsUp(ctx context.Context, op *Op) {
 	e.probeApplied(ctx, op, " and settings_up brought it up")
 }
 
+// Older journal records omit Project. Infer it from surviving containers
+// with the original image and expected service and working directory. At
+// least one must have existed before the operation. The current Compose
+// files are not evidence of the previous project name.
+func (e *Engine) inferApplyProject(ctx context.Context, op *Op) error {
+	run := op.Apply
+	if run.Project != "" {
+		return nil
+	}
+	project := ""
+	originalSurvives := false
+	for _, svc := range run.Entry.Services {
+		c, ok, err := e.appliedContainer(ctx, run, svc)
+		if err != nil {
+			return err
+		}
+		if ok {
+			if project != "" && project != c.Project {
+				return fixedErr("the surviving containers disagree on the original compose project")
+			}
+			project = c.Project
+			originalSurvives = originalSurvives || (!c.Created.IsZero() && c.Created.Before(op.Started))
+		}
+	}
+	if !originalSurvives {
+		return fixedErr("the journal and surviving containers don't identify the original compose project, so the Store left it alone")
+	}
+	run.Project = project
+	return nil
+}
+
 // startStopped starts each of the entry's containers that's stopped, as it
 // is, and names one that isn't there.
 func (e *Engine) startStopped(ctx context.Context, op *Op) {
 	run := op.Apply
+	if err := e.verifyApplyProject(ctx, run); err != nil {
+		e.applyWarn(op, err.Error())
+		return
+	}
 	for _, svc := range run.Entry.Services {
 		c, ok, err := e.appliedContainer(ctx, run, svc)
 		switch {
@@ -381,18 +477,22 @@ func (e *Engine) recheckEntry(ctx context.Context, name string) {
 		e.logf("", "! %s: the update list couldn't be read (%v); the next check reads it again", name, err)
 		return
 	}
-	for i := range u.Entries {
-		if u.Entries[i].Name == name {
-			s := e.checkEntry(ctx, ent, u.Entries[i], &pullRoom{e: e})
-			if e.stopping() {
-				e.logf("", "! %s: the engine is stopping, so the update list wasn't read again; the next check reads it", name)
-				return
-			}
-			u.Entries[i] = s
-			if err := e.writeUpdates(u); err != nil {
-				e.logf("", "! %s: the update list couldn't be written (%v); the next check reads it again", name, err)
-			}
-			return
-		}
+	i := slices.IndexFunc(u.Entries, func(s EntryState) bool { return s.Name == name })
+	var previous EntryState
+	if i >= 0 {
+		previous = u.Entries[i]
+	}
+	s := e.checkEntry(ctx, ent, previous, &pullRoom{e: e})
+	if e.stopping() {
+		e.logf("", "! %s: the engine is stopping, so the update list wasn't read again; the next check reads it", name)
+		return
+	}
+	if i < 0 {
+		u.Entries = append(u.Entries, s)
+	} else {
+		u.Entries[i] = s
+	}
+	if err := e.writeUpdates(u); err != nil {
+		e.logf("", "! %s: the update list couldn't be written (%v); the next check reads it again", name, err)
 	}
 }

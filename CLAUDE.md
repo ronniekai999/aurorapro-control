@@ -262,7 +262,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
   name in the entry's project that never started (by full ID, without volumes or force).
   Apply-settings' `settings_up` can also remove one, and can start a stopped container
-  by full ID after checking its Compose service and project, reference and image ID. A
+  by full ID after checking its Compose service and project, reference and image ID,
+  and verifying that its trusted Compose config supports a raw start. A
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
@@ -441,7 +442,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
   that reads `settings changed` (rule 3). It makes the entry's containers again in one
   `docker compose up -d --no-deps <its services> --pull=never --no-build --no-start`,
-  with the scratch override naming the original reference. It checks each container's
+  with the scratch override naming the original reference. The effective project name
+  must match the original containers and is passed as `--project-name` to the guard and
+  recreate. Services with `pre_start`, `post_start` or `use_api_socket` require Compose
+  startup and are refused, including in recovery. It checks each container's
   Compose service, project and working directory, original reference and immutable image ID
   before using `docker start` with the full container ID. A container made from a tag that
   moved to another image during recreate stays stopped. The op then waits for the probe.
@@ -454,13 +458,17 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   recreate left under compose's temporary name when it never started, as a put-back does
   (one that has run is left and named: compose's dry run names it, so the guard refuses
   until a person removes it), then runs the same guarded recreate, checks, start and
-  probe. If it can't run Compose, it checks for stopped containers with the expected
-  identity and image and starts them by full ID. A failed probe, live or in recover, and
+  probe. Recovery checks the project and startup options before removing a temporary
+  container or recreating anything. For a journal without a recorded project name it
+  infers the name only when a surviving container predates the operation and matches
+  the original image and expected service and working directory. If the guard or recreate fails, `settings_up`
+  starts only verified stopped containers for a project whose trusted Compose config
+  supports a raw start. A failed probe, live or in recover, and
   anything that keeps `settings_up` from bringing a container up produce warnings. The op ends `done`,
   never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
   settings stay. Its end reads the entry again as a check does (the registry asked, a
-  newer image downloaded as the check would), cut short by an engine stop, which leaves
-  the list as it was for the next check.
+  newer image downloaded as the check would) and adds the entry if it wasn't cached.
+  An engine stop cuts the refresh short and leaves the list as it was for the next check.
 - Container updates, from step 1.3: Caddy, Tinyauth, wg-easy and the monitoring entries
   update and apply settings too. wg-easy's probe is its web port's front page on the
   address Docker publishes (127.0.0.1:51821; a redirect to its login answers); the

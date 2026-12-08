@@ -112,9 +112,12 @@ type UpdateEntry struct {
 	SelfUpdating bool `json:"self_updating,omitempty"`
 	// Own is a Store app: the engine's own project (apps/<id>).
 	Own bool `json:"own,omitempty"`
-	// PutBackNote is what a put-back says once its new version has run
-	// (AutoKuma's: its monitors made again, their history lost; rule 8).
+	// PutBackNote is the warning shown if the update may have started the
+	// new image. AutoKuma can lose the history of any monitors it deletes.
 	PutBackNote string `json:"put_back_note,omitempty"`
+	// composeProject pins commands to a verified project during apply-settings.
+	// The project name itself is journaled on ApplyRun.
+	composeProject string
 }
 
 func probeHTTP(port int, path string) UpdateProbe {

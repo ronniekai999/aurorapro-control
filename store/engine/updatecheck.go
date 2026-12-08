@@ -609,6 +609,9 @@ func (ent UpdateEntry) optional(f string) bool {
 // optional files only when they're there, then extra.
 func (ent UpdateEntry) composeArgs(extra ...string) []string {
 	args := []string{"compose", "--project-directory", ent.Dir}
+	if ent.composeProject != "" {
+		args = append(args, "--project-name", ent.composeProject)
+	}
 	for _, f := range ent.Files {
 		p := filepath.Join(ent.Dir, f)
 		if ent.optional(f) {
@@ -640,30 +643,36 @@ func (e *Engine) stdout(ctx context.Context, name string, args ...string) (strin
 // in memory and never logged, kept or shown (rule 9); only the reference, once
 // it's a valid one, is kept.
 func (e *Engine) composeRef(ctx context.Context, ent UpdateEntry, svc string) (string, error) {
-	out, err := e.stdout(ctx, "docker", ent.composeArgs("config", "--format", "json", svc)...)
-	if err != nil {
-		return "", fixedErr("its compose files couldn't be read")
-	}
-	start := strings.Index(out, "{")
-	if nl := strings.Index(out, "\n{"); nl >= 0 && !strings.HasPrefix(out, "{") {
-		start = nl + 1 // past any warning on combined output
-	}
-	if start < 0 {
-		return "", fixedErr("its compose files couldn't be read")
-	}
 	var cfg struct {
 		Services map[string]struct {
 			Image string `json:"image"`
 		} `json:"services"`
 	}
-	if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&cfg); err != nil {
-		return "", fixedErr("its compose files couldn't be read")
+	if err := e.readComposeConfig(ctx, ent, &cfg, svc); err != nil {
+		return "", err
 	}
 	ref := cfg.Services[svc].Image
 	if !validRef(ref) {
 		return "", fixedErr("its compose files don't name one image for it")
 	}
 	return ref, nil
+}
+
+// readComposeConfig decodes only the fields the caller needs. Its output can
+// contain credentials, so the output and parser errors stay out of the log.
+func (e *Engine) readComposeConfig(ctx context.Context, ent UpdateEntry, target any, svcs ...string) error {
+	out, err := e.stdout(ctx, "docker", ent.composeArgs(append([]string{"config", "--format", "json"}, svcs...)...)...)
+	if err != nil {
+		return fixedErr("its compose files couldn't be read")
+	}
+	start := strings.Index(out, "{")
+	if nl := strings.Index(out, "\n{"); nl >= 0 && !strings.HasPrefix(out, "{") {
+		start = nl + 1 // past any warning on combined output
+	}
+	if start < 0 || json.NewDecoder(strings.NewReader(out[start:])).Decode(target) != nil {
+		return fixedErr("its compose files couldn't be read")
+	}
+	return nil
 }
 
 var hashLineRE = regexp.MustCompile(`^(\S+) ([a-f0-9]{64})$`)
