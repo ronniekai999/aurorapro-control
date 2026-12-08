@@ -450,11 +450,13 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `rollback_failed` or abandoned. Files a put-back set aside stay until someone removes
   them. `stack update`, `setup.sh` and `stack install` take no Store lock: never run them
   while a Store op runs or one is `rollback_failed`. CI's `real-docker` job runs the
-  scenarios against real Docker (the runner's daemon on the containerd image store,
-  compose 5.8.1, registry:2, buildx, bindfs). That daemon is whatever the runner image
-  brings (28.0.4 on Dec 7), not the server's 29.10.1: run the suite on a scratch
-  daemon of the server's major version too before a deploy (the header of
-  `store/engine/realupdate_test.go` says how).
+  scenarios against real Docker: the server's 29.10.1 (Docker's static binaries, by
+  their published sha256, in place of the runner's own under its systemd units, the
+  job checking the daemon's version and its containerd's and runc's) on the
+  containerd image store, compose 5.8.1, disposable registry:2 containers, the scratch
+  daemon's built-in BuildKit through buildx, and bindfs. A Docker upgrade
+  on the server moves that pin with it. The tests' clean-up removes only what they
+  made (their own compose projects' containers, and images by this run's label).
 - Container updates, from step 1.2b: apply-settings is an op (kind `apply_settings`) of
   one entry, asked only by root (`aurora-store updates apply-settings <name>`,
   `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
