@@ -250,7 +250,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   container not made from the rollback image (or a stopped self-updating one, Plex's,
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
-  name in the entry's project that never started (never its volumes, never forced); a
+  name in the entry's project that never started (never its volumes, never forced; from
+  step 1.2b apply-settings' `settings_up` removes one too, and starts a container left
+  stopped as it is, with `docker start`, when compose can't be run); a
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
@@ -328,7 +330,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   candidate) the image it names when that's neither the failed image nor the one
   running; any doubt (no answer, no room, a read that fails) leaves it failed last time.
   While that tag still names the failed image, its mark stays beside the offered image,
-  so every later check offers that image again, never the failed one (PR #49's review);
+  so every later check offers that image again, never the failed one, and a check in
+  doubt (the registry silent, a read or download that fails) reads `unreadable` with the
+  offer, its tag and its mark kept (PR #49's review);
   updating to it leaves the failed image with only its digest reference, which nothing
   of the Store's removes (a known leak, rare). And an entry that has read `missing` or
   `stopped` (either) for over a week (`since` in `updates.json`) has its candidate tag

@@ -77,7 +77,9 @@ func (e *Engine) ApplySettings(ctx context.Context, name string, by Who, started
 		// review: the API took a nil error for a refusal it had to word).
 		op.Apply, op.Undo = nil, nil
 		if rerr := e.rollback(ctx, op, err); rerr != nil {
-			return *op, rerr
+			// Its end couldn't be saved either: still, nothing was made
+			// again (never "it worked"; PR #49's review).
+			return *op, fmt.Errorf("its record couldn't be saved (%v), so nothing was made again, and its end couldn't be recorded either: no new operation starts until aurora-store recover can record it", err)
 		}
 		return *op, fmt.Errorf("its record couldn't be saved (%v), so nothing was made again", err)
 	}
