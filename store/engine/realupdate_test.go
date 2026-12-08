@@ -2,11 +2,11 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -37,8 +38,8 @@ import (
 // sized tmpfs) skips when it can't make one, unless STORE_REAL_ALL is set, as
 // CI sets it: then it fails.
 //
-// On a scratch daemon of the server's major version (before a deploy, since
-// CI's runner brings its own; as root, in a throwaway VM or container, with
+// CI's real-docker job runs them on Docker 29.10.1, the server's. On a
+// scratch daemon of your own (as root, in a throwaway VM or container, with
 // Go, the docker CLI, and compose 5.8.1 and buildx as CLI plugins in
 // /tmp/dk/cfg/cli-plugins):
 //
@@ -66,9 +67,18 @@ import (
 // daemon. Without STORE_COMPOSE, TestARealComposeReadsNoEnvFileTheEngineMisses
 // fails under STORE_REAL_ALL; without STORE_SCRATCH_IMAGE,
 // TestOldCandidatesGoOnARealDaemon pulls from Docker Hub. Never run two suites
-// on one daemon at once: they share the fake app's localhost/fakeapp tags,
-// and each one's clean-up removes every aurora-store/ tag. The check refuses
-// to download with under 10 GiB free on the daemon's disk.
+// on one daemon at once: they use the same names (the fake app's
+// localhost/fakeapp tags, the Store's aurora-store/candidate:<entry> tags,
+// the containers the stack names). The check refuses to download with under
+// 10 GiB free on the daemon's disk.
+//
+// The clean-up removes only what the tests made: the containers of their own
+// compose projects (each stack in a folder named for this run, so its
+// project's name is its own), and the images this run built, by the label
+// each carries (testLabel), under whatever names they have then: the tests'
+// tags, the Store's candidate and rollback tags, and a pull's digest
+// references. A container name or network a test makes that's already taken
+// fails the test rather than being used or removed.
 
 // The fake app. Its version is the image's APPV, or, on VERSION latest, the
 // one /config/newest names (Plex downloads the newest version at start). At
@@ -77,8 +87,9 @@ import (
 // it) with its -shm, and its -wal when the image sets WAL, and EXTRA when
 // the image names one; a file already at its version (one starting "migrated by <it>") is left alone. It
 // answers 500 while /config/fail-<version> exists, waits /config/delay-<version>
-// (a duration) before it listens, answers Plex's /identity, and ignores a
-// TERM while /config/slowstop exists.
+// (a duration) before it listens, answers Plex's /identity, ignores a TERM
+// while /config/slowstop exists, and adds a line ("started by <version>") to
+// the file MARK names at each start.
 const fakeAppSource = `package main
 
 import (
@@ -138,6 +149,13 @@ func main() {
 	}
 	if x := os.Getenv("EXTRA"); x != "" {
 		replace(cfg+x, "made by "+v)
+	}
+	if m := os.Getenv("MARK"); m != "" {
+		os.MkdirAll(filepath.Dir(m), 0o755)
+		if f, err := os.OpenFile(m, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644); err == nil {
+			fmt.Fprintln(f, "started by "+v)
+			f.Close()
+		}
 	}
 	// A TERM is ignored while /config/slowstop is there (a stop then waits
 	// for its grace period): what an app slow to stop looks like.
@@ -207,63 +225,78 @@ func fakeAppDir(t *testing.T) string {
 }
 
 // dockerfile is the fake app's image with env (KEY=value pairs).
-func dockerfile(env ...string) string {
+func dockerfile(env ...string) string { return dockerfileWith("", env...) }
+
+// dockerfileWith is dockerfile with a VOLUME, when volume isn't "": its
+// containers get an anonymous volume there.
+func dockerfileWith(volume string, env ...string) string {
 	var b strings.Builder
 	b.WriteString("FROM scratch\nARG TARGETARCH\nCOPY fakeapp-${TARGETARCH} /fakeapp\n")
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
 		fmt.Fprintf(&b, "ENV %s=%q\n", k, v)
 	}
+	if volume != "" {
+		fmt.Fprintf(&b, "VOLUME [%q]\n", volume)
+	}
 	b.WriteString("ENTRYPOINT [\"/fakeapp\"]\n")
 	return b.String()
 }
 
-// realProbe asks over HTTP, as system.HTTP does (that package imports this
-// one, so it can't be used here).
-type realProbe struct{}
+// testRun names this run of the tests: the label every image it builds
+// carries (testLabel), and the folder each stack is in (newReal).
+var testRun = func() string {
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}()
 
-func (realProbe) get(ctx context.Context, url string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return "", err
+// testLabel is the label (key=value) on every image this run builds: the
+// clean-up removes images carrying it, and no other.
+func testLabel() string { return "aurora-store-test=" + testRun }
+
+// removeOurImages removes, never forced, every image this run built (its
+// label), by each name it has: its tags, a digest reference when it has no
+// tag (a pull by digest), and its id when it has neither. Listed again after
+// each round: an image several names hold is listed under its tags alone
+// until they go. A container still using one keeps it.
+func removeOurImages(ctx context.Context, d realDocker) {
+	for range 4 {
+		out, _ := d.Output(ctx, "docker", "image", "ls", "--filter", "label="+testLabel(), "--digests",
+			"--format", "{{.ID}} {{.Repository}} {{.Tag}} {{.Digest}}")
+		removed := false
+		for _, l := range strings.Split(out, "\n") {
+			f := strings.Fields(l)
+			if len(f) != 4 {
+				continue
+			}
+			ref := f[1] + ":" + f[2]
+			switch {
+			case f[1] == "<none>":
+				ref = f[0]
+			case f[2] == "<none>" && f[3] == "<none>":
+				ref = f[0]
+			case f[2] == "<none>":
+				ref = f[1] + "@" + f[3]
+			}
+			removed = d.cmd(ctx, "docker", "image", "rm", ref).Run() == nil || removed
+		}
+		if !removed {
+			return
+		}
 	}
-	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("answered %d", resp.StatusCode)
-	}
-	return string(b), nil
 }
-func (p realProbe) Health(ctx context.Context, port int, path string) error {
-	_, err := p.get(ctx, fmt.Sprintf("http://127.0.0.1:%d%s", port, path))
-	return err
-}
-func (p realProbe) FrontPage(ctx context.Context, port int) error { return p.Health(ctx, port, "/") }
-func (realProbe) Key(context.Context, int, string, string) error  { return nil }
-func (realProbe) Address(context.Context, string, string, bool) error {
-	return nil
-}
-func (p realProbe) HealthAt(ctx context.Context, addr, path string) error {
-	_, err := p.get(ctx, "http://"+addr+path)
-	return err
-}
-func (p realProbe) PlexVersion(ctx context.Context, addr string) (string, error) {
-	body, err := p.get(ctx, "http://"+addr+"/identity")
-	if err != nil {
-		return "", err
-	}
-	var mc struct {
-		Version string `xml:"version,attr"`
-	}
-	if err := xml.Unmarshal([]byte(body), &mc); err != nil || mc.Version == "" {
-		return "", errors.New("no version")
-	}
-	return mc.Version, nil
-}
+
+// realProber is the prober the real-Docker tests give their engines: the
+// engine's own, system.HTTP, set by realprober_test.go before any test runs
+// (system imports this package, so only a test package of its own can).
+var realProber Prober
+
+// SetRealProber is how realprober_test.go sets it (exported for the test
+// binary alone).
+func SetRealProber(p Prober) { realProber = p }
 
 // scratchRegistry asks the scratch daemon for a reference's digest, as
 // system.Registry asks the server's.
@@ -406,6 +439,8 @@ type realStack struct {
 	env      map[string]map[string]string // extra compose environment per service
 	top      string                       // extra top-level compose text
 	more     map[string]string            // extra compose lines per service ("    key: value\n")
+	extra    string                       // extra services' text, after the stack's own
+	names    []string                     // other container names the test may make (removed by cleanup when they're its own)
 	grace    string                       // each service's stop_grace_period (default 120s)
 	img      map[string]string            // "v1", "v2", ... → image id
 	state    string                       // the engine's state folder
@@ -417,7 +452,10 @@ type realStack struct {
 // newEngine is an engine on the stack's folders, as the server's next start
 // makes one: nothing of an earlier engine's but what's on disk.
 func (r *realStack) newEngine() *Engine {
-	e := New(r.stackDir, r.state, r.run, realProbe{})
+	if realProber == nil {
+		r.t.Fatal("the real prober isn't set (realprober_test.go's init sets system.HTTP)")
+	}
+	e := New(r.stackDir, r.state, r.run, realProber)
 	e.Poll, e.HealthTimeout = 200*time.Millisecond, 8*time.Second
 	e.Reg = scratchRegistry{sock: strings.TrimPrefix(r.host, "unix://")}
 	e.Log = func(_, line string) {
@@ -429,15 +467,18 @@ func (r *realStack) newEngine() *Engine {
 }
 
 // killedAt runs the update on the engine until match first sees a command
-// it runs: partial does part of what that command would do, and the engine
-// stops there for good, as one killed mid-command would. r.e is then a new
-// engine on the same folders (the next start's), with a runner of its own,
-// whose Recover finds the op still running. The killed engine is let go only
-// when the test ends, and every command it tries then fails.
+// it runs: the engine stops there for good, as one killed mid-command
+// would, and partial does part of what that command would do. r.e is then a
+// new engine on the same folders (the next start's), with a runner of its
+// own, whose Recover finds the op still running. The killed engine is let go
+// only when the test ends, and every command it tries then fails. partial
+// runs on the test's own goroutine, so a helper of its that fails the test
+// says why in its own words (on the engine's goroutine, its t.Fatal ended
+// that goroutine, and the test read it as the update ending early).
 func (r *realStack) killedAt(entry string, match func(args []string) bool, partial func(args []string)) Op {
 	r.t.Helper()
 	s := stateOf(r.t, r.e, entry)
-	killed, hold, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	killed, hold, done := make(chan []string, 1), make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
 	fired, dead := false, false
 	r.run.setBefore(func(args []string) error {
@@ -452,8 +493,7 @@ func (r *realStack) killedAt(entry string, match func(args []string) bool, parti
 		}
 		fired = true
 		mu.Unlock()
-		partial(args)
-		close(killed)
+		killed <- args
 		<-hold
 		return errors.New("killed")
 	})
@@ -475,7 +515,8 @@ func (r *realStack) killedAt(entry string, match func(args []string) bool, parti
 		}
 	})
 	select {
-	case <-killed:
+	case args := <-killed:
+		partial(args)
 	case <-done:
 		r.t.Fatal("the update ended before the command it's killed at")
 	case <-time.After(2 * time.Minute):
@@ -494,6 +535,7 @@ type realOpts struct {
 	grace    string              // each service's stop_grace_period (default 120s)
 	state    string              // the engine's StateDir (default a temp dir)
 	fuse     string              // a service's settings folder, or a folder in it ("plex/Library"), made a bindfs mount
+	volume   string              // a VOLUME each image declares ("" for none)
 }
 
 func scratchHost(t *testing.T) string {
@@ -504,8 +546,14 @@ func scratchHost(t *testing.T) string {
 		// passing with every scenario skipped (PR #47's review).
 		needs(t, "rule 9 wants the project root's: run as root")
 	}
+	// Registered first, so it runs last, once every container is gone: the
+	// images the test built or pulled, even one made before its stack.
+	t.Cleanup(func() { removeOurImages(context.Background(), realDocker{host: host}) })
 	return host
 }
+
+// stackSeq numbers this run's stack folders.
+var stackSeq atomic.Int64
 
 // needs skips a scenario its environment can't give (a mount), unless
 // STORE_REAL_ALL says every scenario must run.
@@ -532,7 +580,11 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	if o.grace == "" {
 		o.grace = "120s"
 	}
-	r := &realStack{t: t, ctx: context.Background(), d: realDocker{host: host}, stackDir: t.TempDir(),
+	// The stack's folder names its compose project: one of this run's own,
+	// so compose down there takes nothing of another project's.
+	stackDir := filepath.Join(t.TempDir(), fmt.Sprintf("aurora-store-test-%s-%d", testRun, stackSeq.Add(1)))
+	must(t, os.Mkdir(stackDir, 0o700))
+	r := &realStack{t: t, ctx: context.Background(), d: realDocker{host: host}, stackDir: stackDir,
 		appdata: o.appdata, ref: o.ref, services: o.services, ports: map[string]int{},
 		env: map[string]map[string]string{}, img: map[string]string{}, grace: o.grace}
 	r.run = &hookRunner{realDocker: r.d}
@@ -541,9 +593,9 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	ctxDir := fakeAppDir(t)
 	for name, env := range o.images {
 		df := filepath.Join(t.TempDir(), "Dockerfile")
-		must(t, os.WriteFile(df, []byte(dockerfile(env...)), 0o644))
+		must(t, os.WriteFile(df, []byte(dockerfileWith(o.volume, env...)), 0o644))
 		tag := "localhost/fakeapp:" + name
-		r.sh("build", "-q", "-f", df, "-t", tag, ctxDir)
+		r.sh("build", "-q", "--label", testLabel(), "-f", df, "-t", tag, ctxDir)
 		r.img[name] = r.sh("image", "inspect", "--format", "{{.Id}}", tag)
 	}
 	if id, ok := r.img["v1"]; ok {
@@ -650,6 +702,7 @@ func (r *realStack) writeCompose() {
 		fmt.Fprintf(&b, "    stop_grace_period: %s\n", r.grace) // the fake app stops at once, unless slowstop holds it
 		b.WriteString(r.more[svc])
 	}
+	b.WriteString(r.extra)
 	b.WriteString(r.top)
 	must(r.t, os.WriteFile(filepath.Join(r.stackDir, "docker-compose.yml"), []byte(b.String()), 0o644))
 }
@@ -879,21 +932,31 @@ func (r *realStack) ours(ctx context.Context, n string) bool {
 	return err == nil && (wd == r.stackDir || strings.HasPrefix(wd, r.stackDir+string(filepath.Separator)))
 }
 
+// cleanup removes the stack's containers (its own project's, with their
+// anonymous volumes: compose down -v takes no named volume of the stack's,
+// which declares none), any other container of its own projects under a
+// name it uses, and then the images this run built.
 func (r *realStack) cleanup() {
 	ctx := context.Background()
 	if _, err := os.Stat(filepath.Join(r.stackDir, "docker-compose.yml")); err == nil {
-		r.d.cmd(ctx, "docker", "compose", "--project-directory", r.stackDir, "-f", filepath.Join(r.stackDir, "docker-compose.yml"), "down").Run()
+		r.d.cmd(ctx, "docker", "compose", "--project-directory", r.stackDir, "-f", filepath.Join(r.stackDir, "docker-compose.yml"), "down", "-v").Run()
 	}
-	for _, svc := range r.services {
+	for _, svc := range append(slices.Clone(r.services), r.names...) {
 		if r.ours(ctx, svc) {
-			r.d.cmd(ctx, "docker", "rm", "-f", svc).Run()
+			r.d.cmd(ctx, "docker", "rm", "-f", "-v", svc).Run()
 		}
 	}
-	out, _ := r.d.Output(ctx, "docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
-	repo := repoOf(r.ref) // localhost:5000/fakeapp, not "localhost"
-	for _, tag := range strings.Fields(out) {
-		if strings.HasPrefix(tag, "localhost/fakeapp:") || strings.HasPrefix(tag, "aurora-store/") || strings.HasPrefix(tag, repo+":") {
-			r.d.cmd(ctx, "docker", "image", "rm", tag).Run()
+	removeOurImages(ctx, r.d)
+}
+
+// freeNetworks fails the test when a network already has one of the names
+// it makes networks under (a Store app's project's default network): the
+// test removes those it made.
+func (r *realStack) freeNetworks(names ...string) {
+	r.t.Helper()
+	for _, n := range names {
+		if _, err := r.d.Output(r.ctx, "docker", "network", "inspect", n); err == nil {
+			r.t.Fatalf("a network named %s is already on the scratch daemon; remove it (this test makes its own of that name)", n)
 		}
 	}
 }
@@ -1010,7 +1073,7 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 		t.Helper()
 		df := filepath.Join(t.TempDir(), "Dockerfile")
 		must(t, os.WriteFile(df, []byte(dockerfile(env...)), 0o644))
-		run("buildx", "build", "-q", "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", tag, fakeAppDir(t))
+		run("buildx", "build", "-q", "--label", testLabel(), "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", tag, fakeAppDir(t))
 	}
 	// The stack is made on what the registry names, pulled.
 	push(ref, "APPV=1")
@@ -1068,33 +1131,8 @@ func TestARealCurrentEntryIsDownloadedOnce(t *testing.T) {
 	a, b := reg+"/fakeapp:latest", reg+"/fakeapp-other:latest"
 	df := filepath.Join(t.TempDir(), "Dockerfile")
 	must(t, os.WriteFile(df, []byte(dockerfile("APPV=1")), 0o644))
-	run("buildx", "build", "-q", "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", a, fakeAppDir(t))
+	run("buildx", "build", "-q", "--label", testLabel(), "--platform", "linux/amd64,linux/arm64", "--push", "-f", df, "-t", a, fakeAppDir(t))
 	run("buildx", "imagetools", "create", "-t", b, a)
-	// Registered before newReal's, so it runs after the containers go: every
-	// image of these two repositories, by tag or (a check's pull by digest)
-	// by digest reference.
-	t.Cleanup(func() {
-		// Listed again after each removal: an image both names hold is
-		// listed under its tag alone until that goes.
-		for range 4 {
-			out, _ := d.Output(context.Background(), "docker", "image", "ls", "--digests", "--format", "{{.Repository}} {{.Tag}} {{.Digest}}")
-			removed := false
-			for _, l := range strings.Split(out, "\n") {
-				f := strings.Fields(l)
-				if len(f) != 3 || (f[0] != repoOf(a) && f[0] != repoOf(b)) {
-					continue
-				}
-				ref := f[0] + ":" + f[1]
-				if f[1] == "<none>" {
-					ref = f[0] + "@" + f[2]
-				}
-				removed = d.cmd(context.Background(), "docker", "image", "rm", ref).Run() == nil || removed
-			}
-			if !removed {
-				return
-			}
-		}
-	})
 	run("pull", "-q", a)
 	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, ref: a})
 	r.img["v1"] = r.sh("image", "inspect", "--format", "{{.Id}}", a)
@@ -1908,13 +1946,22 @@ func TestARealDraftCopiesItsWholeFolder(t *testing.T) {
 		r.ref, port, dir+":/config")
 	must(t, os.WriteFile(filepath.Join(appDir, "compose.yaml"), []byte(compose), 0o600))
 	r.freeNames("freshrss")
+	r.freeNetworks("freshrss_default")
 	r.services = append(r.services, "freshrss")
+	// Its project is the app's id, as a Store app's is: removed by its
+	// container's name (when it's this test's) and its network, which this
+	// test made, never by compose down, which takes a project's every
+	// container.
+	t.Cleanup(func() {
+		ctx := context.Background()
+		if r.ours(ctx, "freshrss") {
+			r.d.cmd(ctx, "docker", "rm", "-f", "-v", "freshrss").Run()
+		}
+		r.d.cmd(ctx, "docker", "network", "rm", "freshrss_default").Run()
+	})
 	if out, err := r.d.Run(r.ctx, "docker", "compose", "-f", filepath.Join(appDir, "compose.yaml"), "up", "-d"); err != nil {
 		t.Fatalf("compose up: %v %s", err, out)
 	}
-	t.Cleanup(func() {
-		r.d.cmd(context.Background(), "docker", "compose", "-f", filepath.Join(appDir, "compose.yaml"), "down").Run()
-	})
 	ent, ok, err := r.e.Entry("freshrss")
 	if err != nil || !ok || !ent.Copies.Whole {
 		t.Fatalf("its entry: %+v %v %v", ent, ok, err)
@@ -2374,4 +2421,211 @@ func TestARealGuardSeesComposesLinesForAnUpToDateContainer(t *testing.T) {
 	if out := last(); out != " Container homepage Starting \n Container homepage Started \n" {
 		t.Errorf("stopped: %q", out)
 	}
+}
+
+// ---- what the server's stack has that the tests' didn't (PR #47's lows) ----
+
+// anonVolumeOf is the name of the anonymous volume the container named svc
+// has at dest.
+func (r *realStack) anonVolumeOf(svc, dest string) string {
+	r.t.Helper()
+	name := r.sh("inspect", "--type", "container", "--format",
+		`{{range .Mounts}}{{if eq .Destination "`+dest+`"}}{{.Type}} {{.Name}}{{end}}{{end}}`, svc)
+	typ, n, _ := strings.Cut(name, " ")
+	if typ != "volume" || !anonNameRE.MatchString(n) {
+		r.t.Fatalf("%s has no anonymous volume at %s: %q", svc, dest, name)
+	}
+	return n
+}
+
+// volumeFile reads a file in a volume, from the host.
+func (r *realStack) volumeFile(volume, rel string) string {
+	r.t.Helper()
+	at := r.sh("volume", "inspect", "--format", "{{.Mountpoint}}", volume)
+	b, err := os.ReadFile(filepath.Join(at, rel))
+	if err != nil {
+		return "(" + err.Error() + ")"
+	}
+	return string(b)
+}
+
+// envHas says whether the container named svc was made with kv in its
+// environment.
+func (r *realStack) envHas(svc, kv string) bool {
+	r.t.Helper()
+	return slices.Contains(strings.Split(r.sh("inspect", "--type", "container", "--format",
+		`{{range .Config.Env}}{{.}}{{"\n"}}{{end}}`, svc), "\n"), kv)
+}
+
+// composeAsServer runs compose in the stack's folder as the server's stack
+// command does: no -f, so compose reads docker-compose.yml with
+// docker-compose.override.yml beside it, and COMPOSE_PROFILES from .env.
+func (r *realStack) composeAsServer(args ...string) {
+	r.t.Helper()
+	c := r.d.cmd(r.ctx, "docker", append([]string{"compose"}, args...)...)
+	c.Dir = r.stackDir
+	if out, err := c.CombinedOutput(); err != nil {
+		r.t.Fatalf("docker compose %v: %v\n%s", args, err, out)
+	}
+}
+
+// logLen is how many lines the ops have logged so far; loggedSince reads
+// those after it.
+func (r *realStack) logLen() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.lines)
+}
+
+func (r *realStack) loggedSince(n int, sub string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return hasLine(r.lines[n:], sub)
+}
+
+// An image that declares a VOLUME (LinuxServer's may): its containers have
+// an anonymous volume, which compose's recreate carries over. The put-back
+// leaves a stopped new container holding one to compose's recreate, never
+// removing it (which would orphan the volume, and the old version would
+// start on a new, empty one), so the old version comes back on the same
+// volume, with what each version wrote to it.
+func TestARealAnonymousVolumeIsCarriedThroughThePutBack(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, volume: "/cache",
+		images: map[string][]string{"v1": {"APPV=1", "MARK=/cache/starts"}, "v2": {"APPV=2", "WAL=1", "MARK=/cache/starts"}}})
+	r.both("fail-2", "")
+	r.pend("sonarr", "v2")
+	vols := map[string]string{}
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		vols[svc] = r.anonVolumeOf(svc, "/cache")
+	}
+	op, err := r.update("sonarr")
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("update: %v (%s)", err, op.State)
+	}
+	r.putBackPair(op)
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		if got := r.anonVolumeOf(svc, "/cache"); got != vols[svc] {
+			t.Errorf("%s's volume at /cache is %s, not the one it had (%s)", svc, got, vols[svc])
+		}
+		if got := r.volumeFile(vols[svc], "starts"); got != "started by 1\nstarted by 2\nstarted by 1\n" {
+			t.Errorf("%s's volume holds %q", svc, got)
+		}
+		if r.logged("removed " + svc + "'s stopped container") {
+			t.Errorf("%s's container, holding its volume, was removed", svc)
+		}
+	}
+}
+
+// The server's stack switches services on with compose profiles
+// (COMPOSE_PROFILES in its .env: Plex's, Caddy's, the VPN's) and keeps a
+// docker-compose.override.yml beside its compose file, which compose reads
+// with it. The engine reads both files (its settings hash, its dry run, its
+// recreate): here the Sonarr pair runs in a profile .env switches on, with a
+// setting of the override's, and a VPN service sits in a profile left off.
+// An update that answers, and one put back, keep the override's setting and
+// the label compose's own hash gives it; the service left off is never made,
+// and Homepage isn't touched.
+func TestARealStackWithProfilesAndAnOverride(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("put back %v", fail), func(t *testing.T) {
+			r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k", "homepage"},
+				images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "WAL=1"}}})
+			vpn := "zz-vpn-" + filepath.Base(r.stackDir)
+			r.freeNames(vpn)
+			r.names = append(r.names, vpn)
+			r.more = map[string]string{"sonarr": "    profiles: [\"arr\"]\n", "sonarr4k": "    profiles: [\"arr\"]\n"}
+			r.extra = fmt.Sprintf("  vpn:\n    image: %s\n    container_name: %s\n    profiles: [\"vpn\"]\n", r.ref, vpn)
+			r.writeCompose()
+			must(t, os.WriteFile(filepath.Join(r.stackDir, "docker-compose.override.yml"),
+				[]byte("services:\n  sonarr:\n    environment:\n      OVERRIDDEN: \"yes\"\n  sonarr4k:\n    environment:\n      OVERRIDDEN: \"yes\"\n"), 0o644))
+			env, err := os.ReadFile(filepath.Join(r.stackDir, ".env"))
+			must(t, err)
+			must(t, os.WriteFile(filepath.Join(r.stackDir, ".env"), append(env, "COMPOSE_PROFILES=arr\n"...), 0o640))
+			home, _ := r.live("homepage")
+			r.composeAsServer("up", "-d", "--pull=never")
+			ent, ok, err := r.e.Entry("sonarr")
+			if err != nil || !ok {
+				t.Fatalf("sonarr's entry: %v %v", ok, err)
+			}
+			hashes := func(when string) {
+				t.Helper()
+				for _, svc := range []string{"sonarr", "sonarr4k"} {
+					c, _ := r.live(svc)
+					h, err := r.e.settingsHash(r.ctx, ent, svc, r.ref)
+					if err != nil || h != c.Hash || !r.envHas(svc, "OVERRIDDEN=yes") {
+						t.Errorf("%s: %s's hash %s (%v), its label %s, the override's setting %v", when, svc, h, err, c.Hash, r.envHas(svc, "OVERRIDDEN=yes"))
+					}
+				}
+			}
+			hashes("made from both files")
+			r.answers("sonarr")
+			r.answers("sonarr4k")
+			if fail {
+				r.both("fail-2", "")
+			}
+			r.pend("sonarr", "v2")
+			op, err := r.update("sonarr")
+			want, runs := "done", "v2"
+			if fail {
+				want, runs = "rolled_back", "v1"
+			}
+			if op.State != want {
+				t.Fatalf("update: %v (%s)", err, op.State)
+			}
+			r.runs("sonarr", runs)
+			r.runs("sonarr4k", runs)
+			r.tagNames(r.ref, runs)
+			hashes("after the update")
+			if c, ok := r.live("homepage"); !ok || c.ID != home.ID || !c.Running {
+				t.Errorf("homepage was touched: %+v", c)
+			}
+			if _, ok := r.live(vpn); ok {
+				t.Error("the service in the profile left off was made")
+			}
+		})
+	}
+}
+
+// Plex on VERSION latest, put back onto an old version that fails too, then
+// fixed: recover restores it again and has compose make it afresh, never
+// starting the old container (a start would download the failed version
+// onto the restored files), though its image and settings are unchanged,
+// so compose, left the container, would only start it.
+func TestARealPlexRestoredAgainIsMadeAfreshWithItsSettingsUnchanged(t *testing.T) {
+	r := newPlex(t)
+	must(t, os.WriteFile(r.path("plex", "fail-1.41.0"), nil, 0o644))
+	r.e.crash = func(step string) bool {
+		if step == "phase "+phaseTagged {
+			must(t, os.WriteFile(r.path("plex", "fail-1.40.0"), nil, 0o644))
+		}
+		return false
+	}
+	op, _ := r.update("plex")
+	r.e.crash = nil
+	if got := r.op(op.ID); got.State != "rollback_failed" {
+		t.Fatalf("%s", got.State)
+	}
+	was, ok := r.live("plex")
+	if !ok || was.Image != r.img["v1"] {
+		t.Fatalf("plex after the put-back: %+v", was)
+	}
+	must(t, os.Remove(r.path("plex", "fail-1.40.0")))
+	n := r.logLen()
+	r.recover()
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("recover ends it %s", got.State)
+	}
+	now, _ := r.live("plex")
+	if now.ID == was.ID || now.Image != r.img["v1"] || !now.Running || now.Hash != was.Hash {
+		t.Errorf("plex %+v, after %+v: want another container, from v1, running, with the same settings", now, was)
+	}
+	if !r.loggedSince(n, "removed plex's stopped container, so compose makes it afresh") || r.loggedSince(n, "started plex's old container") {
+		r.mu.Lock()
+		t.Errorf("recover's log: %q", r.lines[n:])
+		r.mu.Unlock()
+	}
+	if v, err := r.e.containerVersion(r.ctx, "plex"); err != nil || v != "latest" {
+		t.Errorf("plex runs on VERSION %q (%v)", v, err)
+	}
+	r.restored("plex", r.plexDB(), "migrated by 1.40.0")
 }

@@ -121,16 +121,18 @@ jobs:
           grep -q -- '--- PASS: TestADraftsTextStaysInItsBoxes' /tmp/browser-test.log || { echo "TestADraftsTextStaysInItsBoxes didn't run and pass"; exit 1; }
   real-docker:
     # Container updates against real Docker (store/engine/realupdate_test.go,
-    # and 1.1's TestOldCandidatesGoOnARealDaemon): the runner's own daemon
-    # (whatever Docker its image has: 28.0.4 on ubuntu24/20261129, where the
-    # server runs 29.10.1; the scratch daemon a developer runs it on is
-    # 29.9.3) switched to the containerd image store, as the server's is, compose 5.8.1
-    # (the server's, Dec 6), a registry:2 the update check asks, buildx for a
+    # and 1.1's TestOldCandidatesGoOnARealDaemon), on Docker 29.10.1, the
+    # server's (Dec 6): Docker's static binaries, checked against their
+    # published sha256, put in place of the runner's own (its image brought
+    # 28.0.4 on Dec 7) under the runner's systemd units, and switched to the
+    # containerd image store, as the server's is; compose 5.8.1 (the
+    # server's, Dec 6), a registry:2 the update check asks, buildx for a
     # multi-platform index, bindfs for a filesystem without rename flags, and
     # root (rule 9 wants the stack's project root's). The runner is a
     # throwaway VM, so its daemon is the tests' scratch daemon; they refuse
     # the default socket's name (on the server, the live daemon's), so they
-    # reach it through a link.
+    # reach it through a link. A Docker upgrade on the server moves the pin
+    # here (its version and sha256) with it.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -143,9 +145,40 @@ jobs:
           sudo rm -rf /usr/local/go
           sudo tar -C /usr/local -xzf /tmp/go.tgz
           /usr/local/go/bin/go version
-      - name: the daemon, compose, a registry and bindfs as the tests need them
+      - name: Docker 29.10.1, the server's, on the containerd image store
         run: |
           set -eu
+          # Docker's static release (dockerd, the docker CLI, containerd,
+          # runc, docker-init, docker-proxy), checked against the sha256
+          # Docker publishes beside it (docker-29.10.1.tgz.sha256).
+          curl -fsSL -o /tmp/docker.tgz https://download.docker.com/linux/static/stable/x86_64/docker-29.10.1.tgz
+          echo "061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962  /tmp/docker.tgz" | sha256sum -c -
+          mkdir /tmp/docker-29
+          tar -C /tmp/docker-29 --strip-components=1 -xzf /tmp/docker.tgz
+          ls -l /tmp/docker-29
+          # The runner's daemon stopped, each of its binaries replaced where
+          # its units and PATH find it (a binary the runner hasn't goes to
+          # /usr/bin), and started again: the version checks below fail if a
+          # unit still runs another.
+          for u in docker.socket docker.service containerd.service; do sudo systemctl stop "$u" || true; done
+          systemctl cat containerd.service docker.service | grep -E '^ExecStart=' || true
+          for f in /tmp/docker-29/*; do
+            b="$(basename "$f")"
+            found=0
+            for p in $(which -a "$b" 2>/dev/null || true) "/usr/libexec/docker/$b"; do
+              [ -e "$p" ] || continue
+              sudo install -m 755 "$f" "$p"
+              found=1
+            done
+            [ "$found" = 1 ] || sudo install -m 755 "$f" "/usr/bin/$b"
+          done
+          # containerd 2 (the release's) doesn't take a version 1 config,
+          # which is what a config.toml with no version line is: one is set
+          # aside (containerd's defaults serve dockerd).
+          if [ -e /etc/containerd/config.toml ] && ! sudo grep -Eq '^[[:space:]]*version[[:space:]]*=[[:space:]]*[23]' /etc/containerd/config.toml; then
+            sudo cat /etc/containerd/config.toml
+            sudo mv /etc/containerd/config.toml /etc/containerd/config.toml.runner
+          fi
           # The containerd image store: image ids are index digests, and an
           # old candidate's removal follows that store's rules. The label is
           # what the tests' guard asks of a scratch daemon (this runner's own
@@ -156,10 +189,23 @@ jobs:
             echo '{"features":{"containerd-snapshotter":true},"labels":["aurora-store-scratch=yes"]}' > /tmp/daemon.json
           fi
           sudo install -D -m 644 /tmp/daemon.json /etc/docker/daemon.json
-          sudo systemctl restart docker
+          sudo systemctl daemon-reload
+          sudo systemctl start containerd.service docker.service
+          docker version
+          [ "$(docker version --format '{{.Client.Version}}')" = 29.10.1 ] || { echo "the docker CLI isn't 29.10.1"; exit 1; }
+          [ "$(sudo docker version --format '{{.Client.Version}}')" = 29.10.1 ] || { echo "root's docker CLI isn't 29.10.1"; exit 1; }
+          [ "$(docker version --format '{{.Server.Version}}')" = 29.10.1 ] || { echo "the daemon isn't Docker 29.10.1"; exit 1; }
+          # Its containerd and runc are the release's own, not the runner's.
+          docker version --format '{{range .Server.Components}}{{.Name}} {{.Version}}{{"\n"}}{{end}}' > /tmp/components
+          ctr_v="$(/tmp/docker-29/containerd --version | awk '{print $3}')"
+          runc_v="$(/tmp/docker-29/runc --version | awk 'NR == 1 {print $3}')"
+          grep -qxF -e "containerd $ctr_v" -e "containerd ${ctr_v#v}" -e "containerd v${ctr_v#v}" /tmp/components || { cat /tmp/components; echo "the daemon's containerd isn't the release's ($ctr_v)"; exit 1; }
+          grep -qxF -e "runc $runc_v" -e "runc ${runc_v#v}" -e "runc v${runc_v#v}" /tmp/components || { cat /tmp/components; echo "the daemon's runc isn't the release's ($runc_v)"; exit 1; }
           docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1 || { docker info; echo "the daemon isn't on the containerd image store"; exit 1; }
           docker info --format '{{json .Labels}}' | grep -q '"aurora-store-scratch=yes"' || { docker info; echo "the daemon doesn't carry the scratch label"; exit 1; }
-          docker version
+      - name: compose, a registry and bindfs as the tests need them
+        run: |
+          set -eu
           # Compose 5.8.1, checked against its release's published sha256; the
           # dry-run guard's pinned lines are this version's.
           curl -fsSL -o /tmp/docker-compose https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64
