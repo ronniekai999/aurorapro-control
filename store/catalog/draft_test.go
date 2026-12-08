@@ -532,6 +532,7 @@ func TestCheckDraftRefuses(t *testing.T) {
 		// container's or image's id (Ronnie, Dec 8).
 		{"hex alone", func(d *Draft) { d.Image = "cafe" }, "start of a container's id"},
 		{"hex alone, longer", func(d *Draft) { d.Image = "decade0" }, "start of a container's id"},
+		{"hex alone, short", func(d *Draft) { d.Image = "ab" }, "start of a container's id"}, // a container's id has no shortest prefix
 		{"no image", func(d *Draft) { d.Image = "" }, "LinuxServer's names"},
 		{"a summary with $", func(d *Draft) { d.Summary = "costs $0" }, "at most 200 characters"},
 		{"a summary with a no-break space", func(d *Draft) { d.Summary = "an RSS\u00a0reader" }, "at most 200 characters"},
@@ -826,9 +827,9 @@ func TestNoBuiltInAppTakesTheDraftPorts(t *testing.T) {
 	}
 }
 
-// A name with a letter past f, or a dash, is never read as an id: still
-// taken.
-func TestADraftNamedLikeHexButNotIsTaken(t *testing.T) {
+// A name with a letter past f, or a dash, is never read as an id: a draft
+// may have it.
+func TestADraftNamedLikeHexButNotPasses(t *testing.T) {
 	for _, name := range []string{"cafes", "dead-beef", "facet", "bee2go"} {
 		d := freshRSS()
 		d.Image = name
@@ -856,5 +857,11 @@ func TestNoCatalogIDIsHexAlone(t *testing.T) {
 		if HexAlone(id) {
 			t.Errorf("%s is read as hex alone", id)
 		}
+	}
+	// The rule is for names newly chosen: an App ID read back (an installed
+	// app's record, the update list) is still valid, so an app installed
+	// under such a name can still be found and undone.
+	if !ValidID("cafe") {
+		t.Error("ValidID refuses a hex name, so an installed one couldn't be read back")
 	}
 }
