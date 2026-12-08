@@ -1065,7 +1065,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 1.1 the list and the check | merged (#42, Dec 5); deployed with desktop drafts 3.2 |
 | 1.2 update one | merged (#47, Dec 7) |
 | 1.2b apply-settings | planned |
-| 1.2c the deployed page names the new ops | planned |
+| 1.2c the deployed page names the new ops | in review |
 | 1.3 plumbing and monitoring | planned |
 | 1.4 update all | planned |
 | 2.1 Updates tab | planned |

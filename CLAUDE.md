@@ -230,6 +230,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `rel="noreferrer"`: Safari then sends `Origin: null` too, but Chrome still sends the
   page's Origin, so the browser test can't see it and only the regex test
   (`TestThePagesLetTheirFormsCarryTheirOrigin`) guards it.
+  From container updates 1.2c, the page names the engine's `update` and
+  `apply_settings` ops in their own words (Activity, an op's page, the busy and
+  attention notices), and its op links take their ids. It offers neither. An op of an
+  update list entry the catalog doesn't have (the stack's sonarr, plex) has its page
+  found by the op itself (`entryOpApp`: the op's app is the entry's name), since
+  `GET /v1/updates` is root's until the Updates tab.
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),

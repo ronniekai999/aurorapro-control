@@ -24,7 +24,13 @@ import (
 
 // opIDRE is the engine's op IDs: the start time, the kind and the app
 // (engine.newOp), with "-2" and so on when two start in the same instant.
-var opIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}-(install|remove|tilekey)-[a-z][a-z0-9-]{1,40}$`)
+// An update's and an apply-settings' app is the update list's entry
+// (container updates 1.2c), which may be outside the catalog.
+var opIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}-(install|remove|tilekey|update|apply_settings)-[a-z][a-z0-9-]{1,40}$`)
+
+// entryKind says an op is of an entry on the update list, not an app's
+// install: an update or an apply-settings.
+func entryKind(kind string) bool { return kind == "update" || kind == "apply_settings" }
 
 // hashRE is a review's hash (sha256, hex).
 var hashRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -229,6 +235,10 @@ func verb(kind string) string {
 		return "undo"
 	case "tilekey":
 		return "tile key's save"
+	case "update":
+		return "update"
+	case "apply_settings":
+		return "settings change"
 	}
 	return "install"
 }
@@ -244,6 +254,10 @@ func busyNotice(op *engine.Op, apps map[string]string, current string, z zone) *
 		what = "undoing " + name + "'s install"
 	case "tilekey":
 		what = "saving " + name + "'s tile key"
+	case "update":
+		what = "updating " + name
+	case "apply_settings":
+		what = "applying " + name + "'s settings"
 	}
 	title := "Another Store operation is running"
 	if op.App == current {
@@ -261,6 +275,10 @@ func opWhat(op *engine.Op) string {
 		return "undo of " + op.App + "'s install"
 	case "tilekey":
 		return "saving of " + op.App + "'s tile key"
+	case "update":
+		return "update of " + op.App
+	case "apply_settings":
+		return "settings change for " + op.App
 	}
 	return "install of " + op.App
 }
@@ -846,6 +864,9 @@ func (p *Page) opPage(w http.ResponseWriter, r *http.Request) {
 	if err == nil && a == nil {
 		a, err = p.draftOpApp(r.Context(), id, op)
 	}
+	if err == nil && a == nil {
+		a, err = p.entryOpApp(r.Context(), id, op)
+	}
 	switch {
 	case err != nil:
 		p.engineDown(w, r, err)
@@ -964,7 +985,8 @@ func stepsAndLog(st api.OpStatus, z zone) ([]stepView, string, []logLine) {
 		working = ""
 	case working == "":
 		working = "Working on the next step"
-	case strings.HasPrefix(working, "install ") || strings.HasPrefix(working, "remove ") || strings.HasPrefix(working, "save the tile key "):
+	case strings.HasPrefix(working, "install ") || strings.HasPrefix(working, "remove ") || strings.HasPrefix(working, "save the tile key ") ||
+		strings.HasPrefix(working, "update ") || strings.HasPrefix(working, "apply "):
 		working = "Starting" // the op's first line: what it is and where it came from
 	default:
 		working = sentence(working)
@@ -1021,6 +1043,10 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 	install := st.Kind == "install"
 	if st.Kind == "tilekey" {
 		tileKeyOpView(v, st, a)
+		return v
+	}
+	if entryKind(st.Kind) {
+		entryOpView(v, st, a, server)
 		return v
 	}
 	switch st.State {
@@ -1083,6 +1109,50 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		v.Tone, v.Eyebrow, v.Headline = "warn", st.State, "The engine says: "+st.State
 	}
 	return v
+}
+
+// entryOpView is an update's or an apply-settings' page (container updates
+// 1.2c): what it did, in its own words, never an install's or an undo's.
+func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
+	update := st.Kind == "update"
+	switch st.State {
+	case "running":
+		v.Tone, v.Eyebrow = "run", "In progress"
+		v.Headline = "Applying " + a.Name + "'s settings"
+		if update {
+			v.Headline = "Updating " + a.Name
+		}
+		v.Lede = "Each step and the log show here as it goes. You can leave this page: it carries on until it ends."
+	case "done":
+		v.Tone = "ok"
+		if update {
+			v.Eyebrow, v.Headline = "Updated", a.Name+" runs its new image"
+			v.Lede = "Its old image is kept for a week, with the copies of its databases when it has any."
+		} else {
+			v.Eyebrow, v.Headline = "Settings applied", a.Name+" runs with its compose settings"
+			v.Lede = "Its containers were made again from the image they run, with what its compose files name. Nothing was copied or put back."
+		}
+		if len(st.Warnings) > 0 {
+			v.Tone = "warn"
+			v.Lede += " Read what's below: it didn't all go as planned."
+		}
+	case "rolled_back":
+		v.Tone, v.Eyebrow, v.Headline = "bad", "Not updated", "The update was put back"
+		v.Lede = "A step failed, so its old image was put back, with its databases' copies when it has any, and its containers made again from it. What failed is below."
+	case "rollback_failed":
+		v.Tone, v.Eyebrow, v.Headline = "bad", "Needs you on the server", "Putting the update back didn't finish"
+		v.Lede = "The update failed, and putting it back failed too: its containers may be stopped. Nothing new starts until it's put back. Look at it, then put it back, on the server:"
+		v.Commands = server
+	case "interrupted":
+		v.Tone, v.Eyebrow, v.Headline = "warn", "Needs you on the server", "It stopped before it ended"
+		v.Lede = "The engine stopped while this " + verb(st.Kind) + " ran (a restart?), and nothing is working on it now. Nothing new starts until it's dealt with. Look at it, then run recover, on the server:"
+		v.Commands = server
+	case "abandoned":
+		v.Tone, v.Eyebrow, v.Headline = "warn", "Set aside", "This was set aside on the server"
+		v.Lede = "It didn't end cleanly, and it was looked at and set aside on the server; nothing more runs on it."
+	default:
+		v.Tone, v.Eyebrow, v.Headline = "warn", st.State, "The engine says: "+st.State
+	}
 }
 
 // installNext is what to do after an install: sign in with the first admin

@@ -2,7 +2,7 @@
 {{$v := .}}
 {{with .App}}{{$o := $v.Op}}{{$a := .}}
 <nav class="crumbs" aria-label="Breadcrumb">
-<a href="/">Store</a><span aria-hidden="true">/</span><span>{{.Group}}</span><span aria-hidden="true">/</span>{{if .PageURL}}<a href="{{.PageURL}}">{{.Name}}</a>{{else}}<span>{{.Name}}</span>{{end}}<span aria-hidden="true">/</span><span aria-current="page">{{if eq $o.Kind "remove"}}Undo{{else if eq $o.Kind "tilekey"}}Tile key{{else}}Install{{end}}</span>
+<a href="/">Store</a><span aria-hidden="true">/</span><span>{{.Group}}</span><span aria-hidden="true">/</span>{{if .PageURL}}<a href="{{.PageURL}}">{{.Name}}</a>{{else}}<span>{{.Name}}</span>{{end}}<span aria-hidden="true">/</span><span aria-current="page">{{if eq $o.Kind "remove"}}Undo{{else if eq $o.Kind "tilekey"}}Tile key{{else if eq $o.Kind "update"}}Update{{else if eq $o.Kind "apply_settings"}}Apply settings{{else}}Install{{end}}</span>
 </nav>
 <div class="op" data-op data-status-url="{{$o.StatusURL}}" data-page-url="/apps/{{.ID}}/ops/{{$o.ID}}"{{if $o.Running}} data-running{{end}}>
 <section class="card card-glow banner tone-{{$o.Tone}}" aria-labelledby="op-title">
@@ -28,6 +28,9 @@
 {{else if $a.PageURL}}
 <a class="btn btn-secondary btn-name" href="{{$a.PageURL}}">{{$a.Name}}'s page</a>
 {{end}}
+{{else if or (eq $o.Kind "update") (eq $o.Kind "apply_settings")}}
+{{if $a.PageURL}}<a class="btn btn-primary btn-name" href="{{$a.PageURL}}">Back to {{$a.Name}}</a>{{end}}
+<a class="btn btn-secondary" href="/">Back to the catalog</a>
 {{else if eq $o.Kind "tilekey"}}
 <a class="btn btn-primary btn-name" href="/apps/{{$a.ID}}">Back to {{$a.Name}}</a>
 {{if $v.Dashboard}}<a class="btn btn-secondary" href="{{$v.Dashboard}}" target="_blank" rel="noopener noreferrer">See it on the dashboard</a>{{end}}
