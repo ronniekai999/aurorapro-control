@@ -935,16 +935,37 @@ func (r *realStack) ours(ctx context.Context, n string) bool {
 // cleanup removes the stack's containers (its own project's, with their
 // anonymous volumes: compose down -v takes no named volume of the stack's,
 // which declares none), any other container of its own projects under a
-// name it uses, and then the images this run built.
+// name it uses, the anonymous volumes those containers had, and then the
+// images this run built.
 func (r *realStack) cleanup() {
 	ctx := context.Background()
+	names := append(slices.Clone(r.services), r.names...)
+	// Read before the containers go: an anonymous volume a recreate carried
+	// over is mounted by its name in the container compose made in its
+	// place, and neither docker rm -v nor compose down -v takes it then.
+	var vols []string
+	for _, n := range names {
+		if !r.ours(ctx, n) {
+			continue
+		}
+		out, _ := r.d.Output(ctx, "docker", "inspect", "--type", "container", "--format",
+			`{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}`, n)
+		for _, v := range strings.Fields(out) {
+			if anonNameRE.MatchString(v) {
+				vols = append(vols, v)
+			}
+		}
+	}
 	if _, err := os.Stat(filepath.Join(r.stackDir, "docker-compose.yml")); err == nil {
 		r.d.cmd(ctx, "docker", "compose", "--project-directory", r.stackDir, "-f", filepath.Join(r.stackDir, "docker-compose.yml"), "down", "-v").Run()
 	}
-	for _, svc := range append(slices.Clone(r.services), r.names...) {
-		if r.ours(ctx, svc) {
-			r.d.cmd(ctx, "docker", "rm", "-f", "-v", svc).Run()
+	for _, n := range names {
+		if r.ours(ctx, n) {
+			r.d.cmd(ctx, "docker", "rm", "-f", "-v", n).Run()
 		}
+	}
+	for _, v := range vols {
+		r.d.cmd(ctx, "docker", "volume", "rm", v).Run() // never forced: one still in use stays
 	}
 	removeOurImages(ctx, r.d)
 }
