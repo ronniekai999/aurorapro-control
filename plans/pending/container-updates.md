@@ -190,13 +190,14 @@ These rules hold in every step below.
    `com.docker.compose.config-hash` label. An image reference change alone is therefore an
    `update`, never `settings changed`. An update refuses it, with the reason. It's applied on
    the server only, with `aurora-store updates apply-settings <name>`: an op (kind
-   `apply_settings`, journaled) that pushes its own undo, `settings_up` (`docker compose up
-   -d --no-deps <service>` with the same scratch override, which makes a container that
-   compose's recreate left missing and starts one left stopped, then the probe; nothing
-   else; first, as a put-back does, it removes what a cut-short recreate left under
-   compose's temporary name when it never started, since compose's dry run names it: PR
-   #49's review), before recreating (so a crash mid-recreate is brought up and probed by recover,
-   never left missing or stopped), recreates the service, and waits for its probe. Its
+   `apply_settings`, journaled) that pushes its own undo, `settings_up`, before recreating.
+   Compose uses the scratch override with the original reference and runs `up -d --no-deps
+   --pull=never --no-build --no-start` for the entry's services. Before starting a container
+   by its full Docker ID, the engine verifies its Compose service, project and working
+   directory, original image reference and immutable image ID. If a pull outside the Store
+   moves the tag during recreate, a container made from the unexpected image stays stopped.
+   Recover first removes an eligible container left under Compose's temporary name by full
+   ID, then runs the same guarded recreate, checks and starts the entry, and probes it. Its
    `settings_up` only brings the service up and probes; a failed probe there, live or in
    recover, is a warning, never a
    put-back failure. A failed probe keeps the new settings (there's nothing to put back: the
@@ -216,9 +217,9 @@ These rules hold in every step below.
    change deployed meanwhile (a network's settings) is in no service's hash; its pinned lines
    include compose's lines for making a missing container, and for starting or leaving
    running an up-to-date container of the named service, as well as recreating one. A
-   put-back's refusal is rule 5.3's; `settings_up`'s starts a container left stopped (`docker
-   start`, no compose) and ends the op `done` with a warning naming the refusal (and a
-   missing container, if one is). After a compose upgrade on the server the guard refuses
+   put-back's refusal is rule 5.3's. `settings_up` may still start a stopped container by
+   its full ID after verifying its project, service, reference and image, and ends the op
+   `done` with warnings about the refusal and any container it couldn't bring up. After a compose upgrade on the server the guard refuses
    every update until a PR adds that version's lines, and the hash may change for every
    entry (both in the runbook).
 4. **An update** (op kind `update`, journaled; one entry). The caller passes the entry, the
@@ -742,10 +743,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them).
   - Rule 2, a moved tag onto the failed image (Ronnie, Dec 7): when the image on an
     entry's tag is the one marked failed last time, the check asks the registry anyway
-    and offers its image when it differs (today the entry reads `failed last time` until
-    someone pulls again, even after upstream ships a fix). The mark stays while the tag
-    names the failed image, so later checks offer the fix again, never the failed image
-    (PR #49's review).
+    and offers its image when it differs. The mark can be a registry digest or an image ID.
+    It stays while the tag names the failed image, so later checks keep offering the fix.
   - Rule 7, more candidates (Ronnie, Dec 7): an entry that has read `missing` or `stopped`
     for over 7 days has its candidate untagged and removed as rule 1 removes one (Plex's
     after `stack remove plex`); pinned entries are already handled (#44).

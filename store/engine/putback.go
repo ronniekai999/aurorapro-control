@@ -514,7 +514,7 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 // composeUp runs compose up -d --no-deps for svcs in the entry's project, with
 // the scratch override naming image when image isn't "". Its output is never
 // logged (rule 9).
-func (e *Engine) composeUp(ctx context.Context, ent UpdateEntry, svcs []string, image string) error {
+func (e *Engine) composeUp(ctx context.Context, ent UpdateEntry, svcs []string, image string, flags ...string) error {
 	args := ent.composeArgs()
 	if image != "" {
 		scratch, err := e.scratchOverride(ent, svcs, image)
@@ -524,7 +524,8 @@ func (e *Engine) composeUp(ctx context.Context, ent UpdateEntry, svcs []string, 
 		defer os.Remove(scratch)
 		args = append(args, "-f", scratch)
 	}
-	_, err := e.Run.Run(ctx, "docker", append(append(append(args, "up", "-d", "--no-deps"), svcs...), pullNever)...)
+	args = append(append(append(args, "up", "-d", "--no-deps"), svcs...), pullNever)
+	_, err := e.Run.Run(ctx, "docker", append(args, flags...)...)
 	return err
 }
 
@@ -543,11 +544,14 @@ type liveContainer struct {
 	ID, Image, Finished string
 	Running             bool
 	Hash                string // com.docker.compose.config-hash
+	Made                string // .Config.Image: the reference it was made from
+	Project, Service    string // Compose labels
+	ProjectDir          string // com.docker.compose.project.working_dir
 }
 
 func (e *Engine) live(ctx context.Context, svc string) (liveContainer, bool, error) {
 	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format",
-		`{{json .Name}} {{json .Id}} {{json .Image}} {{json .State.Running}} {{json .State.FinishedAt}} {{json (index .Config.Labels "com.docker.compose.config-hash")}}`, svc)
+		`{{json .Name}} {{json .Id}} {{json .Image}} {{json .State.Running}} {{json .State.FinishedAt}} {{json (index .Config.Labels "com.docker.compose.config-hash")}} {{json .Config.Image}} {{json (index .Config.Labels "com.docker.compose.project")}} {{json (index .Config.Labels "com.docker.compose.service")}} {{json (index .Config.Labels "com.docker.compose.project.working_dir")}}`, svc)
 	if err != nil {
 		if strings.Contains(out, "No such") {
 			return liveContainer{}, false, nil
@@ -563,10 +567,13 @@ func (e *Engine) live(ctx context.Context, svc string) (liveContainer, bool, err
 	var name string
 	var c liveContainer
 	dec := json.NewDecoder(strings.NewReader(line))
-	for _, v := range []any{&name, &c.ID, &c.Image, &c.Running, &c.Finished, &c.Hash} {
+	for _, v := range []any{&name, &c.ID, &c.Image, &c.Running, &c.Finished, &c.Hash, &c.Made, &c.Project, &c.Service, &c.ProjectDir} {
 		if err := dec.Decode(v); err != nil {
 			return liveContainer{}, false, fixedErr("its container couldn't be read")
 		}
+	}
+	if c.ID == "" {
+		return liveContainer{}, false, fixedErr("its container couldn't be read")
 	}
 	if name != "/"+svc {
 		return liveContainer{}, false, nil
@@ -663,20 +670,23 @@ func (e *Engine) halfMade(ctx context.Context, op *Op, ent UpdateEntry) error {
 				continue
 			}
 			info, err := e.stdout(ctx, "docker", "inspect", "--type", "container", "--format",
-				`{{json (index .Config.Labels "com.docker.compose.service")}} {{json (index .Config.Labels "com.docker.compose.project.working_dir")}} {{json .State.Running}} {{json .State.StartedAt}}`, name)
+				`{{json (index .Config.Labels "com.docker.compose.service")}} {{json (index .Config.Labels "com.docker.compose.project.working_dir")}} {{json .State.Running}} {{json .State.StartedAt}} {{json .Id}} {{json (index .Config.Labels "com.docker.compose.project")}}`, name)
 			if err != nil {
 				return fixedErr("a container named " + name + " couldn't be read")
 			}
-			var service, dir, started string
+			var service, dir, started, id, project string
 			var running bool
 			dec := json.NewDecoder(strings.NewReader(info))
-			for _, v := range []any{&service, &dir, &running, &started} {
+			for _, v := range []any{&service, &dir, &running, &started, &id, &project} {
 				if err := dec.Decode(v); err != nil {
 					return fixedErr("a container named " + name + " couldn't be read")
 				}
 			}
-			if service != svc || dir != ent.Dir {
+			if service != svc || dir != ent.Dir || (op.Apply != nil && (project == "" || (op.Apply.Project != "" && project != op.Apply.Project))) {
 				continue // not this entry's: compose's dry run, if it names it, refuses
+			}
+			if id == "" {
+				return fixedErr("a container named " + name + " couldn't be read")
 			}
 			if running || !strings.HasPrefix(started, "0001-01-01") {
 				return fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, and it has run, so it's left for you (docker rm it once you know what it ran on, then aurora-store recover)", svc, name))
@@ -684,10 +694,10 @@ func (e *Engine) halfMade(ctx context.Context, op *Op, ent UpdateEntry) error {
 			// Compose's recreate mounts the old container's anonymous volumes
 			// in the new one: with the old one gone, this one alone holds
 			// them, and compose would make it afresh with new, empty ones.
-			if _, there, err := e.live(ctx, svc); err != nil {
+			if c, there, err := e.live(ctx, svc); err != nil {
 				return err
-			} else if !there {
-				anon, err := e.anonVolume(ctx, name)
+			} else if !there || (op.Apply != nil && !c.inProject(ent, svc, op.Apply.Project)) {
+				anon, err := e.anonVolume(ctx, id)
 				if err != nil {
 					return err
 				}
@@ -695,7 +705,7 @@ func (e *Engine) halfMade(ctx context.Context, op *Op, ent UpdateEntry) error {
 					return fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, holding an anonymous volume its old container had, so it's left for you (rename it %s, then aurora-store recover)", svc, name, svc))
 				}
 			}
-			if _, err := e.Run.Run(ctx, "docker", "rm", name); err != nil {
+			if _, err := e.Run.Run(ctx, "docker", "rm", id); err != nil {
 				return fixedErr(fmt.Sprintf("%s's container %s, which compose made and never started, couldn't be removed", svc, name))
 			}
 			e.logf(op.ID, "✓ removed %s, which compose made for %s and never started (its recreate was cut short)", name, svc)

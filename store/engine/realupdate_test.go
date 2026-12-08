@@ -2473,6 +2473,33 @@ func TestARealApplySettingsAppliesSettingsChangedByHand(t *testing.T) {
 	}
 }
 
+func TestARealApplySettingsDoesNotStartAnImageFromAMovedTag(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, images: map[string][]string{
+		"v1": {"APPV=1"}, "v2": {"APPV=2"},
+	}})
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	var moved bool
+	r.run.before = func(args []string) error {
+		if isUp(args) && !moved {
+			moved = true
+			_, err := r.d.Run(r.ctx, "docker", "tag", r.img["v2"], r.ref)
+			return err
+		}
+		return nil
+	}
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err != nil || !moved || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "another image") {
+		t.Fatalf("apply-settings: %v (tag moved: %t, state: %s, warnings: %q)", err, moved, op.State, op.Warnings)
+	}
+	if c, ok := r.live("homepage"); !ok || c.Image != r.img["v2"] || c.Running {
+		t.Fatalf("the container made from the moved tag: %+v", c)
+	}
+	if at := r.sh("inspect", "--format", "{{.State.StartedAt}}", "homepage"); !strings.HasPrefix(at, "0001-01-01") {
+		t.Fatalf("the unexpected image already ran: started at %s", at)
+	}
+}
+
 // A failed probe keeps the new settings and ends the op done with a warning,
 // the Store not locked.
 func TestARealApplySettingsWhoseAppFailsEndsDoneWithAWarning(t *testing.T) {

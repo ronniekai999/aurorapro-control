@@ -253,9 +253,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   container not made from the rollback image (or a stopped self-updating one, Plex's,
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
-  name in the entry's project that never started (never its volumes, never forced; from
-  step 1.2b apply-settings' `settings_up` removes one too, and starts a container left
-  stopped as it is, with `docker start`, when compose can't be run); a
+  name in the entry's project that never started (by full ID, without volumes or force).
+  Apply-settings' `settings_up` can also remove one, and can start a stopped container
+  by full ID after checking its Compose service and project, reference and image ID. A
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
@@ -334,7 +334,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   1.2b (Ronnie, Dec 7): when the image on an entry's tag is the one marked failed last
   time, the check still asks the registry, and offers (downloads and tags as the
   candidate) the image it names when that's neither the failed image nor the one
-  running; any doubt (no answer, no room, a read that fails) leaves it failed last time.
+  running. A failure mark can be a registry digest or the image ID. Any initial doubt
+  (no registry answer, no room, a read that fails) leaves it failed last time.
   While that tag still names the failed image, its mark stays beside the offered image,
   so every later check offers that image again, never the failed one, and a check in
   doubt (the registry silent, a read or download that fails) reads `unreadable` with the
@@ -431,10 +432,13 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates, from step 1.2b: apply-settings is an op (kind `apply_settings`) of
   one entry, asked only by root (`aurora-store updates apply-settings <name>`,
   `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
-  that reads `settings changed` (rule 3). It makes the entry's containers again
-  (`docker compose up -d --no-deps <its services>`, a pair's two together, with the
-  scratch override naming the reference they were made from, `--pull=never`) and waits
-  for the probe. Its checks refuse before anything is journaled, its dry-run guard's
+  that reads `settings changed` (rule 3). It makes the entry's containers again in one
+  `docker compose up -d --no-deps <its services> --pull=never --no-build --no-start`,
+  with the scratch override naming the original reference. It checks each container's
+  Compose service, project and working directory, original reference and immutable image ID
+  before using `docker start` with the full container ID. A container made from a tag that
+  moved to another image during recreate stays stopped. The op then waits for the probe.
+  Its checks refuse before anything is journaled, its dry-run guard's
   included (Caddy, Tinyauth, wg-easy and the monitoring entries until step 1.3, a
   container missing or stopped, settings unchanged, rule 9, and a reference that no
   longer names the image the containers run, which would bring that image in with no
@@ -443,13 +447,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   ends `done` with "its settings weren't applied"), first removes what a cut-short
   recreate left under compose's temporary name when it never started, as a put-back does
   (one that has run is left and named: compose's dry run names it, so the guard refuses
-  until a person removes it), then runs the same compose up behind the guard (it makes a
-  container a cut-short recreate left missing, starts one left stopped, makes again one
-  still on its old settings, whose own stop ends a stop the killed recreate left under
-  way, or leaves one running), then the probe. A failed probe, live or in recover, and
-  anything that stops `settings_up` (the temporary container, the reference moved, rule
-  9, the guard, compose failing; it then starts a stopped container as it is with
-  `docker start`, and names a missing one) are warnings: the op always ends `done`,
+  until a person removes it), then runs the same guarded recreate, checks, start and
+  probe. If it can't run Compose, it checks for stopped containers with the expected
+  identity and image and starts them by full ID. A failed probe, live or in recover, and
+  anything that keeps `settings_up` from bringing a container up produce warnings. The op ends `done`,
   never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
   settings stay. Its end reads the entry again as a check does (the registry asked, a
   newer image downloaded as the check would), cut short by an engine stop, which leaves

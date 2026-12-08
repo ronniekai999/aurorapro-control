@@ -68,6 +68,9 @@ func TestApplySettingsMakesTheContainerWithItsNewSettings(t *testing.T) {
 	if !d.saw("/compose-homepage.yaml up -d --no-deps homepage") {
 		t.Error("the recreate names the scratch override")
 	}
+	if !d.saw("--pull=never --no-start --no-build") || !d.saw("docker start "+c.inspectID("homepage")) {
+		t.Error("compose must leave the container stopped so the engine can inspect and start it by ID")
+	}
 	if len(op.Undo) != 1 || op.Undo[0].Kind != "settings_up" || op.Undo[0].App != "homepage" {
 		t.Errorf("its undo: %+v", op.Undo)
 	}
@@ -111,6 +114,14 @@ func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
 		"its container gone": {
 			set:  func(_ *Engine, d *updDocker) { delete(d.containers, "homepage") },
 			want: "isn't there",
+		},
+		"a same-name container from another project": {
+			set: func(_ *Engine, d *updDocker) {
+				c := d.containers["homepage"]
+				c.projectDir = "/other"
+				d.containers["homepage"] = c
+			},
+			want: "isn't from the entry's compose project",
 		},
 		"the dry run shows something else": {
 			set:  func(_ *Engine, d *updDocker) { d.dryExtra = " Container socket-proxy Recreate \n" },
@@ -220,6 +231,40 @@ func TestARecreateThatFailsIsBroughtUpBySettingsUp(t *testing.T) {
 	}
 	if !op.Undo[0].Done {
 		t.Error("its settings_up reads done")
+	}
+}
+
+func TestApplySettingsNeverStartsAContainerMadeAfterTheTagMoved(t *testing.T) {
+	for _, recovery := range []bool{false, true} {
+		t.Run(map[bool]string{false: "live", true: "recover"}[recovery], func(t *testing.T) {
+			var e *Engine
+			var d *updDocker
+			var op Op
+			if recovery {
+				e, d, _, op = crashedApply(t, false)
+			} else {
+				e, d, _ = applyFixture(t)
+			}
+			// The tag moves after the last daemon read of its image, when
+			// Compose is about to make the container.
+			d.preUp = func([]string) { d.images["example.com/homepage:latest"] = iid("f") }
+			if recovery {
+				if errs := e.Recover(context.Background()); len(errs) != 0 {
+					t.Fatal(errs)
+				}
+				op, _, _ = e.OpByID(op.ID)
+			} else {
+				var err error
+				op, err = e.ApplySettings(context.Background(), "homepage", Root, nil)
+				must(t, err)
+			}
+			if op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "another image") {
+				t.Fatalf("after apply-settings: %s %q", op.State, op.Warnings)
+			}
+			if c := d.container("homepage"); c.id != iid("f") || c.running || c.started != "" || d.saw("docker start ") {
+				t.Fatalf("the container from the unexpected image was started: %+v", c)
+			}
+		})
 	}
 }
 
@@ -406,6 +451,7 @@ func TestSettingsUpRunsNoComposeInAProjectThatIsntRootsAlone(t *testing.T) {
 	d.containers["homepage"] = c
 	d.mu.Unlock()
 	ups := d.count("up -d --no-deps homepage", "--dry-run")
+	dryRuns := d.count("--dry-run homepage", "")
 	e.ownerUID = os.Getuid() + 1
 	if errs := e.Recover(context.Background()); len(errs) != 0 {
 		t.Fatalf("recover: %v", errs)
@@ -414,10 +460,10 @@ func TestSettingsUpRunsNoComposeInAProjectThatIsntRootsAlone(t *testing.T) {
 	if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), ReasonNotRoots) {
 		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
 	}
-	if d.count("up -d --no-deps homepage", "--dry-run") != ups || d.count("--dry-run homepage", "") > d.count("--dry-run homepage", "") {
+	if d.count("up -d --no-deps homepage", "--dry-run") != ups || d.count("--dry-run homepage", "") != dryRuns {
 		t.Error("compose ran in a project that isn't root's alone")
 	}
-	if !d.saw("start homepage") || !d.container("homepage").running {
+	if !d.saw("docker start "+c.inspectID("homepage")) || !d.container("homepage").running {
 		t.Error("its stopped container wasn't started as it was")
 	}
 }
@@ -528,6 +574,41 @@ func TestSettingsUpRunsNoComposeOnceItsReferenceMoved(t *testing.T) {
 	}
 }
 
+func TestSettingsUpDoesNotStartAReplacementContainer(t *testing.T) {
+	for _, mismatch := range []string{"project", "service", "image", "after inspection"} {
+		t.Run(mismatch, func(t *testing.T) {
+			e, d, _, op := crashedApply(t, true)
+			c := d.container("homepage")
+			c.running = false
+			switch mismatch {
+			case "project":
+				c.project = "different-project"
+			case "service":
+				c.service = "other-service"
+			case "image":
+				c.id = iid("f")
+			case "after inspection":
+				d.preStart = func(string) {
+					c.cid, c.project = "replacement-id", "different-project"
+					d.containers["homepage"] = c
+				}
+			}
+			d.containers["homepage"] = c
+			d.dryExtra = " Container socket-proxy Recreate \n"
+			if errs := e.Recover(context.Background()); len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			got, _, _ := e.OpByID(op.ID)
+			if got.State != "done" || len(got.Warnings) < 3 {
+				t.Fatalf("after recover: %+v", got)
+			}
+			if after := d.container("homepage"); after.running || d.saw("docker start homepage") {
+				t.Fatalf("the replacement container was started: %+v", after)
+			}
+		})
+	}
+}
+
 // For a pair, both services are applied together, in one compose up, and
 // both are probed.
 func TestApplySettingsAppliesAPairTogether(t *testing.T) {
@@ -559,8 +640,8 @@ func TestApplySettingsAppliesAPairTogether(t *testing.T) {
 // Who may start one, and a busy engine.
 func TestApplySettingsChecksWhoAndTheLock(t *testing.T) {
 	e, _, _ := applyFixture(t)
-	if _, err := e.ApplySettings(context.Background(), "homepage", Who{Via: "page", Name: "bad name!"}, nil); err == nil {
-		t.Error("a bad name was taken")
+	if _, err := e.ApplySettings(context.Background(), "homepage", Who{Via: "page", UID: 1000, Name: "somebody"}, nil); err == nil {
+		t.Error("a page caller could apply settings")
 	}
 	e.mu.Lock()
 	_, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
