@@ -294,3 +294,36 @@ func TestAnUnknownKindIsNeverAnInstallOrAnUndo(t *testing.T) {
 		}
 	}
 }
+
+// An update that was part of an Update all run (step 1.4) says so, in
+// Activity and on its page; one started alone doesn't. A run has no
+// Activity line of its own (it isn't journaled).
+func TestARunsOpsSayTheyWerePartOfUpdateAll(t *testing.T) {
+	inRun := entryOp(opUpdateSonarr, "update", "sonarr", "done", "update sonarr")
+	inRun.Run = "20261208T031700000000000-update_all"
+	alone := entryOp(opUpdateBazarr, "update", "bazarr", "done", "update bazarr")
+	h := newHarness(t, entryEngine(inRun, alone))
+	page := text(h.do("GET", "/activity", "", as(allowed)))
+	tbody := page[strings.Index(page, "<tbody>"):]
+	rows := regexp.MustCompile(`(?s)<tr>(.*?)</tr>`).FindAllStringSubmatch(tbody, -1)
+	if len(rows) != 2 {
+		t.Fatalf("%d rows\n%s", len(rows), page)
+	}
+	mustHave(t, "the run's op", rows[0][1], "Update sonarr, part of Update all")
+	mustNotHave(t, "the op alone", rows[1][1], "Update all")
+	mustHave(t, "the run's op page", text(h.do("GET", "/apps/sonarr/ops/"+opUpdateSonarr, "", as(allowed))), "It was part of an Update all run")
+	mustNotHave(t, "the op page alone", text(h.do("GET", "/apps/bazarr/ops/"+opUpdateBazarr, "", as(allowed))), "Update all")
+}
+
+// A run's id is never read as an app's op: the op pages and their status
+// answer it 404 without asking the engine (a run has no app; step 2.1 adds
+// its view).
+func TestARunsIDIsNoAppsOp(t *testing.T) {
+	const run = "20261208T031700000000000-update_all"
+	h := newHarness(t, entryEngine())
+	for _, path := range []string{"/apps/sonarr/ops/" + run, "/apps/sonarr/ops/" + run + "/status", "/apps/bazarr/ops/" + run} {
+		if w := h.do("GET", path, "", as(allowed)); w.Code != 404 {
+			t.Errorf("%s: %d", path, w.Code)
+		}
+	}
+}

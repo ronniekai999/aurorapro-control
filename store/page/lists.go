@@ -173,6 +173,11 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 	case "apply_settings":
 		av.Title = "Apply settings for " + av.AppName
 	}
+	if op.Run != "" {
+		// One of an Update all run's ops (step 1.4): a run has no line of
+		// its own.
+		av.Title += ", part of Update all"
+	}
 	if av.Draft {
 		av.Title += ", from a draft"
 	}
