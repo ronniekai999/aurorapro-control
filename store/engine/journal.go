@@ -134,7 +134,9 @@ type Op struct {
 	Steps    []Step           `json:"steps"`
 	Undo     []Undo           `json:"undo"` // taken back last first
 	Error    string           `json:"error,omitempty"`
-	Warnings []string         `json:"warnings,omitempty"`
+	// PuttingBack is live status from the API, never set in the journal.
+	PuttingBack bool     `json:"putting_back,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
 	// Left is what a failed put-back couldn't take back yet. A retry
 	// replaces it, and clears it once everything is back.
 	Left []string `json:"left,omitempty"`
@@ -310,6 +312,13 @@ func (e *Engine) backup(op *Op, path string) (string, error) {
 	}
 }
 
+// UpdatePutBackRunning reports whether the engine is putting this update
+// back, including before the rollback has saved its first journal change.
+func (e *Engine) UpdatePutBackRunning(id string) bool {
+	active := e.puttingBackUpdate.Load()
+	return active != nil && *active == id
+}
+
 // rollback takes the op's changes back, last first. It goes on past a
 // failure, so as much as possible is put back, and reports every failure.
 func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
@@ -319,19 +328,22 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		e.logf(op.ID, "✗ %s", cause)
 		return e.rollbackApply(ctx, op, cause)
 	}
-	caused := op.Error == ""
-	if caused {
+	update := op.Kind == "update"
+	if update {
+		id := op.ID
+		e.puttingBackUpdate.Store(&id)
+		defer e.puttingBackUpdate.Store(nil)
+	}
+	firstFailure := op.Error == ""
+	if firstFailure {
 		op.Error = cause.Error() // a retry keeps the first cause
 	}
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
-	if caused {
-		// Saved before the first undo runs, so the journal (what the page and
-		// aurora-store status read) names the put-back from its start: an
-		// update's put-back may save nothing before its probe (an entry with
-		// nothing to copy), and read as the update itself until it ended (PR
-		// #51's review). A failed save never stops a put-back: the next save
-		// tries again, and stops it as before when that one fails too.
+	if update && firstFailure {
+		// Preserve the first cause and any failed-candidate mark for recover.
+		// With nothing to copy, the put-back may save nothing before its
+		// probe. This save is best effort so a failure cannot stop the undo.
 		if err := e.save(op); err != nil {
 			e.logf(op.ID, "! the journal couldn't record that it's putting things back (%v); it goes on", err)
 		}

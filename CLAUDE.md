@@ -244,9 +244,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   attention notices), and its op links take their ids. It offers neither. An op of an
   update list entry the catalog doesn't have (the stack's sonarr, plex) has its page
   found by the op itself (`entryOpApp`: the op's app is the entry's name), since
-  `GET /v1/updates` is root's until the Updates tab. The page reads the journal, so
-  the engine saves an op's error before its put-back's first undo (a failed save is
-  logged and never stops it): an update being put back reads so from its start. A
+  `GET /v1/updates` is root's until the Updates tab. The engine saves an update's
+  first error and any failed-candidate mark before its put-back's first undo. A failed
+  save is logged and the put-back continues. The status API marks the put-back as
+  active while it runs, so the page and its poll can name it even if the save fails. A
   failed put-back whose new version ran before its copies were complete
   (`NewRanUncopied`) gives `aurora-store abandon`, as its error does, never recover.
   From 1.4, an update that was part of an Update all run says so in Activity and on its

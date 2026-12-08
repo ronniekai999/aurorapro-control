@@ -806,9 +806,10 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     an "operation", never an install; a done apply-settings with warnings reads "ended with
     warnings" (it may not have applied anything), and a put-back's page claims no restore
     or recreate it may not have done (PR #51's review). An update being put back reads so
-    from its first undo, live or in recover (the engine saves the op's error before it),
-    and a failed put-back whose new version ran before its copies were complete gives
-    `aurora-store abandon`, not recover (PR #51's review, round 3).
+    from its first undo, live or in recover, and an open page updates on its next poll.
+    The engine saves the first error and any failed-candidate mark before the undo. A
+    failed put-back whose new version ran before its copies were complete gives
+    `aurora-store abandon` (PR #51's review, round 3).
 - Verification command: `go vet ./... && go test -count=1 ./...` (the browser test in CI)
 - Files likely touched: `store/page/*`, `store/page/templates/*`, `CLAUDE.md`
 - Test seams: the page's handler tests against a fake engine.
