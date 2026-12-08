@@ -2632,7 +2632,7 @@ func TestARealApplySettingsDoesNotStartAnImageFromAMovedTag(t *testing.T) {
 
 func TestARealApplySettingsRefusesAComposePostStartHook(t *testing.T) {
 	r, before := newHomepage(t)
-	r.more["homepage"] = "    post_start:\n      - command: 'true'\n"
+	r.more = map[string]string{"homepage": "    post_start:\n      - command: 'true'\n"}
 	r.writeCompose()
 	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
 	if err == nil || !strings.Contains(err.Error(), "requires compose startup") || op.ID != "" {
