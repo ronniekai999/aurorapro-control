@@ -186,9 +186,9 @@ func serve(args []string) error {
 	// The page is answered only while Tinyauth has local users only: checked
 	// before the engine serves anyone (below), then every hour (within a
 	// minute after any check that couldn't tell), and again right before a
-	// page install or remove. The engine gets the check before its start-up
-	// recover (container updates 1.3): a Tinyauth update put back there hands
-	// its result to the gate.
+	// page install or remove. The engine gets the gate before start-up
+	// recovery so it can keep the page closed during Tinyauth changes and
+	// inspect the restored container before serving requests.
 	gate := &api.Gate{
 		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
 		Log:   func(l string) { fmt.Println(l) },
@@ -326,7 +326,7 @@ func startPropose(sock, proposer string, lookupUser, lookupGroup func(string) (i
 // proposeConns is how many connections the proposer's socket takes at once.
 const proposeConns = 4
 
-// proposeHTTP is the proposer's socket's server: its four routes for uid,
+// proposeHTTP is the proposer's socket's server: its allowlisted routes for uid,
 // each connection's caller read from the socket (SO_PEERCRED), with read,
 // write and idle timeouts and a small header limit, so a slow or stuck
 // caller can't hold it.

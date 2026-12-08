@@ -236,12 +236,16 @@ func TestGuarded(t *testing.T) {
 			pool := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 			h := HTTP{CaddyAddr: srv.Listener.Addr().String(), RootCAs: pool}
 			for _, path := range []string{"/", "/API/SUMMARY", "/api/summary?x", "/sonarr/"} {
-				if err := h.Guarded(context.Background(), "example.com", path); (err == nil) != c.ok {
+				if err := h.Guarded(context.Background(), "example.com", path); (err == nil) != c.ok || errors.Is(err, engine.ErrGuardUnavailable) {
 					t.Errorf("%s: %v", path, err)
 				}
 			}
 			if strings.Join(asked, " ") != "/ /API/SUMMARY /api/summary?x /sonarr/" {
 				t.Errorf("it asked %q", asked)
+			}
+			srv.Close()
+			if err := h.Guarded(context.Background(), "example.com", "/"); !errors.Is(err, engine.ErrGuardUnavailable) {
+				t.Errorf("without an HTTP response: %v", err)
 			}
 		})
 	}

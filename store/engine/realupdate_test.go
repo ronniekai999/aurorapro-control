@@ -1414,6 +1414,41 @@ func TestARealFilesystemWithRoomForTheCopiesButNotARestoreIsRefused(t *testing.T
 	}
 }
 
+// A mount inside the settings folder (Plex's Library on another disk) that
+// can't hold its listed files with 5 GiB left over: refused before anything
+// stops, though the settings folder's and the journal's own filesystem has
+// plenty (the plan's 1.2 lows, item 15: room was counted by the settings
+// folder alone, and a full nested disk was found only mid-restore).
+func TestARealListedFileOnAFullMountIsRefused(t *testing.T) {
+	scratchHost(t)
+	outer := t.TempDir()
+	// The outer filesystem holds the journal and the settings folder, with
+	// room to spare (a tmpfs's size is a limit, not memory taken), so only
+	// the inner one can be short.
+	if out, err := exec.Command("mount", "-t", "tmpfs", "-o", "size=64g", "tmpfs", outer).CombinedOutput(); err != nil {
+		needs(t, "a tmpfs couldn't be mounted: %v %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("umount", "-l", outer).Run() })
+	lib := filepath.Join(outer, "appdata", "plex", "Library")
+	must(t, os.MkdirAll(lib, 0o755))
+	if out, err := exec.Command("mount", "-t", "tmpfs", "-o", "size=5g", "tmpfs", lib).CombinedOutput(); err != nil {
+		needs(t, "a tmpfs couldn't be mounted: %v %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("umount", "-l", lib).Run() })
+	r := newReal(t, realOpts{services: []string{"plex"}, appdata: filepath.Join(outer, "appdata"),
+		state: filepath.Join(outer, "state"), images: map[string][]string{"v1": {"APPV=1.40.0"}, "v2": {"APPV=1.41.0"}}})
+	r.pend("plex", "v2")
+	// Plex's library database, 100 MiB (sparse): with 5 GiB to spare it
+	// doesn't fit on its 5 GiB disk.
+	must(t, os.Truncate(r.path("plex", stackRows["plex"].Files[0]), 100<<20))
+	before := r.snapshot()
+	op, err := r.update("plex")
+	r.unchanged(op, err, before)
+	if !errors.Is(err, errNoRoom) {
+		t.Errorf("refused for %v", err)
+	}
+}
+
 // ---- a guard refusal ----
 
 // A project-level change made after the check (the default network's
@@ -2455,6 +2490,33 @@ func TestARealApplySettingsAppliesSettingsChangedByHand(t *testing.T) {
 	}
 	if err := r.e.ready(); err != nil {
 		t.Errorf("the Store after it: %v", err)
+	}
+}
+
+func TestARealApplySettingsDoesNotStartAnImageFromAMovedTag(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, images: map[string][]string{
+		"v1": {"APPV=1"}, "v2": {"APPV=2"},
+	}})
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	var moved bool
+	r.run.before = func(args []string) error {
+		if isUp(args) && !moved {
+			moved = true
+			_, err := r.d.Run(r.ctx, "docker", "tag", r.img["v2"], r.ref)
+			return err
+		}
+		return nil
+	}
+	op, err := r.e.ApplySettings(r.ctx, "homepage", Root, nil)
+	if err != nil || !moved || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "another image") {
+		t.Fatalf("apply-settings: %v (tag moved: %t, state: %s, warnings: %q)", err, moved, op.State, op.Warnings)
+	}
+	if c, ok := r.live("homepage"); !ok || c.Image != r.img["v2"] || c.Running {
+		t.Fatalf("the container made from the moved tag: %+v", c)
+	}
+	if at := r.sh("inspect", "--format", "{{.State.StartedAt}}", "homepage"); !strings.HasPrefix(at, "0001-01-01") {
+		t.Fatalf("the unexpected image already ran: started at %s", at)
 	}
 }
 

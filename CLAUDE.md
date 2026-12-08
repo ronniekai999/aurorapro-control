@@ -63,7 +63,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   by its App ID (from its record alone; step 1.4), and, for an app that needs it, its
   first admin's password, typed at install; to read status, activity and the drafts
   (their list, with each one's proposer: Lumi or the command line, never a Tinyauth name;
-  step 1.6); and to save a key an app's tile needs. With each review, install, remove,
+  step 1.6; an update op without its copies' and folders' record, their names, owners,
+  modes and hashes, which only root's answer carries); and to save a key an app's tile
+  needs. With each review, install, remove,
   discard or tile key it passes the signed-in Tinyauth name, for the record only. It
   never sends an image, a path or compose text. The password
   is one secret, sent only for an app whose catalog entry asks for it (`FirstLogin`), and
@@ -181,11 +183,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   it only when the `aurora-store-propose` user and group are there (install.sh makes
   them: a system user in its own group alone, and nobody else in that group) and the
   folder is tmpfiles' own (not a link, root's and that group's, 0750). It answers that
-  user's uid alone, never root (which has the main socket) or 65532, and four routes on
+  user's uid alone, never root (which has the main socket) or 65532, and five routes on
   a positive list: the catalog (its App IDs and the names a draft can't take, none of
   its text), what's installed (App IDs only), propose (recorded as Lumi's) and the
-  drafts list. Every other route of the main socket, and any other path or method, is
-  refused there (`OPTIONS *` too); a HEAD of its three GET routes is answered as the GET,
+  drafts list, plus the cached update list (app ID, state and time of the last
+  check only). Update checks and execution use the main socket. Every other route of the main socket,
+  and any other path or method, is refused there (`OPTIONS *` too). A HEAD of its four GET routes is answered as the GET,
   without the body. It has read and write timeouts and takes at most 4 connections at once
   (each connection's caller is still read with `SO_PEERCRED` through that cap; a failed
   accept gives its place back). install.sh checks, last, that it answers the proposer
@@ -257,16 +260,19 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   container not made from the rollback image (or a stopped self-updating one, Plex's,
   that the pass restored) before compose makes it afresh, and a
   container compose's cut-short recreate left under its temporary `<12 hex>_<service>`
-  name in the entry's project that never started (never its volumes, never forced; from
-  step 1.2b apply-settings' `settings_up` removes one too, and starts a container left
-  stopped as it is, with `docker start`, when compose can't be run); a
+  name in the entry's project that never started (by full ID, without volumes or force).
+  Apply-settings' `settings_up` can also remove one, and can start a stopped container
+  by full ID after checking its Compose service and project, reference and image ID. A
   week after the op ended (rule 7), removes its rollback tags by name and an image they
   alone held; in the entry's settings folder (the host folder mounted at its
   row's settings path, under `APPDATA`), restores database files with their recorded
   owner, group and mode (each written first as `.aurora-store-restore-<random>` beside its
   place, then renamed over it: an engine killed in between leaves that file, a copy,
   partial if it was killed mid-write, for a person to remove), makes again a folder the new version removed (with its
-  recorded owner, group and mode), renames aside each file it replaces
+  recorded owner, group and mode) and sets one still there back to them when the new
+  version changed them (a folder under the settings folder that a copied file was in,
+  the op's log saying what it had left; the settings folder itself isn't recorded, so
+  it's left as it is), renames aside each file it replaces
   (`<name>.aurora-store-<op>`, kept; a name too long for that keeps what fits of its start,
   then `~` and 8 hex of its hash, and on a filesystem with shorter names, 8 hex of the
   name's hash, the mark and 8 hex of the op's), and makes and removes one empty
@@ -335,7 +341,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   1.2b (Ronnie, Dec 7): when the image on an entry's tag is the one marked failed last
   time, the check still asks the registry, and offers (downloads and tags as the
   candidate) the image it names when that's neither the failed image nor the one
-  running; any doubt (no answer, no room, a read that fails) leaves it failed last time.
+  running. A failure mark can be a registry digest or the image ID. Any initial doubt
+  (no registry answer, no room, a read that fails) leaves it failed last time.
   While that tag still names the failed image, its mark stays beside the offered image,
   so every later check offers that image again, never the failed one, and a check in
   doubt (the registry silent, a read or download that fails) reads `unreadable` with the
@@ -350,9 +357,18 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   only by root (`aurora-store updates apply <name>`, `POST /v1/updates/apply`, with the
   running image and candidate ids it read from `updates.json`). Caddy, Tinyauth, wg-easy
   and the monitoring entries update from step 1.3, with the probes below. Rule 4.1's
-  checks (the ids still the list's, every container on that image, the candidate tag,
+  checks (no container name or image reference Docker could read as the start of an id,
+  lowercase hex alone, since Docker falls back to an id's start for a name it doesn't
+  find; the ids still the list's, every container on that image, the candidate tag,
   rule 9's root's-alone check, settings unchanged, the app answering, the copies' paths,
-  a test rename and room) refuse before anything is journaled or changed. The dry-run
+  a test rename and room, all within 20 s, the folders' walk included) refuse before
+  anything is journaled or changed. Room is counted by filesystem (`st_dev`) for each
+  listed file's folder, a mount inside a settings folder included (Plex's `Library` on
+  another disk), added up where files, the pair's folders and the journal share one;
+  a restore's own check (rule 5.1) adds up what it writes across a pair's folders
+  before any is written. A bind mount shares its filesystem's `st_dev` (exact on the
+  server's ext4); a btrfs subvolume or ZFS dataset has its own while sharing its pool's
+  space, so there room would be counted short (the plan's rule 4.1). The dry-run
   guard (`docker compose up -d --no-deps --dry-run`, before anything stops and before
   each compose a put-back runs) refuses unless every line is one `dryLineRE` pins (the
   lines of compose 5.8.1, the server's version on Dec 6; a real-Docker test sees each):
@@ -423,10 +439,13 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
 - Container updates, from step 1.2b: apply-settings is an op (kind `apply_settings`) of
   one entry, asked only by root (`aurora-store updates apply-settings <name>`,
   `POST /v1/updates/apply-settings`; the page and Lumi never offer it), for an entry
-  that reads `settings changed` (rule 3). It makes the entry's containers again
-  (`docker compose up -d --no-deps <its services>`, a pair's two together, with the
-  scratch override naming the reference they were made from, `--pull=never`) and waits
-  for the probe. Its checks refuse before anything is journaled, its dry-run guard's
+  that reads `settings changed` (rule 3). It makes the entry's containers again in one
+  `docker compose up -d --no-deps <its services> --pull=never --no-build --no-start`,
+  with the scratch override naming the original reference. It checks each container's
+  Compose service, project and working directory, original reference and immutable image ID
+  before using `docker start` with the full container ID. A container made from a tag that
+  moved to another image during recreate stays stopped. The op then waits for the probe.
+  Its checks refuse before anything is journaled, its dry-run guard's
   included (a container missing or stopped, settings unchanged, rule 9, and a reference that no
   longer names the image the containers run, which would bring that image in with no
   copies). It copies nothing and keeps nothing to put back: its one undo, `settings_up`,
@@ -434,13 +453,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   ends `done` with "its settings weren't applied"), first removes what a cut-short
   recreate left under compose's temporary name when it never started, as a put-back does
   (one that has run is left and named: compose's dry run names it, so the guard refuses
-  until a person removes it), then runs the same compose up behind the guard (it makes a
-  container a cut-short recreate left missing, starts one left stopped, makes again one
-  still on its old settings, whose own stop ends a stop the killed recreate left under
-  way, or leaves one running), then the probe. A failed probe, live or in recover, and
-  anything that stops `settings_up` (the temporary container, the reference moved, rule
-  9, the guard, compose failing; it then starts a stopped container as it is with
-  `docker start`, and names a missing one) are warnings: the op always ends `done`,
+  until a person removes it), then runs the same guarded recreate, checks, start and
+  probe. If it can't run Compose, it checks for stopped containers with the expected
+  identity and image and starts them by full ID. A failed probe, live or in recover, and
+  anything that keeps `settings_up` from bringing a container up produce warnings. The op ends `done`,
   never `rolled_back` or `rollback_failed`, so it never locks the Store, and the new
   settings stay. Its end reads the entry again as a check does (the registry asked, a
   newer image downloaded as the check would), cut short by an engine stop, which leaves
@@ -490,12 +506,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `cmd/aurora-store` hands the engine before its start-up recover, `Engine.Gate`),
   against what that check said before the update: on before and off after (an OAuth or
   LDAP setting, or a config file the new version reads, which the gate's check can't
-  read: `store/api`'s `ConfigFileError`) fails it; on before and can't tell after puts
-  it back without marking the image. Off or can't tell before is allowed. Whatever keeps a check from telling (Tinyauth
-  not answering for Caddy's update, Caddy not answering for Tinyauth's, the page's check
-  unable to read Tinyauth's settings) puts the update back with those words and the
-  entry `update`, never `failed last time`, so an outage of one never marks a good image
-  of the other bad. A put-back's probe is the summary route alone (Caddy) or the health
+  read: `store/api`'s `ConfigFileError`) fails it. On before and can't tell after puts it
+  back without marking the image. The gate comparison allows off or can't tell before.
+  When a dependency stops answering during guard checks, the update puts the old image
+  back and leaves the entry `update` with the reason. A put-back's probe is the summary
+  route alone (Caddy) or the health
   path alone (Tinyauth), so an outage of the other never turns it `rollback_failed`, and
   a Tinyauth put-back runs the page's check once more, whatever it ends with, so the
   failed version's answer doesn't keep the page off for an hour. Rule 4.1 asks Caddy

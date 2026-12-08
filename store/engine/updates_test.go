@@ -30,7 +30,11 @@ type updContainer struct {
 	running         bool
 	restarts        int    // Docker's RestartCount (update_test.go's probes read it)
 	cid, finished   string // its own id and State.FinishedAt (update_test.go)
+	started         string // its State.StartedAt (update_test.go: set by a start or a compose up)
 	version         string // the VERSION it was made with ("" for none)
+	project         string // overrides the project's name for this container
+	projectDir      string // overrides the project's working directory
+	service         string // overrides the Compose service name
 }
 
 type updDocker struct {
@@ -41,6 +45,7 @@ type updDocker struct {
 	digests     map[string][]string     // image id -> RepoDigests
 	tags        map[string]int          // image id -> how many tags
 	compose     map[string]string       // service -> the reference compose names
+	projectDirs map[string]string       // service -> its Compose project's folder
 	hashes      map[string]string       // service -> the hash compose gives with the scratch override
 	pulls       map[string]string       // repo@digest -> the id a pull brings
 	scratch     map[string]string       // service -> the image the scratch override named
@@ -79,6 +84,7 @@ type updDocker struct {
 	seq      int
 	versions map[string]string   // service -> the VERSION compose gives it
 	preUp    func(svcs []string) // before a compose up makes containers (lock held)
+	preStart func(id string)     // before Docker resolves start's argument (lock held)
 	// pending: image ids whose app, asked by docker exec (an app's
 	// FirstLogin.Made), says a migration is still to run (exit 1).
 	pending map[string]bool
@@ -100,6 +106,10 @@ type updDocker struct {
 	// refuses, without the lock: old says the run names the scratch override
 	// (the old image). ok false leaves the answer to refuses.
 	validate func(ctx context.Context, old bool) (out string, err error, ok bool)
+	// answerAs: a name docker inspect (runOf's read) answers for with
+	// another container, as Docker's fallback to an id's start does for a
+	// name it doesn't find.
+	answerAs map[string]string
 }
 
 type tempContainer struct {
@@ -432,7 +442,7 @@ func updFixture(t *testing.T) (*Engine, *updDocker, *updRegistry) {
 		t.Fatal(err)
 	}
 	d := &updDocker{containers: map[string]updContainer{}, images: map[string]string{}, digests: map[string][]string{},
-		tags: map[string]int{}, compose: map[string]string{}, hashes: map[string]string{}, pulls: map[string]string{}}
+		tags: map[string]int{}, compose: map[string]string{}, projectDirs: map[string]string{}, hashes: map[string]string{}, pulls: map[string]string{}}
 	reg := &updRegistry{digests: map[string]string{}}
 	e := New(stackDir, stateDir, d, nil)
 	e.Reg, e.ownerUID = reg, os.Getuid()
@@ -453,6 +463,7 @@ func updFixture(t *testing.T) (*Engine, *updDocker, *updRegistry) {
 		for _, svc := range ent.Services {
 			d.containers[svc] = updContainer{image: ref, id: id, hash: hh("c"), running: true}
 			d.compose[svc] = ref
+			d.projectDirs[svc] = ent.Dir
 			d.hashes[svc] = hh("c")
 		}
 	}

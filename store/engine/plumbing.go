@@ -71,6 +71,7 @@ type RouteProber interface {
 	Guarded(ctx context.Context, host, path string) error
 }
 
+// ErrGuardUnavailable means the guarded request got no HTTP response from Caddy.
 var ErrGuardUnavailable = errors.New("the guarded route didn't give an HTTP answer")
 
 // FrontProber asks a front page on the address Docker publishes it at, as a
@@ -192,9 +193,8 @@ func (e *Engine) guardChecks(ctx context.Context, kind string) error {
 
 // plumbingAfter judges a Caddy or Tinyauth update once it answers its probe:
 // the guard checks, and, for Tinyauth, the page's check against what it said
-// before (a page on before and off after fails it; off or can't tell before
-// doesn't count). A failure marks the image; can't tell leaves the entry
-// `update` with its words.
+// before. A confirmed on before requires on after. A failure marks the
+// image; can't tell leaves the entry `update` with its words.
 func (e *Engine) plumbingAfter(ctx context.Context, op *Op) error {
 	run := op.Update
 	kind := plumbingKind(run.Entry)
@@ -230,7 +230,7 @@ func (e *Engine) judgeGate(ctx context.Context, op *Op) error {
 	after := e.Gate.CheckNow(ctx)
 	e.logf(op.ID, "→ the Store page's check of the new Tinyauth: %s (before the update: %s)", gateWords(after.word()), gateWords(run.PageBefore))
 	if run.PageBefore != pageOn {
-		return nil // off or can't tell before: the update didn't change what the page says
+		return nil // the current check still determines whether the page can open
 	}
 	switch after {
 	case GateOff:

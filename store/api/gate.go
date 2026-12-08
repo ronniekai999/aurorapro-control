@@ -46,7 +46,7 @@ type Gate struct {
 }
 
 var errNotChecked = errors.New("the engine hasn't checked Tinyauth's settings yet")
-var errGateSuspended = errors.New("the Store page is off while Tinyauth is being changed or waiting to be put back")
+var errGateSuspended = errors.New("Tinyauth is being changed or waiting to be put back")
 
 // Err is why the page may not be answered now, or nil.
 func (g *Gate) Err() error {
@@ -74,6 +74,9 @@ func (g *Gate) errLocked() error {
 func (g *Gate) Set(err error) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.suspended {
+		return false
+	}
 	return g.setLocked(err)
 }
 
@@ -97,20 +100,29 @@ func (g *Gate) wakeWatch() {
 // explicit checks record a result until it resumes the gate.
 func (g *Gate) Suspend() {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	wasSuspended := g.suspended
 	g.suspended = true
 	g.generation++
 	g.err, g.set = nil, false
+	g.mu.Unlock()
+	if !wasSuspended {
+		g.logResult(errGateSuspended)
+	}
 }
 
 // Resume uses the engine's check of the active Tinyauth, or stays closed if
 // that check didn't finish. Watch can refresh the gate again from here.
 func (g *Gate) Resume() {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	wasSuspended := g.suspended
 	g.suspended = false
 	g.generation++
 	g.wakeWatch()
+	err := g.errLocked()
+	g.mu.Unlock()
+	if wasSuspended {
+		g.logResult(err)
+	}
 }
 
 func (g *Gate) wakeLocked() chan struct{} {
@@ -167,14 +179,21 @@ func (g *Gate) check(ctx context.Context, explicit bool) error {
 	}
 	changed := g.setLocked(err)
 	g.mu.Unlock()
-	if changed && g.Log != nil && (!suspended || err != nil) {
-		if err == nil {
-			g.Log("Store page: on (Tinyauth has local users only)")
-		} else {
-			g.Log("Store page: off: " + err.Error())
-		}
+	if changed && !suspended {
+		g.logResult(err)
 	}
 	return err
+}
+
+func (g *Gate) logResult(err error) {
+	if g.Log == nil {
+		return
+	}
+	if err == nil {
+		g.Log("Store page: on (Tinyauth has local users only)")
+	} else {
+		g.Log("Store page: off: " + err.Error())
+	}
 }
 
 // CheckNow is Check as the engine reads it (container updates 1.3: a

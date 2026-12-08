@@ -88,9 +88,9 @@ type Engine struct {
 	// holding the stop for up to HealthTimeout. The server closes it on
 	// SIGTERM; nil never ends a wait.
 	Stopping <-chan struct{}
-	// Gate runs the Store page's local-users check and hands its result to
-	// the API's gate (container updates 1.3: a Tinyauth update is judged by
-	// it); nil, and Tinyauth isn't updated.
+	// Gate closes Store page access while Tinyauth changes and checks the
+	// active container before resuming access. Operations that would change
+	// Tinyauth require a gate.
 	Gate PageGate
 
 	mu sync.Mutex // one operation at a time
@@ -131,8 +131,11 @@ type Engine struct {
 	// engine's lock and before it clears its mark.
 	checkUnlocked func()
 	ownerUID      int
+	// precheckFor is rule 4.1's bound in tests (0: updatePrecheck).
+	precheckFor time.Duration
 	// ranSince is when an update's wait first saw each container running
-	// (ranFor), by service and restart count; used with mu held.
+	// (ranFor), by service and run (its restart count and StartedAt); used
+	// with mu held.
 	ranSince map[string]time.Time
 
 	// Test seams: crash makes a step return as if the process died there

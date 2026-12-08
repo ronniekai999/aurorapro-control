@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // Container updates 1.3: Caddy, Tinyauth, wg-easy and the monitoring entries,
@@ -400,6 +402,24 @@ func TestATinyauthPutBackAtStartReachesTheGate(t *testing.T) {
 	}
 }
 
+func TestAnUnresolvedTinyauthPutBackKeepsThePageClosedAfterRestart(t *testing.T) {
+	e, _, _, g := plumbingFixture(t, "tinyauth")
+	op, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
+	must(t, err)
+	entry, _, err := e.Entry("tinyauth")
+	must(t, err)
+	op.Update = &UpdateRun{Entry: entry}
+	op.State = "rollback_failed"
+	must(t, e.save(op))
+	if errs := e.RecoverAtStart(context.Background()); len(errs) != 1 || !g.isSuspended() {
+		t.Fatalf("start with an unresolved Tinyauth update: %v, page closed: %v", errs, g.isSuspended())
+	}
+	must(t, e.Abandon(op.ID, "handled by the operator"))
+	if g.isSuspended() {
+		t.Error("explicit abandonment did not resume normal gate checks")
+	}
+}
+
 func TestAPlumbingDependencyCanDropDuringAGuardedRequest(t *testing.T) {
 	for _, entry := range []string{"caddy", "tinyauth"} {
 		t.Run(entry, func(t *testing.T) {
@@ -657,6 +677,11 @@ func TestApplySettingsOfTinyauthChecksTheGuardsAndTheGate(t *testing.T) {
 					t.Error("the page was open while Tinyauth's settings were taking effect")
 				}
 			}
+			d.preStart = func(string) {
+				if !g.isSuspended() {
+					t.Error("the page was open when Docker started Tinyauth with its new settings")
+				}
+			}
 			before := g.count()
 			op := applyPlumbing(t, e, d, "tinyauth")
 			if n := g.count() - before; n != 1 {
@@ -671,6 +696,35 @@ func TestApplySettingsOfTinyauthChecksTheGuardsAndTheGate(t *testing.T) {
 				t.Errorf("its warnings: %q", op.Warnings)
 			}
 		})
+	}
+}
+
+func TestRecoveringTinyauthChecksTheGateAfterStartingTheExistingContainer(t *testing.T) {
+	e, d, _, g := plumbingFixture(t, "tinyauth")
+	d.hashes["tinyauth"] = hh("d")
+	e.crash = func(step string) bool { return step == "made tinyauth's containers with their new settings" }
+	op, err := e.ApplySettings(context.Background(), "tinyauth", Root, nil)
+	if !errors.Is(err, errCrash) || !g.isSuspended() {
+		t.Fatalf("interrupted apply-settings: %v, page closed: %v", err, g.isSuspended())
+	}
+	e.crash = nil
+	d.composeVersion = "5.9.0" // settings_up uses the verified existing container
+	c := d.containers["tinyauth"]
+	c.running = false
+	d.containers["tinyauth"] = c
+	startWhileClosed := false
+	d.preStart = func(string) { startWhileClosed = g.isSuspended() }
+	g.states = []GateState{GateOff}
+	if errs := e.RecoverAtStart(context.Background()); len(errs) != 0 {
+		t.Fatalf("recovery: %v", errs)
+	}
+	if !startWhileClosed || g.isSuspended() || g.count() != 1 {
+		t.Fatalf("fallback: started closed=%v, still suspended=%v, %d checks", startWhileClosed, g.isSuspended(), g.count())
+	}
+	got, _, err := e.OpByID(op.ID)
+	must(t, err)
+	if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), "the page is off") {
+		t.Fatalf("recovered apply-settings: %s %q", got.State, got.Warnings)
 	}
 }
 
