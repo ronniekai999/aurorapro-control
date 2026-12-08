@@ -479,7 +479,14 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	}
 	// 4.5: Caddy's config, validated with the new image while the old Caddy
 	// runs.
+	var caddy *ApplyRun
 	if plumbingKind(ent) == probeCaddy {
+		plan, err := e.caddyRecreatePlan(ctx, run)
+		if err != nil {
+			run.Reason = err.Error()
+			return err
+		}
+		caddy = plan
 		if err := e.validateCaddy(ctx, op); err != nil {
 			return err
 		}
@@ -498,7 +505,16 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 	if err := e.setPhase(op, phaseRecreating); err != nil {
 		return err
 	}
-	if err := e.composeUp(ctx, ent, ent.Services, ""); err != nil {
+	if caddy != nil {
+		if err := e.makeAndStartApplied(ctx, caddy); err != nil {
+			run.Failed = errors.Is(err, errStartApplied)
+			if run.Failed {
+				return fixedErr("the validated Caddy container couldn't be started")
+			}
+			run.Reason = err.Error()
+			return err
+		}
+	} else if err := e.composeUp(ctx, ent, ent.Services, ""); err != nil {
 		run.Failed = true
 		return fixedErr("its new containers couldn't be made")
 	}

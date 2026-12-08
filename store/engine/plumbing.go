@@ -399,6 +399,26 @@ func (e *Engine) caddyValidates(ctx context.Context, ent UpdateEntry, image stri
 	return validateCantTell
 }
 
+// caddyRecreatePlan keeps the service's normal image reference and settings
+// hash. Check the project before running validation or staging a container.
+func (e *Engine) caddyRecreatePlan(ctx context.Context, run *UpdateRun) (*ApplyRun, error) {
+	svc := run.Entry.Services[0]
+	old, ok, err := e.live(ctx, svc)
+	if err != nil {
+		return nil, err
+	}
+	if !ok || !old.Running || old.ID != run.Containers[svc] || old.Image != run.Running || !old.inProject(run.Entry, svc, "") {
+		return nil, fixedErr("Caddy's original Compose container changed during the update")
+	}
+	plan := &ApplyRun{
+		Entry: run.Entry, Made: run.Ref, Running: run.Candidate, Project: old.Project,
+	}
+	if err := e.verifyApplyProject(ctx, plan); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
 // plumbingApplied reports guard failures as apply-settings warnings.
 func (e *Engine) plumbingApplied(ctx context.Context, op *Op) {
 	kind := plumbingKind(op.Apply.Entry)

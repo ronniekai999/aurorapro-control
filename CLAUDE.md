@@ -504,7 +504,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   CLI's 125 to 127 (compose 5.8.1, measured Dec 8), while compose hands a container's
   status through as it is. On refusal the same command uses the recorded old image ID.
   After a pass, the engine checks that the service's tag still names the validated
-  candidate before trying to recreate the service. A refusal puts the update back
+  candidate. It stages the recreate under the original reference with `--no-build`
+  and `--no-start`, verifies the project, service, reference and immutable image ID,
+  then starts by full container ID. Projects requiring Compose startup are refused.
+  A validation refusal puts the update back
   with nothing stopped. The entry reads
   `failed last time` when the old image passes and `update` ("Caddy's config doesn't
   validate") when both refuse. Each validate gets 2 minutes (`ValidateTimeout`) and an

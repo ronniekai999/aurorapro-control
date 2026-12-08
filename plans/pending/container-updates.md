@@ -304,8 +304,11 @@ These rules hold in every step below.
    5. Caddy only: validate the live config with the recorded candidate image ID while
       the old Caddy keeps running (step 1.3). On refusal, validate again with the recorded
       old image ID. Both commands use a scratch override. After a pass, verify that the
-      service's reference still names the validated candidate before trying to recreate
-      it. A refusal runs the put-back and stops an Update
+      service's reference still names the validated candidate. Caddy's recreate keeps
+      the service reference and creates without starting or building. The Store starts
+      the new container by full ID only after verifying its project, service, reference
+      and immutable image. It refuses projects requiring Compose startup hooks or an
+      API socket. A refusal runs the put-back and stops an Update
       all run; the entry reads `failed last time` when the old image passes (this image
       refuses the config), and `update` with "Caddy's config doesn't validate" when both
       refuse (the config is what's wrong, not the image). The validate runs setup.sh's

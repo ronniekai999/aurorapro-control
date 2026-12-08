@@ -243,6 +243,62 @@ func TestCaddyValidatesTheRecordedImageWhenTheTagMoves(t *testing.T) {
 	}
 }
 
+func TestCaddyNeverStartsAnUnvalidatedImageWhenTheTagMovesAtCreate(t *testing.T) {
+	e, d, _, _ := plumbingFixture(t, "caddy")
+	old := d.container("caddy")
+	other := iid("f")
+	var moved, staged bool
+	d.preUp = func([]string) {
+		if moved {
+			return
+		}
+		moved = true
+		if call := d.calls[len(d.calls)-1]; !strings.Contains(call, "--no-start") || !strings.Contains(call, "--no-build") {
+			t.Errorf("the candidate wasn't staged: %s", call)
+		}
+		d.images["example.com/caddy:latest"] = other
+	}
+	d.onUp = func([]string) {
+		c := d.containers["caddy"]
+		if c.id == other {
+			staged = true
+			if c.running || c.image != old.image {
+				t.Errorf("recreate started the unvalidated image or changed the service reference: %+v", c)
+			}
+		}
+	}
+	d.preStart = func(id string) {
+		c := d.containers["caddy"]
+		if c.id == other {
+			t.Errorf("Docker start %q would start the unvalidated image", id)
+		}
+	}
+	op, err := updateOf(t, e, "caddy")
+	if err == nil || op.State != "rolled_back" || !moved || !staged {
+		t.Fatalf("update: %v (%s %q), moved=%v, staged=%v", err, op.State, op.Error, moved, staged)
+	}
+	if c := d.container("caddy"); !c.running || c.id != old.id || d.images[old.image] != old.id {
+		t.Fatalf("Caddy wasn't restored: %+v, reference now points to %s", c, d.images[old.image])
+	}
+	if s := stateOf(t, e, "caddy"); s.State != StateUpdate || s.Failed != "" {
+		t.Fatalf("the candidate was blamed for the external retag: %+v", s)
+	}
+}
+
+func TestCaddyRefusesComposeOnlyStartupBeforeRecreating(t *testing.T) {
+	e, d, _, _ := plumbingFixture(t, "caddy")
+	old := d.container("caddy")
+	d.startOptions = map[string]map[string]any{"caddy": {"post_start": []any{map[string]any{"command": "true"}}}}
+	op, err := updateOf(t, e, "caddy")
+	if err == nil || op.State != "rolled_back" || !strings.Contains(op.Error, "requires compose startup") {
+		t.Fatalf("update: %v (%s %q)", err, op.State, op.Error)
+	}
+	nothingStopped(t, d, old)
+	if d.saw("compose-caddy.yaml run") {
+		t.Error("the validation container ran despite Compose-only startup settings")
+	}
+}
+
 // A validate the new image refuses is put back with nothing stopped or made
 // again: the entry reads failed last time when the old image passes, and
 // update ("Caddy's config doesn't validate") when it refuses too.

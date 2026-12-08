@@ -51,6 +51,7 @@ const (
 	errApplyRefMoved = fixedErr("its reference names another image than its containers run now, so applying its settings would bring that image in with no copies; check for updates and update it instead")
 	errApplyStopped  = fixedErr("its container isn't running (apply-settings never starts one)")
 	errCreateApplied = fixedErr("its containers couldn't be made with the new settings")
+	errStartApplied  = fixedErr("its containers couldn't be started with the new settings")
 )
 
 // ApplySettings makes entry name's containers again with the compose
@@ -312,7 +313,7 @@ func (e *Engine) makeAndStartApplied(ctx context.Context, run *ApplyRun) error {
 	}
 	for _, id := range stopped {
 		if _, err := e.Run.Run(ctx, "docker", "start", id); err != nil {
-			return fixedErr("its containers couldn't be started with the new settings")
+			return errStartApplied
 		}
 	}
 	return nil
