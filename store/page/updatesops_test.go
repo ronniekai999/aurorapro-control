@@ -362,6 +362,13 @@ func TestAFailedPutBackGivesTheCommandItsLeftNames(t *testing.T) {
 		"its copies were complete":         {newRan(db, true), false},
 		"an entry with nothing to copy":    {newRan(engine.CopyRow{}, false), false},
 		"a put-back that failed otherwise": {func() api.OpStatus { st := newRan(db, false); st.Update.NewRan = false; return st }(), false},
+		// Interrupted, recover runs its put-back first: it stops the new
+		// version and ends rollback_failed, saying to abandon it.
+		"interrupted, its new version ran before its copies were complete": {func() api.OpStatus {
+			st := newRan(db, false)
+			st.State, st.Left = "interrupted", nil
+			return st
+		}(), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			eng := entryEngine(c.st)
@@ -377,7 +384,9 @@ func TestAFailedPutBackGivesTheCommandItsLeftNames(t *testing.T) {
 					mustNotHave(t, what, page, "</span>aurora-store abandon")
 				}
 			}
-			mustHave(t, "its page", opPage, "Not put back yet")
+			if c.st.State == "rollback_failed" {
+				mustHave(t, "its page", opPage, "Not put back yet")
+			}
 		})
 	}
 }
