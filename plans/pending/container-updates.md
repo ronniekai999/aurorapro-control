@@ -714,9 +714,13 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   - Phase 1 may deploy before the Updates tab, so the page as deployed names the new op
     kinds: Activity labels `update` and `apply_settings` ("Update", "Apply settings",
     never "Install"), the busy notice and op wording say
-    "updating sonarr", and an op's page works for an entry outside the catalog (looked up in
-    the engine's list, not `lookupApp`); `opIDRE` (`store/page/flow.go`) takes `update`
-    and `apply_settings` (runs come with step 1.4).
+    "updating sonarr", and an op's page works for an entry outside the catalog (found from
+    the op itself, its kind and entry, not `lookupApp`: the engine's list, `GET
+    /v1/updates`, is root's until step 2.1); `opIDRE` (`store/page/flow.go`) takes `update`
+    and `apply_settings` (runs come with step 1.4). A kind the page doesn't know reads as
+    an "operation", never an install; a done apply-settings with warnings reads "ended with
+    warnings" (it may not have applied anything), and a put-back's page claims no restore
+    or recreate it may not have done (PR #51's review).
 - Verification command: `go vet ./... && go test -count=1 ./...` (the browser test in CI)
 - Files likely touched: `store/page/*`, `store/page/templates/*`, `CLAUDE.md`
 - Test seams: the page's handler tests against a fake engine.
@@ -1022,6 +1026,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Projects not root's alone | Read `not root's` and refused (implementer's choice) | Compose there would act on files someone else may change |
 | What a put-back replaces | Renamed aside in the app's own folder and kept, listed on the op's page (implementer's choice) | The Store never deletes app data |
 | Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune (implementer's choice, for Ronnie's sign-off) | A week for a manual rollback, like the Recycling Bin |
+| An entry's op page before the Updates tab | Found from the op itself (its kind and entry), not the engine's update list (implementer's choice, Dec 8) | `GET /v1/updates` is root's until step 2.1, so the page can't read the list |
 | Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |

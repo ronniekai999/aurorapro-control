@@ -1,6 +1,8 @@
 package page
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -92,6 +94,12 @@ func TestAnUpdatesOrApplySettingsOpPage(t *testing.T) {
 	stuck := entryOp(opUpdateSonarr, "update", "sonarr", "rollback_failed", "update sonarr")
 	warned := entryOp(opApplyPlex, "apply_settings", "plex", "done", "apply plex's settings", "made plex's containers with their new settings")
 	warned.Warnings = []string{"plex didn't answer after its settings were applied: 500"}
+	broughtUp := entryOp(opApplyPlex, "apply_settings", "plex", "interrupted", "apply plex's settings")
+	broughtUp.Undo = []engine.Undo{{Kind: "settings_up", App: "plex"}}
+	guarded := entryOp(opUpdateSonarr, "update", "sonarr", "rolled_back", "update sonarr", "kept the running image", "tagged the new image")
+	guarded.Error = "compose's dry run showed something besides this entry's own containers, so nothing was run"
+	guarded.Undo = []engine.Undo{{Kind: "put_back", App: "sonarr", Done: true}}
+	guarded.Warnings = []string{"sonarr didn't answer after the update was put back, but it ran its old image throughout: 500"}
 	for name, c := range map[string]struct {
 		st    api.OpStatus
 		path  string
@@ -110,8 +118,27 @@ func TestAnUpdatesOrApplySettingsOpPage(t *testing.T) {
 			[]string{"Updated", "Bazarr runs its new image", "Back to Bazarr"}, nil},
 		"apply-settings running": {entryOp(opApplyPlex, "apply_settings", "plex", "running", "apply plex's settings"), "/apps/plex/ops/" + opApplyPlex,
 			[]string{"Applying plex's settings", `<span aria-current="page">Apply settings</span>`, "Starting…"}, nil},
+		// A done apply-settings with warnings may not have applied anything,
+		// or may have left no container (PR #51's review): never "applied".
 		"apply-settings done, with a warning": {warned, "/apps/plex/ops/" + opApplyPlex,
-			[]string{"Settings applied", "plex runs with its compose settings", "Plex didn't answer after its settings were applied", "Read what's below"}, []string{"Install it again"}},
+			[]string{"Ended with warnings", "plex's settings change needs a look", "Plex didn't answer after its settings were applied", "Read what's below"},
+			[]string{"Install it again", "Settings applied", "runs with its compose settings", "were made again"}},
+		"apply-settings done": {entryOp(opApplyPlex, "apply_settings", "plex", "done", "apply plex's settings", "made plex's containers with their new settings"), "/apps/plex/ops/" + opApplyPlex,
+			[]string{"Settings applied", "plex runs with its compose settings"}, []string{"Read what's below"}},
+		// Recover brings it up (settings_up): nothing is put back.
+		"apply-settings interrupted, its settings_up to run": {broughtUp, "/apps/plex/ops/" + opApplyPlex,
+			[]string{"Bringing it up with what its compose files name", "aurora-store recover"}, []string{"then put back", "Put back, last change first"}},
+		// A put-back after a refusal (the guard's, Caddy's validate) made
+		// nothing again and restored nothing (PR #51's review).
+		"an update put back by the guard": {guarded, "/apps/sonarr/ops/" + opUpdateSonarr,
+			[]string{"Not updated", "its old image is on its tag again", "only where the update had changed them", "Read what's below"},
+			[]string{"containers made again from it"}},
+		"an update interrupted": {entryOp(opUpdateSonarr, "update", "sonarr", "interrupted", "update sonarr"), "/apps/sonarr/ops/" + opUpdateSonarr,
+			[]string{"It stopped before it ended", "aurora-store recover", "aurora-store status " + opUpdateSonarr}, nil},
+		"apply-settings interrupted": {entryOp(opApplyPlex, "apply_settings", "plex", "interrupted", "apply plex's settings"), "/apps/plex/ops/" + opApplyPlex,
+			[]string{"It stopped before it ended", "aurora-store recover"}, []string{"put it back"}},
+		"an update set aside": {entryOp(opUpdateSonarr, "update", "sonarr", "abandoned", "update sonarr"), "/apps/sonarr/ops/" + opUpdateSonarr,
+			[]string{"Set aside", "set aside on the server"}, []string{"aurora-store recover"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newHarness(t, entryEngine(c.st)).do("GET", c.path, "", as(allowed))
@@ -145,6 +172,9 @@ func TestTheNoticesNameUpdatesAndApplySettings(t *testing.T) {
 		"an update running":      {entryOp(opUpdateSonarr, "update", "sonarr", "running", "update sonarr"), "The engine is updating sonarr"},
 		"apply-settings running": {entryOp(opApplyPlex, "apply_settings", "plex", "running", "apply plex's settings"), "The engine is applying plex's settings"},
 		"an update not put back": {entryOp(opUpdateSonarr, "update", "sonarr", "rollback_failed", "update sonarr"), "Its update of sonarr failed"},
+		// Recover ends an apply-settings done, bringing the app up: nothing
+		// is put back (PR #51's review).
+		"apply-settings interrupted": {entryOp(opApplyPlex, "apply_settings", "plex", "interrupted", "apply plex's settings"), "until recover has brought plex up"},
 		// The app's own page is then the op's.
 		"a Store app's update runs": {entryOp(opUpdateBazarr, "update", "bazarr", "running", "update bazarr"), "Updating Bazarr"},
 	} {
@@ -152,6 +182,74 @@ func TestTheNoticesNameUpdatesAndApplySettings(t *testing.T) {
 			page := text(newHarness(t, entryEngine(c.st)).do("GET", "/apps/bazarr", "", as(allowed)))
 			mustHave(t, name, page, c.want)
 			mustNotHave(t, name, page, "installing sonarr", "installing plex", "install of sonarr")
+			if strings.Contains(name, "apply-settings") {
+				mustNotHave(t, name, page, "put it back", "it's put back")
+			}
 		})
+	}
+}
+
+// A done apply-settings or update with warnings reads so in Activity, in the
+// warn tone (PR #51's review): it may not have applied anything.
+func TestActivitySaysWhenAnEntryOpEndedWithWarnings(t *testing.T) {
+	warned := entryOp(opApplyPlex, "apply_settings", "plex", "done", "apply plex's settings")
+	warned.Warnings = []string{"plex's container isn't there"}
+	eng := entryEngine(warned, entryOp(opUpdateSonarr, "update", "sonarr", "done", "update sonarr"))
+	page := text(newHarness(t, eng).do("GET", "/activity", "", as(allowed)))
+	tbody := page[strings.Index(page, "<tbody>"):]
+	rows := regexp.MustCompile(`(?s)<tr>(.*?)</tr>`).FindAllStringSubmatch(tbody, -1)
+	if len(rows) != 2 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	for _, r := range rows {
+		switch {
+		case strings.Contains(r[1], "plex"):
+			mustHave(t, "plex", r[1], "Done, with warnings", "state-warn")
+		default:
+			mustHave(t, "sonarr", r[1], "Done", "state-ok")
+			mustNotHave(t, "sonarr", r[1], "with warnings")
+		}
+	}
+	mustNotHave(t, "the intro", page, "Its installs, undos and tile keys,")
+}
+
+// Every kind of op the engine starts has the page's own words and op links
+// (PR #51's review: any other kind read as an install). A kind it doesn't
+// know reads as an operation, never an install.
+func TestEveryOpKindTheEngineStartsHasThePagesWords(t *testing.T) {
+	kinds := map[string]bool{}
+	files, err := filepath.Glob("../engine/*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(`newOp\("([a-z_]+)"`)
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range re.FindAllStringSubmatch(string(b), -1) {
+			kinds[m[1]] = true
+		}
+	}
+	if len(kinds) < 4 {
+		t.Fatalf("found only %v", kinds)
+	}
+	for k := range kinds {
+		if verb(k) == verb("an unknown kind") || opWhat(&engine.Op{Kind: k, App: "x"}) == opWhat(&engine.Op{Kind: "an unknown kind", App: "x"}) {
+			t.Errorf("%s has no words of its own", k)
+		}
+		if !opIDRE.MatchString("20261208T031700123456789-" + k + "-sonarr") {
+			t.Errorf("%s's op ids aren't taken", k)
+		}
+	}
+	for _, w := range []string{verb("an unknown kind"), opWhat(&engine.Op{Kind: "an unknown kind", App: "x"}),
+		busyNotice(&engine.Op{Kind: "an unknown kind", App: "x"}, nil, "", zone{}).Message} {
+		if strings.Contains(strings.ToLower(w), "install") {
+			t.Errorf("an unknown kind reads as an install: %q", w)
+		}
 	}
 }

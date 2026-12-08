@@ -49,7 +49,7 @@
 </section>
 <div class="op-grid">
 <section class="card stack{{if $o.PutBack}} steps-undone{{end}}" aria-labelledby="steps-title">
-<div class="panel-head"><h2 id="steps-title">Steps</h2><span class="steps-count" data-steps-count>{{len $o.Steps}} done{{if $o.PutBack}}, then put back{{end}}</span></div>
+<div class="panel-head"><h2 id="steps-title">Steps</h2><span class="steps-count" data-steps-count>{{len $o.Steps}} done{{if and $o.PutBack (not $o.BringsUp)}}, then put back{{end}}</span></div>
 <template data-check>{{template "icon-check"}}</template>
 <ol class="steps" data-steps>
 {{range $o.Steps}}<li class="step step-done"><span class="step-dot" aria-hidden="true">{{template "icon-check"}}</span><span class="step-text"><span class="step-title">{{.Title}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
@@ -57,7 +57,7 @@
 {{if and (not $o.Steps) (not $o.Working)}}<li class="step step-none"><span class="step-text"><span class="step-detail">No step had finished.</span></span></li>{{end}}
 </ol>
 {{if $o.PutBack}}
-<h3 class="putback-head">Put back, last change first</h3>
+<h3 class="putback-head">{{if $o.BringsUp}}Bringing it up with what its compose files name{{else}}Put back, last change first{{end}}</h3>
 <ol class="steps steps-putback">
 {{range $o.PutBack}}<li class="step {{if .Done}}step-back{{else}}step-left{{end}}"><span class="step-dot" aria-hidden="true">{{if .Done}}{{template "icon-undo"}}{{else}}{{template "icon-x"}}{{end}}</span><span class="step-text"><span class="step-title">{{.Title}}{{if not .Done}} (not done){{end}}</span>{{if .Detail}}<span class="step-detail">{{.Detail}}</span>{{end}}</span></li>
 {{end}}</ol>

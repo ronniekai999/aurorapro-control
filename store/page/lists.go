@@ -36,7 +36,7 @@ type installedView struct {
 type activityView struct {
 	ID, App, AppName string
 	Badge, BadgeTone string
-	Kind             string // "Install", "Undo" or "Tile key"
+	Kind             string // "Install", "Undo", "Tile key", "Update", "Apply settings", or "Operation" for a kind the page doesn't know
 	Draft            bool   // a draft's op
 	Title            string // "Install Bazarr", "Undo Bazarr", "Tile key for Speedtest Tracker"
 	State, Tone      string // the state in words, and its colour: run, ok, bad, warn
@@ -124,8 +124,10 @@ func (p *Page) activityList(w http.ResponseWriter, r *http.Request) {
 }
 
 func newActivityView(op engine.Op, apps map[string]appView, i int) activityView {
-	av := activityView{ID: op.ID, App: op.App, AppName: op.App, Kind: "Install", Started: op.Started}
+	av := activityView{ID: op.ID, App: op.App, AppName: op.App, Kind: "Operation", Started: op.Started}
 	switch op.Kind {
+	case "install":
+		av.Kind = "Install"
 	case "remove":
 		av.Kind = "Undo"
 	case "tilekey":
@@ -188,6 +190,10 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 		av.State, av.Tone = "Running", "run"
 	case "done":
 		av.State, av.Tone = "Done", "ok"
+		if entryKind(op.Kind) && len(op.Warnings) > 0 {
+			// It may not have applied anything (PR #51's review).
+			av.State, av.Tone = "Done, with warnings", "warn"
+		}
 	case "rolled_back":
 		av.State, av.Tone = "Failed, put back", "bad"
 	case "rollback_failed":

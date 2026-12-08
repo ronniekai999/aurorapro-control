@@ -108,6 +108,7 @@ type opView struct {
 	Warnings          []string
 	Left              []string
 	PutBack           []putBackView // what a failed op took back, in the order it did
+	BringsUp          bool          // PutBack is an apply-settings' settings_up, which brings its app up
 	Commands          []string      // to run on the server
 	Current           bool          // its app is installed by this op (Open and Undo are offered)
 	Host, Address     string
@@ -231,6 +232,8 @@ func opLink(op *engine.Op) string { return "/apps/" + op.App + "/ops/" + op.ID }
 
 func verb(kind string) string {
 	switch kind {
+	case "install":
+		return "install"
 	case "remove":
 		return "undo"
 	case "tilekey":
@@ -240,7 +243,7 @@ func verb(kind string) string {
 	case "apply_settings":
 		return "settings change"
 	}
-	return "install"
+	return "operation" // a kind this page doesn't know yet: never an install
 }
 
 func busyNotice(op *engine.Op, apps map[string]string, current string, z zone) *notice {
@@ -248,8 +251,10 @@ func busyNotice(op *engine.Op, apps map[string]string, current string, z zone) *
 	if name == "" {
 		name = op.App
 	}
-	what := "installing " + name
+	what := "running an operation on " + name // a kind this page doesn't know yet
 	switch op.Kind {
+	case "install":
+		what = "installing " + name
 	case "remove":
 		what = "undoing " + name + "'s install"
 	case "tilekey":
@@ -271,6 +276,8 @@ func busyNotice(op *engine.Op, apps map[string]string, current string, z zone) *
 // opWhat names an op in a sentence: "install of bazarr".
 func opWhat(op *engine.Op) string {
 	switch op.Kind {
+	case "install":
+		return "install of " + op.App
 	case "remove":
 		return "undo of " + op.App + "'s install"
 	case "tilekey":
@@ -280,15 +287,21 @@ func opWhat(op *engine.Op) string {
 	case "apply_settings":
 		return "settings change for " + op.App
 	}
-	return "install of " + op.App
+	return "operation on " + op.App // a kind this page doesn't know yet
 }
 
 func attentionNotice(op *engine.Op) *notice {
+	then := ". New installs and undos wait until it's put back. Look at it, then put it back, on the server:"
+	if op.Kind == "apply_settings" {
+		// Recover ends it done, bringing the app up with its new settings:
+		// nothing is put back (PR #51's review).
+		then = ". New installs and undos wait until recover has brought " + op.App + " up. Look at it, then run recover, on the server:"
+	}
 	return &notice{Tone: "bad", Title: "An earlier operation didn't end cleanly",
 		Message: "Its " + opWhat(op) + " " + map[string]string{
 			"interrupted":     "stopped before it ended (the engine stopped during it)",
 			"rollback_failed": "failed, and putting things back didn't finish",
-		}[op.State] + ". New installs and undos wait until it's put back. Look at it, then put it back, on the server:",
+		}[op.State] + then,
 		Commands: []string{"aurora-store status " + op.ID, "aurora-store recover"},
 		Link:     opLink(op), LinkText: "See what it did"}
 }
@@ -1038,6 +1051,8 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 			}
 			v.PutBack = append(v.PutBack, putBackView{Title: title, Detail: u.What(), Done: u.Done})
 		}
+		// An apply-settings' undo brings its app up; nothing is put back.
+		v.BringsUp = st.Kind == "apply_settings"
 	}
 	server := []string{"aurora-store status " + st.ID, "aurora-store recover"}
 	install := st.Kind == "install"
@@ -1128,6 +1143,11 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 		if update {
 			v.Eyebrow, v.Headline = "Updated", a.Name+" runs its new image"
 			v.Lede = "Its old image is kept for a week, with the copies of its databases when it has any."
+		} else if len(st.Warnings) > 0 {
+			// Done with warnings may mean nothing was applied, or the app
+			// was left without a container (PR #51's review).
+			v.Eyebrow, v.Headline = "Ended with warnings", a.Name+"'s settings change needs a look"
+			v.Lede = "It ended without locking the Store, but not as planned: its settings may not be applied, and its app may not be running."
 		} else {
 			v.Eyebrow, v.Headline = "Settings applied", a.Name+" runs with its compose settings"
 			v.Lede = "Its containers were made again from the image they run, with what its compose files name. Nothing was copied or put back."
@@ -1138,10 +1158,13 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 		}
 	case "rolled_back":
 		v.Tone, v.Eyebrow, v.Headline = "bad", "Not updated", "The update was put back"
-		v.Lede = "A step failed, so its old image was put back, with its databases' copies when it has any, and its containers made again from it. What failed is below."
+		v.Lede = "A step failed, so the update was put back: its old image is on its tag again and its containers run it (made again, with its databases restored, only where the update had changed them). What failed is below."
+		if len(st.Warnings) > 0 {
+			v.Lede += " Read what's below: it didn't all go as planned."
+		}
 	case "rollback_failed":
 		v.Tone, v.Eyebrow, v.Headline = "bad", "Needs you on the server", "Putting the update back didn't finish"
-		v.Lede = "The update failed, and putting it back failed too: its containers may be stopped. Nothing new starts until it's put back. Look at it, then put it back, on the server:"
+		v.Lede = "The update failed, and putting it back failed too: its containers may be stopped, and must never be started by hand. Nothing new starts until it's dealt with. Look at it on the server; what failed, below, says what to run (usually recover):"
 		v.Commands = server
 	case "interrupted":
 		v.Tone, v.Eyebrow, v.Headline = "warn", "Needs you on the server", "It stopped before it ended"
