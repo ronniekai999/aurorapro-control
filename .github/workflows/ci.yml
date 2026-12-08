@@ -47,6 +47,17 @@ jobs:
           cat /tmp/propose-test.log
           [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
           grep -q -- '--- PASS: TestTheProposerIsAnsweredOverARealSocket' /tmp/propose-test.log || { echo "TestTheProposerIsAnsweredOverARealSocket didn't run and pass (it skips unless the job runs as root)"; exit 1; }
+      - name: a restore makes a folder again with its recorded owner
+        run: |
+          # store/engine's TestARestoreMakesAFolderAgainWithItsRecordedOwner
+          # hands folders to another user, which only root can (this job's
+          # container runs as root); anywhere else it skips. So the step needs
+          # its PASS line, not a SKIP.
+          status=0
+          go test -count=1 -v -run 'TestARestoreMakesAFolderAgainWithItsRecordedOwner$' ./store/engine/ > /tmp/owner-test.log 2>&1 || status=$?
+          cat /tmp/owner-test.log
+          [ "$status" -eq 0 ] || { echo "go test failed ($status)"; exit 1; }
+          grep -q -- '--- PASS: TestARestoreMakesAFolderAgainWithItsRecordedOwner' /tmp/owner-test.log || { echo "TestARestoreMakesAFolderAgainWithItsRecordedOwner didn't run and pass (it skips unless the job runs as root)"; exit 1; }
       - name: compose files through the real compose
         run: |
           # store/engine's compose tests read the engine's compose files with

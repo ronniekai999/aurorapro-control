@@ -1131,10 +1131,15 @@ func TestARealCrashAtEachPhaseIsPutBackByRecover(t *testing.T) {
 		{"homepage", []string{phaseTagged, phaseRecreating, phaseProbing}}, // copies nothing
 	}
 	for _, c := range cases {
-		for _, phase := range c.phases {
+		for i, phase := range c.phases {
 			// The crash comes as the phase is entered, before it's saved
-			// (setPhase): "before stopping" leaves the record at tagged. The
-			// mid-command kills are the TestARealEngineKilled* tests.
+			// (setPhase; TestAPhaseCrashComesBeforeItsPhaseIsSaved pins it):
+			// "before stopping" leaves the record at tagged. The mid-command
+			// kills are the TestARealEngineKilled* tests.
+			saved := ""
+			if i > 0 {
+				saved = c.phases[i-1]
+			}
 			t.Run(c.entry+"/before "+phase, func(t *testing.T) {
 				var r *realStack
 				if c.entry == "sonarr" {
@@ -1150,8 +1155,8 @@ func TestARealCrashAtEachPhaseIsPutBackByRecover(t *testing.T) {
 					t.Fatalf("update: %v", err)
 				}
 				r.e.crash = nil
-				if got := r.op(op.ID); got.State != "running" {
-					t.Fatalf("the crash leaves it %s", got.State)
+				if got := r.op(op.ID); got.State != "running" || got.Update.Phase != saved {
+					t.Fatalf("the crash leaves it %s at phase %q, want running at %q", got.State, got.Update.Phase, saved)
 				}
 				r.recover()
 				if got := r.op(op.ID); got.State != "rolled_back" {
