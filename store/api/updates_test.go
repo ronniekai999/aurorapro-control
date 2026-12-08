@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -455,5 +457,87 @@ func TestARunThatEndsAtOnceIsStillAnsweredStarted(t *testing.T) {
 			t.Fatalf("try %d: %+v %v", i, started, err)
 		}
 		srv.Wait()
+	}
+}
+
+// The ops routes hand the page an update op without its copies' record (each
+// copied file's name, size, owner, mode and hash) or its folders': the page
+// shows neither, and they're root's (the plan's 1.2 lows, item 26). Root's
+// answer keeps them, and the page's keeps what an op's page shows (what was
+// set aside, what a whole copy left out). The engine's own record is left
+// whole.
+func TestThePagesOpsLeaveOutAnUpdatesCopies(t *testing.T) {
+	c, e, _, uid := setupAs(t, nil)
+	ctx := context.Background()
+	const id = "20261207T000000000000000-update-sonarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sum := strings.Repeat("ab", 32)
+	op := `{"id":"` + id + `","kind":"update","app":"sonarr","state":"rolled_back","update":{"entry":{"name":"sonarr"},` +
+		`"copies":[{"service":"sonarr","rel":"sonarr.db","uid":1000,"gid":1000,"mode":416,"size":2,"sha256":"` + sum + `"}],` +
+		`"dirs":[{"service":"sonarr","rel":"db","uid":1000,"gid":1000,"mode":493}],` +
+		`"set_aside":["sonarr: sonarr.db.aurora-store-x"],"skipped":["sonarr: fifo"]}}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(who int64) (OpStatus, []engine.Op) {
+		t.Helper()
+		uid.Store(who)
+		var st OpStatus
+		if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &st); err != nil || st.Update == nil {
+			t.Fatalf("as %d: %v %+v", who, err, st)
+		}
+		var ops []engine.Op
+		if err := c.Do(ctx, "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 || ops[0].Update == nil {
+			t.Fatalf("activity as %d: %v %+v", who, err, ops)
+		}
+		return st, ops
+	}
+	st, ops := read(pageUID)
+	for _, u := range []*engine.UpdateRun{st.Update, ops[0].Update} {
+		if u.Copies != nil || u.Dirs != nil {
+			t.Errorf("the page was handed the copies' record: %+v %+v", u.Copies, u.Dirs)
+		}
+		if len(u.SetAside) != 1 || len(u.Skipped) != 1 {
+			t.Errorf("the page lost what an op's page shows: %+v", u)
+		}
+	}
+	st, ops = read(0)
+	for _, u := range []*engine.UpdateRun{st.Update, ops[0].Update} {
+		if len(u.Copies) != 1 || u.Copies[0].SHA256 != sum || len(u.Dirs) != 1 {
+			t.Errorf("root's answer: %+v %+v", u.Copies, u.Dirs)
+		}
+	}
+}
+
+// forCaller copies an update's record before trimming it for the page: the
+// engine can hand out its own in-memory op (OpByID's ending the journal
+// couldn't save, which recover saves later), and trimmed in place, the
+// copies its put-back restores from would be gone from its record (the 1.2
+// lows' review, L2: the test above reads the op from the journal's file, so
+// it couldn't tell). Root's answer is the record as it is; a request whose
+// caller isn't known is trimmed.
+func TestForCallerNeverTrimsTheEnginesOwnRecord(t *testing.T) {
+	run := &engine.UpdateRun{Copies: []engine.CopiedFile{{Service: "sonarr", Rel: "sonarr.db"}},
+		Dirs: []engine.CopiedDir{{Service: "sonarr", Rel: "db"}}, SetAside: []string{"sonarr: x"}}
+	req := httptest.NewRequest("GET", "/v1/ops/x", nil)
+	as := func(uid int) *http.Request {
+		return req.WithContext(context.WithValue(req.Context(), callerKey{}, uid))
+	}
+	for name, r := range map[string]*http.Request{"the page": as(pageUID), "no caller": req} {
+		op := engine.Op{ID: "x", Kind: "update", Update: run}
+		forCaller(r, &op)
+		if op.Update == run || op.Update.Copies != nil || op.Update.Dirs != nil || len(op.Update.SetAside) != 1 {
+			t.Errorf("%s was handed %+v", name, op.Update)
+		}
+		if len(run.Copies) != 1 || len(run.Dirs) != 1 {
+			t.Fatalf("%s's answer trimmed the engine's own record: %+v", name, run)
+		}
+	}
+	op := engine.Op{ID: "x", Kind: "update", Update: run}
+	if forCaller(as(0), &op); op.Update != run {
+		t.Error("root's answer isn't the record as it is")
 	}
 }

@@ -114,12 +114,23 @@ func replace(name, body string) {
 }
 
 func main() {
-	// Caddy's validate as compose run runs it (step 1.3): an image whose
-	// REFUSE is set refuses its config.
-	if len(os.Args) > 2 && os.Args[1] == "caddy" && os.Args[2] == "validate" {
+	// Caddy's validate as its shell runs it (step 1.3: the fake app is caddy
+	// on the PATH too, in an image with a shell): an image whose REFUSE is
+	// set refuses its config (exit 1, as caddy validate does); one whose
+	// VALIDATE_SLEEP names a duration takes that long first, and one whose
+	// VALIDATE_EXIT names a status exits with it.
+	if filepath.Base(os.Args[0]) == "caddy" && len(os.Args) > 1 && os.Args[1] == "validate" {
+		if d, err := time.ParseDuration(os.Getenv("VALIDATE_SLEEP")); err == nil {
+			time.Sleep(d)
+		}
 		if os.Getenv("REFUSE") != "" {
 			fmt.Fprintln(os.Stderr, "Error: adapting config using caddyfile: refused")
 			os.Exit(1)
+		}
+		if x := os.Getenv("VALIDATE_EXIT"); x != "" {
+			n := 0
+			fmt.Sscan(x, &n)
+			os.Exit(n)
 		}
 		fmt.Println("Valid configuration")
 		os.Exit(0)
@@ -217,6 +228,19 @@ func fakeAppDir(t *testing.T) string {
 }
 
 // dockerfile is the fake app's image with env (KEY=value pairs).
+// registryImage is registry:2 as CI's real-docker job runs it, pinned by its
+// index digest (the scratch daemons' registry:2 is the same image).
+const registryImage = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+
+// shellDockerfile is dockerfile with a shell and the fake app as caddy on the
+// PATH, for Caddy's validate (step 1.3: it runs in the image's /bin/sh): Alpine's
+// /bin and /lib, taken from registryImage onto scratch, without the
+// registry's own volume or entrypoint.
+func shellDockerfile(env ...string) string {
+	return "FROM " + registryImage + " AS shell\n" + dockerfile(env...) +
+		"COPY --from=shell /bin/ /bin/\nCOPY --from=shell /lib/ /lib/\nCOPY fakeapp-${TARGETARCH} /usr/local/bin/caddy\n"
+}
+
 func dockerfile(env ...string) string {
 	var b strings.Builder
 	b.WriteString("FROM scratch\nARG TARGETARCH\nCOPY fakeapp-${TARGETARCH} /fakeapp\n")
@@ -416,6 +440,7 @@ type realStack struct {
 	env      map[string]map[string]string // extra compose environment per service
 	top      string                       // extra top-level compose text
 	more     map[string]string            // extra compose lines per service ("    key: value\n")
+	anon     map[string]string            // a service's anonymous volume (its container path)
 	grace    string                       // each service's stop_grace_period (default 120s)
 	img      map[string]string            // "v1", "v2", ... → image id
 	state    string                       // the engine's state folder
@@ -515,6 +540,7 @@ func (r *realStack) killedDuring(start func(a *Engine, started func(string)), ma
 type realOpts struct {
 	services []string
 	images   map[string][]string // "v1", "v2", ... → their env
+	shell    map[string]bool     // images built with a shell and caddy (shellDockerfile)
 	ref      string              // the reference compose names (default localhost/fakeapp:latest)
 	appdata  string              // where APPDATA is (default a temp dir)
 	grace    string              // each service's stop_grace_period (default 120s)
@@ -567,7 +593,11 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	ctxDir := fakeAppDir(t)
 	for name, env := range o.images {
 		df := filepath.Join(t.TempDir(), "Dockerfile")
-		must(t, os.WriteFile(df, []byte(dockerfile(env...)), 0o644))
+		body := dockerfile(env...)
+		if o.shell[name] {
+			body = shellDockerfile(env...)
+		}
+		must(t, os.WriteFile(df, []byte(body), 0o644))
 		tag := "localhost/fakeapp:" + name
 		r.sh("build", "-q", "-f", df, "-t", tag, ctxDir)
 		r.img[name] = r.sh("image", "inspect", "--format", "{{.Id}}", tag)
@@ -672,7 +702,11 @@ func (r *realStack) writeCompose() {
 		for _, k := range keys {
 			fmt.Fprintf(&b, "      %s: %q\n", k, env[k])
 		}
-		fmt.Fprintf(&b, "    ports: [\"127.0.0.1:%d:%d\"]\n    volumes: [%q]\n", r.ports[svc], s.port, filepath.Join(r.appdata, svc)+":/config")
+		vols := fmt.Sprintf("%q", filepath.Join(r.appdata, svc)+":/config")
+		if a := r.anon[svc]; a != "" {
+			vols += fmt.Sprintf(", %q", a)
+		}
+		fmt.Fprintf(&b, "    ports: [\"127.0.0.1:%d:%d\"]\n    volumes: [%s]\n", r.ports[svc], s.port, vols)
 		fmt.Fprintf(&b, "    stop_grace_period: %s\n", r.grace) // the fake app stops at once, unless slowstop holds it
 		b.WriteString(r.more[svc])
 	}
@@ -1398,6 +1432,41 @@ func TestARealFilesystemWithRoomForTheCopiesButNotARestoreIsRefused(t *testing.T
 	}
 	before := r.snapshot()
 	op, err := r.update("sonarr")
+	r.unchanged(op, err, before)
+	if !errors.Is(err, errNoRoom) {
+		t.Errorf("refused for %v", err)
+	}
+}
+
+// A mount inside the settings folder (Plex's Library on another disk) that
+// can't hold its listed files with 5 GiB left over: refused before anything
+// stops, though the settings folder's and the journal's own filesystem has
+// plenty (the plan's 1.2 lows, item 15: room was counted by the settings
+// folder alone, and a full nested disk was found only mid-restore).
+func TestARealListedFileOnAFullMountIsRefused(t *testing.T) {
+	scratchHost(t)
+	outer := t.TempDir()
+	// The outer filesystem holds the journal and the settings folder, with
+	// room to spare (a tmpfs's size is a limit, not memory taken), so only
+	// the inner one can be short.
+	if out, err := exec.Command("mount", "-t", "tmpfs", "-o", "size=64g", "tmpfs", outer).CombinedOutput(); err != nil {
+		needs(t, "a tmpfs couldn't be mounted: %v %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("umount", "-l", outer).Run() })
+	lib := filepath.Join(outer, "appdata", "plex", "Library")
+	must(t, os.MkdirAll(lib, 0o755))
+	if out, err := exec.Command("mount", "-t", "tmpfs", "-o", "size=5g", "tmpfs", lib).CombinedOutput(); err != nil {
+		needs(t, "a tmpfs couldn't be mounted: %v %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command("umount", "-l", lib).Run() })
+	r := newReal(t, realOpts{services: []string{"plex"}, appdata: filepath.Join(outer, "appdata"),
+		state: filepath.Join(outer, "state"), images: map[string][]string{"v1": {"APPV=1.40.0"}, "v2": {"APPV=1.41.0"}}})
+	r.pend("plex", "v2")
+	// Plex's library database, 100 MiB (sparse): with 5 GiB to spare it
+	// doesn't fit on its 5 GiB disk.
+	must(t, os.Truncate(r.path("plex", stackRows["plex"].Files[0]), 100<<20))
+	before := r.snapshot()
+	op, err := r.update("plex")
 	r.unchanged(op, err, before)
 	if !errors.Is(err, errNoRoom) {
 		t.Errorf("refused for %v", err)
@@ -2567,13 +2636,22 @@ func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
 }
 
 // Caddy's validate (rule 4.5) through real compose 5.8.1: compose run takes
-// --pull=never and the engine's scratch override naming another image, its
-// exit says whether the image takes the config, the one-off container it
-// makes is gone after (so the dry-run guard that follows passes), and the
-// service's own container is never touched.
+// --pull=never, the image's /bin/sh as its entrypoint and the engine's
+// scratch override naming another image. The script's own status
+// (validateRefused, for caddy validate's 1) is a refusal; anything else can't
+// tell: another status of caddy's, an image with no /bin/sh (compose exits 1),
+// compose's own error (no such service, 1). The one-off container it makes is
+// gone after (so the dry-run guard that follows passes), and the service's own
+// container is never touched. A validate cut short by its bound can't tell,
+// and the one-off it leaves running (its compose client killed) troubles
+// nothing: the dry-run guard passes beside it, and Docker removes it once its
+// command exits (compose sets AutoRemove).
 func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
 	r := newReal(t, realOpts{services: []string{"homepage"},
-		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "REFUSE=1"}}})
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "REFUSE=1"},
+			"v3": {"APPV=3", "VALIDATE_EXIT=3"}, "v4": {"APPV=4", "VALIDATE_SLEEP=8s"},
+			"v5": {"APPV=5", "REFUSE=1"}},
+		shell: map[string]bool{"v1": true, "v2": true, "v3": true, "v4": true}})
 	before, ok := r.live("homepage")
 	if !ok || !before.Running {
 		t.Fatalf("homepage: %+v", before)
@@ -2584,18 +2662,49 @@ func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
 		return r.sh("ps", "-a", "-q", "--filter", "label=com.docker.compose.oneoff=True",
 			"--filter", "label=com.docker.compose.project.working_dir="+r.stackDir)
 	}
-	if !r.e.caddyValidates(r.ctx, ent, "") {
-		t.Error("v1, on the reference, refused")
+	if v := r.e.caddyValidates(r.ctx, ent, ""); v != validatePasses {
+		t.Errorf("v1, on the reference: %d", v)
 	}
 	r.sh("tag", r.img["v2"], r.ref) // the candidate on the reference, as rule 4.3 leaves it
-	if r.e.caddyValidates(r.ctx, ent, "") {
-		t.Error("v2, on the reference, passed")
+	if v := r.e.caddyValidates(r.ctx, ent, ""); v != validateRefuses {
+		t.Errorf("v2, on the reference, refusing: %d", v)
 	}
-	if !r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v1") {
-		t.Error("v1, named by the scratch override, refused")
+	for _, c := range []struct {
+		image string
+		want  validated
+		what  string
+	}{
+		{"localhost/fakeapp:v1", validatePasses, "v1, named by the scratch override"},
+		{"localhost/fakeapp:v2", validateRefuses, "v2, named by the scratch override, refusing"},
+		{"localhost/fakeapp:v3", validateCantTell, "v3, caddy exiting 3"},
+		{"localhost/fakeapp:v5", validateCantTell, "v5, refusing, but with no /bin/sh"},
+	} {
+		if v := r.e.caddyValidates(r.ctx, ent, c.image); v != c.want {
+			t.Errorf("%s: %d, want %d", c.what, v, c.want)
+		}
+	}
+	missing := ent
+	missing.Services = []string{"nosuchservice"}
+	if v := r.e.caddyValidates(r.ctx, missing, ""); v != validateCantTell {
+		t.Errorf("compose's own error (no such service): %d", v)
 	}
 	if o := oneOffs(); o != "" {
 		t.Errorf("one-off containers left: %s", o)
+	}
+	r.e.ValidateTimeout = 2 * time.Second
+	if v := r.e.caddyValidates(r.ctx, ent, "localhost/fakeapp:v4"); v != validateCantTell {
+		t.Errorf("v4, cut short: %d", v)
+	}
+	if o := oneOffs(); o == "" {
+		t.Error("the validate cut short left no one-off running (the test sees nothing)")
+	}
+	if err := r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardUpdate); err != nil {
+		t.Errorf("the dry-run guard beside the one-off: %v", err)
+	}
+	for end := time.Now().Add(time.Minute); oneOffs() != ""; time.Sleep(time.Second) {
+		if time.Now().After(end) {
+			t.Fatalf("the one-off wasn't removed once it exited: %s", oneOffs())
+		}
 	}
 	if after, ok := r.live("homepage"); !ok || after.ID != before.ID || !after.Running {
 		t.Errorf("homepage was touched: %+v (was %+v)", after, before)
@@ -2603,4 +2712,188 @@ func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
 	if err := r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardUpdate); err != nil {
 		t.Errorf("the dry-run guard after the validates: %v", err)
 	}
+}
+
+// ---- PR #49's review, round 3 ----
+
+// The killed-recreate case above, but with the app's reference moved by a
+// pull outside the Store before recover: recover's settings_up then runs no
+// compose (it would bring the new image in with no copies), and compose's
+// own stop never comes to end the stop the killed recreate left under way.
+// It stops the old container first, waiting that stop out, and starts it
+// again, so the app still runs past its grace period (PR #49's review: it
+// went down seconds after the op read done).
+func TestARealSettingsUpThatCantRunComposeStopsTheOldContainerFirst(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, grace: "8s",
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2"}}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	r.put("homepage", "slowstop", "")
+	killed := time.Now()
+	op := r.killedApplyAt("homepage", isUp, func(args []string) {
+		since := time.Now()
+		c := r.d.cmd(r.ctx, "docker", args...)
+		must(t, c.Start())
+		r.waitTemp("homepage")
+		r.waitTerm("homepage", since) // compose's stop of the old one sent: the daemon carries it on
+		c.Process.Kill()
+		c.Wait()
+		killed = time.Now()
+	})
+	if op.State != "running" {
+		t.Fatalf("after the kill: %s", op.State)
+	}
+	r.sh("tag", r.img["v2"], r.ref) // a pull outside the Store
+	r.recover()
+	got := r.op(op.ID)
+	if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), "names another image") {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	// Past the old container's grace period, when the stop the killed
+	// recreate had under way would have landed.
+	time.Sleep(time.Until(killed.Add(10 * time.Second)))
+	r.runs("homepage", "v1")
+	if c, _ := r.live("homepage"); c.ID != before.ID {
+		t.Errorf("homepage is another container: %s, was %s", c.ID, before.ID)
+	}
+	if !r.logged("stopped homepage first") {
+		t.Error("the op's log doesn't say it stopped it first")
+	}
+}
+
+// A pair's live apply-settings whose compose up ends at its first failure
+// (sonarr's recreate) while its stop of sonarr4k's old container is under
+// way, and whose settings_up can't run compose (a project-level change
+// since, which its guard refuses): the daemon carries that stop on after
+// compose has gone, so settings_up stops sonarr4k first, then starts it,
+// and it still runs past its grace period.
+func TestARealLiveSettingsUpOfAPairStopsWhatRunsFirst(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"sonarr", "sonarr4k"}, grace: "8s",
+		images: map[string][]string{"v1": {"APPV=1"}}})
+	before, ok := r.live("sonarr4k")
+	if !ok || !before.Running {
+		t.Fatalf("sonarr4k: %+v", before)
+	}
+	r.env["sonarr"] = map[string]string{"CHANGED": "by hand"}
+	r.env["sonarr4k"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	r.put("sonarr", "slowstop", "")
+	r.put("sonarr4k", "slowstop", "")
+	var once sync.Once
+	var termed time.Time
+	failed := make(chan struct{})
+	r.run.setBefore(func(args []string) error {
+		if !isUp(args) {
+			return nil
+		}
+		once.Do(func() {
+			since := time.Now()
+			go func() {
+				defer close(failed) // also when a helper below fails the test
+				// Once compose has sent both old containers their TERM,
+				// a project-level change (which settings_up's guard
+				// refuses: compose read the project when it began), and
+				// sonarr's recreate made to fail (its new container
+				// removed, its old one killed so compose goes on to the
+				// rename), while sonarr4k's stop is still under way.
+				temp := r.waitTemp("sonarr")
+				r.waitTerm("sonarr", since)
+				r.waitTerm("sonarr4k", since)
+				termed = time.Now()
+				r.top = netChange
+				r.writeCompose()
+				r.sh("rm", "-f", temp)
+				r.sh("kill", "sonarr")
+			}()
+		})
+		return nil
+	})
+	op, err := r.e.ApplySettings(r.ctx, "sonarr", Root, nil)
+	<-failed
+	if termed.IsZero() {
+		t.Fatal("sonarr's recreate wasn't made to fail")
+	}
+	if err != nil || op.State != "done" || !strings.Contains(strings.Join(op.Warnings, " "), "compose's dry run") {
+		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	time.Sleep(time.Until(termed.Add(10 * time.Second))) // past sonarr4k's grace period
+	r.runs("sonarr4k", "v1")
+	if c, _ := r.live("sonarr4k"); c.ID != before.ID {
+		t.Errorf("sonarr4k is another container: %s, was %s", c.ID, before.ID)
+	}
+	if !r.logged("stopped sonarr4k first") {
+		t.Error("the op's log doesn't say it stopped sonarr4k first")
+	}
+}
+
+// What settings_up says to do with a container a cut-short recreate left
+// holding its old container's anonymous volume, the old one gone, works:
+// renamed and started, it runs with the new settings and that volume, and
+// compose takes it as its own (PR #49's review: it said to run aurora-store
+// recover, which does nothing for an op that has ended done).
+func TestARealSettingsUpsWordsForAnAnonymousVolumeWork(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"}, grace: "8s", images: map[string][]string{"v1": {"APPV=1"}}})
+	r.anon = map[string]string{"homepage": "/cache"}
+	r.writeCompose()
+	r.compose("up", "-d")
+	r.answers("homepage")
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	vol := r.anonOf("homepage")
+	r.env["homepage"] = map[string]string{"CHANGED": "by hand"}
+	r.writeCompose()
+	r.put("homepage", "slowstop", "")
+	var temp string
+	op := r.killedApplyAt("homepage", isUp, func(args []string) {
+		since := time.Now()
+		c := r.d.cmd(r.ctx, "docker", args...)
+		must(t, c.Start())
+		temp = r.waitTemp("homepage")
+		r.waitTerm("homepage", since)
+		c.Process.Kill()
+		c.Wait()
+		r.sh("rm", "-f", "homepage") // the old one gone; the new one never started
+	})
+	if got := r.anonOf(temp); got != vol {
+		t.Fatalf("%s holds %q, its old container held %q", temp, got, vol)
+	}
+	r.recover()
+	got := r.op(op.ID)
+	ws := strings.Join(got.Warnings, " | ")
+	if got.State != "done" || !strings.Contains(ws, "(rename it homepage, then docker start homepage)") ||
+		strings.Contains(ws, "aurora-store recover") || strings.Contains(ws, "isn't there") {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	r.sh("rename", temp, "homepage")
+	r.sh("start", "homepage")
+	r.answers("homepage")
+	r.applied(before)
+	if got := r.anonOf("homepage"); got != vol {
+		t.Errorf("homepage holds %q, want %q", got, vol)
+	}
+	ent, _, err := r.e.Entry("homepage")
+	must(t, err)
+	must(t, r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardPutBack))
+	if v := r.run.verbs()["homepage"]; len(v) != 1 || v[0] != "Running" {
+		t.Errorf("compose's dry run after it: %v", v)
+	}
+}
+
+// anonOf is the anonymous volume a container mounts ("" for none).
+func (r *realStack) anonOf(name string) string {
+	r.t.Helper()
+	var mounts []struct{ Type, Name string }
+	must(r.t, json.Unmarshal([]byte(r.sh("inspect", "--type", "container", "--format", "{{json .Mounts}}", name)), &mounts))
+	for _, m := range mounts {
+		if m.Type == "volume" && anonNameRE.MatchString(m.Name) {
+			return m.Name
+		}
+	}
+	return ""
 }

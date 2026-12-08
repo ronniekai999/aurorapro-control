@@ -176,12 +176,17 @@ These rules hold in every step below.
    again from the containers as they are; in 1.2 a put-back that ends `rollback_failed`, and
    an abandon, leave the entry as it was until the next check, and the next update of it is
    refused by its ids, rule 4), so the tab, the tile and Lumi never offer an
-   update that's already applied. `failed last time` is a mark on the candidate's digest:
-   every rewrite (a check's, a recover's, an abandon's) keeps it while that digest is still
-   the candidate and the entry doesn't run it, and while the entry is pinned, whatever it
-   runs then (rule 1: so the same image is still marked if it's unpinned); a check of the
-   unpinned entry that finds another digest drops it, and so does an update of that digest
-   that ends `done` (an entry running its candidate reads `current`).
+   update that's already applied. `failed last time` is a mark on the candidate's digest
+   (its image id when it has none): every rewrite (a check's, a recover's, an abandon's)
+   keeps it while that digest is still the candidate and the entry doesn't run it, and
+   while the entry is pinned, whatever it runs then (rule 1: so the same image is still
+   marked if it's unpinned). A check that ends at a state before the registry is asked
+   (`missing`, `stopped`, `not root's`, `unreadable`, `split`, `settings changed`), or in
+   doubt (`unreadable`), keeps it as it was, and so does one that offers a fix while the
+   app's own tag names the image that failed (step 1.2b: the mark stays beside the fix
+   offered). Otherwise a check of the unpinned entry that finds another candidate, or
+   none (`current`), drops it, and so does an update of that digest that ends `done` (an
+   entry running its candidate reads `current`).
 3. **Settings changed**: the hash compose would give the service with its image set to the
    reference the running container was made from (`docker compose config --hash <service>`
    with a scratch override in the engine's own folder naming the container's own
@@ -195,7 +200,10 @@ These rules hold in every step below.
    compose's recreate left missing and starts one left stopped, then the probe; nothing
    else; first, as a put-back does, it removes what a cut-short recreate left under
    compose's temporary name when it never started, since compose's dry run names it: PR
-   #49's review), before recreating (so a crash mid-recreate is brought up and probed by recover,
+   #49's review; one it leaves, and one its own compose left when it failed, it names with
+   what finishes the op by hand, never `aurora-store recover`, since the op has ended
+   `done` by then, and apply-settings refuses, naming it, while one is there: PR #49's
+   review, round 3), before recreating (so a crash mid-recreate is brought up and probed by recover,
    never left missing or stopped), recreates the service, and waits for its probe. Its
    `settings_up` only brings the service up and probes; a failed probe there, live or in
    recover, is a warning, never a
@@ -218,7 +226,12 @@ These rules hold in every step below.
    running an up-to-date container of the named service, as well as recreating one. A
    put-back's refusal is rule 5.3's; `settings_up`'s starts a container left stopped (`docker
    start`, no compose) and ends the op `done` with a warning naming the refusal (and a
-   missing container, if one is). After a compose upgrade on the server the guard refuses
+   missing container, if one is). Whenever `settings_up` can't run compose, in recover and
+   for a pair it first stops the entry's running containers, as rule 5's recover does (a
+   stop under way in the daemon, which a killed engine's compose left, or a pair's compose
+   that ended at its first failure with its stop of the other's old container under way,
+   would otherwise take the app down once the op reads `done`: PR #49's review, round 3).
+   After a compose upgrade on the server the guard refuses
    every update until a PR adds that version's lines, and the hash may change for every
    entry (both in the runbook).
 4. **An update** (op kind `update`, journaled; one entry). The caller passes the entry, the
@@ -231,11 +244,31 @@ These rules hold in every step below.
       that's wrong for it (for Plex, this also records the version `/identity` reports,
       and refuses when it reports none while Plex updates itself); check the settings hash
       again (rule 3), run rule 6's path and link checks, and check room. Room: the copies
-      (the listed files' total) on the journal's filesystem, and the same total again on
-      the settings folder's own filesystem (all a restore could write beside the files it
-      sets aside); when the two are one filesystem (the same `st_dev`), twice the total
-      there; in every case with 5 GiB left over after (those disks also hold Docker's
-      images and the other apps' data). Then that each filesystem a listed file is on
+      (the listed files' total) on the journal's filesystem, and each listed file again on
+      the filesystem of the folder it's in (all a restore could write beside the files it
+      sets aside): the settings folder's own, or a mount inside it, such as Plex's
+      `Library` on another disk (the 1.2 lows, item 15: counted by the settings folder
+      alone, a full nested disk was found only mid-restore); where they're one filesystem
+      (the same `st_dev`), added up there (the journal's and the settings folder's: twice
+      the total); in every case with 5 GiB left over after (those disks also hold Docker's
+      images and the other apps' data). "One filesystem" is `st_dev` (the 1.2 lows, item 4,
+      Dec 8): a bind mount shares its filesystem's, so on the server (ext4; `/` holds
+      `/srv/appdata`, a bind mount of itself; the journal's `/var/lib` isn't recorded
+      here as a mount of its own, which `stat -c '%d %n' /var/lib/aurora-store
+      /srv/appdata` shows before Phase 1's deploy) the journal and every settings folder
+      read as one, and room there is added up
+      exactly; were they two filesystems, each would be counted on its own, as it should
+      be. A btrfs subvolume or a ZFS dataset has its own `st_dev` while sharing its
+      pool's free space, so there each would be counted on its own, short by what the
+      others need (the restore's own check, rule 5.1, and a restore's write failing
+      `rollback_failed` remain then); the server has neither, and nothing changes for it.
+      The rename check below runs once per `st_dev` too: a bind mount gets its
+      filesystem's answer (the same filesystem), and each subvolume or dataset is checked
+      on its own. An entry whose container name or image reference Docker could read as
+      the start of an id (lowercase hex alone, or after `sha256:`: an app called `cafe`)
+      is refused before any docker command names it (the 1.2 lows, item 8): Docker falls
+      back to an id's start for a name it doesn't find, so a container missing at that
+      moment would have another one stopped, started or removed in its place. Then that each filesystem a listed file is on
       honours `renameat2` with `RENAME_NOREPLACE` (an empty scratch file of the engine's
       own, `.aurora-store-check-<random>-a` (no op exists yet), renamed with the flag to
       `-b`, a name not there, as a restore's set-asides are, which must succeed, then
@@ -244,9 +277,13 @@ These rules hold in every step below.
       before the filesystem is asked; the real-Docker job found this, Dec 7); for Caddy, also
       that Tinyauth answers on 127.0.0.1:3010 (Tinyauth's own one-try probe is its health
       path alone: a Store page that's off already isn't a refusal, as step 1.3 says);
-      for a shared pair, both settings folders' totals are added up wherever they share a
+      for a shared pair, both settings folders' files are added up wherever they share a
       filesystem (with each other or the journal). These run before the op is created, within
-      20 s together (so a write on the proposer's socket answers inside its 30 s), so a
+      20 s together (so a write on the proposer's socket answers inside its 30 s; the
+      settings folders' walk, the pass over the folders their files are in (each once,
+      for its filesystem and the rename check) and room included, the 1.2 lows, item 5:
+      each stops at its first look after the bound and is refused; one `statfs` or
+      folder read under way can't be cut short), so a
       refusal here journals nothing and adds no Activity line (a skip in Update all, the
       entry left `update`);
    2. tag the running image `aurora-store/rollback:<entry>-<op>`, and, for an `update` to
@@ -264,14 +301,21 @@ These rules hold in every step below.
       naming its rollback tag). Either way a refusal runs the put-back and stops an Update
       all run; the entry reads `failed last time` when the old image passes (this image
       refuses the config), and `update` with "Caddy's config doesn't validate" when both
-      refuse (the config is what's wrong, not the image);
+      refuse (the config is what's wrong, not the image). The validate runs setup.sh's
+      command in the image's own shell, which turns caddy validate's refusal (its exit 1)
+      into a status of its own, 86, that compose and Docker never give for their errors
+      (theirs are 1 and 125 to 127; Ronnie, Dec 8); a validate that can't tell (cut short
+      by its 2 minutes or a stop, not run, or ending with any other status, compose's 1
+      and an image with no `/bin/sh` included) is put back the same way, the entry
+      `update` with those words;
    6. for an entry whose row copies nothing (Caddy, Homepage, Dozzle, the Beszel agent),
       skip this step. Otherwise: stop the container(s), check rule 6's paths and room
       again, stream and sync every database copy (rule 6), check each container is still
       stopped with the same `State.FinishedAt` as when it was stopped (nothing, such as
       Lumi's `ops.restart` or a `docker restart`, started it mid-copy), check once more that
-      a restore would fit (the listed files' total, a shared pair's two folders added up
-      where they share a filesystem, with 5 GiB left over, now that the copies are
+      a restore would fit (each listed file on the filesystem of the folder it's in, a
+      mount inside a settings folder included, a shared pair's two folders added up where
+      they share a filesystem, with 5 GiB left over, now that the copies are
       written), and only then record
       `copies_complete` in the op (saved). A refusal or a restarted container here runs the
       put-back (which restores nothing: `copies_complete` isn't recorded) and stops an Update all run, and the entry reads `update` (nothing
@@ -324,12 +368,14 @@ These rules hold in every step below.
    1. When the op's record says `copies_complete`: stop each container whose restore isn't
       skipped (below; a skipped old version keeps running), then restore the copies (rule
       6: compare, set aside what differs or is new, side files
-      before their main file; room checked first on the settings folder's own filesystem
-      for the copies it will actually write plus a 1 GiB floor, so a short disk ends
-      `rollback_failed` before that folder is written rather than with a full disk (each
-      folder is checked as its turn comes: a pair's second folder on the same filesystem
-      is checked once the first's files are written, and ends the same way): rules 4.1 and
-      4.6 kept the 5 GiB for this),
+      before their main file; every folder to restore is read and compared first, then
+      room checked on each filesystem the copies it will actually write go to (each on the
+      filesystem of the folder it's in, a mount inside the settings folder included),
+      added up across the folders where they share one (a pair's two folders on one disk
+      count its free space once: the 1.2 lows, item 3), each with a 1 GiB floor, so a
+      short disk ends `rollback_failed` before any folder is written rather than with a
+      full disk, or with one of a pair restored: rules 4.1 and 4.6 kept the 5 GiB for
+      this),
       then check each container is still stopped with the same `State.FinishedAt` as after
       this pass's stop. One found started is stopped and restored once more; started again,
       or a restore that fails (no room, a read or write error), and the put-back stops
@@ -494,9 +540,19 @@ These rules hold in every step below.
    every regular file there now that the copy lacks, but for files already set aside
    (`*.aurora-store-*`), is renamed aside the same way, so the
    old image never reads the new version's files beside its own. A rename replaces a link and never writes through one, and
-   it stays within the folder, so it never crosses filesystems. Nothing is deleted: the Store never
+   it stays within the folder, so it never crosses filesystems. The folders under the
+   settings folder that the copied files are in are recorded with their owner, group and
+   mode at the copy (the settings folder itself isn't, so it's left as it is: Sonarr's and
+   Radarr's databases sit at its top): one the new version removed is made again with them,
+   and one still there whose owner, group or mode it changed is set back to them (through
+   its descriptor, opened without following a link; the 1.2 lows, item 2), whether or not
+   a file in it differs, as a file with the same bytes and another mode is written back;
+   the op's log says what the new version had left (owner, group and mode), which is
+   otherwise lost. Nothing is deleted: the Store never
    deletes app data. The op's page lists the files set aside, and they stay until someone
-   removes them. A set-aside name never replaces another (`renameat2` with
+   removes them; the page is never handed the copies' or the folders' record (their names,
+   owners, modes and hashes: the 1.2 lows, item 26), which only root's answer
+   (`aurora-store status`) carries. A set-aside name never replaces another (`renameat2` with
    `RENAME_NOREPLACE`, numbered on a clash), so a put-back run again after a crash keeps the
    first one. The copies hold API keys, password hashes and WireGuard private keys: root's
    0600 in 0700 folders, never logged. A copy and a check's pulls look for the engine
@@ -511,7 +567,11 @@ These rules hold in every step below.
    by its id), only when it has no tags left, no container uses it and its digest
    references are all in one repository (rule 1), with rule 1's caveat for the containerd
    image store. Candidates of entries gone from the list (an app
-   removed) go the same way. Files set aside in an app's folder (rule 6) are never removed by
+   removed) go the same way, and so, from step 1.2b, does the candidate of an entry that
+   has read `missing` or `stopped` for over 7 days (`since` in `updates.json`; any check
+   does it, not only the nightly one): its tag, by name, and the image as rule 1 removes
+   one, with a recorded candidate the tag no longer names (its failed-last-time mark
+   stays). Files set aside in an app's folder (rule 6) are never removed by
    the Store. Never a host-wide prune.
 8. **Probes**: a Store app by its catalog check, and, for one whose catalog has
    `FirstLogin.Made` (Speedtest Tracker's `migrate:status --pending=1`), that command too,
@@ -527,7 +587,10 @@ These rules hold in every step below.
    `/radarr4k` (each `/ping`); SABnzbd `/sabnzbd` (its version API: setup.sh sets its
    `url_base`, as Caddy and Homepage use it); Emby's
    `/System/Info/Public`; Plex's `/identity`; Homepage's `/api/healthcheck`; Seerr's `/api/v1/status`; with no
-   published port, running and not restarted for 60 s. Tinyauth runs on the host network and
+   published port, running and not restarted for 60 s (a run is told by its restart count and
+   its `State.StartedAt`: a `docker restart` or `docker start` by hand resets the count rather
+   than adding to it, so the count alone read a restart between two looks as one run; the
+   1.2 lows, item 1). Tinyauth runs on the host network and
    publishes none: its probe dials 127.0.0.1:3010 (the Caddyfile's `forward_auth`) and its
    health path (step 1.3). AutoKuma's 60 s can pass while a broken new AutoKuma has deleted
    its Uptime Kuma monitors (`ON_DELETE: delete`); a put-back's old AutoKuma makes them again
@@ -619,7 +682,9 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     the Plex stand-in, a dry-run guard refusal at rule 4.4 (`rolled_back`, the Store not
     locked, no compose run) and an engine stop mid-copy (the old container running again,
     no compose run); a journal and settings folder on one filesystem with room for the copies but not
-    for a restore too (refused before anything stops); a container started after the
+    for a restore too (refused before anything stops); a mount inside Plex's settings
+    folder (its `Library`) too small for its files with 5 GiB to spare, the rest of the
+    disk ample (refused before anything stops; the 1.2 lows, Dec 8); a container started after the
     put-back's last check (refused removal, restored again); compose failing after the
     put-back removed a container, then recover (the container made, nothing restored
     again); a crash between that removal and compose, then recover (the same); a tag
@@ -697,7 +762,12 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     old container gone, the new one not yet made), brought up by recover; a failed probe,
     ending `done` with the warning and the Store not locked; `settings_up` in recover with
     the container made but not started, and already running (the guard passes, the probe
-    runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them).
+    runs) (moved from step 1.2's list, Dec 7: 1.2 has no op that runs them). PR #49's
+    review, round 3, adds: recover's `settings_up` that can't run compose (the reference
+    moved after a kill mid-recreate) and a pair's live one (compose ended at its first
+    failure) keep the app running past its grace period; and the words for a temporary
+    container holding the old one's anonymous volume, followed, leave it running with
+    that volume, taken by compose as its own.
   - Rule 2, a moved tag onto the failed image (Ronnie, Dec 7): when the image on an
     entry's tag is the one marked failed last time, the check asks the registry anyway
     and offers its image when it differs (today the entry reads `failed last time` until
@@ -735,16 +805,32 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 
 #### Step 1.3: plumbing and monitoring (Size: M)
 - Acceptance criteria:
-  - Caddy (rule 4.5): `docker compose run --rm --no-deps -T caddy caddy validate --config
-    /etc/caddy/Caddyfile --adapter caddyfile` (setup.sh's way, so its environment and mounts
-    are the service's own) with the candidate on the tag and the old Caddy still running;
+  - Caddy (rule 4.5): setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
+    caddyfile` in the image's own shell, `docker compose run --rm --no-deps -T --pull=never
+    --entrypoint /bin/sh caddy -c '<it>; s=$?; if [ "$s" -eq 1 ]; then exit 86; fi; exit
+    "$s"'` (so its environment and mounts are the service's own) with the candidate on
+    the tag and the old Caddy still running;
     on a refusal, the same command with a scratch override naming the rollback tag, as rule
-    4.5 says. Its probe: the Store tile's `/api/summary` through Caddy on the host (any HTTP answer on
+    4.5 says. Each validate is bounded (2 minutes) and cut short by an engine stop. Only
+    86, the script's status for caddy validate's own refusal (its exit 1), is a refusal:
+    compose's own errors exit 1 too, an image with no `/bin/sh` included, and the docker
+    CLI's 125 to 127 (measured on compose 5.8.1, Dec 8), so the shell gives the refusal
+    a status of its own (Ronnie, Dec 8). Anything else (cut short, no exit status,
+    another status) can't tell: put back, the entry `update` with those words, never
+    `failed last time`. The one-off container a killed compose client
+    leaves runs until its command exits, when Docker removes it, and compose's dry run
+    never names it (checked on compose 5.8.1, Dec 8). Its probe: the Store tile's
+    `/api/summary` through Caddy on the host (any HTTP answer on
     that route means Caddy is up: the page's own answers, its fixed 503 included, or Caddy's
     own 502 when the page's socket is down, so a page that's down never fails Caddy's
     update); a guarded host still answering with
-    Tinyauth's login (as `Prober.Address` checks); and `/API/SUMMARY` and `/api/summary?x`
-    still going to Tinyauth, so a new Caddy can't open a way past it. The guard checks first
+    Tinyauth's login (as `Prober.Address` checks); `/API/SUMMARY` and `/api/summary?x`
+    still going to Tinyauth, so a new Caddy can't open a way past it; and the stack's
+    domain's `/sonarr/` answered by Tinyauth's login too (the Store page's `forward_auth`
+    is inside an explicit `route`, so its order is fixed, while the domain's matcher-scoped
+    `forward_auth @tinyauth_admin`, DASH_HOST's, VPN_HOST's and every Store app's route run
+    first only by Caddy's default directive order, which `/sonarr/` stands for; Tinyauth
+    answers it whether or not Sonarr runs). The guard checks first
     ask Tinyauth itself (127.0.0.1:3010): when it doesn't answer, they read "can't tell",
     and the update ends put back with that reason, leaving the entry `update` rather than
     `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
@@ -759,7 +845,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     engine that callback before the engine's start-up `Recover`, which today runs first,
     so a Tinyauth put-back run at start has a gate to hand its result to); a change from page-on before the update to page-off after
     it counts as a failure and is put back (a page already off before it doesn't count, and
-    "can't tell" puts it back with that reason, leaving the entry `update`), and the check runs
+    "can't tell" puts it back with that reason, leaving the entry `update`; a config file
+    the new version reads counts as off, as an OAuth or LDAP setting does), and the check runs
     once more after the put-back, its result handed to the gate, so the failed version's
     answer doesn't keep the page off for an hour.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
@@ -1035,6 +1122,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune (implementer's choice, for Ronnie's sign-off) | A week for a manual rollback, like the Recycling Bin |
 | Tinyauth's page check when it couldn't tell before the update | Doesn't count, as a page already off doesn't: only on before and off or can't tell after puts it back (implementer's choice, Dec 8) | The update can't have changed what an earlier check couldn't read; refusing instead would block every Tinyauth update while Docker can't be read |
 | Caddy's rule 4.1 one try | The whole of its update's judgement (Tinyauth, the summary route, the guarded paths), not the summary route alone (implementer's choice, Dec 8) | A guard already failing with the old Caddy would otherwise mark the new image failed |
+| How Caddy's validate tells a refused config from compose's own errors | setup.sh's validate run in the image's own shell (`--entrypoint /bin/sh`), which turns caddy validate's exit 1 into 86; only 86 is a refusal, and every other outcome (compose's 1, no `/bin/sh` in the image, a timeout, a stop) can't tell, the entry left `update` (Ronnie, Dec 8) | Compose's own errors exit 1 as caddy validate's refusal does (measured on compose 5.8.1), so a compose or Docker error followed by the old image's pass marked a good Caddy failed (PR #54's review round 1); the other options (a control run, reading the output, a kept container) were inexact or left the engine a container to remove |
 | An entry's op page before the Updates tab | Found from the op itself (its kind and entry), not the engine's update list (implementer's choice, Dec 8) | `GET /v1/updates` is root's until step 2.1, so the page can't read the list |
 | Update all's outcomes beyond the four | `not put back` for an update that ended `rollback_failed`, `left for recover` for one the engine stopped during (its next start puts it back), beside `done`, `put back`, `skipped` and `not reached` (implementer's choice, Dec 8) | Neither is put back yet, and each needs its own next step |
 | An update whose end the journal couldn't record, in a run | The run stops there, the entry `done` with that reason, and recover records the end rather than putting it back; each entry also starts only when `ready()` lets a lone Update start (implementer's choice, Dec 8, from PR #55's review) | Going on would start updates with the journal broken, and a second unrecorded end would replace the first, so recover would put a finished update back |
@@ -1069,6 +1157,8 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
   the server before the deploy.
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
+- Step 1.3, how Caddy's validate tells a refused config from compose's own errors:
+  answered by Ronnie, Dec 8 (the decision log's row).
 
 ## Always / Never
 

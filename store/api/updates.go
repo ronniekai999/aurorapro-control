@@ -13,6 +13,21 @@ import (
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
+// forCaller trims an op for the caller: the page isn't handed an update's
+// copies' record (each copied file's name, size, owner, mode and hash) or
+// its folders' (their names, owners and modes), which it shows nowhere;
+// root's answer, for the command line, keeps them. The op's update record is
+// copied first, never changed in place: the engine may hand out its own
+// (OpByID's ending the journal couldn't save).
+func forCaller(r *http.Request, op *engine.Op) {
+	if uid, ok := r.Context().Value(callerKey{}).(int); (ok && uid == 0) || op.Update == nil {
+		return
+	}
+	u := *op.Update
+	u.Copies, u.Dirs = nil, nil
+	op.Update = &u
+}
+
 // CheckStarted answers Check now: the check runs on in the background.
 type CheckStarted struct {
 	Checking bool      `json:"checking"`
