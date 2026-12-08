@@ -172,13 +172,9 @@ jobs:
             done
             [ "$found" = 1 ] || sudo install -m 755 "$f" "/usr/bin/$b"
           done
-          # containerd 2 (the release's) doesn't take a version 1 config,
-          # which is what a config.toml with no version line is: one is set
-          # aside (containerd's defaults serve dockerd).
-          if [ -e /etc/containerd/config.toml ] && ! sudo grep -Eq '^[[:space:]]*version[[:space:]]*=[[:space:]]*[23]' /etc/containerd/config.toml; then
-            sudo cat /etc/containerd/config.toml
-            sudo mv /etc/containerd/config.toml /etc/containerd/config.toml.runner
-          fi
+          # The runner's /etc/containerd/config.toml (containerd.io's: the CRI
+          # plugin off, no version line, so version 1) stays: containerd 2
+          # converts a version 1 config at each start, with a warning.
           # The containerd image store: image ids are index digests, and an
           # old candidate's removal follows that store's rules. The label is
           # what the tests' guard asks of a scratch daemon (this runner's own
