@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -118,6 +119,20 @@ func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
 		"another compose": {
 			set:  func(_ *Engine, d *updDocker) { d.composeVersion = "5.9.0" },
 			want: "isn't 5.8.1",
+		},
+		"its project isn't root's alone": {
+			set:  func(e *Engine, _ *updDocker) { e.ownerUID = os.Getuid() + 1 },
+			want: ReasonNotRoots,
+		},
+		"a pair running two images": {
+			set: func(_ *Engine, d *updDocker) {
+				d.hashes["sonarr"], d.hashes["sonarr4k"] = hh("d"), hh("d")
+				c := d.containers["sonarr4k"]
+				c.id = iid("9")
+				d.containers["sonarr4k"] = c
+			},
+			name: "sonarr",
+			want: "run different images",
 		},
 		"not on the list": {name: "nothing-like-it", want: "isn't on the Store's update list"},
 	}
@@ -362,11 +377,46 @@ func TestApplySettingsWhoseRecordCantBeSavedSaysSo(t *testing.T) {
 		return nil
 	}
 	op, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
-	if err == nil || !strings.Contains(err.Error(), "no space left") {
+	if err == nil || !strings.Contains(err.Error(), "no space left") || strings.Contains(err.Error(), "it worked") {
 		t.Fatalf("apply-settings: %v (%s)", err, op.State)
+	}
+	// It ends done, and the Store takes a new op.
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "done" {
+		t.Errorf("the op: %s", got.State)
+	}
+	if err := e.ready(); err != nil {
+		t.Errorf("the Store after it: %v", err)
 	}
 	if d.callIndex([]string{"up -d --no-deps homepage"}, "--dry-run") >= 0 {
 		t.Error("something was made again")
+	}
+}
+
+// settings_up runs no compose in a project that isn't root's alone now (rule
+// 9): it starts a container left stopped as it is, and says why (PR #49's
+// review).
+func TestSettingsUpRunsNoComposeInAProjectThatIsntRootsAlone(t *testing.T) {
+	e, d, _, op := crashedApply(t, true)
+	d.mu.Lock()
+	c := d.containers["homepage"]
+	c.running = false
+	d.containers["homepage"] = c
+	d.mu.Unlock()
+	ups := d.count("up -d --no-deps homepage", "--dry-run")
+	e.ownerUID = os.Getuid() + 1
+	if errs := e.Recover(context.Background()); len(errs) != 0 {
+		t.Fatalf("recover: %v", errs)
+	}
+	got, _, _ := e.OpByID(op.ID)
+	if got.State != "done" || !strings.Contains(strings.Join(got.Warnings, " "), ReasonNotRoots) {
+		t.Fatalf("after recover: %s %q", got.State, got.Warnings)
+	}
+	if d.count("up -d --no-deps homepage", "--dry-run") != ups || d.count("--dry-run homepage", "") > d.count("--dry-run homepage", "") {
+		t.Error("compose ran in a project that isn't root's alone")
+	}
+	if !d.saw("start homepage") || !d.container("homepage").running {
+		t.Error("its stopped container wasn't started as it was")
 	}
 }
 
@@ -515,5 +565,22 @@ func TestApplySettingsChecksWhoAndTheLock(t *testing.T) {
 	e.mu.Unlock()
 	if !errors.Is(err, ErrBusy) {
 		t.Errorf("a busy engine: %v", err)
+	}
+}
+
+// Both saves failing (the record's, then the end's) still says nothing was
+// made again, never "it worked" (PR #49's review).
+func TestApplySettingsWhoseSavesBothFailNeverSaysItWorked(t *testing.T) {
+	e, _, _ := applyFixture(t)
+	n := 0
+	e.failSave = func(op *Op) error {
+		if n++; n >= 2 {
+			return errors.New("no space left on device")
+		}
+		return nil
+	}
+	_, err := e.ApplySettings(context.Background(), "homepage", Root, nil)
+	if err == nil || strings.Contains(err.Error(), "it worked") || !strings.Contains(err.Error(), "nothing was made again") {
+		t.Fatalf("apply-settings: %v", err)
 	}
 }

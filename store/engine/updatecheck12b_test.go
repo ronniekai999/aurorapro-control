@@ -71,6 +71,43 @@ func TestAFixShippedAfterAFailedImageCameBackOnTheTagIsOffered(t *testing.T) {
 			t.Error("the fix the registry no longer names stayed")
 		}
 	})
+	t.Run("a fix, then a check in doubt", func(t *testing.T) {
+		// A check that can't tell (the registry silent) keeps the offer as it
+		// was, reading unreadable as any entry does, and never moves the
+		// candidate tag back to the failed image nor removes the fix (PR
+		// #49's review).
+		e, d, reg := setup(t)
+		reg.digests[ref] = dg("c")
+		d.pulls["example.com/sonarr@"+dg("c")] = iid("f")
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		reg.mu.Lock()
+		delete(reg.digests, ref)
+		reg.mu.Unlock()
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		s := stateOf(t, e, "sonarr")
+		if s.State != StateUnreadable || s.Candidate != iid("f") || s.Failed != dg("b") || s.Digest != dg("c") {
+			t.Errorf("in doubt: %+v", s)
+		}
+		if d.image(candidateTag("sonarr")) != iid("f") || d.removed[iid("f")] {
+			t.Error("the fix's candidate tag moved, or the fix was removed")
+		}
+		reg.mu.Lock()
+		reg.digests[ref] = dg("c")
+		reg.mu.Unlock()
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("f") || s.Failed != dg("b") {
+			t.Errorf("once it answers again: %+v", s)
+		}
+		if n := d.count(" pull ", ""); n != 1 {
+			t.Errorf("the fix was downloaded %d times", n)
+		}
+	})
 	t.Run("a fix, then the update fails", func(t *testing.T) {
 		// The fix's own failure is what the entry reads after it.
 		e, d, reg := setup(t)

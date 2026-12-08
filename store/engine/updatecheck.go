@@ -1211,8 +1211,17 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 				// The image that failed is back on the tag: the registry is
 				// asked anyway (rule 2; Ronnie, Dec 7), so a fix upstream
 				// is offered without anyone pulling again.
-				if id, dg, ok := e.fixedSinceFailed(ctx, ent, ref, c, tagID, prev.Failed, room); ok {
+				id, dg, ok, doubt := e.fixedSinceFailed(ctx, ent, ref, c, tagID, prev.Failed, room)
+				if ok {
 					return id, dg, ReasonNewImage, true, nil
+				}
+				if doubt != nil && prev.Candidate != "" && prev.Candidate != tagID && prev.Failed != prev.candidateKey() {
+					// A check in doubt about a fix offered before (the
+					// registry silent, a read or download that failed)
+					// reads unreadable, as any entry's does, keeping the
+					// offer, its tag and its mark as they were: never the
+					// failed image offered again (PR #49's review).
+					return "", "", "", false, doubt
 				}
 			}
 			if err := e.tagCandidate(ctx, ent.Name, tagID, false); err != nil {
@@ -1288,33 +1297,39 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 // fixedSinceFailed is rule 2 for an entry whose tag names the image that
 // failed (tagID, by its digest failed): the image the registry names for ref
 // when that's neither the failed image nor the one running (c), downloaded
-// if it isn't here and tagged as the candidate. Any doubt (the registry
-// silent, the running image's own digest, no room, a download or read that
-// fails) answers ok false, and the entry reads failed last time as before.
-func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref string, c container, tagID, failed string, room *pullRoom) (id, digest string, ok bool) {
+// if it isn't here and tagged as the candidate. A no (ok false) is either
+// the registry's answer (it names the failed image or the running one), or,
+// with doubt set, a check that couldn't tell (the registry silent, the
+// running image's digests, no room, a download or read that fails).
+func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref string, c container, tagID, failed string, room *pullRoom) (id, digest string, ok bool, doubt error) {
 	if e.Reg == nil {
-		return "", "", false
+		return "", "", false, fixedErr("the engine has no way to ask the registry")
 	}
 	dg, err := e.Reg.Digest(ctx, ref)
-	if err != nil || !digestRE.MatchString(dg) || dg == failed {
-		return "", "", false
+	if err != nil || !digestRE.MatchString(dg) {
+		return "", "", false, fixedErr("the registry didn't answer for its image")
 	}
-	if ds, err := e.repoDigests(ctx, c.ID); err != nil {
-		return "", "", false
-	} else if _, match := digestMatch(ds, ref, dg); match {
-		return "", "", false // the registry names what runs: nothing newer
+	if dg == failed {
+		return "", "", false, nil
+	}
+	ds, err := e.repoDigests(ctx, c.ID)
+	if err != nil {
+		return "", "", false, fixedErr("its running image couldn't be read")
+	}
+	if _, match := digestMatch(ds, ref, dg); match {
+		return "", "", false, nil // the registry names what runs: nothing newer
 	}
 	pull := repoOf(ref) + "@" + dg
 	id, here, err := e.imageID(ctx, pull)
 	if err != nil {
-		return "", "", false
+		return "", "", false, fixedErr("its new image couldn't be read")
 	}
 	if !here {
 		if !room.ok(ctx) {
-			return "", "", false
+			return "", "", false, fixedErr("not downloaded: " + room.why)
 		}
 		if _, err := e.Run.Run(ctx, "docker", "pull", "--quiet", pull); err != nil {
-			return "", "", false
+			return "", "", false, fixedErr("its new image couldn't be downloaded")
 		}
 	}
 	// Once downloaded, it's read and tagged even if a stop comes now, as
@@ -1324,17 +1339,17 @@ func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref stri
 	if !here {
 		var found bool
 		if id, found, err = e.imageID(ctx, pull); err != nil || !found {
-			return "", "", false
+			return "", "", false, fixedErr("its new image couldn't be read after the download")
 		}
 	}
 	if id == c.ID || id == tagID {
-		return "", "", false
+		return "", "", false, nil // the running or the failed image, by another digest
 	}
 	if err := e.tagCandidate(ctx, ent.Name, id, !here); err != nil {
-		return "", "", false
+		return "", "", false, err
 	}
 	e.checkLog("update check: %s: the image that failed is on its tag again, and the registry names another", ent.Name)
-	return id, dg, true
+	return id, dg, true, nil
 }
 
 var digestRE = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
