@@ -176,11 +176,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   it only when the `aurora-store-propose` user and group are there (install.sh makes
   them: a system user in its own group alone, and nobody else in that group) and the
   folder is tmpfiles' own (not a link, root's and that group's, 0750). It answers that
-  user's uid alone, never root (which has the main socket) or 65532, and four routes on
+  user's uid alone, never root (which has the main socket) or 65532, and five routes on
   a positive list: the catalog (its App IDs and the names a draft can't take, none of
   its text), what's installed (App IDs only), propose (recorded as Lumi's) and the
-  drafts list. Every other route of the main socket, and any other path or method, is
-  refused there (`OPTIONS *` too); a HEAD of its three GET routes is answered as the GET,
+  drafts list, plus the cached update list (app ID, state and time of the last
+  check only). Update checks and execution use the main socket. Every other route of the main socket,
+  and any other path or method, is refused there (`OPTIONS *` too). A HEAD of its four GET routes is answered as the GET,
   without the body. It has read and write timeouts and takes at most 4 connections at once
   (each connection's caller is still read with `SO_PEERCRED` through that cap; a failed
   accept gives its place back). install.sh checks, last, that it answers the proposer

@@ -36,7 +36,9 @@ The AuroraPro media server's stack scripts, and the Store that installs apps on 
 - The proposer's socket: `/run/aurora-store-propose/propose.sock`, for Lumi's mcp-store.
   It answers the `aurora-store-propose` system user alone (its own group only), and only
   the catalog's App IDs and the names a draft can't take, what's installed (App IDs only),
-  the drafts list and a proposal, which it records as Lumi's. `deploy/install.sh` makes
+  the drafts list, a proposal (recorded as Lumi's) and the cached update list
+  (app ID, state and last check time). Update checks and execution use the main
+  socket. `deploy/install.sh` makes
   the user and group and the tmpfiles entry for the socket's folder.
 
 ## The Store on the server
