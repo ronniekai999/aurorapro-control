@@ -1201,10 +1201,10 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | --- | --- |
 | 1.1 the list and the check | merged (#42, Dec 5); deployed with desktop drafts 3.2 |
 | 1.2 update one | merged (#47, Dec 7) |
-| 1.2b apply-settings | merged (PR #49, Dec 8) |
-| 1.2c the deployed page names the new ops | in review |
-| 1.3 plumbing and monitoring | in review |
-| 1.4 update all | merged (PR #55, Dec 8) |
+| 1.2b apply-settings | merged (#49, Dec 8) |
+| 1.2c the deployed page names the new ops | in review (its first part merged with #55, Dec 8) |
+| 1.3 plumbing and monitoring | in review (its first part merged with #55, Dec 8) |
+| 1.4 update all | merged (#55, Dec 8) |
 | 2.1 Updates tab | planned |
 | 2.2 tile count | planned |
 | 3.1 proposer routes | planned |
