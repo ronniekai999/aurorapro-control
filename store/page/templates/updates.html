@@ -8,7 +8,7 @@
 </div>
 </section>
 
-<section class="card stack" aria-label="Update controls"{{if $list.Checking}} data-update-poll="/updates/check/status"{{else if and (gt $list.WaitMS 0) (not $list.Busy)}} data-update-cooldown="{{$list.WaitMS}}"{{end}}>
+<section class="card stack" aria-label="Update controls"{{if $list.Checking}} data-update-poll="/updates/check/status" data-update-return="/updates"{{else if and (gt $list.WaitMS 0) (not $list.Busy)}} data-update-cooldown="{{$list.WaitMS}}"{{end}}>
 <div class="actions">
 <form data-once method="post" action="/updates/check">
 <input type="hidden" name="token" value="{{.Token}}">

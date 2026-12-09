@@ -17,6 +17,11 @@ func (f *fakeEngine) Updates(context.Context) (engine.Updates, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.note("Updates")
+	if len(f.updateReads) != 0 {
+		snapshot := f.updateReads[0]
+		f.updateReads = f.updateReads[1:]
+		return snapshot, f.err
+	}
 	return f.updates, f.err
 }
 

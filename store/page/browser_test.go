@@ -100,6 +100,10 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		{"check cooldown returns to the tab without reposting", &fakeEngine{
 			stepErr: &api.Error{Status: http.StatusTooManyRequests, RetryAfter: time.Second},
 		}, "/updates#press=check", []string{"/updates/check 429"}, []string{"CheckUpdates"}, "", `data-busy="Starting check…">Check now</button>`},
+		{"check going live after a rate limit returns to the tab", &fakeEngine{
+			stepErr:     &api.Error{Status: http.StatusTooManyRequests, RetryAfter: time.Second},
+			updateReads: []engine.Updates{{}, {Checking: true}, {}, {}},
+		}, "/updates#press=check", []string{"/updates/check 429"}, []string{"CheckUpdates"}, "", `data-busy="Starting check…">Check now</button>`},
 		{"an individual update", func() *fakeEngine {
 			eng := &fakeEngine{opID: opUpdateBazarr, updates: engine.Updates{Entries: []engine.EntryState{bazarrUpdate}}}
 			eng.ops = map[string]api.OpStatus{opUpdateBazarr: entryOp(opUpdateBazarr, "update", "bazarr", "running", "copied its databases")}

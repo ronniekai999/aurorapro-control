@@ -1,6 +1,6 @@
 {{define "content"}}
 {{$run := .UpdateRun}}
-<section class="hero"{{if eq $run.State "running"}} data-update-poll="/updates/runs/{{$run.ID}}/status" data-update-progress="{{runProgress $run}}"{{end}}>
+<section class="hero"{{if eq $run.State "running"}} data-update-poll="/updates/runs/{{$run.ID}}/status" data-update-return="/updates/runs/{{$run.ID}}" data-update-progress="{{runProgress $run}}"{{end}}>
 <div class="hero-text">
 <h1>Update all</h1>
 <p class="lede" role="status">{{if eq $run.State "running"}}Update all is running.{{else if eq $run.State "done"}}Update all finished.{{else}}Update all stopped. Review the outcomes below.{{end}}</p>

@@ -28,27 +28,28 @@ import (
 // fakeEngine answers the page from what a test gives it, and records what
 // the page asked.
 type fakeEngine struct {
-	mu       sync.Mutex
-	apps     []api.CatalogApp
-	recs     []api.InstalledApp
-	groups   []string // nil: catalog.Groups
-	zone     string   // the stack's time zone the groups answer names ("": none)
-	activity []engine.Op
-	drafts   []engine.DraftView
-	draftErr error // Drafts' own (after err)
-	updates  engine.Updates
-	updateID string
-	ops      map[string]api.OpStatus
-	seq      map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
-	review   *engine.Review            // nil: a passing review of what was asked
-	err      error                     // every call's
-	block    chan struct{}             // non-nil: Catalog waits until it's closed
-	ctxAware bool                      // Catalog fails, as the real client does, once its context has ended
-	stepErr  error                     // review, install and remove's
-	opID     string                    // what install and remove start
-	calls    int
-	asked    []string // every call, by name
-	sent     []sent   // review, install and remove's arguments
+	mu          sync.Mutex
+	apps        []api.CatalogApp
+	recs        []api.InstalledApp
+	groups      []string // nil: catalog.Groups
+	zone        string   // the stack's time zone the groups answer names ("": none)
+	activity    []engine.Op
+	drafts      []engine.DraftView
+	draftErr    error // Drafts' own (after err)
+	updates     engine.Updates
+	updateReads []engine.Updates
+	updateID    string
+	ops         map[string]api.OpStatus
+	seq         map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
+	review      *engine.Review            // nil: a passing review of what was asked
+	err         error                     // every call's
+	block       chan struct{}             // non-nil: Catalog waits until it's closed
+	ctxAware    bool                      // Catalog fails, as the real client does, once its context has ended
+	stepErr     error                     // review, install and remove's
+	opID        string                    // what install and remove start
+	calls       int
+	asked       []string // every call, by name
+	sent        []sent   // review, install and remove's arguments
 }
 
 type sent struct {

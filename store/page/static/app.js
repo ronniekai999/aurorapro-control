@@ -205,7 +205,7 @@
           if (note) note.hidden = true;
           if (state.running === false || (initialProgress !== null && state.progress !== Number(initialProgress))) {
             // A rate-limited check can have rendered this page on a POST.
-            location.replace(location.pathname);
+            location.replace(progress.getAttribute("data-update-return"));
           } else setTimeout(poll, 3000);
         })
         .catch(function () {
