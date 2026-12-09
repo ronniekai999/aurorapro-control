@@ -400,6 +400,7 @@ details.file[open] > summary { border-radius: 12px 12px 0 0; border-bottom: 1px 
 .update-dates dd { margin: 0; font-size: 14px; }
 .update-confirm summary { width: fit-content; list-style: none; cursor: pointer; }
 .update-confirm summary::-webkit-details-marker { display: none; }
+.update-confirm:not([open]) > :not(summary) { display: none; }
 .update-confirm form, .update-confirm > .note { margin-top: 12px; }
 .update-confirm-single { min-width: 0; }
 .update-confirm-single[open] { grid-column: 1 / -1; }
