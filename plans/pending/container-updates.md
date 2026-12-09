@@ -301,12 +301,23 @@ These rules hold in every step below.
    4. the dry-run guard (rule 3); a refusal runs the put-back and leaves the entry `update`
       with the guard's reason, and stops an Update all run (compose would do something the
       plan doesn't expect);
-   5. Caddy only: validate the live config with it while the old Caddy keeps running
-      (step 1.3); when it refuses, validate again with the old image (a scratch override
-      naming its rollback tag). Either way a refusal runs the put-back and stops an Update
+   5. Caddy only: validate the live config with the recorded candidate image ID while
+      the old Caddy keeps running (step 1.3). On refusal, validate again with the recorded
+      old image ID. Both commands use a scratch override. After a pass, verify that the
+      service's reference still names the validated candidate. Caddy's recreate keeps
+      the service reference and creates without starting or building. The Store starts
+      the new container by full ID only after verifying its project, service, reference
+      and immutable image. It refuses projects requiring Compose startup hooks or an
+      API socket. A refusal runs the put-back and stops an Update
       all run; the entry reads `failed last time` when the old image passes (this image
       refuses the config), and `update` with "Caddy's config doesn't validate" when both
-      refuse (the config is what's wrong, not the image);
+      refuse (the config is what's wrong, not the image). The validate runs setup.sh's
+      command in the image's own shell, which turns caddy validate's refusal (its exit 1)
+      into a status of its own, 86, that compose and Docker never give for their errors
+      (theirs are 1 and 125 to 127; Ronnie, Dec 8); a validate that can't tell (cut short
+      by its 2 minutes or a stop, not run, or ending with any other status, compose's 1
+      and an image with no `/bin/sh` included) is put back the same way, the entry
+      `update` with those words;
    6. for an entry whose row copies nothing (Caddy, Homepage, Dozzle, the Beszel agent),
       skip this step. Otherwise: stop the container(s), check rule 6's paths and room
       again, stream and sync every database copy (rule 6), check each container is still
@@ -807,17 +818,34 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
 
 #### Step 1.3: plumbing and monitoring (Size: M)
 - Acceptance criteria:
-  - Caddy (rule 4.5): `docker compose run --rm --no-deps -T caddy caddy validate --config
-    /etc/caddy/Caddyfile --adapter caddyfile` (setup.sh's way, so its environment and mounts
-    are the service's own) with the candidate on the tag and the old Caddy still running;
-    on a refusal, the same command with a scratch override naming the rollback tag, as rule
-    4.5 says. Its probe: the Store tile's `/api/summary` through Caddy on the host (any HTTP answer on
+  - Caddy (rule 4.5): setup.sh's `caddy validate --config /etc/caddy/Caddyfile --adapter
+    caddyfile` in the image's own shell, `docker compose run --rm --no-deps -T --pull=never
+    --entrypoint /bin/sh caddy -c '<it>; s=$?; if [ "$s" -eq 1 ]; then exit 86; fi; exit
+    "$s"'` (so its environment and mounts are the service's own) with a scratch override
+    naming the candidate's immutable image ID while the old Caddy is running. On a
+    refusal, the override names the recorded old image ID as rule 4.5 says. Each
+    validate is bounded (2 minutes) and cut short by an engine stop. Only
+    86, the script's status for caddy validate's own refusal (its exit 1), is a refusal:
+    compose's own errors exit 1 too, an image with no `/bin/sh` included, and the docker
+    CLI's 125 to 127 (measured on compose 5.8.1, Dec 8), so the shell gives the refusal
+    a status of its own (Ronnie, Dec 8). Anything else (cut short, no exit status,
+    another status) can't tell: put back, the entry `update` with those words, never
+    `failed last time`. The one-off container a killed compose client
+    leaves runs until its command exits, when Docker removes it, and compose's dry run
+    never names it (checked on compose 5.8.1, Dec 8). Its probe: the Store tile's
+    `/api/summary` through Caddy on the host (any HTTP answer on
     that route means Caddy is up: the page's own answers, its fixed 503 included, or Caddy's
     own 502 when the page's socket is down, so a page that's down never fails Caddy's
     update); a guarded host still answering with
-    Tinyauth's login (as `Prober.Address` checks); and `/API/SUMMARY` and `/api/summary?x`
-    still going to Tinyauth, so a new Caddy can't open a way past it. The guard checks first
-    ask Tinyauth itself (127.0.0.1:3010): when it doesn't answer, they read "can't tell",
+    Tinyauth's login (as `Prober.Address` checks); `/API/SUMMARY` and `/api/summary?x`
+    still going to Tinyauth, so a new Caddy can't open a way past it; and the stack's
+    domain's `/sonarr/` answered by Tinyauth's login too (the Store page's `forward_auth`
+    is inside an explicit `route`, so its order is fixed, while the domain's matcher-scoped
+    `forward_auth @tinyauth_admin`, DASH_HOST's, VPN_HOST's and every Store app's route run
+    first only by Caddy's default directive order, which `/sonarr/` stands for; Tinyauth
+    answers it whether or not Sonarr runs). The guard checks first
+    ask Tinyauth itself (127.0.0.1:3010), and ask it again if a guarded route fails.
+    When it doesn't answer, they read "can't tell",
     and the update ends put back with that reason, leaving the entry `update` rather than
     `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
     put-back's probe of the old Caddy is the summary route alone, so a Tinyauth outage
@@ -829,11 +857,17 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     to the gate (through a callback the API gives the engine at start: `api` imports
     `engine`, not the other way; `cmd/aurora-store/main.go` makes the gate and hands the
     engine that callback before the engine's start-up `Recover`, which today runs first,
-    so a Tinyauth put-back run at start has a gate to hand its result to); a change from page-on before the update to page-off after
-    it counts as a failure and is put back (a page already off before it doesn't count, and
-    "can't tell" puts it back with that reason, leaving the entry `update`), and the check runs
-    once more after the put-back, its result handed to the gate, so the failed version's
-    answer doesn't keep the page off for an hour.
+    so a Tinyauth put-back run at start can check the restored container). When the page
+    was on before the update, off after counts as a failure and "can't tell" after puts
+    it back with that reason, leaving the entry `update`. A config file counts as off,
+    as an OAuth or LDAP setting does. A result of off or "can't tell" before the update
+    allows it to proceed. Caddy not answering a guarded request while judging Tinyauth
+    also counts as "can't tell". Keep the Store page closed throughout a Tinyauth
+    replacement, apply-settings or put-back, even if a periodic check runs meanwhile.
+    After the change, check the active Tinyauth again before resuming page access.
+    A failed put-back keeps the page closed until recovery or abandonment.
+    An unreadable journal also keeps it closed until recovery can check for outstanding
+    operations. Root recovery remains available.
   - wg-easy: its web port on 127.0.0.1:51821 answers. Its container was made without the
     override file (Dec 5), and its `env_file: ./wg-easy-init.env` (`required: false`) is
     deleted by setup.sh after setup; either can read `settings changed`, which
@@ -1105,7 +1139,16 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Projects not root's alone | Read `not root's` and refused (implementer's choice) | Compose there would act on files someone else may change |
 | What a put-back replaces | Renamed aside in the app's own folder and kept, listed on the op's page (implementer's choice) | The Store never deletes app data |
 | Old images and copies | Kept 7 days by the engine's own tags, then removed; no host-wide prune (implementer's choice, for Ronnie's sign-off) | A week for a manual rollback, like the Recycling Bin |
+| Tinyauth's page check when it couldn't tell before the update | Doesn't count, as a page already off doesn't: only on before and off or can't tell after puts it back (implementer's choice, Dec 8) | The update can't have changed what an earlier check couldn't read; refusing instead would block every Tinyauth update while Docker can't be read |
+| Caddy's rule 4.1 one try | The whole of its update's judgement (Tinyauth, the summary route, the guarded paths), not the summary route alone (implementer's choice, Dec 8) | A guard already failing with the old Caddy would otherwise mark the new image failed |
+| How Caddy's validate tells a refused config from compose's own errors | setup.sh's validate run in the image's own shell (`--entrypoint /bin/sh`), which turns caddy validate's exit 1 into 86; only 86 is a refusal, and every other outcome (compose's 1, no `/bin/sh` in the image, a timeout, a stop) can't tell, the entry left `update` (Ronnie, Dec 8) | Compose's own errors exit 1 as caddy validate's refusal does (measured on compose 5.8.1), so a compose or Docker error followed by the old image's pass marked a good Caddy failed (PR #54's review round 1); the other options (a control run, reading the output, a kept container) were inexact or left the engine a container to remove |
 | An entry's op page before the Updates tab | Found from the op itself (its kind and entry), not the engine's update list (implementer's choice, Dec 8) | `GET /v1/updates` is root's until step 2.1, so the page can't read the list |
+| Update all's outcomes beyond the four | `not put back` for an update that ended `rollback_failed`, `left for recover` for one the engine stopped during (its next start puts it back), beside `done`, `put back`, `skipped` and `not reached` (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Neither is put back yet, and each needs its own next step |
+| An update whose end the journal couldn't record, in a run | The run stops there, the entry `done` with that reason, and recover records the end rather than putting it back; each entry also starts only when `ready()` lets a lone Update start (implementer's choice, Dec 8, from PR #55's review; for Ronnie's sign-off: it changes 1.4's criteria) | Going on would start updates with the journal broken, and a second unrecorded end would replace the first, so recover would put a finished update back |
+| A run on the proposer's socket | `GET /v1/ops/{run id}` answers on the main socket from 1.4, on the proposer's from step 3.1, when Lumi can start a run (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Lumi has no run to read before then, and the proposer's socket gains no route without a use |
+| The page's `opIDRE` and a run's id | It takes a run's id with step 2.1's run view; until then no page route reads a run, and a run's id on an app's op page is a 404 (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | A run has no app, and no page shows one before the Updates tab |
+| The nightly check during a run | Skipped, and once the run ends the list's note says the night's check was skipped (implementer's choice, Dec 8) | The run holds the lock; the next night's check reads what the run left |
+| Update all from the command line | Sends only the entries reading `update`, and names the `failed last time` ones it leaves out (implementer's choice, Dec 8; for Ronnie's sign-off: 1.4's criteria say the command line passes the list it reads, `failed last time` listed as skipped) | The engine would skip the rest anyway; the run's record lists what it was asked |
 | Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
@@ -1128,9 +1171,13 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
   `DRY-RUN MODE` prefix; up to date `Running`, on the candidate `Recreate`, `Recreated`,
   `Starting`, `Started`), and the lines for making a missing container (`Creating`,
   `Created`) captured by the real-Docker job on 5.8.1, Dec 7.
-- Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010).
+- Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010): `/api/healthcheck`, from
+  Tinyauth's API docs (tinyauth.app/docs/reference/api); Phase 1's runbook checks it on
+  the server before the deploy.
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
+- Step 1.3, how Caddy's validate tells a refused config from compose's own errors:
+  answered by Ronnie, Dec 8 (the decision log's row).
 
 ## Always / Never
 
@@ -1148,10 +1195,10 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | --- | --- |
 | 1.1 the list and the check | merged (#42, Dec 5); deployed with desktop drafts 3.2 |
 | 1.2 update one | merged (#47, Dec 7) |
-| 1.2b apply-settings | merged (#49, Dec 8) |
+| 1.2b apply-settings | merged (PR #49, Dec 8) |
 | 1.2c the deployed page names the new ops | in review |
-| 1.3 plumbing and monitoring | planned |
-| 1.4 update all | planned |
+| 1.3 plumbing and monitoring | in review |
+| 1.4 update all | merged (PR #55, Dec 8) |
 | 2.1 Updates tab | planned |
 | 2.2 tile count | planned |
 | 3.1 proposer routes | planned |

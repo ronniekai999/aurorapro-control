@@ -51,6 +51,7 @@ const (
 	errApplyRefMoved = fixedErr("its reference names another image than its containers run now, so applying its settings would bring that image in with no copies; check for updates and update it instead")
 	errApplyStopped  = fixedErr("its container isn't running (apply-settings never starts one)")
 	errCreateApplied = fixedErr("its containers couldn't be made with the new settings")
+	errStartApplied  = fixedErr("its containers couldn't be started with the new settings")
 )
 
 // ApplySettings makes entry name's containers again with the compose
@@ -120,13 +121,8 @@ func (e *Engine) applyPrecheck(ctx context.Context, name string) (*ApplyRun, err
 		return nil, err
 	case !ok:
 		return nil, fmt.Errorf("%s isn't on the Store's update list", clipID(name))
-	case ent.Group == GroupPlumbing || ent.Group == GroupMonitoring:
-		return nil, errLaterProbes
-	}
-	for _, p := range ent.Probes {
-		if p.Kind == "later" {
-			return nil, errLaterProbes
-		}
+	case plumbingKind(ent) == probeTinyauth && e.Gate == nil:
+		return nil, errNoGate
 	}
 	var made, running, project string
 	cs := map[string]liveContainer{}
@@ -267,6 +263,9 @@ func (e *Engine) appliedContainer(ctx context.Context, run *ApplyRun, svc string
 func (e *Engine) applySettings(ctx context.Context, op *Op) error {
 	run := op.Apply
 	ent := run.Entry
+	if gate := e.tinyauthGate(ent); gate != nil {
+		gate.Suspend()
+	}
 	// No stop check here: none could start it (ApplySettings checks before
 	// journaling), and compose's recreate is a step that finishes; the probe
 	// wait ends early on a stop.
@@ -314,7 +313,7 @@ func (e *Engine) makeAndStartApplied(ctx context.Context, run *ApplyRun) error {
 	}
 	for _, id := range stopped {
 		if _, err := e.Run.Run(ctx, "docker", "start", id); err != nil {
-			return fixedErr("its containers couldn't be started with the new settings")
+			return errStartApplied
 		}
 	}
 	return nil
@@ -336,6 +335,7 @@ func (e *Engine) probeApplied(ctx context.Context, op *Op, when string) {
 			e.applyWarn(op, fmt.Sprintf("%s didn't answer after its settings were applied%s: %v; its new settings stay (there's nothing to put back: fix them and run apply-settings again)", svc, when, err))
 		}
 	}
+	e.plumbingApplied(ctx, op)
 }
 
 func (e *Engine) applyWarn(op *Op, w string) {
@@ -347,6 +347,7 @@ func (e *Engine) applyWarn(op *Op, w string) {
 // rollback_failed): its settings_up reads done, and the list reads the
 // entry again from its containers as they are.
 func (e *Engine) endApply(ctx context.Context, op *Op) error {
+	e.gateAfterApply(ctx, op)
 	for i := range op.Undo {
 		op.Undo[i].Done = true
 	}
@@ -376,6 +377,7 @@ func (e *Engine) rollbackApply(ctx context.Context, op *Op, cause error) error {
 		e.settingsUp(ctx, op)
 		op.Undo[i].Done = true
 	}
+	e.gateAfterApply(ctx, op)
 	e.recheckEntry(ctx, op.App)
 	return e.finish(op)
 }
@@ -388,6 +390,9 @@ func (e *Engine) rollbackApply(ctx context.Context, op *Op, cause error) error {
 // are started as they are. A recovery problem ends the op with a warning.
 func (e *Engine) settingsUp(ctx context.Context, op *Op) {
 	run := op.Apply
+	if gate := e.tinyauthGate(run.Entry); gate != nil {
+		gate.Suspend()
+	}
 	if err := e.inferApplyProject(ctx, op); err != nil {
 		e.applyWarn(op, err.Error())
 		return

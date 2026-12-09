@@ -1101,6 +1101,9 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 	}
 	if entryKind(st.Kind) {
 		entryOpView(v, st, a, server)
+		if st.Run != "" {
+			v.Lede += " It was part of an Update all run, which updates each entry in turn and stops at the first that fails."
+		}
 		return v
 	}
 	if !install && st.Kind != "remove" {

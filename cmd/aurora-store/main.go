@@ -95,7 +95,7 @@ func usage(code int) {
   aurora-store install <app> [settings] [-y]
   aurora-store remove <app> [-y]        takes it out; its settings are kept
   aurora-store activity                 recent installs and removes
-  aurora-store status <op>              one operation's steps and log
+  aurora-store status <op>              one operation's steps and log (or an Update all run's outcomes)
   aurora-store recover [--restore-again <op>]
                                         put back an operation that didn't end cleanly
                                         (--restore-again: an update's copies, restored regardless)
@@ -109,6 +109,9 @@ func usage(code int) {
   aurora-store updates check            check now (downloads new images; changes no container)
   aurora-store updates apply <name> [-y]
                                         update one entry: copies its databases, puts it back if it fails
+  aurora-store updates apply --all [-y]
+                                        update every entry that reads update, one at a time;
+                                        the first that fails is put back and the run stops there
   aurora-store updates apply-settings <name> [-y]
                                         make one entry's containers again with its compose settings
                                         changed by hand (it reads "settings changed"), from the image
@@ -183,6 +186,17 @@ func serve(args []string) error {
 	opCtx, cancelOps := context.WithCancel(context.Background())
 	defer cancelOps()
 	eng.Stopping = closedWhenDone(ctx)
+	// The page is answered only while Tinyauth has local users only: checked
+	// before the engine serves anyone (below), then every hour (within a
+	// minute after any check that couldn't tell), and again right before a
+	// page install or remove. The engine gets the gate before start-up
+	// recovery so it can keep the page closed during Tinyauth changes and
+	// inspect the restored container before serving requests.
+	gate := &api.Gate{
+		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
+		Log:   func(l string) { fmt.Println(l) },
+	}
+	eng.Gate = gate
 
 	for _, err := range eng.RecoverAtStart(opCtx) {
 		fmt.Fprintln(os.Stderr, "recover:", err)
@@ -198,14 +212,6 @@ func serve(args []string) error {
 	fmt.Println(note)
 	pageUID, note := lookupPageUser(*pageUser)
 	fmt.Println(note)
-	// The page is answered only while Tinyauth has local users only: checked
-	// now, before the engine serves anyone, then every hour (within a minute
-	// after any check that couldn't tell), and again right before a page
-	// install or remove.
-	gate := &api.Gate{
-		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
-		Log:   func(l string) { fmt.Println(l) },
-	}
 	gate.Check(ctx)
 	go gate.Watch(ctx, time.Hour, time.Minute)
 	srv := &api.Server{Engine: eng, Ctx: opCtx, Logs: logs, PageUID: pageUID, Gate: gate}
@@ -879,6 +885,9 @@ func status(args []string) error {
 	if len(args) != 1 {
 		usage(2)
 	}
+	if engine.IsRunID(args[0]) {
+		return runStatus(args[0])
+	}
 	var s api.OpStatus
 	if err := client().Do(context.Background(), "GET", "/v1/ops/"+args[0], nil, &s); err != nil {
 		return err
@@ -924,6 +933,12 @@ func updatesCmd(args []string) error {
 		return printUpdates(context.Background())
 	case len(args) == 1 && args[0] == "check":
 		return checkUpdatesCmd()
+	case len(args) >= 2 && len(args) <= 3 && args[0] == "apply" && args[1] == "--all":
+		yes := len(args) == 3 && isYes(args[2])
+		if len(args) == 3 && !yes {
+			usage(2)
+		}
+		return applyAllCmd(yes)
 	case len(args) >= 2 && len(args) <= 3 && args[0] == "apply":
 		yes := len(args) == 3 && isYes(args[2])
 		if len(args) == 3 && !yes {
@@ -977,6 +992,133 @@ func applyCmd(name string, yes bool) error {
 	}
 	fmt.Println("journal:", started.Op)
 	return follow(started.Op)
+}
+
+// runPoll is how often apply --all reads its run again.
+var runPoll = time.Second
+
+// applyAllCmd is Update all (step 1.4): it sends every entry that reads
+// update, with the image ids it read from the list at that moment (the
+// engine skips one whose ids changed since), and follows the run to its end,
+// each op's log as it runs and each entry's outcome as it settles.
+func applyAllCmd(yes bool) error {
+	ctx := context.Background()
+	var u engine.Updates
+	if err := client().Do(ctx, "GET", "/v1/updates", nil, &u); err != nil {
+		return err
+	}
+	var req api.UpdateAllRequest
+	var failed []string
+	for _, st := range u.Entries {
+		switch st.State {
+		case engine.StateUpdate:
+			req.Entries = append(req.Entries, engine.RunEntry{Name: st.Name, Running: st.Running, Candidate: st.Candidate})
+			fmt.Printf("  %s: %s, from %s to %s\n", st.Name, st.Reason, short(st.Running), short(st.Candidate))
+		case engine.StateFailed:
+			failed = append(failed, st.Name)
+		}
+	}
+	if len(failed) > 0 {
+		fmt.Printf("Not in Update all (it failed last time; aurora-store updates apply <name> tries it again): %s\n", strings.Join(failed, ", "))
+	}
+	if len(req.Entries) == 0 {
+		fmt.Println("Nothing on the list reads update; nothing was changed.")
+		return nil
+	}
+	fmt.Println("Each is updated in turn (Caddy, Tinyauth and wg-easy last), its databases copied first and put back if it doesn't answer. The first that fails is put back and the run stops there; the ones before it stay updated.")
+	if !yes && !confirm(fmt.Sprintf("Update these %d?", len(req.Entries))) {
+		return errors.New("nothing was changed")
+	}
+	var started api.RunStarted
+	if err := client().Do(ctx, "POST", "/v1/update-all", req, &started); err != nil {
+		return err
+	}
+	fmt.Println("run:", started.Run)
+	return followRun(started.Run)
+}
+
+// followRun prints a run's ops' logs and its entries' outcomes until it
+// ends; an error when it stopped.
+func followRun(id string) error {
+	c := client()
+	said := map[string]bool{} // entries whose outcome was printed
+	logs := map[string]int{}  // lines printed of each op's log
+	for {
+		var run engine.Run
+		if err := c.Do(context.Background(), "GET", "/v1/ops/"+id, nil, &run); err != nil {
+			return fmt.Errorf("%v; once the engine answers, aurora-store status %s shows how the run went", err, id)
+		}
+		for _, o := range run.Entries {
+			if o.Op != "" && !said[o.Entry] {
+				if _, ok := logs[o.Op]; !ok {
+					logs[o.Op] = 0
+					fmt.Printf("%s (journal: %s)\n", o.Entry, o.Op)
+				}
+				var s api.OpStatus
+				if err := c.Do(context.Background(), "GET", "/v1/ops/"+o.Op, nil, &s); err == nil {
+					for ; logs[o.Op] < len(s.Log); logs[o.Op]++ {
+						fmt.Println("  " + s.Log[logs[o.Op]])
+					}
+				}
+			}
+			if o.Outcome != engine.OutcomeNotReached && !said[o.Entry] {
+				said[o.Entry] = true
+				fmt.Println(outcomeLine(o))
+			}
+		}
+		if run.State == engine.RunRunning {
+			time.Sleep(runPoll)
+			continue
+		}
+		for _, o := range run.Entries {
+			if !said[o.Entry] {
+				fmt.Println(outcomeLine(o))
+			}
+		}
+		if run.State == engine.RunDone {
+			return nil
+		}
+		for _, o := range run.Entries {
+			switch o.Outcome {
+			case engine.OutcomeDone, engine.OutcomeSkipped, engine.OutcomeNotReached:
+				continue
+			}
+			return fmt.Errorf("the run stopped at %s: see aurora-store status %s (run %s)", outcomeLine(o), o.Op, id)
+		}
+		return fmt.Errorf("the run stopped; the lines above say why (aurora-store status %s shows the run)", id)
+	}
+}
+
+// runStatus prints an Update all run's record: its state and each entry's
+// outcome (aurora-store status <op> on one of its ops has the op's log).
+func runStatus(id string) error {
+	var run engine.Run
+	if err := client().Do(context.Background(), "GET", "/v1/ops/"+id, nil, &run); err != nil {
+		return err
+	}
+	fmt.Printf("update_all: %s (started %s", run.State, run.Started.Local().Format("2006-01-02 15:04"))
+	if !run.Ended.IsZero() {
+		fmt.Printf(", ended %s", run.Ended.Local().Format("15:04"))
+	}
+	fmt.Println(")")
+	for _, o := range run.Entries {
+		line := "  " + o.Entry + ": " + o.Outcome
+		if o.Op != "" {
+			line += " (journal: " + o.Op + ")"
+		}
+		if o.Reason != "" {
+			line += " (" + o.Reason + ")"
+		}
+		fmt.Println(line)
+	}
+	return nil
+}
+
+func outcomeLine(o engine.RunOutcome) string {
+	if o.Reason != "" {
+		return o.Entry + ": " + o.Outcome + " (" + o.Reason + ")"
+	}
+	return o.Entry + ": " + o.Outcome
 }
 
 // applySettingsCmd is apply-settings (step 1.2b, rule 3): the engine
@@ -1037,6 +1179,12 @@ func printUpdates(ctx context.Context) error {
 	}
 	if u.Checking {
 		fmt.Printf("a check is running (since %s)\n", u.Started.Local().Format("15:04"))
+	}
+	for _, r := range u.Runs {
+		if r.State == engine.RunRunning {
+			// It holds the engine's lock: every other operation answers busy.
+			fmt.Printf("An Update all run is under way: aurora-store status %s\n", r.ID)
+		}
 	}
 	if u.Checked.IsZero() {
 		fmt.Println("no check has run yet: aurora-store updates check")

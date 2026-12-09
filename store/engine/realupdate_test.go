@@ -121,6 +121,27 @@ func replace(name, body string) {
 }
 
 func main() {
+	// Caddy's validate as its shell runs it (step 1.3: the fake app is caddy
+	// on the PATH too, in an image with a shell): an image whose REFUSE is
+	// set refuses its config (exit 1, as caddy validate does); one whose
+	// VALIDATE_SLEEP names a duration takes that long first, and one whose
+	// VALIDATE_EXIT names a status exits with it.
+	if filepath.Base(os.Args[0]) == "caddy" && len(os.Args) > 1 && os.Args[1] == "validate" {
+		if d, err := time.ParseDuration(os.Getenv("VALIDATE_SLEEP")); err == nil {
+			time.Sleep(d)
+		}
+		if os.Getenv("REFUSE") != "" {
+			fmt.Fprintln(os.Stderr, "Error: adapting config using caddyfile: refused")
+			os.Exit(1)
+		}
+		if x := os.Getenv("VALIDATE_EXIT"); x != "" {
+			n := 0
+			fmt.Sscan(x, &n)
+			os.Exit(n)
+		}
+		fmt.Println("Valid configuration")
+		os.Exit(0)
+	}
 	v := os.Getenv("APPV")
 	if os.Getenv("VERSION") == "latest" {
 		if n := read(cfg + "newest"); n != "" {
@@ -218,6 +239,19 @@ func fakeAppDir(t *testing.T) string {
 		t.Fatal(fakeApp.err)
 	}
 	return fakeApp.dir
+}
+
+// registryImage is registry:2 as CI's real-docker job runs it, pinned by its
+// index digest (the scratch daemons' registry:2 is the same image).
+const registryImage = "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+
+// shellDockerfile is dockerfile with a shell and the fake app as caddy on the
+// PATH, for Caddy's validate (step 1.3: it runs in the image's /bin/sh): Alpine's
+// /bin and /lib, taken from registryImage onto scratch, without the
+// registry's own volume or entrypoint.
+func shellDockerfile(env ...string) string {
+	return "FROM " + registryImage + " AS shell\n" + dockerfile(env...) +
+		"COPY --from=shell /bin/ /bin/\nCOPY --from=shell /lib/ /lib/\nCOPY fakeapp-${TARGETARCH} /usr/local/bin/caddy\n"
 }
 
 // dockerfile is the fake app's image with env (KEY=value pairs).
@@ -542,6 +576,7 @@ func (r *realStack) killedDuring(start func(a *Engine, started func(string)), ma
 type realOpts struct {
 	services []string
 	images   map[string][]string // "v1", "v2", ... → their env
+	shell    map[string]bool     // images built with a shell and caddy (shellDockerfile)
 	ref      string              // the reference compose names (default the stack's local latest tag)
 	appdata  string              // where APPDATA is (default a temp dir)
 	grace    string              // each service's stop_grace_period (default 120s)
@@ -606,7 +641,11 @@ func newReal(t *testing.T, o realOpts) *realStack {
 	ctxDir := fakeAppDir(t)
 	for name, env := range o.images {
 		df := filepath.Join(t.TempDir(), "Dockerfile")
-		must(t, os.WriteFile(df, []byte(dockerfileWith(o.volume, env...)), 0o644))
+		body := dockerfileWith(o.volume, env...)
+		if o.shell[name] {
+			body = shellDockerfile(env...)
+		}
+		must(t, os.WriteFile(df, []byte(body), 0o644))
 		tag := r.localRef(name)
 		d.build(t, "-q", "--label", testLabel(), "-f", df, "-t", tag, ctxDir)
 		r.img[name] = r.sh("image", "inspect", "--format", "{{.Id}}", tag)
@@ -2758,6 +2797,82 @@ func TestARealSettingsUpInRecoverStartsOrLeavesTheNewContainer(t *testing.T) {
 				t.Error("the probe didn't run")
 			}
 		})
+	}
+}
+
+// Caddy's validate (rule 4.5) through real compose 5.8.1: compose run takes
+// --pull=never, the image's /bin/sh as its entrypoint and the engine's
+// scratch override naming an immutable image ID. The script's own status
+// (validateRefused, for caddy validate's 1) is a refusal; anything else can't
+// tell: another status of caddy's, an image with no /bin/sh (compose exits 1),
+// compose's own error (no such image, 1). The one-off container it makes is
+// gone after (so the dry-run guard that follows passes), and the service's own
+// container is never touched. A validate cut short by its bound can't tell,
+// and the one-off it leaves running (its compose client killed) troubles
+// nothing: the dry-run guard passes beside it, and Docker removes it once its
+// command exits (compose sets AutoRemove).
+func TestARealCaddyValidateRunsInAOneOffContainer(t *testing.T) {
+	r := newReal(t, realOpts{services: []string{"homepage"},
+		images: map[string][]string{"v1": {"APPV=1"}, "v2": {"APPV=2", "REFUSE=1"},
+			"v3": {"APPV=3", "VALIDATE_EXIT=3"}, "v4": {"APPV=4", "VALIDATE_SLEEP=8s"},
+			"v5": {"APPV=5", "REFUSE=1"}},
+		shell: map[string]bool{"v1": true, "v2": true, "v3": true, "v4": true}})
+	before, ok := r.live("homepage")
+	if !ok || !before.Running {
+		t.Fatalf("homepage: %+v", before)
+	}
+	ent, _, err := r.e.Entry("homepage")
+	must(t, err)
+	oneOffs := func() string {
+		return r.sh("ps", "-a", "-q", "--filter", "label=com.docker.compose.oneoff=True",
+			"--filter", "label=com.docker.compose.project.working_dir="+r.stackDir)
+	}
+	if v := r.e.caddyValidates(r.ctx, ent, r.img["v1"]); v != validatePasses {
+		t.Errorf("v1 by image ID: %d", v)
+	}
+	r.sh("tag", r.img["v2"], r.ref) // the candidate on the reference, as rule 4.3 leaves it
+	if v := r.e.caddyValidates(r.ctx, ent, r.img["v2"]); v != validateRefuses {
+		t.Errorf("v2 by image ID, refusing: %d", v)
+	}
+	for _, c := range []struct {
+		image string
+		want  validated
+		what  string
+	}{
+		{r.img["v1"], validatePasses, "v1, even with the service tag pointing to v2"},
+		{r.img["v3"], validateCantTell, "v3, caddy exiting 3"},
+		{r.img["v5"], validateCantTell, "v5, refusing, but with no /bin/sh"},
+	} {
+		if v := r.e.caddyValidates(r.ctx, ent, c.image); v != c.want {
+			t.Errorf("%s: %d, want %d", c.what, v, c.want)
+		}
+	}
+	if v := r.e.caddyValidates(r.ctx, ent, iid("0")); v != validateCantTell {
+		t.Errorf("compose's own error (no such image): %d", v)
+	}
+	if o := oneOffs(); o != "" {
+		t.Errorf("one-off containers left: %s", o)
+	}
+	r.e.ValidateTimeout = 2 * time.Second
+	if v := r.e.caddyValidates(r.ctx, ent, r.img["v4"]); v != validateCantTell {
+		t.Errorf("v4, cut short: %d", v)
+	}
+	if o := oneOffs(); o == "" {
+		t.Error("the validate cut short left no one-off running (the test sees nothing)")
+	}
+	if err := r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardUpdate); err != nil {
+		t.Errorf("the dry-run guard beside the one-off: %v", err)
+	}
+	for end := time.Now().Add(time.Minute); oneOffs() != ""; time.Sleep(time.Second) {
+		if time.Now().After(end) {
+			t.Fatalf("the one-off wasn't removed once it exited: %s", oneOffs())
+		}
+	}
+	if after, ok := r.live("homepage"); !ok || after.ID != before.ID || !after.Running {
+		t.Errorf("homepage was touched: %+v (was %+v)", after, before)
+	}
+	if err := r.e.dryRunGuard(r.ctx, ent, ent.Services, "", guardUpdate); err != nil {
+		t.Errorf("the dry-run guard after the validates: %v", err)
 	}
 }
 

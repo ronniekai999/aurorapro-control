@@ -119,7 +119,7 @@ type pass struct {
 	recreated bool
 }
 
-func (e *Engine) putBack(ctx context.Context, op *Op) error {
+func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
 	run := op.Update
 	if run == nil {
 		return errors.New("the operation has no update record")
@@ -132,6 +132,10 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 		}
 	}
 	ent := run.Entry
+	if gate := e.tinyauthGate(ent); gate != nil {
+		gate.Suspend()
+		defer func() { e.gateAfterPutBack(ctx, op, gate, err) }()
+	}
 	if err := e.halfMade(ctx, op, ent, putBackNext); err != nil {
 		return err
 	}
@@ -228,6 +232,11 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 			continue
 		}
 		return fmt.Errorf("%s didn't answer after it was put back: %v", svc, err)
+	}
+	mayHaveRun := run.NewRan || run.Phase == phaseRecreating || run.Phase == phaseProbing
+	if ent.PutBackNote != "" && mayHaveRun {
+		op.Warnings = append(op.Warnings, ent.PutBackNote)
+		e.logf(op.ID, "! %s", ent.PutBackNote)
 	}
 	return nil
 }

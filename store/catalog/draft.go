@@ -82,6 +82,14 @@ func ValidDraftVersion(v string) bool { return draftVersionRE.MatchString(v) }
 // fails it is ever made into a path.
 func ValidID(id string) bool { return idRE.MatchString(id) }
 
+// HexAlone says whether id is made only of lowercase hex digits: for a name
+// it doesn't find, Docker falls back to a container or image whose id
+// starts so, so no new draft (and no catalog app) is named that way
+// (Ronnie, Dec 8). An installed app's record is read as it is.
+func HexAlone(id string) bool { return hexAloneRE.MatchString(id) }
+
+var hexAloneRE = regexp.MustCompile(`^[0-9a-f]+$`)
+
 // Choices are what Ronnie may turn on for a draft in its review; both start
 // off.
 type Choices struct {
@@ -314,8 +322,11 @@ func kindWords(kind string) string {
 // app's ID: the hand-made entry wins.
 func CheckDraft(d Draft) error {
 	var bad []string
-	if !draftImageRE.MatchString(d.Image) {
+	switch {
+	case !draftImageRE.MatchString(d.Image):
 		bad = append(bad, "image must be one of LinuxServer's names that works as an app ID (lowercase letters, digits and single dashes, starting with a letter), with no registry or tag")
+	case HexAlone(d.Image):
+		bad = append(bad, "image's name is hex letters and digits alone, which Docker can read as the start of a container's id, so it can't be an app's name")
 	}
 	if !oneLine(d.Summary, maxDraftSummary) {
 		bad = append(bad, fmt.Sprintf("summary must be set, on one line, at most %d characters, with no quotes, backslashes or $", maxDraftSummary))
