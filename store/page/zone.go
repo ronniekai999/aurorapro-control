@@ -33,6 +33,12 @@ func (z zone) in(t time.Time) time.Time {
 // Date is a time as the page shows it: "29 Nov 2026, 11:27 PM EST".
 func (z zone) Date(t time.Time) string { return z.in(t).Format("2 Jan 2006, 3:04 PM MST") }
 
+// Day is a date alone: "29 Nov 2026" (an image's build date).
+func (z zone) Day(t time.Time) string { return z.in(t).Format("2 Jan 2006") }
+
+// DayISO is Day for a <time datetime>: "2026-11-29".
+func (z zone) DayISO(t time.Time) string { return z.in(t).Format("2006-01-02") }
+
 // Clock is a time of day: "11:27 PM EST".
 func (z zone) Clock(t time.Time) string { return z.in(t).Format("3:04 PM MST") }
 

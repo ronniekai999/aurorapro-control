@@ -122,6 +122,9 @@ type Server struct {
 
 	// runAll runs an Update all run: the engine's UpdateAll, or a test's.
 	runAll func(ctx context.Context, list []engine.RunEntry, by engine.Who, hooks engine.RunHooks) (engine.Run, error)
+	// beforeSelect, for tests, runs between an op's goroutine starting and
+	// start() reading its channels (nil: nothing).
+	beforeSelect func()
 
 	wg      sync.WaitGroup
 	mu      sync.Mutex
@@ -475,6 +478,9 @@ func (s *Server) start(w http.ResponseWriter, run func(started func(string)) err
 		}
 		errCh <- err
 	}()
+	if s.beforeSelect != nil {
+		s.beforeSelect()
+	}
 	select {
 	case id := <-startedCh:
 		reply(w, 202, Started{Op: id})
@@ -487,7 +493,7 @@ func (s *Server) start(w http.ResponseWriter, run func(started func(string)) err
 			return
 		default:
 		}
-		if draftFail(w, err) {
+		if draftFail(w, err) || failRefusal(w, err) {
 			return
 		}
 		code := 400
@@ -647,11 +653,11 @@ func (s *Server) undoable(id string) error {
 }
 
 // preOpCheck bounds the check right before a page's install, remove,
-// discard or tile key.
+// discard, tile key, update check, update or Update all.
 const preOpCheck = time.Minute
 
 // pageMayChange checks Tinyauth's settings again, right before the page's
-// install, remove, discard or tile key runs, rather than trusting a check up
+// install, remove, discard, tile key, update check, update or Update all runs, rather than trusting a check up
 // to an hour old. It answers 503 page_off (and says no) when the check finds
 // an OAuth or LDAP setting, can't tell, or doesn't finish. The check runs on
 // the engine's lifetime, with its own bound, so a caller that leaves can't

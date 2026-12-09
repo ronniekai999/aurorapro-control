@@ -145,8 +145,34 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.start(w, func(started func(string)) error {
 		_, err := s.Engine.Update(s.Ctx, req.Name, req.Running, req.Candidate, by, started)
-		return err
+		return pageRefusal(by, err)
 	})
+}
+
+// refusal is an update refused before anything changed, answered to the page
+// in fixed words (ReasonRefused).
+type refusal struct{ words string }
+
+func (r refusal) Error() string { return r.words }
+
+// pageRefusal turns a refusal of the page's update into its fixed words:
+// the page shows them, and the engine's log keeps the whole error. Root's
+// command line gets the error as it was; busy stays busy (409).
+func pageRefusal(by engine.Who, err error) error {
+	if err == nil || by.Via != "page" || errors.Is(err, engine.ErrBusy) {
+		return err
+	}
+	return refusal{engine.RefusalWords(err)}
+}
+
+// failRefusal answers a refusal; it says whether err was one.
+func failRefusal(w http.ResponseWriter, err error) bool {
+	var rf refusal
+	if !errors.As(err, &rf) {
+		return false
+	}
+	reply(w, 400, apiError{Error: rf.words, Reason: ReasonRefused})
+	return true
 }
 
 // ApplySettingsRequest names the entry whose compose settings, changed by
@@ -230,6 +256,9 @@ func (s *Server) updateAll(w http.ResponseWriter, r *http.Request) {
 	err := ev.err
 	if err == nil {
 		err = errors.New("the run ended before it was recorded")
+	}
+	if code == 400 && failRefusal(w, pageRefusal(by, err)) {
+		return
 	}
 	fail(w, code, err)
 }

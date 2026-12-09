@@ -21,8 +21,9 @@ import (
 // it saves a key an app's tile needs. It reads the update list and runs,
 // checks for updates, and starts updates with the entry names and image IDs
 // it displayed. Those IDs let the engine reject a stale form. The page sends
-// the signed-in Tinyauth name for the record. Recover, abandon and propose
-// remain root's on the main socket.
+// the signed-in Tinyauth name for the record, never an image, a path or
+// compose text. Recover, abandon, propose and apply-settings remain root's on
+// the main socket.
 // The password and the tile key go to the engine only: the page never shows,
 // logs or keeps them.
 type Engine interface {

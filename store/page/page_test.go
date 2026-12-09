@@ -38,6 +38,7 @@ type fakeEngine struct {
 	draftErr    error // Drafts' own (after err)
 	updates     engine.Updates
 	updateReads []engine.Updates
+	runReads    []engine.Run // UpdateRun's answers in turn, then the run in updates.Runs
 	updateID    string
 	ops         map[string]api.OpStatus
 	seq         map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)

@@ -1238,7 +1238,36 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	if s.Failed != "" && s.Failed == s.candidateKey() {
 		s.State = StateFailed
 	}
+	s.TooBig = e.tooBig(ctx, ent)
 	return s
+}
+
+// tooBig says whether a whole-folder entry's settings folder holds more than
+// wholeLimit to copy, as its update's rule 4.1 would find (the same walk, its
+// skips included), within rule 4.1's bound. Anything it can't tell (no
+// folder, a link, too slow) is false: the update itself decides.
+func (e *Engine) tooBig(ctx context.Context, ent UpdateEntry) bool {
+	if !ent.Copies.Whole {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, updatePrecheck)
+	defer cancel()
+	for _, svc := range ent.Services {
+		folder, err := e.settingsFolder(ctx, ent, svc)
+		if err != nil {
+			return false
+		}
+		fd, err := openDirNoLinks(folder)
+		if err != nil {
+			return false
+		}
+		_, _, err = listFiles(ctx, fd, ent.Copies, wholeLimit, false)
+		syscall.Close(fd)
+		if errors.Is(err, errTooBig) {
+			return true
+		}
+	}
+	return false
 }
 
 // idle is an entry that reads missing or stopped: Since says when a check

@@ -667,3 +667,59 @@ func TestACheckWithNoCallerIsRefusedNotRunAsRoots(t *testing.T) {
 		t.Fatalf("a check ran: %+v, %v", list, err)
 	}
 }
+
+// The page is told why its update was refused in the engine's fixed words
+// alone (ReasonRefused), never an error's own text; root's command line
+// gets the error as it was.
+func TestThePagesRefusedUpdateGetsTheEnginesFixedWords(t *testing.T) {
+	c, _, srv, uid := setupAs(t, nil)
+	srv.Gate.Probe = func(context.Context) error { return nil }
+	ctx := context.Background()
+	img := "sha256:" + strings.Repeat("a", 64)
+	cand := "sha256:" + strings.Repeat("b", 64)
+	refused := func(name string) *Error {
+		t.Helper()
+		err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: name, Running: img, Candidate: cand, User: "page-tester"}, nil)
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Status != 400 {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return ae
+	}
+	uid.Store(pageUID)
+	// Not on the list: a plain error, whose text names the entry. The page
+	// gets the generic fixed words.
+	if ae := refused("nosuchapp"); ae.Reason != ReasonRefused || ae.Message != engine.RefusalWords(errors.New("x")) || strings.Contains(ae.Message, "nosuchapp") {
+		t.Errorf("an unknown entry: %+v", ae)
+	}
+	// Root's command line gets the engine's own words.
+	uid.Store(0)
+	if ae := refused("nosuchapp"); ae.Reason != "" || !strings.Contains(ae.Message, "isn't on the Store's update list") {
+		t.Errorf("root's: %+v", ae)
+	}
+	// Update all refused before its run is recorded: the same for the page.
+	uid.Store(pageUID)
+	err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "Not An ID"}}, User: "page-tester"}, nil)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Status != 400 || ae.Reason != ReasonRefused || strings.Contains(ae.Message, "Not An ID") {
+		t.Errorf("update all: %v", err)
+	}
+}
+
+// An op that was journaled (its start told) and then failed at once is
+// answered 202 with its id, never with its error, however the two arrive:
+// beforeSelect lets both land before start() reads either.
+func TestAnOpThatStartedAndFailedAtOnceIsStillAnsweredWithItsID(t *testing.T) {
+	_, _, srv, _ := setupAs(t, nil)
+	srv.beforeSelect = srv.wg.Wait
+	for i := 0; i < 64; i++ {
+		w := httptest.NewRecorder()
+		srv.start(w, func(started func(string)) error {
+			started("20261209T010000000000000-update-bazarr")
+			return errors.New("put back at once")
+		})
+		if w.Code != 202 || !strings.Contains(w.Body.String(), "20261209T010000000000000-update-bazarr") {
+			t.Fatalf("try %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+}

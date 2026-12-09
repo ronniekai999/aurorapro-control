@@ -60,10 +60,11 @@
 <span class="chip chip-{{.Tone}}">{{.State}}</span>
 {{if .Reason}}<p class="note">{{sentence .Reason}}</p>{{end}}
 {{if .Version}}<p class="note">This app manages its own version ({{.Version}}).</p>{{end}}
+{{if and .TooBig (or (eq .State "update") (eq .State "failed last time"))}}<p class="note">Too big to update: its settings folder holds more than 2 GiB to copy, so the Store doesn’t update it.</p>{{end}}
 </div>
 <dl class="update-dates">
-<div><dt>Running image</dt><dd>{{if .RunningCreated.IsZero}}{{if .Running}}Date unavailable{{else}}—{{end}}{{else}}<time datetime="{{.RunningCreated.Format "2006-01-02"}}">{{.RunningCreated.Format "2 Jan 2006"}}</time>{{end}}</dd></div>
-<div><dt>Candidate image</dt><dd>{{if .CandidateCreated.IsZero}}{{if .Candidate}}Date unavailable{{else}}—{{end}}{{else}}<time datetime="{{.CandidateCreated.Format "2006-01-02"}}">{{.CandidateCreated.Format "2 Jan 2006"}}</time>{{end}}</dd></div>
+<div><dt>Running image</dt><dd>{{if .RunningCreated.IsZero}}{{if .Running}}Date unavailable{{else}}—{{end}}{{else}}<time datetime="{{$.Zone.DayISO .RunningCreated}}">{{$.Zone.Day .RunningCreated}}</time>{{end}}</dd></div>
+<div><dt>Candidate image</dt><dd>{{if .CandidateCreated.IsZero}}{{if .Candidate}}Date unavailable{{else}}—{{end}}{{else}}<time datetime="{{$.Zone.DayISO .CandidateCreated}}">{{$.Zone.Day .CandidateCreated}}</time>{{end}}</dd></div>
 </dl>
 {{if .Action}}
 {{if $list.Busy}}<button type="button" class="btn btn-secondary btn-small" disabled>{{.Action}}</button>

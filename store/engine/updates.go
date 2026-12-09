@@ -279,6 +279,12 @@ type EntryState struct {
 	Digest           string    `json:"digest,omitempty"`
 	RunningCreated   time.Time `json:"running_created,omitzero"`
 	CandidateCreated time.Time `json:"candidate_created,omitzero"`
+	// TooBig marks an entry reading update or failed last time whose whole
+	// settings folder held more than 2 GiB to copy at the check (step 2.1;
+	// Ronnie, Dec 6), so the Updates tab says so and offers no button. The
+	// update's own rule 4.1 still decides; a check that can't tell leaves it
+	// unmarked.
+	TooBig bool `json:"too_big,omitempty"`
 	// Failed marks the candidate that was tried and put back (step 1.2 sets
 	// it): kept while that candidate is still the one, and while the entry is
 	// pinned (whatever it runs then, rule 1). A check that ends at a state

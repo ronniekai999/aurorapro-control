@@ -75,12 +75,12 @@ func updatesViewFor(list engine.Updates, now time.Time) *updatesView {
 			item.Tone = "green"
 		case engine.StateUpdate:
 			item.Tone = "teal"
-			if validUpdateEntry(form) {
+			if validUpdateEntry(form) && !entry.TooBig {
 				item.Action = "Update"
 				v.Ready = append(v.Ready, form)
 			}
 		case engine.StateFailed:
-			if validUpdateEntry(form) {
+			if validUpdateEntry(form) && !entry.TooBig {
 				item.Action = "Try again"
 			}
 		}
@@ -208,6 +208,10 @@ func (p *Page) updateFailure(w http.ResponseWriter, r *http.Request, err error) 
 			return
 		case ae.Status == http.StatusConflict:
 			p.updateProblem(w, r, ae.Status, "The Store is busy", "Check Activity for an operation in progress or waiting for recovery, then try again.")
+			return
+		case ae.Status == http.StatusBadRequest && ae.Reason == api.ReasonRefused:
+			// The engine's fixed words alone (store/api's pageRefusal).
+			p.updateProblem(w, r, ae.Status, "The Store didn't update it", sentence(ae.Message)+". Reload the Updates tab for the latest state.")
 			return
 		case ae.Status == http.StatusBadRequest:
 			p.updateProblem(w, r, ae.Status, "The Store refused the update", "Reload the Updates tab for the latest state. If the operation is still refused, check the engine log on the server.")

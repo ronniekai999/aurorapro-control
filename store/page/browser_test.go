@@ -115,6 +115,14 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			Runs:    []engine.Run{{ID: testUpdateRun, State: engine.RunDone, Started: noon}},
 		}}, "/updates#press=apply-all",
 			[]string{"/updates/apply-all 303"}, []string{"ApplyAll"}, "", "Update all finished"},
+		// A running run's page reloads when an entry moves on (its op
+		// starts), while the run itself still runs.
+		{"update all's run page follows its entries", func() *fakeEngine {
+			waiting := engine.Run{ID: testUpdateRun, State: engine.RunRunning, Started: noon, Entries: []engine.RunOutcome{{Entry: "bazarr"}}}
+			started := waiting
+			started.Entries = []engine.RunOutcome{{Entry: "bazarr", Op: opUpdateBazarr}}
+			return &fakeEngine{runReads: []engine.Run{waiting, started}, updates: engine.Updates{Runs: []engine.Run{started}}}
+		}(), "/updates/runs/" + testUpdateRun, nil, nil, "", "In progress"},
 		// The undo's confirm, then the undo's page.
 		{"the undo's confirm", installedHere(), "/apps/bazarr/undo",
 			[]string{"/apps/bazarr/remove 303"}, []string{"Remove"},

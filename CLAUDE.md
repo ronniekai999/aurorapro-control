@@ -251,7 +251,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   From container updates 1.2c, the page names the engine's `update` and
   `apply_settings` ops in their own words (Activity, an op's page, the busy and
   attention notices), and its op links take their ids. From step 2.1 its Updates tab
-  offers updates; it never offers apply-settings. An op of an
+  offers updates; it never offers apply-settings. A refused update shows the engine's
+  fixed words alone (`ReasonRefused`, `engine.RefusalWords`), never an error's own text,
+  which can name a path. An op of an
   update list entry the catalog doesn't have (the stack's sonarr, plex) has its page
   found by the op itself (`entryOpApp`: the op's app is the entry's name), not by the
   update list. The engine saves an update's
@@ -322,7 +324,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   1.2, of Plex's environment its `VERSION` alone, picked out by Docker's own template, for
   the list's note when it isn't `docker`; from step 2.1, each entry's running and
   candidate image's build date, in one `docker image inspect` of `.Id` and `.Created` by
-  image ID alone, for the Updates tab, a date it can't read left out), and runs compose's
+  image ID alone, for the Updates tab, a date it can't read left out; and, for an
+  entry whose update copies its whole settings folder (a draft's, AutoKuma's), that
+  folder's size, walked read-only as rule 4.1 walks it and within its 20 s, marked
+  `too_big` over 2 GiB, which the tab shows with no button, the update's own rule 4.1
+  still deciding), and runs compose's
   `config --format json <service>` (read in memory for that service's image only: the
   JSON holds `.env` values, never logged, kept or shown) and `config --hash` (with a
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.

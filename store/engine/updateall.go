@@ -347,6 +347,10 @@ func (e *Engine) runSkip(w RunEntry) string {
 
 // skipWords is an update's refusal before anything changed, in fixed words
 // for the run's record (the engine's log has the whole of it).
+// RefusalWords is skipWords for a caller that may show only fixed words
+// (the Store page): an update refused before anything changed.
+func RefusalWords(err error) string { return skipWords(err) }
+
 func skipWords(err error) string {
 	var f fixedErr
 	switch {
