@@ -964,7 +964,7 @@ for f in aurora-store aurora-store-page; do
   echo "$f put back"
 done
 sha256sum --strict -c /root/u14-backup/programs.sha256
-mv -T src "$source/src.replaced"
+if [ -e src ]; then mv -T src "$source/src.replaced"; fi
 mv -T "$source/src" src
 mv -fT "$source/install.sh" install.sh
 echo "the Store's source put back"
@@ -984,7 +984,7 @@ echo "$code"
 rm -r -- "$programs" "$source"
 )
 ```
-If the block fails between shutdown and restart, leave the services stopped until the journal and both binaries have been checked. If it fails after restart, check the status and page response before returning the Store to service. The staging directories are left in place on failure.
+If the check after shutdown finds open work or unreadable state, it has replaced neither binary. Keep the page closed, start the engine that recorded the work, and resolve its state using section 10 before retrying. For another failure between shutdown and restart, check the journal and both binaries before starting any service. If it fails after restart, check the status and page response before returning the Store to service. The staging directories are left in place on failure.
 
 It stops the page's socket, the page and the engine, puts the programs back, and starts the engine before the socket and the page. It prints:
 - `aurora-store put back` and `aurora-store-page put back`;
