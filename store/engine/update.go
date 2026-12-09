@@ -101,6 +101,9 @@ type UpdateRun struct {
 	// the guard) may have run the new version on its files, which are then
 	// never copied as the old version's (rule 4.6).
 	Containers map[string]string `json:"containers,omitempty"`
+	// CaddyProject pins both the update and its put-back to Caddy's original
+	// Compose project, even if a recreate leaves no container to inspect.
+	CaddyProject string `json:"caddy_project,omitempty"`
 	// Dirs are the folders the copied files are in, as they were.
 	Dirs []CopiedDir `json:"dirs,omitempty"`
 	// Restored is rule 5.1's: each container a restore was made for, by
@@ -247,7 +250,7 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 	case st.Running != running || st.Candidate != candidate || running == "" || candidate == "":
 		return nil, fixedErr("its images changed since the list was shown; check again")
 	}
-	var made string
+	var made, caddyProject string
 	containers := map[string]string{}
 	for i, svc := range ent.Services {
 		c, ok, err := e.inspectContainer(ctx, svc)
@@ -271,6 +274,12 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 		}
 		if !ok || lc.Image != running {
 			return nil, fixedErr("its images changed since the list was shown; check again")
+		}
+		if plumbingKind(ent) == probeCaddy {
+			if !lc.inProject(ent, svc, "") {
+				return nil, fixedErr("Caddy's original container isn't from the entry's Compose project")
+			}
+			caddyProject = lc.Project
 		}
 		containers[svc] = lc.ID
 	}
@@ -313,7 +322,7 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 			return nil, fmt.Errorf("%s (%v)", notAnsweringNow, err)
 		}
 	}
-	run := &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest, Containers: containers}
+	run := &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest, Containers: containers, CaddyProject: caddyProject}
 	if plumbingKind(ent) == probeTinyauth {
 		// What the Store page's check says before the update (step 1.3): a
 		// page on now and off after counts as a failure.

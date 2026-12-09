@@ -849,7 +849,12 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     and the update ends put back with that reason, leaving the entry `update` rather than
     `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
     put-back's probe of the old Caddy is the summary route alone, so a Tinyauth outage
-    mid-update never turns a put-back into `rollback_failed`.
+    mid-update never turns a put-back into `rollback_failed`. Caddy's put-back stages
+    the recorded old image in the original Compose project. It verifies the container
+    before starting it by full ID. If the tag changes during the put-back, the
+    unexpected container stays stopped and recovery can retry. For an earlier journal
+    that lacks the project name, recovery requires the original container's full ID
+    from the journal. If that container is gone, recovery leaves the service alone.
   - Tinyauth (a put-back's probe of the old Tinyauth is its health path alone, never the
     guard checks, so a Caddy or gate "can't tell" never turns a put-back into
     `rollback_failed`): its own health path (read at pickup), the same guard checks, and the engine's
