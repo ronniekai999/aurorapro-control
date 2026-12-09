@@ -275,8 +275,10 @@ type EntryState struct {
 	// Candidate is the image an update would bring in (tagged
 	// aurora-store/candidate:<name>), and Digest its registry digest ("" for
 	// one a pull outside the Store put on its tag).
-	Candidate string `json:"candidate,omitempty"`
-	Digest    string `json:"digest,omitempty"`
+	Candidate        string    `json:"candidate,omitempty"`
+	Digest           string    `json:"digest,omitempty"`
+	RunningCreated   time.Time `json:"running_created,omitzero"`
+	CandidateCreated time.Time `json:"candidate_created,omitzero"`
 	// Failed marks the candidate that was tried and put back (step 1.2 sets
 	// it): kept while that candidate is still the one, and while the entry is
 	// pinned (whatever it runs then, rule 1). A check that ends at a state
@@ -325,6 +327,8 @@ type Updates struct {
 	// Checking is set while a check runs (from Started), in the answer only.
 	Checking bool      `json:"checking"`
 	Started  time.Time `json:"started,omitzero"`
+	// CheckAgain is the end of the current manual-check cooldown, in the answer only.
+	CheckAgain time.Time `json:"check_again,omitzero"`
 }
 
 // UpdateCount is how many entries read `update` (what the tile, Update all
@@ -369,7 +373,7 @@ func (e *Engine) readUpdates() (Updates, error) {
 }
 
 func (e *Engine) writeUpdates(u Updates) error {
-	u.Checking, u.Started = false, time.Time{}
+	u.Checking, u.Started, u.CheckAgain = false, time.Time{}, time.Time{}
 	b, err := json.MarshalIndent(u, "", "  ")
 	if err != nil {
 		return err
@@ -395,6 +399,11 @@ func (e *Engine) UpdateList() (Updates, error) {
 	e.checks.mu.Lock()
 	if !e.checks.started.IsZero() {
 		u.Checking, u.Started = true, e.checks.started
+	}
+	if !e.checks.asked.IsZero() {
+		if next := e.checks.asked.Add(checkNowEvery); e.Now().Before(next) {
+			u.CheckAgain = next
+		}
 	}
 	e.checks.mu.Unlock()
 	return u, nil

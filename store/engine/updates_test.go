@@ -2994,3 +2994,37 @@ func TestASkippedNightlyCheckIsNotedInTheList(t *testing.T) {
 		t.Errorf("the list after a skipped check: note %q, %d entries (was %d), checked %v (was %v)", u.Note, len(u.Entries), len(before.Entries), u.Checked, before.Checked)
 	}
 }
+
+type imageDateRunner struct {
+	t       *testing.T
+	image   string
+	missing string
+}
+
+func (r imageDateRunner) Run(_ context.Context, name string, args ...string) (string, error) {
+	r.t.Helper()
+	want := []string{"image", "inspect", "--format", "{{.Id}} {{json .Created}}", "--", r.image, r.missing}
+	if name != "docker" || strings.Join(args, " ") != strings.Join(want, " ") {
+		r.t.Fatalf("date lookup: %s %q", name, args)
+	}
+	return r.image + " \"2026-12-06T00:00:00.123Z\"\nNo such image", errors.New("one missing image")
+}
+
+func TestImageDatesUseOnlyImmutableIDsAndAllowMissingImages(t *testing.T) {
+	image := "sha256:" + strings.Repeat("a", 64)
+	missing := "sha256:" + strings.Repeat("b", 64)
+	e := Engine{Run: imageDateRunner{t: t, image: image, missing: missing}}
+	entries := []EntryState{
+		{Running: image, Candidate: missing},
+		{Running: "latest", Candidate: image},
+	}
+	e.setImageDates(context.Background(), entries)
+	want, err := time.Parse(time.RFC3339Nano, "2026-12-06T00:00:00.123Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entries[0].RunningCreated.Equal(want) || !entries[1].CandidateCreated.Equal(want) ||
+		!entries[0].CandidateCreated.IsZero() || !entries[1].RunningCreated.IsZero() {
+		t.Fatalf("dates don't match the images: %+v", entries)
+	}
+}

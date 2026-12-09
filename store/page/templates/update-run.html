@@ -1,0 +1,33 @@
+{{define "content"}}
+{{$run := .UpdateRun}}
+<section class="hero"{{if eq $run.State "running"}} data-update-poll="/updates/runs/{{$run.ID}}/status"{{end}}>
+<div class="hero-text">
+<h1>Update all</h1>
+<p class="lede" role="status">{{if eq $run.State "running"}}Update all is running.{{else if eq $run.State "done"}}Update all finished.{{else}}Update all stopped. Review the outcomes below.{{end}}</p>
+<p class="poll-note" data-update-poll-note role="status" hidden>Lost touch with the Store. Refresh if you need to sign in again.</p>
+<p class="note">Started {{.Zone.Date $run.Started}}{{if not $run.Ended.IsZero}} · Ended {{.Zone.Date $run.Ended}}{{end}}</p>
+</div>
+<div class="actions">
+<a class="btn btn-secondary" href="/updates">Back to Updates</a>
+{{if eq $run.State "running"}}<a class="btn btn-secondary" href="/updates/runs/{{$run.ID}}">Refresh</a>{{end}}
+</div>
+</section>
+<section class="section" aria-labelledby="run-entries">
+<h2 id="run-entries">Update outcomes</h2>
+<ul class="card update-list" role="list">
+{{range $run.Entries}}
+<li class="update-row update-outcome">
+<div class="update-entry"><h3>{{.Entry}}</h3></div>
+<div>
+{{if .Outcome}}<span class="chip{{if eq .Outcome "done"}} chip-green{{else}} chip-amber{{end}}">{{.Outcome}}</span>
+{{else if .Op}}<span class="chip chip-teal">In progress</span>
+{{else if eq $run.State "running"}}<span class="chip">Waiting</span>
+{{else}}<span class="chip">Outcome unavailable</span>{{end}}
+{{if .Reason}}<p class="note">{{sentence .Reason}}</p>{{end}}
+</div>
+{{with updateOpLink .Entry .Op}}<a class="btn btn-secondary btn-small" href="{{.}}">Steps and log</a>{{end}}
+</li>
+{{end}}
+</ul>
+</section>
+{{end}}

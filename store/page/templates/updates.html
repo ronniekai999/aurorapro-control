@@ -1,0 +1,90 @@
+{{define "content"}}
+{{$list := .Updates}}
+<section class="hero">
+<div class="hero-text">
+<h1>Updates</h1>
+{{if $list.Checked.IsZero}}<p class="lede">Check for updates to see what’s available.</p>
+{{else}}<p class="lede">Last checked {{.Zone.Date $list.Checked}}{{if eq $list.Asked "schedule"}} · Nightly check{{else if eq $list.Asked "person"}} · Manual check{{end}}</p>{{end}}
+</div>
+</section>
+
+<section class="card stack" aria-label="Update controls"{{if $list.Checking}} data-update-poll="/updates/check/status"{{else if and (gt $list.WaitMS 0) (not $list.Busy)}} data-update-cooldown="{{$list.WaitMS}}"{{end}}>
+<div class="actions">
+<form data-once method="post" action="/updates/check">
+<input type="hidden" name="token" value="{{.Token}}">
+<button type="submit" class="btn btn-secondary" data-busy="Starting check…"{{if or $list.Busy (gt $list.WaitMS 0)}} disabled{{end}}>Check now</button>
+</form>
+{{if $list.LastRun.ID}}<a class="btn btn-secondary" href="/updates/runs/{{$list.LastRun.ID}}">{{if eq $list.LastRun.State "running"}}View running update{{else}}Last Update all run{{end}}</a>{{end}}
+{{if $list.Busy}}<a class="btn btn-secondary" href="/updates">Refresh</a>{{end}}
+</div>
+{{if $list.Checking}}<p class="note" role="status"><span class="spinner spinner-small" aria-hidden="true"></span> Checking for updates. The current list stays visible until the check finishes.</p>
+<p class="poll-note" data-update-poll-note role="status" hidden>Lost touch with the Store. Refresh if you need to sign in again.</p>
+{{else if $list.Busy}}<p class="note" role="status">Update all is running.</p>
+{{else if gt $list.WaitMS 0}}<p class="note">You can check again at {{.Zone.Clock $list.CheckAgain}}.</p>{{end}}
+{{if $list.Note}}<p class="note" role="status">{{$list.Note}}</p>{{end}}
+{{if and $list.Ready (not $list.Busy) (le (len $list.Ready) $list.RunLimit)}}
+<details class="update-confirm">
+<summary class="btn btn-primary">Update all ({{len $list.Ready}})</summary>
+<p class="note">The Store updates these apps one at a time and stops the run if an update fails after it starts. Apps marked Failed last time can be retried individually.</p>
+<ul class="update-targets">
+{{range $list.Ready}}<li>{{.Name}}</li>{{end}}
+</ul>
+<form data-once method="post" action="/updates/apply-all">
+<input type="hidden" name="token" value="{{.Token}}">
+{{range $list.Ready}}
+<input type="hidden" name="entry" value="{{.Name}}">
+<input type="hidden" name="running" value="{{.Running}}">
+<input type="hidden" name="candidate" value="{{.Candidate}}">
+{{end}}
+<button type="submit" class="btn btn-primary btn-small" data-busy="Starting Update all…">Confirm Update all</button>
+</form>
+</details>
+{{else}}
+<div><button type="button" class="btn btn-primary" disabled>Update all</button></div>
+{{if gt (len $list.Ready) $list.RunLimit}}<p class="note">Update all takes up to {{$list.RunLimit}} apps at a time. Update some individually first.</p>{{end}}
+{{end}}
+</section>
+
+{{range $list.Groups}}
+<section class="section" aria-labelledby="updates-{{.ID}}">
+<h2 id="updates-{{.ID}}">{{.Label}}</h2>
+{{if .Entries}}
+<ul class="card update-list" role="list">
+{{range .Entries}}
+<li class="update-row">
+<div class="update-entry">
+<h3>{{.Name}}</h3>
+{{if gt (len .Services) 1}}<p class="note">{{range $i, $service := .Services}}{{if $i}}, {{end}}{{$service}}{{end}}</p>{{end}}
+</div>
+<div>
+<span class="chip chip-{{.Tone}}">{{.State}}</span>
+{{if .Reason}}<p class="note">{{sentence .Reason}}</p>{{end}}
+{{if .Version}}<p class="note">This app manages its own version ({{.Version}}).</p>{{end}}
+</div>
+<dl class="update-dates">
+<div><dt>Running image</dt><dd>{{if .RunningCreated.IsZero}}{{if .Running}}Date unavailable{{else}}—{{end}}{{else}}<time datetime="{{.RunningCreated.Format "2006-01-02"}}">{{.RunningCreated.Format "2 Jan 2006"}}</time>{{end}}</dd></div>
+<div><dt>Candidate image</dt><dd>{{if .CandidateCreated.IsZero}}{{if .Candidate}}Date unavailable{{else}}—{{end}}{{else}}<time datetime="{{.CandidateCreated.Format "2006-01-02"}}">{{.CandidateCreated.Format "2 Jan 2006"}}</time>{{end}}</dd></div>
+</dl>
+{{if .Action}}
+{{if $list.Busy}}<button type="button" class="btn btn-secondary btn-small" disabled>{{.Action}}</button>
+{{else}}
+<details class="update-confirm update-confirm-single">
+<summary class="btn btn-secondary btn-small">{{.Action}}<span class="sr-only"> {{.Name}}</span></summary>
+<p class="note">The Store briefly stops {{.Name}} to back up its settings and apply the update.</p>
+<form data-once method="post" action="/updates/apply">
+<input type="hidden" name="token" value="{{$.Token}}">
+<input type="hidden" name="entry" value="{{.Name}}">
+<input type="hidden" name="running" value="{{.Running}}">
+<input type="hidden" name="candidate" value="{{.Candidate}}">
+<button type="submit" class="btn btn-primary btn-small" data-busy="Starting update…">Confirm update<span class="sr-only"> for {{.Name}}</span></button>
+</form>
+</details>
+{{end}}
+{{end}}
+</li>
+{{end}}
+</ul>
+{{else}}<p class="note">No entries in this group.</p>{{end}}
+</section>
+{{end}}
+{{end}}

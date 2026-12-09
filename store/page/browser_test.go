@@ -95,6 +95,19 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		{"settings, review, install", notInstalled(), "/apps/bazarr",
 			[]string{"/apps/bazarr/review 200", "/apps/bazarr/install 303"}, []string{"Review", "Install"},
 			"/apps/bazarr/ops/" + opInstall + "/status", ""},
+		{"check for updates", &fakeEngine{}, "/updates#press=check",
+			[]string{"/updates/check 303"}, []string{"CheckUpdates"}, "", "Check for updates to see"},
+		{"an individual update", func() *fakeEngine {
+			eng := &fakeEngine{opID: opUpdateBazarr, updates: engine.Updates{Entries: []engine.EntryState{bazarrUpdate}}}
+			eng.ops = map[string]api.OpStatus{opUpdateBazarr: entryOp(opUpdateBazarr, "update", "bazarr", "running", "copied its databases")}
+			return eng
+		}(), "/updates#press=apply",
+			[]string{"/updates/apply 303"}, []string{"ApplyUpdate"}, "/apps/bazarr/ops/" + opUpdateBazarr + "/status", ""},
+		{"update all", &fakeEngine{updateID: testUpdateRun, updates: engine.Updates{
+			Entries: []engine.EntryState{bazarrUpdate},
+			Runs:    []engine.Run{{ID: testUpdateRun, State: engine.RunDone, Started: noon}},
+		}}, "/updates#press=apply-all",
+			[]string{"/updates/apply-all 303"}, []string{"ApplyAll"}, "", "Update all finished"},
 		// The undo's confirm, then the undo's page.
 		{"the undo's confirm", installedHere(), "/apps/bazarr/undo",
 			[]string{"/apps/bazarr/remove 303"}, []string{"Remove"},
@@ -238,7 +251,14 @@ var statusPathRE = regexp.MustCompile(`^/apps/[^/]+/ops/[^/]+/status$`)
 // fields (the first admin's password, twice, or the tile key), and ticks a
 // draft's two choices, as a person would.
 const pressScript = `window.addEventListener("load", function () {
-  var keys = location.hash === "#press=discard" ? ["discard"] : ["install", "remove", "tilekey", "review"];
+  var choice = location.hash.slice(7);
+  var update = location.pathname === "/updates" && ["check", "apply", "apply-all"].indexOf(choice) !== -1;
+  if (update) {
+    // A Location without a fragment inherits the original fragment.
+    if (sessionStorage.getItem("pressed-update")) return;
+    sessionStorage.setItem("pressed-update", "yes");
+  }
+  var keys = update ? [choice] : choice === "discard" ? ["discard"] : ["install", "remove", "tilekey", "review"];
   for (var i = 0; i < keys.length; i++) {
     var f = document.querySelector('form[method="post"][action$="/' + keys[i] + '"]');
     if (!f) continue;
@@ -248,6 +268,8 @@ const pressScript = `window.addEventListener("load", function () {
       if (c && !c.disabled) c.checked = true;
     });
     f.querySelectorAll('input[type="password"]').forEach(function (p) { p.value = "` + browserSecret + `"; });
+    var details = f.closest("details");
+    if (details) details.open = true;
     f.querySelector('button[type="submit"]').click();
     return;
   }

@@ -1,13 +1,13 @@
 package api
 
-// Container updates (plans/pending/container-updates.md), step 1.1: the
-// list and Check now, root's routes for now (the page's come with step 2.1,
-// Lumi's with step 3.1).
+// Container updates (plans/pending/container-updates.md): the main socket's
+// list and update actions, for root and the gated Store page.
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/engine"
@@ -45,12 +45,28 @@ func (s *Server) updates(w http.ResponseWriter, _ *http.Request) {
 	reply(w, 200, u)
 }
 
+// CheckRequest names the page's signed-in caller. Check history stores only
+// whether a person or the schedule asked for it.
+type CheckRequest struct {
+	User string `json:"user,omitempty"`
+}
+
 // checkUpdates is Check now: 202 at once, the check running in the
 // background on the engine's lifetime (tracked, so a stop waits for it as
 // for an op); 409 while an op or another check holds the engine's lock; 429
 // within 15 minutes of the last one asked for that got past its first reads
 // (engine.CheckNow).
-func (s *Server) checkUpdates(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
+	if uid, _ := r.Context().Value(callerKey{}).(int); uid != 0 {
+		var req CheckRequest
+		if err := decode(r, &req); err != nil {
+			fail(w, 400, errors.New("bad request: a check names who asked"))
+			return
+		}
+		if _, ok := s.updateCaller(w, r, req.User); !ok {
+			return
+		}
+	}
 	run, started, err := s.Engine.CheckNow()
 	var soon *engine.ErrCheckSoon
 	switch {
@@ -58,6 +74,7 @@ func (s *Server) checkUpdates(w http.ResponseWriter, _ *http.Request) {
 		fail(w, 409, err)
 		return
 	case errors.As(err, &soon):
+		w.Header().Set("Retry-After", strconv.FormatInt(int64((soon.Wait+time.Second-1)/time.Second), 10))
 		fail(w, 429, err)
 		return
 	case err != nil:
@@ -91,13 +108,24 @@ func (s *Server) Nightly(stop, ops context.Context, now func() time.Time) {
 	}
 }
 
-// ApplyRequest is an update of one entry (root's, aurora-store updates
-// apply): the image ids the caller showed, so the engine refuses when either
-// has changed since (rule 4).
+// updateCaller gets the signed-in name for the journal and rechecks the
+// page's Tinyauth gate before the engine accepts a write.
+func (s *Server) updateCaller(w http.ResponseWriter, r *http.Request, user string) (engine.Who, bool) {
+	by, err := who(r, user, true)
+	if err != nil {
+		fail(w, 400, err)
+		return engine.Who{}, false
+	}
+	return by, s.pageMayChange(w, r, by)
+}
+
+// ApplyRequest names one entry and the image IDs shown to the caller. The
+// engine refuses if either has changed since (rule 4).
 type ApplyRequest struct {
 	Name      string `json:"name"`
 	Running   string `json:"running"`
 	Candidate string `json:"candidate"`
+	User      string `json:"user,omitempty"`
 }
 
 // applyUpdate starts an update and answers once it is journaled (202, with
@@ -109,9 +137,8 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("bad request: an update names an entry and the image ids it showed"))
 		return
 	}
-	by, err := who(r, "", false)
-	if err != nil {
-		fail(w, 400, err)
+	by, ok := s.updateCaller(w, r, req.User)
+	if !ok {
 		return
 	}
 	s.start(w, func(started func(string)) error {
@@ -146,11 +173,11 @@ func (s *Server) applySettings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// UpdateAllRequest is an Update all run (step 1.4, root's: aurora-store
-// updates apply --all): each entry with the image ids the caller read from
-// the list, so an entry whose images changed since is skipped.
+// UpdateAllRequest is an Update all run: the entries and image IDs shown
+// to the caller. The engine skips entries whose images changed.
 type UpdateAllRequest struct {
 	Entries []engine.RunEntry `json:"entries"`
+	User    string            `json:"user,omitempty"`
 }
 
 // RunStarted answers a run once it's recorded.
@@ -168,9 +195,8 @@ func (s *Server) updateAll(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("bad request: Update all names the entries and the image ids it showed"))
 		return
 	}
-	by, err := who(r, "", false)
-	if err != nil {
-		fail(w, 400, err)
+	by, ok := s.updateCaller(w, r, req.User)
+	if !ok {
 		return
 	}
 	runAll := s.runAll
@@ -199,7 +225,7 @@ func (s *Server) updateAll(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(ev.err, engine.ErrBusy) {
 		code = 409
 	}
-	err = ev.err
+	err := ev.err
 	if err == nil {
 		err = errors.New("the run ended before it was recorded")
 	}

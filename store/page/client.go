@@ -18,9 +18,11 @@ import (
 // admin's password, typed at install; it asks for a review or an install of
 // a waiting draft by its draft id, with its settings and the two choices, or
 // for its discard, and for the undo of an installed draft by its App ID; and
-// it saves a key an app's tile needs. Each of those passes the signed-in
-// Tinyauth name for the record. Never an image, a path or compose text, and
-// never recover, abandon or propose, which the engine answers root only.
+// it saves a key an app's tile needs. It reads the update list and runs,
+// checks for updates, and starts updates with the entry names and image IDs
+// it displayed. Those IDs let the engine reject a stale form. The page sends
+// the signed-in Tinyauth name for the record. Recover, abandon and propose
+// remain root's on the main socket.
 // The password and the tile key go to the engine only: the page never shows,
 // logs or keeps them.
 type Engine interface {
@@ -37,6 +39,11 @@ type Engine interface {
 	SaveTileKey(ctx context.Context, app, key, user string) (op string, err error)
 	Op(ctx context.Context, id string) (api.OpStatus, error)
 	Activity(ctx context.Context) ([]engine.Op, error)
+	Updates(ctx context.Context) (engine.Updates, error)
+	CheckUpdates(ctx context.Context, user string) error
+	ApplyUpdate(ctx context.Context, req api.ApplyRequest) (string, error)
+	ApplyAll(ctx context.Context, req api.UpdateAllRequest) (string, error)
+	UpdateRun(ctx context.Context, id string) (engine.Run, error)
 }
 
 // Client is the Engine over the engine's socket.
@@ -158,4 +165,39 @@ func (c Client) Op(ctx context.Context, id string) (api.OpStatus, error) {
 func (c Client) Activity(ctx context.Context) ([]engine.Op, error) {
 	var out []engine.Op
 	return out, c.get(ctx, "/v1/activity", &out)
+}
+
+// Updates reads the checked list, including check and cooldown state.
+func (c Client) Updates(ctx context.Context) (engine.Updates, error) {
+	var out engine.Updates
+	return out, c.get(ctx, "/v1/updates", &out)
+}
+
+// CheckUpdates asks the engine to start a check in the background.
+func (c Client) CheckUpdates(ctx context.Context, user string) error {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	return c.API.Do(ctx, "POST", "/v1/updates/check", api.CheckRequest{User: user}, nil)
+}
+
+// ApplyUpdate starts a single entry's update, using the displayed image IDs.
+func (c Client) ApplyUpdate(ctx context.Context, req api.ApplyRequest) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	var out api.Started
+	return out.Op, c.API.Do(ctx, "POST", "/v1/updates/apply", req, &out)
+}
+
+// ApplyAll starts an Update all run for the displayed entries.
+func (c Client) ApplyAll(ctx context.Context, req api.UpdateAllRequest) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	var out api.RunStarted
+	return out.Run, c.API.Do(ctx, "POST", "/v1/update-all", req, &out)
+}
+
+// UpdateRun reads one Update all run and its recorded outcomes.
+func (c Client) UpdateRun(ctx context.Context, id string) (engine.Run, error) {
+	var out engine.Run
+	return out, c.get(ctx, "/v1/ops/"+url.PathEscape(id), &out)
 }

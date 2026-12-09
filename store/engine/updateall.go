@@ -19,9 +19,9 @@ import (
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
-// maxRunEntries bounds a run's list: twice the Store's update list today
+// MaxRunEntries bounds a run's list: twice the Store's update list today
 // (TestEveryEntryNameIsOneARunTakes keeps that room).
-const maxRunEntries = 64
+const MaxRunEntries = 64
 
 // reasonStopping is an entry's reason when the engine's stop ended the run
 // before it.
@@ -114,8 +114,8 @@ func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks R
 			e.noteNightlySkipped(at)
 		}
 	}()
-	if len(list) > maxRunEntries {
-		return Run{}, fmt.Errorf("a run takes at most %d entries", maxRunEntries)
+	if len(list) > MaxRunEntries {
+		return Run{}, fmt.Errorf("a run takes at most %d entries", MaxRunEntries)
 	}
 	for _, w := range list {
 		// The run's record holds each name: never the caller's own text.

@@ -36,6 +36,8 @@ type fakeEngine struct {
 	activity []engine.Op
 	drafts   []engine.DraftView
 	draftErr error // Drafts' own (after err)
+	updates  engine.Updates
+	updateID string
 	ops      map[string]api.OpStatus
 	seq      map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
 	review   *engine.Review            // nil: a passing review of what was asked
@@ -51,6 +53,8 @@ type fakeEngine struct {
 
 type sent struct {
 	Method, App string
+	Update      api.ApplyRequest
+	UpdateAll   *api.UpdateAllRequest
 	Settings    catalog.Settings
 	Hash, User  string
 	Password    string          // an install's

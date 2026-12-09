@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -166,13 +167,12 @@ func (s *Server) routes() []route {
 		{"POST /v1/propose", false, s.propose}, // root's; Lumi's comes over the proposer's socket (propose.go)
 		{"GET /v1/drafts", true, s.drafts},     // the page lists the waiting ones (Store drafts 1.6)
 		{"POST /v1/discard", true, s.discard},  // the page's Discard (Store drafts 1.7)
-		// Container updates: root's until the page's tab (step 2.1) marks them.
-		{"GET /v1/updates", false, s.updates},
-		{"POST /v1/updates/check", false, s.checkUpdates},
-		{"POST /v1/updates/apply", false, s.applyUpdate},
+		{"GET /v1/updates", true, s.updates},
+		{"POST /v1/updates/check", true, s.checkUpdates},
+		{"POST /v1/updates/apply", true, s.applyUpdate},
 		{"POST /v1/updates/apply-settings", false, s.applySettings},
-		{"POST /v1/update-all", false, s.updateAll}, // step 1.4; the page's comes with step 2.1
-		{"GET /v1/recover", false, s.lastRecover},   // the last recover's start, end and problems
+		{"POST /v1/update-all", true, s.updateAll},
+		{"GET /v1/recover", false, s.lastRecover}, // the last recover's start, end and problems
 	}
 }
 
@@ -241,7 +241,7 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 
 // who is who a request comes from, for the record: root, or the page with
 // the name it passed. Only a page's install, remove, discard or tile key
-// (need) must name one.
+// or update (need) must name one.
 func who(r *http.Request, user string, need bool) (engine.Who, error) {
 	if user != "" && !engine.ValidName(user) {
 		return engine.Who{}, errors.New("the user name must be 1 to 64 letters, digits and ._@-")
@@ -265,9 +265,10 @@ type apiError struct {
 
 // Error is an error the engine answered with.
 type Error struct {
-	Status  int
-	Reason  string // ReasonPageOff, a draft's (engine.ReasonDraft*), or ""
-	Message string
+	Status     int
+	Reason     string // ReasonPageOff, a draft's (engine.ReasonDraft*), or ""
+	Message    string
+	RetryAfter time.Duration // the engine's Retry-After delay, when present
 }
 
 // draftFail answers a draft's refusal with its reason: 400 for a draft that
@@ -478,6 +479,14 @@ func (s *Server) start(w http.ResponseWriter, run func(started func(string)) err
 	case id := <-startedCh:
 		reply(w, 202, Started{Op: id})
 	case err := <-errCh:
+		// An op that reached its journal may have finished before the
+		// caller read either channel. Its ID is still the answer.
+		select {
+		case id := <-startedCh:
+			reply(w, 202, Started{Op: id})
+			return
+		default:
+		}
 		if draftFail(w, err) {
 			return
 		}
@@ -1062,7 +1071,8 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) error
 	if resp.StatusCode >= 300 {
 		var e apiError
 		if json.Unmarshal(b, &e) == nil && e.Error != "" {
-			return &Error{Status: resp.StatusCode, Reason: e.Reason, Message: e.Error}
+			delay, _ := strconv.ParseUint(resp.Header.Get("Retry-After"), 10, 32)
+			return &Error{Status: resp.StatusCode, Reason: e.Reason, Message: e.Error, RetryAfter: time.Duration(delay) * time.Second}
 		}
 		return &Error{Status: resp.StatusCode, Message: fmt.Sprintf("the engine answered %d", resp.StatusCode)}
 	}

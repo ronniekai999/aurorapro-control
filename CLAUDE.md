@@ -64,9 +64,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (their list, with each one's proposer: Lumi or the command line, never a Tinyauth name;
   step 1.6; an update op without its copies' and folders' record, their names, owners,
   modes and hashes, which only root's answer carries); and to save a key an app's tile
-  needs. With each review, install, remove,
-  discard or tile key it passes the signed-in Tinyauth name, for the record only. It
-  never sends an image, a path or compose text. The password
+  needs. It reads the update list and Update all runs, checks for updates, and starts
+  updates for the entries it displayed. Each update sends the entry's name and the
+  displayed running and candidate image IDs. The engine checks those IDs against the
+  current state and chooses the image itself. With each review, install, remove,
+  discard, tile key or update action it passes the signed-in Tinyauth name for the
+  record only. It sends no file paths or Compose text. The password
   is one secret, sent only for an app whose catalog entry asks for it (`FirstLogin`), and
   only when the engine's review asks for it: its settings folder is new, or holds no
   database yet (step 3.1), or holds one the journal doesn't vouch for (`firstAdminMade`,

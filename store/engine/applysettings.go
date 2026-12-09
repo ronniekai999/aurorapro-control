@@ -583,7 +583,9 @@ func (e *Engine) recheckEntry(ctx context.Context, name string) {
 	if i >= 0 {
 		previous = u.Entries[i]
 	}
-	s := e.checkEntry(ctx, ent, previous, &pullRoom{e: e})
+	entries := []EntryState{e.checkEntry(ctx, ent, previous, &pullRoom{e: e})}
+	e.setImageDates(ctx, entries)
+	s := entries[0]
 	if e.stopping() {
 		e.logf("", "! %s: the engine is stopping, so the update list wasn't read again; the next check reads it", name)
 		return

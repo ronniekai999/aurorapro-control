@@ -620,7 +620,7 @@ func TestARunChecksTheJournalBeforeEachEntry(t *testing.T) {
 // anything is recorded, so its record never carries the caller's text.
 func TestUpdateAllRefusesNamesThatArentEntryNames(t *testing.T) {
 	e, _, _ := runFixture(t, "homepage")
-	long := make([]RunEntry, maxRunEntries+1)
+	long := make([]RunEntry, MaxRunEntries+1)
 	for i := range long {
 		long[i] = RunEntry{Name: fmt.Sprintf("app%d", i)}
 	}
@@ -853,8 +853,8 @@ func TestEveryEntryNameIsOneARunTakes(t *testing.T) {
 			t.Errorf("%q", ent.Name)
 		}
 	}
-	if len(ents) > maxRunEntries/2 {
-		t.Errorf("%d entries: the bound (%d) has too little room", len(ents), maxRunEntries)
+	if len(ents) > MaxRunEntries/2 {
+		t.Errorf("%d entries: the bound (%d) has too little room", len(ents), MaxRunEntries)
 	}
 }
 

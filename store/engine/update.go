@@ -1002,6 +1002,7 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 		if s.Name != op.App {
 			continue
 		}
+		dates := map[string]time.Time{s.Running: s.RunningCreated, s.Candidate: s.CandidateCreated}
 		switch state {
 		case StateCurrent:
 			s.State, s.Reason, s.Running = StateCurrent, "", run.Candidate
@@ -1030,6 +1031,7 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 				s.State = StateFailed
 			}
 		}
+		s.RunningCreated, s.CandidateCreated = dates[s.Running], dates[s.Candidate]
 		return e.writeUpdates(u)
 	}
 	return nil
