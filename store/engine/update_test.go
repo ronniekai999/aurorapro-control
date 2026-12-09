@@ -141,6 +141,9 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		var names []string
 		for _, id := range args[1:] {
 			n := d.containerName(id)
+			if d.failStop[n] {
+				return "Docker couldn't stop " + n, errors.New("exit 1"), true
+			}
 			c, ok := d.containers[n]
 			if !ok {
 				return noSuch()
@@ -1855,8 +1858,8 @@ func leftForAPerson(t *testing.T, e *Engine, d *updDocker, op Op, lines []string
 			}
 		}
 		got, _, _ := e.OpByID(op.ID)
-		if got.State != "rollback_failed" || len(got.Update.SetAside) != 0 || got.Update.Restored != nil {
-			t.Errorf("%s: %s, set aside %v, restored %v", when, got.State, got.Update.SetAside, got.Update.Restored)
+		if got.State != "rollback_failed" || !got.Update.UncopiedLeftStopped || len(got.Update.SetAside) != 0 || got.Update.Restored != nil {
+			t.Errorf("%s: %s, stopped %v, set aside %v, restored %v", when, got.State, got.Update.UncopiedLeftStopped, got.Update.SetAside, got.Update.Restored)
 		}
 		if d.image("example.com/sonarr:latest") != iid("e") || d.image(op.Update.Rollback) == iid("e") {
 			t.Errorf("%s: the reference names %s, the rollback tag %s", when, d.image("example.com/sonarr:latest"), d.image(op.Update.Rollback))
@@ -1876,6 +1879,82 @@ func leftForAPerson(t *testing.T, e *Engine, d *updDocker, op Op, lines []string
 		if strings.Contains(c, "docker start") || strings.Contains(c, " up ") {
 			t.Errorf("a recover ran %s", c)
 		}
+	}
+}
+
+func TestAnUncopiedUpdateRecordsOnlyAConfirmedStop(t *testing.T) {
+	e, d, _ := updFixture(t)
+	ctx := context.Background()
+	entry, ok, err := e.Entry("sonarr")
+	if err != nil || !ok {
+		t.Fatalf("find sonarr: %v", err)
+	}
+	op, err := e.newOp("update", "sonarr", catalog.Settings{}, Root)
+	must(t, err)
+	op.Update = &UpdateRun{Entry: entry, Running: d.container("sonarr").id, NewRan: true,
+		Containers: map[string]string{"sonarr": d.container("sonarr").inspectID("sonarr"), "sonarr4k": d.container("sonarr4k").inspectID("sonarr4k")}}
+	op.Undo = []Undo{{Kind: "put_back", App: "sonarr"}}
+	d.failStop = map[string]bool{"sonarr": true}
+
+	check := func(stopped bool, want string) {
+		t.Helper()
+		stored, ok, err := e.OpByID(op.ID)
+		if err != nil || !ok {
+			t.Fatalf("read the op: %v", err)
+		}
+		if stored.State != "rollback_failed" || stored.Update.ConfirmedUncopiedStop() != stopped ||
+			!strings.Contains(strings.Join(stored.Left, " "), want) || d.container("sonarr").running == stopped {
+			t.Fatalf("state %s, confirmed stop %v, sonarr running %v, left %q", stored.State,
+				stored.Update.UncopiedLeftStopped, d.container("sonarr").running, stored.Left)
+		}
+		activity, err := e.Activity(1)
+		if err != nil || len(activity) != 1 || activity[0].Update.ConfirmedUncopiedStop() != stopped ||
+			!strings.Contains(strings.Join(activity[0].Left, " "), want) {
+			t.Fatalf("activity didn't report the current outcome: %+v, %v", activity, err)
+		}
+	}
+	if err := e.rollback(ctx, op, errors.New("update stopped before copying")); err == nil {
+		t.Fatal("the stop failure was not reported")
+	}
+	check(false, "its containers couldn't be stopped")
+
+	d.failStop = nil
+	if errs := e.RecoverNow(ctx); len(errs) != 1 {
+		t.Fatalf("recover: %v", errs)
+	}
+	check(true, "Verify the containers are still stopped")
+
+	d.mu.Lock()
+	c := d.containers["sonarr"]
+	c.running = true
+	d.containers["sonarr"] = c
+	d.failStop = map[string]bool{"sonarr": true}
+	d.mu.Unlock()
+	e.failSave = func(*Op) error { return errors.New("journal is read-only") }
+	if errs := e.RecoverNow(ctx); len(errs) != 1 {
+		t.Fatalf("recover after sonarr restarted: %v", errs)
+	}
+	check(false, "journal is read-only")
+	e.failSave = nil
+	if errs := e.RecoverNow(ctx); len(errs) != 1 {
+		t.Fatalf("recover after the journal is writable: %v", errs)
+	}
+	check(false, "its containers couldn't be stopped")
+}
+
+func TestAnUncopiedUpdateCannotConfirmAnEmptyServiceList(t *testing.T) {
+	e, d, _ := updFixture(t)
+	op, err := e.newOp("update", "sonarr", catalog.Settings{}, Root)
+	must(t, err)
+	op.Update = &UpdateRun{Entry: UpdateEntry{Copies: CopyRow{Files: []string{"sonarr.db"}}}, NewRan: true}
+	op.Undo = []Undo{{Kind: "put_back", App: "sonarr"}}
+	if err := e.rollback(context.Background(), op, errors.New("update stopped before copying")); err == nil ||
+		!strings.Contains(err.Error(), "couldn't be verified from the update journal") {
+		t.Fatalf("rollback: %v", err)
+	}
+	stored, ok, err := e.OpByID(op.ID)
+	if err != nil || !ok || stored.Update.UncopiedLeftStopped || !d.container("sonarr").running {
+		t.Fatalf("rollback changed its status or stopped the container: %+v, %v", stored, err)
 	}
 }
 

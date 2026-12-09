@@ -48,10 +48,29 @@ const newRanWords = "the new version ran before its copies were complete, so the
 
 // NewRanUncopied says the new version ran on the entry's files before their
 // copies were complete (rule 5.1): its put-back never starts the old version
-// on them, and ends rollback_failed for a person, who abandons the op
-// (leaveNewRan). The page gives abandon, not recover, then.
+// on them. It advises setting the op aside only once leaveNewRan verifies
+// that the containers are stopped.
 func (r *UpdateRun) NewRanUncopied() bool {
 	return r != nil && r.NewRan && !r.CopiesComplete && !r.Entry.Copies.empty()
+}
+
+// ConfirmedUncopiedStop is evidence for the page's set-aside instructions.
+func (r *UpdateRun) ConfirmedUncopiedStop() bool {
+	return r.NewRanUncopied() && r.UncopiedLeftStopped && r.hasUncopiedStopTargets()
+}
+
+func (r *UpdateRun) hasUncopiedStopTargets() bool {
+	if len(r.Entry.Services) == 0 || len(r.Entry.Services) != len(r.Containers) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, svc := range r.Entry.Services {
+		if !catalogTagRE.MatchString(svc) || idLike(svc) || r.Containers[svc] == "" || seen[svc] {
+			return false
+		}
+		seen[svc] = true
+	}
+	return true
 }
 
 // leaveNewRan ends a put-back whose new version ran on files with no
@@ -62,19 +81,33 @@ func (r *UpdateRun) NewRanUncopied() bool {
 // reference still names what last ran on its files, and the rollback tag the
 // old image; and the op ends rollback_failed, for a person.
 func (e *Engine) leaveNewRan(ctx context.Context, op *Op) error {
-	for _, svc := range op.Update.Entry.Services {
+	run := op.Update
+	if !run.hasUncopiedStopTargets() {
+		return fixedErr("its containers couldn't be verified from the update journal; read the operation on the server before changing its state")
+	}
+	for _, svc := range run.Entry.Services {
 		c, ok, err := e.live(ctx, svc)
 		if err != nil {
 			return err
 		}
 		if ok && c.Running {
-			if _, err := e.Run.Run(ctx, "docker", "stop", svc); err != nil {
+			if _, err := e.Run.Run(ctx, "docker", "stop", c.ID); err != nil {
 				return fixedErr("the new version ran on its files before their copies were complete, and its containers couldn't be stopped: stop them by hand")
 			}
 		}
 	}
+	for _, svc := range run.Entry.Services {
+		c, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if ok && c.Running {
+			return fixedErr("a container is still running on files without complete copies: stop it by hand before running recover")
+		}
+	}
+	run.UncopiedLeftStopped = true
 	e.logf(op.ID, "✗ %s: its containers are left stopped", newRanWords)
-	return fixedErr(fmt.Sprintf("the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Run aurora-store abandon %s, then start the new version (its reference still names it) or put back your own backup of its files", op.ID))
+	return fixedErr(fmt.Sprintf("the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Verify the containers are still stopped before running aurora-store abandon %s, then start the new version (its reference still names it) or put back your own backup of its files", op.ID))
 }
 
 // pass is one run of rules 5.1 to 5.3: what it restored, and whether it
@@ -90,6 +123,13 @@ func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
 	run := op.Update
 	if run == nil {
 		return errors.New("the operation has no update record")
+	}
+	if run.UncopiedLeftStopped {
+		// Clear the last attempt's evidence before a retry can fail or stop.
+		run.UncopiedLeftStopped = false
+		if err := e.save(op); err != nil {
+			return err
+		}
 	}
 	ent := run.Entry
 	if gate := e.tinyauthGate(ent); gate != nil {
