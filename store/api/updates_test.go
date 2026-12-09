@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -299,6 +300,241 @@ func TestAnOpRecoverPutsBackReadsAsRunningMeanwhile(t *testing.T) {
 	srv.Wait()
 	if err := c.Do(ctx, "GET", "/v1/ops/"+id, nil, &st); err != nil || st.State != "rolled_back" {
 		t.Fatalf("after recover: %s %v", st.State, err)
+	}
+}
+
+// Update all through the API (step 1.4): root's alone until the page's tab,
+// its body checked, 202 with the run's id once it's recorded, and the run's
+// record from GET /v1/ops/{id} (the page may read it there).
+func TestTheUpdateAllRouteStartsARunAndAnswersIt(t *testing.T) {
+	release := make(chan struct{})
+	c, _, srv, uid := setupAs(t, slowProbe{release: release})
+	ctx := context.Background()
+	var ae *Error
+	uid.Store(pageUID)
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, nil); !errors.As(err, &ae) || ae.Status != 403 {
+		t.Fatalf("the page can't start a run before step 2.1: %v", err)
+	}
+	uid.Store(0)
+	if err := c.Do(ctx, "POST", "/v1/update-all", struct{ Entries int }{1}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("a bad body: %v", err)
+	}
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("an empty list: %v", err)
+	}
+	var started RunStarted
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "nothing-like-it"}}}, &started); err != nil || !engine.IsRunID(started.Run) {
+		t.Fatalf("a run: %+v %v", started, err)
+	}
+	srv.Wait()
+	uid.Store(pageUID)
+	var r engine.Run
+	if err := c.Do(ctx, "GET", "/v1/ops/"+started.Run, nil, &r); err != nil || r.ID != started.Run || r.Kind != "update_all" || r.State != "done" ||
+		len(r.Entries) != 1 || r.Entries[0].Outcome != engine.OutcomeSkipped {
+		t.Fatalf("the run's record: %+v %v", r, err)
+	}
+	if err := c.Do(ctx, "GET", "/v1/ops/20261208T031700123456789-update_all", nil, &r); !errors.As(err, &ae) || ae.Status != 404 {
+		t.Fatalf("a run that isn't there: %v", err)
+	}
+	// An install holding the engine's lock (its probe waits): 409, and no
+	// run is recorded.
+	uid.Store(0)
+	var rv engine.Review
+	if err := c.Do(ctx, "POST", "/v1/review", Request{App: "bazarr"}, &rv); err != nil {
+		t.Fatal(err)
+	}
+	var started2 Started
+	if err := c.Do(ctx, "POST", "/v1/install", Request{App: "bazarr", Settings: &rv.Settings, Hash: rv.Hash}, &started2); err != nil {
+		t.Fatal(err)
+	}
+	err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "nothing-like-it"}}}, nil)
+	close(release)
+	srv.Wait()
+	if !errors.As(err, &ae) || ae.Status != 409 {
+		t.Fatalf("while an install runs: %v", err)
+	}
+}
+
+// A run's ops read as running in Activity while the run holds them, and as
+// interrupted once it doesn't (the hooks the run gets register each with the
+// API's set of running ops, as start does).
+func TestARunsOpsReadAsRunningInActivityWhileTheRunHoldsThem(t *testing.T) {
+	c, e, srv, _ := setupAs(t, nil)
+	ctx := context.Background()
+	const id = "20261208T031700123456789-update-sonarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	op := `{"id":"` + id + `","kind":"update","app":"sonarr","state":"running","run":"20261208T031700000000000-update_all","undo":[]}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func() string {
+		var ops []engine.Op
+		if err := c.Do(ctx, "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 {
+			t.Fatalf("activity: %v %+v", err, ops)
+		}
+		if ops[0].Run == "" {
+			t.Error("Activity doesn't say it's a run's")
+		}
+		return ops[0].State
+	}
+	hooks := srv.runHooks(func(string) {})
+	hooks.OpStarted(id)
+	if got := read(); got != "running" {
+		t.Errorf("while the run holds it: %s", got)
+	}
+	hooks.OpEnded(id)
+	if got := read(); got != "interrupted" {
+		t.Errorf("once it doesn't: %s", got)
+	}
+	// An op left unfinished refuses a run before it starts: 400, not busy.
+	var ae *Error
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, nil); !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "wasn't finished") {
+		t.Fatalf("with an op unfinished: %v", err)
+	}
+	srv.Wait()
+}
+
+// The route hands the run hooks that hold each op while it runs: Activity,
+// read in the middle of a run, reads the run's op as running, and once the
+// run lets it go (its record still saying running) as interrupted.
+func TestActivityInTheMiddleOfARunReadsItsOpRunning(t *testing.T) {
+	c, e, srv, _ := setupAs(t, nil)
+	ctx := context.Background()
+	const run, id = "20261208T031700000000000-update_all", "20261208T031700123456789-update-sonarr"
+	dir := filepath.Join(e.StateDir, "journal", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	op := `{"id":"` + id + `","kind":"update","app":"sonarr","state":"running","run":"` + run + `","undo":[]}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held, release := make(chan struct{}), make(chan struct{})
+	srv.runAll = func(_ context.Context, _ []engine.RunEntry, _ engine.Who, h engine.RunHooks) (engine.Run, error) {
+		h.Started(run)
+		h.OpStarted(id)
+		close(held)
+		<-release
+		h.OpEnded(id)
+		return engine.Run{ID: run, State: engine.RunDone}, nil
+	}
+	read := func() string {
+		var ops []engine.Op
+		if err := c.Do(ctx, "GET", "/v1/activity", nil, &ops); err != nil || len(ops) != 1 {
+			t.Fatalf("activity: %v %+v", err, ops)
+		}
+		return ops[0].State
+	}
+	var started RunStarted
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, &started); err != nil || started.Run != run {
+		t.Fatalf("%+v %v", started, err)
+	}
+	<-held
+	if got := read(); got != "running" {
+		t.Errorf("in the middle of the run: %s", got)
+	}
+	close(release)
+	srv.Wait()
+	if got := read(); got != "interrupted" {
+		t.Errorf("once the run let it go: %s", got)
+	}
+}
+
+// A run that ends before the handler reads its start is still answered 202
+// with its id, never as refused (both channels ready: Go picks at random).
+func TestARunThatEndsAtOnceIsStillAnsweredStarted(t *testing.T) {
+	c, _, srv, _ := setupAs(t, nil)
+	const run = "20261208T031700000000000-update_all"
+	srv.runAll = func(_ context.Context, _ []engine.RunEntry, _ engine.Who, h engine.RunHooks) (engine.Run, error) {
+		h.Started(run)
+		return engine.Run{ID: run, State: engine.RunDone}, nil
+	}
+	for i := 0; i < 50; i++ {
+		var started RunStarted
+		if err := c.Do(context.Background(), "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, &started); err != nil || started.Run != run {
+			t.Fatalf("try %d: %+v %v", i, started, err)
+		}
+		srv.Wait()
+	}
+}
+
+func TestUpdatePutBackShowsInStatusBeforeTheJournalRecordsTheError(t *testing.T) {
+	root := t.TempDir()
+	e := engine.New(root, root, fakeRun{}, nil)
+	logs := &LogBook{Dir: filepath.Join(root, "journal")}
+	gate := &Gate{}
+	gate.Set(nil)
+	uid := 0
+	srv := &Server{Engine: e, Ctx: context.Background(), Logs: logs, PageUID: pageUID, Gate: gate,
+		Peer: func(*http.Request) (int, error) { return uid, nil }}
+	t.Cleanup(srv.Wait)
+	handler := srv.Handler()
+	read := func(path string, out any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, w.Code, w.Body.String())
+		}
+		if err := json.NewDecoder(w.Body).Decode(out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "20261208T031700123456789-update-sonarr"
+	dir := filepath.Join(logs.Dir, id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	op := `{"id":"` + id + `","kind":"update","app":"sonarr","state":"running"}`
+	if err := os.WriteFile(filepath.Join(dir, "op.json"), []byte(op), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	var let sync.Once
+	letGo := func() { let.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	e.Log = func(op, line string) {
+		logs.Append(op, line)
+		if op == id && line == "→ putting things back" {
+			close(reached)
+			<-release
+		}
+	}
+
+	path := "/v1/ops/" + id
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("POST", "/v1/recover", nil))
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("POST /v1/recover: %d %s", w.Code, w.Body.String())
+	}
+	select {
+	case <-reached:
+	case <-time.After(10 * time.Second):
+		t.Fatal("recover never reached the update's put-back")
+	}
+
+	uid = pageUID
+	var during OpStatus
+	read(path, &during)
+	if during.State != "running" || !during.PuttingBack || during.Error != "" {
+		t.Fatalf("while recover starts putting back: %+v", during)
+	}
+	var ops []engine.Op
+	read("/v1/activity", &ops)
+	if len(ops) != 1 || !ops[0].PuttingBack {
+		t.Fatalf("activity while recover starts putting back: %+v", ops)
+	}
+
+	letGo()
+	srv.Wait()
+	var after OpStatus
+	read(path, &after)
+	if after.State != "rolled_back" || after.PuttingBack || after.Error == "" {
+		t.Fatalf("after recover: %+v", after)
 	}
 }
 

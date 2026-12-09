@@ -192,6 +192,8 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return last + "\n", nil, true
 	case args[0] == "compose" && hasArg(args, "up"):
 		return d.composeUp(args)
+	case args[0] == "compose" && hasArg(args, "run"):
+		return d.composeRun(args)
 	case args[0] == "ps" && len(args) > 3 && strings.HasPrefix(args[3], "name=_"):
 		svc := strings.TrimSuffix(strings.TrimPrefix(args[3], "name=_"), "$")
 		var names []string
@@ -232,6 +234,74 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return "", nil, true
 	}
 	return "", nil, false
+}
+
+// exitStatus is a command's exit status as system.Exec's error carries it
+// (*exec.ExitError's ExitCode); the fake's other failures carry none.
+type exitStatus int
+
+func (s exitStatus) Error() string { return "exit status " + strconv.Itoa(int(s)) }
+func (s exitStatus) ExitCode() int { return int(s) }
+
+// composeRun is compose's run --rm --no-deps -T --pull=never --entrypoint
+// /bin/sh <service> -c <validateScript>, Caddy's validate (step 1.3): it
+// refuses (the script's validateRefused, as caddy validate's exit 1 makes it)
+// when the image it runs, the one its compose files (or a scratch override of
+// the engine's) name, is in refuses. Compose's own errors exit 1.
+func (d *updDocker) composeRun(args []string) (string, error, bool) {
+	run := slices.Index(args, "run")
+	rest := args[run+1:]
+	entrypoint := ""
+	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+		switch rest[0] {
+		case "--pull=never", "--rm", "--no-deps", "-T":
+		case "--entrypoint":
+			if len(rest) < 2 {
+				return "--entrypoint needs a value", exitStatus(1), true
+			}
+			entrypoint, rest = rest[1], rest[1:]
+		default:
+			return "unexpected flag " + rest[0], exitStatus(1), true
+		}
+		rest = rest[1:]
+	}
+	if !hasArg(args[run:], "--pull=never") {
+		return "compose run without --pull=never: it may pull", exitStatus(1), true
+	}
+	if len(rest) == 0 {
+		return "no service", exitStatus(1), true
+	}
+	if entrypoint != "/bin/sh" || len(rest) != 3 || rest[1] != "-c" || rest[2] != validateScript {
+		return "not Caddy's validate in its shell", exitStatus(1), true
+	}
+	image, err := validateImage(args[:run])
+	if err != nil {
+		return "", err, true
+	}
+	if !strings.HasPrefix(image, "sha256:") || !d.known(image) {
+		return "validate needs a known immutable image", exitStatus(1), true
+	}
+	if d.refuses[image] {
+		return "Error: adapting config using caddyfile: something", exitStatus(validateRefused), true
+	}
+	return "Valid configuration\n", nil, true
+}
+
+func validateImage(args []string) (string, error) {
+	for i, a := range args {
+		if a == "-f" && strings.Contains(args[i+1], string(filepath.Separator)+"compose-") {
+			b, err := os.ReadFile(args[i+1])
+			if err != nil {
+				return "", err
+			}
+			for _, l := range strings.Split(string(b), "\n") {
+				if v, ok := strings.CutPrefix(l, "    image: "); ok {
+					return strconv.Unquote(v)
+				}
+			}
+		}
+	}
+	return "", errors.New("validate has no image override")
 }
 
 func (c updContainer) inspectID(name string) string {
@@ -390,6 +460,7 @@ type updProbe struct {
 	calls   []string
 	answer  func(addr, path string) error // nil: every app answers 200
 	version string                        // what Plex's /identity reports
+	guard   func(host, path string) error // nil: Tinyauth guards every path asked (step 1.3)
 }
 
 func (p *updProbe) Health(ctx context.Context, port int, path string) error {
@@ -643,9 +714,6 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 				d.mu.Unlock()
 			},
 			want: "isn't running"},
-		{name: "plumbing waits for its probes",
-			run:  func(s EntryState) (string, string, string) { return "caddy", s.Running, s.Candidate },
-			want: string(errLaterProbes)},
 		{name: "a name not on the list",
 			run:  func(s EntryState) (string, string, string) { return "lumi", s.Running, s.Candidate },
 			want: "isn't on the Store's update list"},
@@ -656,9 +724,6 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 				d.mu.Unlock()
 			},
 			want: "changed since"},
-		{name: "monitoring waits for its probes",
-			run:  func(s EntryState) (string, string, string) { return "autokuma", s.Running, s.Candidate },
-			want: string(errLaterProbes)},
 		{name: "what to copy isn't known",
 			set: func(e *Engine, _ *updDocker, _ *updProbe) {
 				// An installed draft whose draft file is gone: no catalog
@@ -761,6 +826,139 @@ func TestACrashAfterTheRecreateIsPutBackByRecover(t *testing.T) {
 	if after := stateOf(t, e, "homepage"); after.State != StateUpdate || after.Failed != "" {
 		t.Errorf("a crash isn't the image's fault: %+v", after)
 	}
+}
+
+// A put-back's record names its cause from before its first undo: the page
+// and aurora-store status read the journal, and a put-back that saves
+// nothing before its probe (an entry with nothing to copy, Homepage) read as
+// the update itself, its error empty, until it ended (PR #51's review, round
+// 3). Live and in recover alike; a save that fails then never stops it.
+func TestAPutBacksRecordNamesItsCauseFromItsFirstUndo(t *testing.T) {
+	// midPutBack reads the op's record each time the old version is probed
+	// (the put-back's wait: rule 4.1's probe comes before the op exists).
+	midPutBack := func(e *Engine, d *updDocker, p *updProbe, oldID string, id *string) *[]Op {
+		seen := &[]Op{}
+		p.answer = func(string, string) error {
+			if d.container("homepage").id == iid("e") {
+				return errors.New("answered 500")
+			}
+			if d.container("homepage").id == oldID && *id != "" {
+				got, ok, err := e.OpByID(*id)
+				if err != nil || !ok {
+					return fmt.Errorf("the op can't be read: %v", err)
+				}
+				*seen = append(*seen, got)
+			}
+			return nil
+		}
+		return seen
+	}
+	putBackRead := func(t *testing.T, seen []Op, cause string) {
+		t.Helper()
+		if len(seen) == 0 {
+			t.Fatal("the put-back's probe never ran")
+		}
+		for _, got := range seen {
+			if got.State != "running" || !strings.Contains(got.Error, cause) {
+				t.Errorf("mid put-back the journal says %s, error %q", got.State, got.Error)
+			}
+		}
+	}
+	t.Run("live, an entry with nothing to copy", func(t *testing.T) {
+		e, d, p, oldID := updateFixture(t)
+		var id string
+		seen := midPutBack(e, d, p, oldID, &id)
+		s := stateOf(t, e, "homepage")
+		op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, func(opID string) { id = opID })
+		if err == nil || op.State != "rolled_back" {
+			t.Fatalf("update: %v (%s)", err, op.State)
+		}
+		putBackRead(t, *seen, "answered 500")
+	})
+	t.Run("recover, of an update the engine went down during", func(t *testing.T) {
+		e, d, p, oldID := updateFixture(t)
+		e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+		s := stateOf(t, e, "homepage")
+		op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+		if !errors.Is(err, errCrash) || op.State != "running" {
+			t.Fatalf("update: %v (%s)", err, op.State)
+		}
+		if got, _, _ := e.OpByID(op.ID); got.Error != "" {
+			t.Fatalf("the crash left an error: %q", got.Error)
+		}
+		e.crash = nil
+		id := op.ID
+		seen := midPutBack(e, d, p, oldID, &id)
+		if errs := e.RecoverWith(context.Background(), RecoverOpts{}); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+		putBackRead(t, *seen, "the engine stopped during update homepage")
+		if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+			t.Errorf("recover ends it %s", got.State)
+		}
+	})
+	// A crash during a live put-back that followed a failed probe: recover
+	// finishes it, and the candidate reads failed last time, as it does when
+	// a stop ends the put-back's wait, and when a restore saved the record
+	// first. Before, an entry with nothing to copy had saved neither its
+	// error nor that its candidate failed, and read update.
+	t.Run("a crash mid put-back, after a failed probe", func(t *testing.T) {
+		e, d, p, oldID := updateFixture(t)
+		failNew(p, d, "homepage")
+		e.crash = func(step string) bool { return step == "put back: compose" }
+		s := stateOf(t, e, "homepage")
+		op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+		if !errors.Is(err, errCrash) {
+			t.Fatalf("update: %v (%s)", err, op.State)
+		}
+		got, _, _ := e.OpByID(op.ID)
+		if got.State != "running" || !strings.Contains(got.Error, "answered 500") || got.Update == nil || !got.Update.Failed {
+			t.Fatalf("the crash left %s, error %q, update %+v", got.State, got.Error, got.Update)
+		}
+		e.crash = nil
+		if errs := e.Recover(context.Background()); len(errs) != 0 {
+			t.Fatalf("recover: %v", errs)
+		}
+		if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" || !strings.Contains(got.Error, "answered 500") {
+			t.Errorf("recover ends it %s, error %q", got.State, got.Error)
+		}
+		if c := d.container("homepage"); c.id != oldID || !c.running {
+			t.Errorf("homepage runs %s", c.id)
+		}
+		if after := stateOf(t, e, "homepage"); after.State != StateFailed {
+			t.Errorf("its probe failed before the crash: %+v", after)
+		}
+	})
+	t.Run("a save that fails then never stops the put-back", func(t *testing.T) {
+		e, d, p, oldID := updateFixture(t)
+		lines := logLines(e)
+		failNew(p, d, "homepage")
+		failed := false
+		e.failSave = func(o *Op) error {
+			if o.Error != "" && !failed {
+				failed = true // the first save with its cause: the one before the first undo
+				return errors.New("no space left on device")
+			}
+			return nil
+		}
+		s := stateOf(t, e, "homepage")
+		op, err := e.Update(context.Background(), "homepage", s.Running, s.Candidate, Root, nil)
+		if !failed {
+			t.Fatal("no save had its cause")
+		}
+		if err == nil || op.State != "rolled_back" {
+			t.Fatalf("update: %v (%s)", err, op.State)
+		}
+		if got, _, _ := e.OpByID(op.ID); got.State != "rolled_back" {
+			t.Errorf("the journal says %s", got.State)
+		}
+		if c := d.container("homepage"); c.id != oldID || !c.running {
+			t.Errorf("homepage runs %s", c.id)
+		}
+		if !hasLine(*lines, "couldn't record that it's putting things back") {
+			t.Errorf("the failed save isn't logged: %v", *lines)
+		}
+	})
 }
 
 func TestAStopDuringThePutBacksWaitLeavesItToRecover(t *testing.T) {

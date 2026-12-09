@@ -158,9 +158,7 @@ func TestApplySettingsRefusesBeforeAnythingIsJournaled(t *testing.T) {
 			name: "sonarr",
 			want: "run different images",
 		},
-		"not on the list":               {name: "nothing-like-it", want: "isn't on the Store's update list"},
-		"caddy before 1.3":              {name: "caddy", want: "comes with a later step"},
-		"a monitoring entry before 1.3": {name: "diun", want: "comes with a later step"},
+		"not on the list": {name: "nothing-like-it", want: "isn't on the Store's update list"},
 	}
 	for option, value := range composeStartupOptions() {
 		cases[option] = refusal{set: func(_ *Engine, d *updDocker) {
