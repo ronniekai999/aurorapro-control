@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
@@ -92,6 +93,20 @@ type Engine struct {
 	// active container before resuming access. Operations that would change
 	// Tinyauth require a gate.
 	Gate PageGate
+	// runActive is set while an Update all run holds the lock (step 1.4): the
+	// nightly check is skipped then, and nightlySkippedAt (when it was due,
+	// Unix nanoseconds) tells the run to say so in the list's note.
+	runActive        atomic.Bool
+	nightlySkippedAt atomic.Int64
+	// endedRuns holds each run this engine ended whose end the list
+	// couldn't record, by id, until recover records it.
+	endedMu   sync.Mutex
+	endedRuns map[string]Run
+	// nightlyPoll is how often a nightly check waiting for another op's
+	// lock looks again (whether a run has taken it meanwhile); nightlyMarked
+	// is a test's look between its skip mark and its second read.
+	nightlyPoll   time.Duration
+	nightlyMarked func()
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's
@@ -114,6 +129,8 @@ type Engine struct {
 	// (settle).
 	recovering bool
 	umu        sync.Mutex // guards unsaved for OpByID, which runs without mu
+	// The active update put-back's ID, read by status without the engine lock.
+	puttingBackUpdate atomic.Pointer[string]
 
 	// Reg asks the registry, through the Docker daemon, for a reference's
 	// current digest (container updates, rule 1); nil: every entry reads

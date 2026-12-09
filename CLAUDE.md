@@ -196,7 +196,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (`runuser -u`) and refuses root; CI calls it as another uid over a real socket
   (`TestTheProposerIsAnsweredOverARealSocket`).
 - A draft (`catalog.Draft`, read by `DecodeDraft`, which refuses any other field) carries
-  only LinuxServer's name for its image, its summary, categories, version and build date,
+  only LinuxServer's name for its image (never hex digits alone, which Docker can read
+  as the start of a container's or image's id, and no catalog app's ID is either:
+  Ronnie, Dec 8; the rule is `CheckDraft`'s, for names newly chosen: a record or the
+  update list is read as it is, so `ValidID` takes such a name, and a waiting draft
+  kept before is refused at review and install and can only be discarded), its summary, categories, version and build date,
   one port, the container paths it mounts from the Store's own table, what it left out,
   and, from desktop drafts 1.1, `desktop` (one of LinuxServer's desktop apps: its port
   is then 3000 or 8080, the HTTP one of LinuxServer's pairs) and `shm_mib` (shared
@@ -239,6 +243,20 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `rel="noreferrer"`: Safari then sends `Origin: null` too, but Chrome still sends the
   page's Origin, so the browser test can't see it and only the regex test
   (`TestThePagesLetTheirFormsCarryTheirOrigin`) guards it.
+  From container updates 1.2c, the page names the engine's `update` and
+  `apply_settings` ops in their own words (Activity, an op's page, the busy and
+  attention notices), and its op links take their ids. It offers neither. An op of an
+  update list entry the catalog doesn't have (the stack's sonarr, plex) has its page
+  found by the op itself (`entryOpApp`: the op's app is the entry's name), since
+  `GET /v1/updates` is root's until the Updates tab. The engine saves an update's
+  first error and any failed-candidate mark before its put-back's first undo. A failed
+  save is logged and the put-back continues. The status API marks the put-back as
+  active while it runs, so the page and its poll can name it even if the save fails. A
+  failed put-back whose new version ran before its copies were complete
+  (`NewRanUncopied`) gives `aurora-store abandon`, as its error does, never recover.
+  From 1.4, an update that was part of an Update all run says so in Activity and on its
+  page; a run has no line of its own, and no page route reads a run until step 2.1 (a
+  run's id on an app's op page is a 404).
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),
@@ -557,6 +575,50 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   Apply-settings of Caddy or Tinyauth runs the guard checks, and for Tinyauth the page's
   check (handed to the gate), as warnings. Updating Caddy or Tinyauth cuts the Store
   page's connection for a moment (Tinyauth asks for a login again); the op runs on.
+- Container updates, from step 1.4: Update all is a run (`update_all`), asked only by
+  root until step 2.1 (`aurora-store updates apply --all`, `POST /v1/update-all` with
+  each entry's running and candidate ids as the caller read them; 202 with the run's
+  id), that starts one `update` op per entry, in the list's order (the Store's apps, the
+  media apps, monitoring, then Caddy, Tinyauth and wg-easy), each journaled and put
+  back on its own (`Op.Run` names its run). A run isn't journaled: its record (`{id,
+  kind, state: running|done|stopped, started, ended, entries: [{entry, op, outcome,
+  reason}]}`) is in `updates.json`'s `runs`, kept a week after it ends as its ops'
+  copies are, and `GET /v1/ops/{run id}` answers it on the main socket (not yet the
+  proposer's: Lumi starts no run before step 3.1). Its list is refused, nothing recorded,
+  unless each name has an App ID's shape (`catalog.ValidID`, as every entry's name has:
+  a test pins it) and there are at most 64, so what its record keeps of the caller's
+  text is bounded (a name off the list is recorded `skipped`). It holds the engine's one-op lock from
+  its start to its end, so every other op, review, Check now and recover answers busy
+  meanwhile (`aurora-store updates` names a run under way), and a nightly check that
+  comes then, or that was waiting for another op's lock when the run took it, is
+  skipped, the list's note naming its date once the run ends (a run refused before it
+  started notes it itself), joined to any note the last check left. Each entry starts only as a lone Update could
+  (`ready()` before each: never with the journal unable to record an op's end, or an op
+  left unfinished). An entry that reads anything but `update` (`failed last time`
+  included: its own Update tries it again), whose ids changed since they were read, or
+  whose update is refused before anything is journaled (rule 4.1), is `skipped`, with a
+  reason in fixed words (the engine's log has the whole refusal), and the run goes on;
+  the first update that ends otherwise stops the run (`stopped`), the rest `not
+  reached`: `put back` (its op `rolled_back`), `not put back` (`rollback_failed`:
+  recover first), `left for recover` (the engine stopped mid-update; its next start
+  puts it back), or `done` with the reason that its end couldn't be recorded (recover
+  records it rather than putting it back; with the run stopped, no second ending can
+  replace it), and an op journaled whose start was never told (its record's first save
+  failed) is named in the run, never `skipped`. An engine stop ends the run `stopped`; a
+  crash leaves it `running` until recover (the engine's start-up one included) marks it
+  `stopped`, each entry with an op taking its outcome from that op (each op names its run
+  from its first save). Each run whose end the list couldn't record still reads as it
+  ended from this engine (`GET /v1/ops/{run id}`), until recover records that end (an
+  engine restart forgets it: recover then marks it `stopped`); `GET /v1/updates` reads
+  it so too. An entry the engine's stop kept the run from reads `not reached` with the
+  reason "the engine was stopping". The API holds each of the
+  run's ops in its set of running ops from its start (`RunHooks`: before the run writes
+  its record), so Activity reads it as running, as a lone update's op, but for the
+  moment between the op's first journal saves and its hold (`heldAround`), and tracks
+  the run's goroutine as an op's. The command line sends only the entries that
+  read `update` (it names the `failed last time` ones it leaves out) and follows the
+  run, each op's log and each entry's outcome, ending in an error when the run stopped;
+  `aurora-store status <run id>` prints a run's outcomes afterwards.
 - Since steps 2.0 and 2.0b (deployed Nov 28): Caddy's admin API is a socket inside its
   own container, never a host port; no app behind Caddy sees a `tinyauth-` cookie; and
   no Docker proxy hands a host process a container's environment, files or logs (the

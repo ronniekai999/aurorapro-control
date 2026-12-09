@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -875,5 +876,212 @@ func TestTheEngineGetsThePagesCheckBeforeItRecovers(t *testing.T) {
 	made, handed, recovers := strings.Index(src, "gate := &api.Gate{"), strings.Index(src, "eng.Gate = gate"), strings.Index(src, "eng.RecoverAtStart(opCtx)")
 	if made < 0 || handed < made || recovers < handed {
 		t.Errorf("the gate is made at %d, handed to the engine at %d, and the engine recovers at %d", made, handed, recovers)
+	}
+}
+
+// updates apply --all (container updates 1.4) sends the entries that read
+// update, each with the ids it read from the list, follows the run to its
+// end, and comes back with an error when the run stopped.
+func TestApplyAllSendsWhatReadsUpdateAndFollowsTheRun(t *testing.T) {
+	runPoll = time.Millisecond
+	defer func() { runPoll = time.Second }()
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	c, d := "sha256:"+strings.Repeat("c", 64), "sha256:"+strings.Repeat("d", 64)
+	const run = "20261208T031700123456789-update_all"
+	list := `{"entries":[
+		{"name":"sonarr","state":"update","reason":"a newer image on its tag","running":"` + a + `","candidate":"` + b + `"},
+		{"name":"radarr","state":"failed last time","reason":"x","running":"` + a + `","candidate":"` + c + `"},
+		{"name":"bazarr","state":"current","running":"` + a + `"},
+		{"name":"caddy","state":"update","reason":"a newer image on its tag","running":"` + c + `","candidate":"` + d + `"}]}`
+	cases := []struct {
+		name  string
+		polls []string // the run's record, poll by poll (the last repeats)
+		want  string   // "" for a clean end
+	}{
+		{"done", []string{
+			`{"id":"` + run + `","kind":"update_all","state":"running","entries":[{"entry":"sonarr","op":"op1","outcome":"not reached"},{"entry":"caddy","outcome":"not reached"}]}`,
+			`{"id":"` + run + `","kind":"update_all","state":"done","entries":[{"entry":"sonarr","op":"op1","outcome":"done"},{"entry":"caddy","op":"op2","outcome":"done"}]}`,
+		}, ""},
+		{"a skip still ends done", []string{
+			`{"id":"` + run + `","kind":"update_all","state":"done","entries":[{"entry":"sonarr","op":"op1","outcome":"done"},{"entry":"caddy","outcome":"skipped","reason":"its images changed since the list was shown"}]}`,
+		}, ""},
+		{"put back", []string{
+			`{"id":"` + run + `","kind":"update_all","state":"running","entries":[{"entry":"sonarr","op":"op1","outcome":"done"},{"entry":"caddy","op":"op2","outcome":"not reached"}]}`,
+			`{"id":"` + run + `","kind":"update_all","state":"stopped","entries":[{"entry":"sonarr","op":"op1","outcome":"done"},{"entry":"caddy","op":"op2","outcome":"put back"}]}`,
+		}, "caddy: put back"},
+		{"stopped", []string{
+			`{"id":"` + run + `","kind":"update_all","state":"stopped","entries":[{"entry":"sonarr","op":"op1","outcome":"left for recover"},{"entry":"caddy","outcome":"not reached"}]}`,
+		}, "sonarr: left for recover"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var sent api.UpdateAllRequest
+			polls, logs := 0, 0
+			mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case r.Method == "GET" && r.URL.Path == "/v1/updates":
+					w.Write([]byte(list))
+				case r.Method == "POST" && r.URL.Path == "/v1/update-all":
+					json.NewDecoder(r.Body).Decode(&sent)
+					w.WriteHeader(202)
+					w.Write([]byte(`{"run":"` + run + `"}`))
+				case r.Method == "GET" && r.URL.Path == "/v1/ops/"+run:
+					w.Write([]byte(tc.polls[min(polls, len(tc.polls)-1)]))
+					polls++
+				case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/v1/ops/op"):
+					logs++
+					w.Write([]byte(`{"op":"` + strings.TrimPrefix(r.URL.Path, "/v1/ops/") + `","state":"running","log":["a line"]}`))
+				default:
+					w.WriteHeader(404)
+				}
+			})
+			sock := filepath.Join(t.TempDir(), "s.sock")
+			ln, err := net.Listen("unix", sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hs := &http.Server{Handler: mux}
+			go hs.Serve(ln)
+			defer hs.Close()
+			t.Setenv("AURORA_STORE_SOCKET", sock)
+			stdout := os.Stdout
+			os.Stdout, _ = os.Open(os.DevNull)
+			defer func() { os.Stdout = stdout }()
+			done := make(chan error, 1)
+			go func() { done <- applyAllCmd(true) }()
+			select {
+			case err = <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the follow never ended")
+			}
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("%v, want %q", err, tc.want)
+			}
+			want := []engine.RunEntry{{Name: "sonarr", Running: a, Candidate: b}, {Name: "caddy", Running: c, Candidate: d}}
+			if !slices.Equal(sent.Entries, want) {
+				t.Errorf("sent %+v", sent.Entries)
+			}
+			if tc.name == "done" && logs == 0 {
+				t.Error("the running op's log wasn't followed")
+			}
+		})
+	}
+}
+
+// With nothing reading update, apply --all sends nothing.
+func TestApplyAllWithNothingToUpdateSendsNothing(t *testing.T) {
+	posted := false
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/v1/updates":
+			w.Write([]byte(`{"entries":[{"name":"bazarr","state":"current"},{"name":"radarr","state":"failed last time"}]}`))
+		default:
+			posted = true
+			w.WriteHeader(404)
+		}
+	})
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: mux}
+	go hs.Serve(ln)
+	defer hs.Close()
+	t.Setenv("AURORA_STORE_SOCKET", sock)
+	stdout := os.Stdout
+	os.Stdout, _ = os.Open(os.DevNull)
+	defer func() { os.Stdout = stdout }()
+	if err := applyAllCmd(true); err != nil || posted {
+		t.Errorf("%v, posted %v", err, posted)
+	}
+}
+
+// aurora-store status <run id> prints an Update all run's record: its state
+// and each entry's outcome, op and reason (PR #55's review).
+func TestStatusOfARunPrintsItsEntries(t *testing.T) {
+	const run = "20261208T031700123456789-update_all"
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "GET" && r.URL.Path == "/v1/ops/"+run {
+			w.Write([]byte(`{"id":"` + run + `","kind":"update_all","state":"stopped","started":"2026-12-08T03:17:00Z","ended":"2026-12-08T03:30:00Z","entries":[` +
+				`{"entry":"sonarr","op":"op1","outcome":"done"},{"entry":"caddy","op":"op2","outcome":"put back"},{"entry":"plex","outcome":"not reached"},` +
+				`{"entry":"radarr","outcome":"skipped","reason":"its images changed since the list was shown"}]}`))
+			return
+		}
+		w.WriteHeader(404)
+	})
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: mux}
+	go hs.Serve(ln)
+	defer hs.Close()
+	t.Setenv("AURORA_STORE_SOCKET", sock)
+	out := filepath.Join(t.TempDir(), "out")
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = f
+	err = status([]string{run})
+	os.Stdout = stdout
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(out)
+	for _, want := range []string{"update_all: stopped", "sonarr: done (journal: op1)", "caddy: put back (journal: op2)", "plex: not reached",
+		"radarr: skipped (its images changed since the list was shown)"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("no %q in:\n%s", want, b)
+		}
+	}
+}
+
+// aurora-store updates names an Update all run under way, with the command
+// that shows it (PR #55's review, round 2: nothing else did).
+func TestUpdatesNamesARunUnderWay(t *testing.T) {
+	const run = "20261208T031700123456789-update_all"
+	mux := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "GET" && r.URL.Path == "/v1/updates" {
+			w.Write([]byte(`{"checked":"2026-12-08T03:17:00Z","asked":"schedule","entries":[],"runs":[` +
+				`{"id":"20261201T031700123456789-update_all","kind":"update_all","state":"done"},` +
+				`{"id":"` + run + `","kind":"update_all","state":"running"}]}`))
+			return
+		}
+		w.WriteHeader(404)
+	})
+	sock := filepath.Join(t.TempDir(), "s.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: mux}
+	go hs.Serve(ln)
+	defer hs.Close()
+	t.Setenv("AURORA_STORE_SOCKET", sock)
+	out := filepath.Join(t.TempDir(), "out")
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout := os.Stdout
+	os.Stdout = f
+	err = printUpdates(context.Background())
+	os.Stdout = stdout
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(out)
+	if !strings.Contains(string(b), "An Update all run is under way: aurora-store status "+run) || strings.Contains(string(b), "20261201") {
+		t.Errorf("printed:\n%s", b)
 	}
 }

@@ -125,6 +125,10 @@ type RestoredContainer struct {
 
 func rollbackTag(entry, op string) string { return rollbackRepo + ":" + entry + "-" + op }
 
+// notAnsweringNow is rule 4.1's refusal of an app that doesn't answer its
+// one try (the probe's own words follow it, in the error alone).
+const notAnsweringNow = "it isn't answering now, so it isn't updated"
+
 // errIDLike refuses an entry whose container name or image reference Docker
 // could read as the start of an id (lowercase hex alone): for a name it
 // doesn't find, docker stop, start, rm, image inspect and image rm (and
@@ -162,6 +166,12 @@ func (e *Engine) Update(ctx context.Context, name, running, candidate string, by
 	if err := e.ready(); err != nil {
 		return Op{}, err
 	}
+	return e.updateLocked(ctx, name, running, candidate, by, "", started)
+}
+
+// updateLocked is Update with the lock held and ready() checked: an Update
+// all run's (runID, its id) or one of its own ("").
+func (e *Engine) updateLocked(ctx context.Context, name, running, candidate string, by Who, runID string, started func(opID string)) (Op, error) {
 	run, err := e.updatePrecheck(ctx, name, running, candidate)
 	if err != nil {
 		return Op{}, err
@@ -169,11 +179,11 @@ func (e *Engine) Update(ctx context.Context, name, running, candidate string, by
 	if e.stopping() {
 		return Op{}, errNotNow
 	}
-	op, err := e.newOp("update", name, catalog.Settings{}, by)
+	op, err := e.newOp("update", name, catalog.Settings{}, by, func(op *Op) { op.Run = runID })
 	if err != nil {
 		return Op{}, fmt.Errorf("couldn't start the journal: %v", err)
 	}
-	op.Update = run
+	op.Update, op.Run = run, runID
 	run.Rollback = rollbackTag(name, op.ID)
 	if err := e.save(op); err != nil {
 		return *op, e.rollback(ctx, op, err)
@@ -306,7 +316,7 @@ func (e *Engine) updatePrecheck(ctx context.Context, name, running, candidate st
 	}
 	for _, svc := range ent.Services {
 		if err := e.probeOnce(ctx, ent, svc); err != nil {
-			return nil, fmt.Errorf("it isn't answering now, so it isn't updated (%v)", err)
+			return nil, fmt.Errorf("%s (%v)", notAnsweringNow, err)
 		}
 	}
 	run := &UpdateRun{Entry: ent, Ref: ref, Made: made, Running: running, Candidate: candidate, Digest: st.Digest, Containers: containers, CaddyProject: caddyProject}

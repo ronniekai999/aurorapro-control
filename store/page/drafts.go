@@ -512,6 +512,27 @@ func (p *Page) installedDraftView(ctx context.Context, rec api.InstalledApp, ds 
 	return a
 }
 
+// entryOpApp is an update's or an apply-settings' page for an entry the
+// catalog doesn't have (the stack's sonarr, plex: container updates 1.2c),
+// found by the op itself, whose app is the update list entry's name. Not the
+// list: GET /v1/updates is root's until the Updates tab (step 2.1).
+func (p *Page) entryOpApp(ctx context.Context, id, op string) (*appView, error) {
+	if !opIDRE.MatchString(op) || !catalog.ValidID(id) {
+		return nil, nil
+	}
+	st, err := p.Engine.Op(ctx, op)
+	var ae *api.Error
+	switch {
+	case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case st.App != id || !entryKind(st.Kind):
+		return nil, nil
+	}
+	return &appView{ID: id, Name: id, Login: "none", Badge: initials(id), Tone: draftTone(id), Group: "Updates"}, nil
+}
+
 // draftOpApp is the app of a draft's op the page can't find otherwise (an
 // install before its record is written, or one that failed; an undo once
 // it's done): built from its draft when the engine lists it, else from the

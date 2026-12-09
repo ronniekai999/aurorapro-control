@@ -125,7 +125,7 @@ var Root = Who{Via: "root", UID: 0}
 // leaves enough to put things back at the next start.
 type Op struct {
 	ID       string           `json:"id"`
-	Kind     string           `json:"kind"` // install, remove or tilekey
+	Kind     string           `json:"kind"` // install, remove, tilekey, update or apply_settings
 	App      string           `json:"app"`
 	Settings catalog.Settings `json:"settings"`
 	State    string           `json:"state"` // running, done, rolled_back, rollback_failed
@@ -134,12 +134,16 @@ type Op struct {
 	Steps    []Step           `json:"steps"`
 	Undo     []Undo           `json:"undo"` // taken back last first
 	Error    string           `json:"error,omitempty"`
-	Warnings []string         `json:"warnings,omitempty"`
+	// PuttingBack is live status from the API, never set in the journal.
+	PuttingBack bool     `json:"putting_back,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
 	// Left is what a failed put-back couldn't take back yet. A retry
 	// replaces it, and clears it once everything is back.
 	Left []string `json:"left,omitempty"`
 	// By is who started it (ops journaled before the Store page have none).
 	By Who `json:"by,omitzero"`
+	// Run is the Update all run an update op was part of (step 1.4).
+	Run string `json:"run,omitempty"`
 	// Admin is, for an install of an app that makes its first admin account
 	// from its settings, whether this install gave it the password typed at
 	// install ("typed") or found the account there ("kept"). Never the
@@ -229,13 +233,16 @@ func (u Undo) What() string {
 
 func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), id) }
 
-func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who) (*Op, error) {
+func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who, with ...func(*Op)) (*Op, error) {
 	if err := by.Check(); err != nil {
 		return nil, err
 	}
 	now := e.Now().UTC()
 	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + kind + "-" + app
 	op := &Op{ID: base, Kind: kind, App: app, Settings: s, By: by, State: "running", Started: now}
+	for _, f := range with {
+		f(op) // set before its first save (an update's run)
+	}
 	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
 		return nil, err
 	}
@@ -308,6 +315,13 @@ func (e *Engine) backup(op *Op, path string) (string, error) {
 	}
 }
 
+// UpdatePutBackRunning reports whether the engine is putting this update
+// back, including before the rollback has saved its first journal change.
+func (e *Engine) UpdatePutBackRunning(id string) bool {
+	active := e.puttingBackUpdate.Load()
+	return active != nil && *active == id
+}
+
 // rollback takes the op's changes back, last first. It goes on past a
 // failure, so as much as possible is put back, and reports every failure.
 func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
@@ -317,11 +331,26 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		e.logf(op.ID, "✗ %s", cause)
 		return e.rollbackApply(ctx, op, cause)
 	}
-	if op.Error == "" {
+	update := op.Kind == "update"
+	if update {
+		id := op.ID
+		e.puttingBackUpdate.Store(&id)
+		defer e.puttingBackUpdate.Store(nil)
+	}
+	firstFailure := op.Error == ""
+	if firstFailure {
 		op.Error = cause.Error() // a retry keeps the first cause
 	}
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
+	if update && firstFailure {
+		// Preserve the first cause and any failed-candidate mark for recover.
+		// With nothing to copy, the put-back may save nothing before its
+		// probe. This save is best effort so a failure cannot stop the undo.
+		if err := e.save(op); err != nil {
+			e.logf(op.ID, "! the journal couldn't record that it's putting things back (%v); it goes on", err)
+		}
+	}
 	var failed []string
 	kept := false // something it left in place: a key in use, a folder not empty
 	for i := len(op.Undo) - 1; i >= 0; i-- {
@@ -701,6 +730,11 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 		if err != nil && (op.State != "rolled_back" || e.unsavedIs(op.ID)) {
 			errs = append(errs, err)
 		}
+	}
+	// An Update all run a crash or a stop cut short (step 1.4): stopped,
+	// each entry's outcome read from its op as it's left now.
+	if err := e.stopStaleRuns(); err != nil {
+		errs = append(errs, fmt.Errorf("an Update all run cut short couldn't be marked stopped: %v", err))
 	}
 	return errs
 }

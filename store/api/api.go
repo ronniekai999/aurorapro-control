@@ -119,6 +119,9 @@ type Server struct {
 	// nil), the page's routes answer the page 503 with ReasonPageOff.
 	Gate *Gate
 
+	// runAll runs an Update all run: the engine's UpdateAll, or a test's.
+	runAll func(ctx context.Context, list []engine.RunEntry, by engine.Who, hooks engine.RunHooks) (engine.Run, error)
+
 	wg      sync.WaitGroup
 	mu      sync.Mutex
 	running map[string]bool // ops whose goroutine hasn't returned (the engine still holds its lock)
@@ -168,7 +171,8 @@ func (s *Server) routes() []route {
 		{"POST /v1/updates/check", false, s.checkUpdates},
 		{"POST /v1/updates/apply", false, s.applyUpdate},
 		{"POST /v1/updates/apply-settings", false, s.applySettings},
-		{"GET /v1/recover", false, s.lastRecover}, // the last recover's start, end and problems
+		{"POST /v1/update-all", false, s.updateAll}, // step 1.4; the page's comes with step 2.1
+		{"GET /v1/recover", false, s.lastRecover},   // the last recover's start, end and problems
 	}
 }
 
@@ -662,6 +666,19 @@ func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine
 }
 
 func (s *Server) op(w http.ResponseWriter, r *http.Request) {
+	if id := r.PathValue("id"); engine.IsRunID(id) {
+		// An Update all run (step 1.4): its record, from the update list.
+		run, ok, err := s.Engine.RunByID(id)
+		switch {
+		case err != nil:
+			fail(w, 500, errors.New("the update list couldn't be read"))
+		case !ok:
+			fail(w, 404, errors.New("no such run"))
+		default:
+			reply(w, 200, run)
+		}
+		return
+	}
 	var op engine.Op
 	var ok bool
 	held, err := s.heldAround(func() (err error) {
@@ -676,7 +693,7 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, errors.New("no such operation"))
 		return
 	}
-	shownState(&op, held)
+	s.shownState(&op, held)
 	forCaller(r, &op)
 	reply(w, 200, OpStatus{Op: op, Log: s.Logs.Lines(op.ID)})
 }
@@ -885,7 +902,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		ops = []engine.Op{}
 	}
 	for i := range ops {
-		shownState(&ops[i], held)
+		s.shownState(&ops[i], held)
 		forCaller(r, &ops[i])
 	}
 	reply(w, 200, ops)
@@ -934,10 +951,13 @@ func (s *Server) heldNow() map[string]bool {
 // one at once. One the journal still shows as running that nothing is
 // working on reads as interrupted: the engine stopped during it, its
 // put-back stopped, or recover is putting it back now.
-func shownState(op *engine.Op, held map[string]bool) {
+func (s *Server) shownState(op *engine.Op, held map[string]bool) {
 	switch {
 	case held[op.ID]:
 		op.State = "running"
+		// The running engine knows before the journal save completes, or if
+		// that save fails. The journal also covers an op just released by it.
+		op.PuttingBack = op.Kind == "update" && (op.Error != "" || s.Engine.UpdatePutBackRunning(op.ID))
 	case op.State == "running":
 		op.State = "interrupted"
 	}

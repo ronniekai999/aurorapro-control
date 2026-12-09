@@ -799,9 +799,17 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
   - Phase 1 may deploy before the Updates tab, so the page as deployed names the new op
     kinds: Activity labels `update` and `apply_settings` ("Update", "Apply settings",
     never "Install"), the busy notice and op wording say
-    "updating sonarr", and an op's page works for an entry outside the catalog (looked up in
-    the engine's list, not `lookupApp`); `opIDRE` (`store/page/flow.go`) takes `update`
-    and `apply_settings` (runs come with step 1.4).
+    "updating sonarr", and an op's page works for an entry outside the catalog (found from
+    the op itself, its kind and entry, not `lookupApp`: the engine's list, `GET
+    /v1/updates`, is root's until step 2.1); `opIDRE` (`store/page/flow.go`) takes `update`
+    and `apply_settings` (runs come with step 1.4). A kind the page doesn't know reads as
+    an "operation", never an install; a done apply-settings with warnings reads "ended with
+    warnings" (it may not have applied anything), and a put-back's page claims no restore
+    or recreate it may not have done (PR #51's review). An update being put back reads so
+    from its first undo, live or in recover, and an open page updates on its next poll.
+    The engine saves the first error and any failed-candidate mark before the undo. A
+    failed put-back whose new version ran before its copies were complete gives
+    `aurora-store abandon` (PR #51's review, round 3).
 - Verification command: `go vet ./... && go test -count=1 ./...` (the browser test in CI)
 - Files likely touched: `store/page/*`, `store/page/templates/*`, `CLAUDE.md`
 - Test seams: the page's handler tests against a fake engine.
@@ -1138,6 +1146,13 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Tinyauth's page check when it couldn't tell before the update | Doesn't count, as a page already off doesn't: only on before and off or can't tell after puts it back (implementer's choice, Dec 8) | The update can't have changed what an earlier check couldn't read; refusing instead would block every Tinyauth update while Docker can't be read |
 | Caddy's rule 4.1 one try | The whole of its update's judgement (Tinyauth, the summary route, the guarded paths), not the summary route alone (implementer's choice, Dec 8) | A guard already failing with the old Caddy would otherwise mark the new image failed |
 | How Caddy's validate tells a refused config from compose's own errors | setup.sh's validate run in the image's own shell (`--entrypoint /bin/sh`), which turns caddy validate's exit 1 into 86; only 86 is a refusal, and every other outcome (compose's 1, no `/bin/sh` in the image, a timeout, a stop) can't tell, the entry left `update` (Ronnie, Dec 8) | Compose's own errors exit 1 as caddy validate's refusal does (measured on compose 5.8.1), so a compose or Docker error followed by the old image's pass marked a good Caddy failed (PR #54's review round 1); the other options (a control run, reading the output, a kept container) were inexact or left the engine a container to remove |
+| An entry's op page before the Updates tab | Found from the op itself (its kind and entry), not the engine's update list (implementer's choice, Dec 8) | `GET /v1/updates` is root's until step 2.1, so the page can't read the list |
+| Update all's outcomes beyond the four | `not put back` for an update that ended `rollback_failed`, `left for recover` for one the engine stopped during (its next start puts it back), beside `done`, `put back`, `skipped` and `not reached` (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Neither is put back yet, and each needs its own next step |
+| An update whose end the journal couldn't record, in a run | The run stops there, the entry `done` with that reason, and recover records the end rather than putting it back; each entry also starts only when `ready()` lets a lone Update start (implementer's choice, Dec 8, from PR #55's review; for Ronnie's sign-off: it changes 1.4's criteria) | Going on would start updates with the journal broken, and a second unrecorded end would replace the first, so recover would put a finished update back |
+| A run on the proposer's socket | `GET /v1/ops/{run id}` answers on the main socket from 1.4, on the proposer's from step 3.1, when Lumi can start a run (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Lumi has no run to read before then, and the proposer's socket gains no route without a use |
+| The page's `opIDRE` and a run's id | It takes a run's id with step 2.1's run view; until then no page route reads a run, and a run's id on an app's op page is a 404 (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | A run has no app, and no page shows one before the Updates tab |
+| The nightly check during a run | Skipped, and once the run ends the list's note says the night's check was skipped (implementer's choice, Dec 8) | The run holds the lock; the next night's check reads what the run left |
+| Update all from the command line | Sends only the entries reading `update`, and names the `failed last time` ones it leaves out (implementer's choice, Dec 8; for Ronnie's sign-off: 1.4's criteria say the command line passes the list it reads, `failed last time` listed as skipped) | The engine would skip the rest anyway; the run's record lists what it was asked |
 | Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
@@ -1184,10 +1199,10 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | --- | --- |
 | 1.1 the list and the check | merged (#42, Dec 5); deployed with desktop drafts 3.2 |
 | 1.2 update one | merged (#47, Dec 7) |
-| 1.2b apply-settings | in review |
-| 1.2c the deployed page names the new ops | planned |
+| 1.2b apply-settings | merged (PR #49, Dec 8) |
+| 1.2c the deployed page names the new ops | in review |
 | 1.3 plumbing and monitoring | in review |
-| 1.4 update all | planned |
+| 1.4 update all | merged (PR #55, Dec 8) |
 | 2.1 Updates tab | planned |
 | 2.2 tile count | planned |
 | 3.1 proposer routes | planned |
