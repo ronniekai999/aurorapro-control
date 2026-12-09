@@ -34,12 +34,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   the proposer's user and group with its tmpfiles entry; never the compose files, the
   Caddyfile or `setup.sh`) runs once, in the later step,
   after that step backs up what it replaces.
-- Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) deploys as one, from
-  `main` at 1.4's merge (the plan's decision log), not one deploy per step: one backup of
-  the programs (`.bak-u<step>`), one runbook, and never an engine that updates without
-  1.3's probes. 1.1 alone went earlier, with desktop drafts' step 3.2 deploy. So no
-  deploy of the Store's programs from `main` until 1.4's merge: `main` holds 1.2's update
-  op since #47 (lifting that is Ronnie's call).
+- Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) deploys as one,
+  with one backup of the programs (`.bak-u<step>`) and one runbook
+  (`docs/container-updates-deploy.md`). 1.1 alone went earlier, with desktop drafts' step
+  3.2 deploy. #55 merged with earlier 1.2c and 1.3 code, so the first Phase 1 deploy
+  uses green `main` after the final #51 and #54 safety follow-ups.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex

@@ -1056,9 +1056,10 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
 ### Phase 4: deploys
 Each step deploys from merged `main` in order, with its own runbook, after copying the
 Store's programs (`.bak-u<step>`, as earlier deploys did). Steps 1.1 to 1.4 (with 1.2b and
-1.2c) ship as one deploy, from `main` at 1.4's merge: a deliberate choice, not CLAUDE.md's
-rule for steps merged together (each of these merges on its own), so there's one backup of
-the programs and one runbook, and no deploy with updates but without 1.3's probes. The one
+1.2c) ship as one deploy, with one backup of the programs and one runbook
+(`docs/container-updates-deploy.md`). #55 merged with earlier versions of 1.2c and
+1.3, so the release uses green `main` after the final #51 and #54 safety follow-ups.
+This keeps 1.3's probes and recovery safeguards in the first update-capable release. The one
 exception (Ronnie, Dec 5): step 1.1 alone reaches the server earlier, with
 `plans/archive/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
 the check and no update op, so that deploy needs no probes, and 1.2 merges only after it. Its
@@ -1154,7 +1155,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | The page's `opIDRE` and a run's id | It takes a run's id with step 2.1's run view; until then no page route reads a run, and a run's id on an app's op page is a 404 (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | A run has no app, and no page shows one before the Updates tab |
 | The nightly check during a run | Skipped, and once the run ends the list's note says the night's check was skipped (implementer's choice, Dec 8) | The run holds the lock; the next night's check reads what the run left |
 | Update all from the command line | Sends only the entries reading `update`, and names the `failed last time` ones it leaves out (implementer's choice, Dec 8; for Ronnie's sign-off: 1.4's criteria say the command line passes the list it reads, `failed last time` listed as skipped) | The engine would skip the rest anyway; the run's record lists what it was asked |
-| Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
+| Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy. #55 merged before the final #51 and #54 safety follow-ups, so use green `main` after both follow-ups. 1.1 alone went earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5). | One backup and one runbook, with 1.3's probes and recovery safeguards in the first update-capable release. |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
 | A failed-last-time entry | Update all skips it; its own Update ("Try again") retries it (implementer's choice, for Ronnie's sign-off) | A known-bad image shouldn't stop every night's run |
