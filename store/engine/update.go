@@ -167,9 +167,21 @@ func (e *Engine) Update(ctx context.Context, name, running, candidate string, by
 	}
 	defer e.mu.Unlock()
 	if err := e.ready(); err != nil {
+		e.logRefusal("update "+clipID(name), err)
 		return Op{}, err
 	}
-	return e.updateLocked(ctx, name, running, candidate, by, "", started)
+	op, err := e.updateLocked(ctx, name, running, candidate, by, "", started)
+	if err != nil && op.ID == "" {
+		e.logRefusal("update "+clipID(name), err)
+	}
+	return op, err
+}
+
+// logRefusal writes a refusal before anything changed to the engine's log,
+// whole: the page shows only its fixed words (RefusalWords). Never who
+// asked: by's name stays in the op's record alone.
+func (e *Engine) logRefusal(what string, err error) {
+	e.logf("", "%s: refused before anything changed: %v", what, err)
 }
 
 // updateLocked is Update with the lock held and ready() checked: an Update
@@ -1002,6 +1014,7 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 		if s.Name != op.App {
 			continue
 		}
+		dates := map[string]time.Time{s.Running: s.RunningCreated, s.Candidate: s.CandidateCreated}
 		switch state {
 		case StateCurrent:
 			s.State, s.Reason, s.Running = StateCurrent, "", run.Candidate
@@ -1030,6 +1043,7 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 				s.State = StateFailed
 			}
 		}
+		s.RunningCreated, s.CandidateCreated = dates[s.Running], dates[s.Candidate]
 		return e.writeUpdates(u)
 	}
 	return nil

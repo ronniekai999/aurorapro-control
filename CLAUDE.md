@@ -64,9 +64,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (their list, with each one's proposer: Lumi or the command line, never a Tinyauth name;
   step 1.6; an update op without its copies' and folders' record, their names, owners,
   modes and hashes, which only root's answer carries); and to save a key an app's tile
-  needs. With each review, install, remove,
-  discard or tile key it passes the signed-in Tinyauth name, for the record only. It
-  never sends an image, a path or compose text. The password
+  needs. It reads the update list and Update all runs, checks for updates, and starts
+  updates for the entries it displayed. Each update sends the entry's name and the
+  displayed running and candidate image IDs. The engine checks those IDs against the
+  current state and chooses the image itself. With each review, install, remove,
+  discard, tile key or update action it passes the signed-in Tinyauth name for the
+  record only (a Check now's is checked and passes the gate, and isn't kept: a check
+  isn't an op). It never sends an image, a path or Compose text: the image IDs an update
+  sends only catch a stale request, never name an image. The password
   is one secret, sent only for an app whose catalog entry asks for it (`FirstLogin`), and
   only when the engine's review asks for it: its settings folder is new, or holds no
   database yet (step 3.1), or holds one the journal doesn't vouch for (`firstAdminMade`,
@@ -156,7 +161,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   and the group has the page's user only. The engine reads each caller's uid with
   `SO_PEERCRED`: root may call every route; the page's user (`aurora-store-page`,
   resolved at start) only the routes `store/api` marks for the page (catalog, groups,
-  installed, review, install, remove, tile key, ops, activity, drafts, discard), so a new
+  installed, review, install, remove, tile key, ops, activity, drafts, discard, and from
+  container updates 2.1 the update list, check, apply and update-all), so a new
   route is root's until it's marked; any other caller nothing. It answers the page only
   while Tinyauth has local users only, which it checks by setting names (never values) at
   its start, every hour, within a minute after any check that couldn't tell, before and
@@ -166,7 +172,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   keeps it closed pending recovery or abandonment, including across an engine restart.
   An unreadable journal also keeps the page closed until a later recovery can read it.
   The engine also checks
-  right before a page install, remove, discard or tile key (on its own lifetime and bound;
+  right before a page install, remove, discard, tile key, update check, update or Update
+  all (on its own lifetime and bound;
   only a check that found local users only lets it run): an OAuth or LDAP setting, a
   config file, or no answer from Docker means 503 `page_off` for the page. Each op
   records who started it (`engine.Who`): root, or the page with the Tinyauth name it
@@ -244,18 +251,23 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (`TestThePagesLetTheirFormsCarryTheirOrigin`) guards it.
   From container updates 1.2c, the page names the engine's `update` and
   `apply_settings` ops in their own words (Activity, an op's page, the busy and
-  attention notices), and its op links take their ids. It offers neither. An op of an
+  attention notices), and its op links take their ids. From step 2.1 its Updates tab
+  offers updates; it never offers apply-settings. A refused update shows the engine's
+  fixed words alone (`ReasonRefused`, `engine.RefusalWords`), never an error's own text,
+  which can name a path; the engine's log keeps the whole refusal (`logRefusal`), never
+  who asked. An op of an
   update list entry the catalog doesn't have (the stack's sonarr, plex) has its page
-  found by the op itself (`entryOpApp`: the op's app is the entry's name), since
-  `GET /v1/updates` is root's until the Updates tab. The engine saves an update's
+  found by the op itself (`entryOpApp`: the op's app is the entry's name), not by the
+  update list. The engine saves an update's
   first error and any failed-candidate mark before its put-back's first undo. A failed
   save is logged and the put-back continues. The status API marks the put-back as
   active while it runs, so the page and its poll can name it even if the save fails. A
   failed put-back whose new version ran before its copies were complete
   (`NewRanUncopied`) gives `aurora-store abandon`, as its error does, never recover.
   From 1.4, an update that was part of an Update all run says so in Activity and on its
-  page; a run has no line of its own, and no page route reads a run until step 2.1 (a
-  run's id on an app's op page is a 404).
+  page; a run has no line of its own. From step 2.1 the Updates tab shows a run at
+  `/updates/runs/<run id>` (read with `GET /v1/ops/<run id>`); a run's id on an app's op
+  page is still a 404.
 - On the server the engine writes only: `/opt/mediastack/apps/<app>/`,
   `/opt/mediastack/caddy-apps/<app>.caddy` (and the scratch folder
   `caddy-apps/.aurora-store-check/`, 0700, during a review, removed after),
@@ -302,8 +314,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `updates/`.
   Never the main Caddyfile, `docker-compose.yml` or `.env`.
 - Container updates (`plans/pending/container-updates.md`), from step 1.1: the update
-  check (nightly at 03:17 in Indianapolis, or `aurora-store updates check`, root's
-  `POST /v1/updates/check`, at most every 15 minutes) changes no container. It holds the
+  check (nightly at 03:17 in Indianapolis, or `aurora-store updates check` or, from
+  step 2.1, the Updates tab's Check now, over `POST /v1/updates/check`, at most every
+  15 minutes) changes no container. It holds the
   engine's one-op lock while it runs, so an install, review, remove, discard, tile key,
   recover or abandon asked meanwhile answers busy (with nothing in Activity: a check isn't
   an op), and it doesn't
@@ -311,7 +324,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (`docker inspect` of its name, its image reference, its image id, whether it runs, and
   compose's config-hash label alone, never its environment or other labels; from step
   1.2, of Plex's environment its `VERSION` alone, picked out by Docker's own template, for
-  the list's note when it isn't `docker`), and runs compose's
+  the list's note when it isn't `docker`; from step 2.1, each entry's running and
+  candidate image's build date, in one `docker image inspect` of `.Id` and `.Created` by
+  image ID alone, for the Updates tab, a date it can't read left out; and, for an
+  entry reading update or failed last time whose update copies its whole settings
+  folder (a draft's, AutoKuma's), that folder's size, walked read-only as rule 4.1 walks
+  it and within its 20 s, marked `too_big` over 2 GiB, which the tab shows with no
+  button, the update's own rule 4.1 still deciding; an op's own reread of its entry
+  measures it again), and runs compose's
   `config --format json <service>` (read in memory for that service's image only: the
   JSON holds `.env` values, never logged, kept or shown) and `config --hash` (with a
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
@@ -378,10 +398,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   taken off and the image removed as above, and a recorded candidate the tag no longer
   names too, at any check (Plex's after `stack remove plex`; a pinned
   entry's too, which compose pulls again by its digest when it next makes it); its
-  failed-last-time mark stays. `GET /v1/updates` is root's until the page's tab (step 2.1).
+  failed-last-time mark stays. From step 2.1 the page reads `GET /v1/updates` too (the
+  Updates tab).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
-  only by root (`aurora-store updates apply <name>`, `POST /v1/updates/apply`, with the
-  running image and candidate ids it read from `updates.json`). Caddy, Tinyauth, wg-easy
+  by root (`aurora-store updates apply <name>`) or, from step 2.1, the page's Updates tab,
+  over `POST /v1/updates/apply`, with the running image and candidate ids the caller read
+  from the update list. Caddy, Tinyauth, wg-easy
   and the monitoring entries update from step 1.3, with the probes below. Rule 4.1's
   checks (no container name or image reference Docker could read as the start of an id,
   lowercase hex alone, since Docker falls back to an id's start for a name it doesn't
@@ -574,10 +596,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   Apply-settings of Caddy or Tinyauth runs the guard checks, and for Tinyauth the page's
   check (handed to the gate), as warnings. Updating Caddy or Tinyauth cuts the Store
   page's connection for a moment (Tinyauth asks for a login again); the op runs on.
-- Container updates, from step 1.4: Update all is a run (`update_all`), asked only by
-  root until step 2.1 (`aurora-store updates apply --all`, `POST /v1/update-all` with
-  each entry's running and candidate ids as the caller read them; 202 with the run's
-  id), that starts one `update` op per entry, in the list's order (the Store's apps, the
+- Container updates, from step 1.4: Update all is a run (`update_all`), asked by root
+  (`aurora-store updates apply --all`) or, from step 2.1, the page's Update all, over
+  `POST /v1/update-all` (with each entry's running and candidate ids as the caller read
+  them; 202 with the run's id), that starts one `update` op per entry, in the list's
+  order (the Store's apps, the
   media apps, monitoring, then Caddy, Tinyauth and wg-easy), each journaled and put
   back on its own (`Op.Run` names its run). A run isn't journaled: its record (`{id,
   kind, state: running|done|stopped, started, ended, entries: [{entry, op, outcome,

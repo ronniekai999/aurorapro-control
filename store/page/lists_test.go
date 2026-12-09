@@ -68,7 +68,7 @@ func TestTheInstalledTab(t *testing.T) {
 		`href="/apps/bazarr/undo"`, "Undo", "Open",
 		// The app the catalog no longer has.
 		">oldapp<", "https://old.example.org", "isn't in the Store's catalog any more", "the Store can't undo it", "Watch")
-	mustNotHave(t, "the Installed tab", page, `href="/apps/oldapp`, "Nothing installed", "Manage", "Updates")
+	mustNotHave(t, "the Installed tab", page, `href="/apps/oldapp`, "Nothing installed", "Manage", `action="/updates`, "Update all")
 	if !eng.askedFor("Installed") || eng.askedFor("Review", "Install", "Remove") {
 		t.Errorf("the engine was asked %v", eng.asked)
 	}

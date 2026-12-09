@@ -3,9 +3,9 @@
 //  - a form says it's working once sent, and can't be sent twice;
 //  - a review says so when its settings have changed since, and its Install
 //    waits for a new review;
-//  - a running op's steps and log update once a second, from its status
-//    (the only thing the script asks the server), and the page shows the
-//    op's result once it has ended;
+//  - a running op's steps and log update once a second, and the page shows
+//    the result once it has ended;
+//  - checks and bulk updates refresh the page when their operation ends;
 //  - the log can be copied.
 // It writes text only (textContent), never HTML.
 "use strict";
@@ -183,6 +183,37 @@
         });
     }
     setTimeout(poll, 1000);
+  })();
+
+  // ---- check and Update all progress ----
+  (function () {
+    var progress = document.querySelector("[data-update-poll]");
+    var cooldown = document.querySelector("[data-update-cooldown]");
+    if (cooldown) {
+      setTimeout(function () { location.replace("/updates"); }, Number(cooldown.getAttribute("data-update-cooldown")));
+    }
+    if (!progress) return;
+    var note = document.querySelector("[data-update-poll-note]");
+    var initialProgress = progress.getAttribute("data-update-progress");
+    function poll() {
+      fetch(progress.getAttribute("data-update-poll"), { credentials: "same-origin", cache: "no-store", redirect: "error" })
+        .then(function (response) {
+          if (!response.ok) throw new Error("status " + response.status);
+          return response.json();
+        })
+        .then(function (state) {
+          if (note) note.hidden = true;
+          if (state.running === false || (initialProgress !== null && state.progress !== Number(initialProgress))) {
+            // A rate-limited check can have rendered this page on a POST.
+            location.replace(progress.getAttribute("data-update-return"));
+          } else setTimeout(poll, 3000);
+        })
+        .catch(function () {
+          if (note) note.hidden = false;
+          setTimeout(poll, 5000);
+        });
+    }
+    setTimeout(poll, 3000);
   })();
 
   // ---- copy the log ----

@@ -113,6 +113,10 @@ type updDocker struct {
 	// another container, as Docker's fallback to an id's start does for a
 	// name it doesn't find.
 	answerAs map[string]string
+	// created: image id -> its Created date (RFC 3339), for the dates the
+	// check reads with one image inspect (step 2.1). An id not listed
+	// answers as Docker does for a missing image: no row, and an error.
+	created map[string]string
 }
 
 type tempContainer struct {
@@ -202,6 +206,17 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		j := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 		return fmt.Sprintf("%s %s %s %s %s\n", j("/"+last), j(c.image), j(c.id), j(c.running), j(c.hash)), nil
+	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{.Id}} {{json .Created}}":
+		var rows []string
+		var err error
+		for _, id := range args[slices.Index(args, "--")+1:] {
+			if c, ok := d.created[id]; ok {
+				rows = append(rows, id+" "+strconv.Quote(c))
+			} else {
+				err = errors.New("exit 1")
+			}
+		}
+		return strings.Join(rows, "\n") + "\n", err
 	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{.Id}}":
 		id, ok := d.images[last]
 		if !ok {
@@ -2992,5 +3007,39 @@ func TestASkippedNightlyCheckIsNotedInTheList(t *testing.T) {
 	must(t, err)
 	if !strings.Contains(u.Note, "was skipped") || len(u.Entries) != len(before.Entries) || !u.Checked.Equal(before.Checked) {
 		t.Errorf("the list after a skipped check: note %q, %d entries (was %d), checked %v (was %v)", u.Note, len(u.Entries), len(before.Entries), u.Checked, before.Checked)
+	}
+}
+
+type imageDateRunner struct {
+	t       *testing.T
+	image   string
+	missing string
+}
+
+func (r imageDateRunner) Run(_ context.Context, name string, args ...string) (string, error) {
+	r.t.Helper()
+	want := []string{"image", "inspect", "--format", "{{.Id}} {{json .Created}}", "--", r.image, r.missing}
+	if name != "docker" || strings.Join(args, " ") != strings.Join(want, " ") {
+		r.t.Fatalf("date lookup: %s %q", name, args)
+	}
+	return r.image + " \"2026-12-06T00:00:00.123Z\"\nNo such image", errors.New("one missing image")
+}
+
+func TestImageDatesUseOnlyImmutableIDsAndAllowMissingImages(t *testing.T) {
+	image := "sha256:" + strings.Repeat("a", 64)
+	missing := "sha256:" + strings.Repeat("b", 64)
+	e := Engine{Run: imageDateRunner{t: t, image: image, missing: missing}}
+	entries := []EntryState{
+		{Running: image, Candidate: missing},
+		{Running: "latest", Candidate: image},
+	}
+	e.setImageDates(context.Background(), entries)
+	want, err := time.Parse(time.RFC3339Nano, "2026-12-06T00:00:00.123Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !entries[0].RunningCreated.Equal(want) || !entries[1].CandidateCreated.Equal(want) ||
+		!entries[0].CandidateCreated.IsZero() || !entries[1].RunningCreated.IsZero() {
+		t.Fatalf("dates don't match the images: %+v", entries)
 	}
 }

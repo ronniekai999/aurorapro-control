@@ -95,6 +95,34 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 		{"settings, review, install", notInstalled(), "/apps/bazarr",
 			[]string{"/apps/bazarr/review 200", "/apps/bazarr/install 303"}, []string{"Review", "Install"},
 			"/apps/bazarr/ops/" + opInstall + "/status", ""},
+		{"check for updates", &fakeEngine{}, "/updates#press=check",
+			[]string{"/updates/check 303"}, []string{"CheckUpdates"}, "", "Check for updates to see"},
+		{"check cooldown returns to the tab without reposting", &fakeEngine{
+			stepErr: &api.Error{Status: http.StatusTooManyRequests, RetryAfter: time.Second},
+		}, "/updates#press=check", []string{"/updates/check 429"}, []string{"CheckUpdates"}, "", `data-busy="Starting check…">Check now</button>`},
+		{"check going live after a rate limit returns to the tab", &fakeEngine{
+			stepErr:     &api.Error{Status: http.StatusTooManyRequests, RetryAfter: time.Second},
+			updateReads: []engine.Updates{{}, {Checking: true}, {}, {}},
+		}, "/updates#press=check", []string{"/updates/check 429"}, []string{"CheckUpdates"}, "", `data-busy="Starting check…">Check now</button>`},
+		{"an individual update", func() *fakeEngine {
+			eng := &fakeEngine{opID: opUpdateBazarr, updates: engine.Updates{Entries: []engine.EntryState{bazarrUpdate}}}
+			eng.ops = map[string]api.OpStatus{opUpdateBazarr: entryOp(opUpdateBazarr, "update", "bazarr", "running", "copied its databases")}
+			return eng
+		}(), "/updates#press=apply",
+			[]string{"/updates/apply 303"}, []string{"ApplyUpdate"}, "/apps/bazarr/ops/" + opUpdateBazarr + "/status", ""},
+		{"update all", &fakeEngine{updateID: testUpdateRun, updates: engine.Updates{
+			Entries: []engine.EntryState{bazarrUpdate},
+			Runs:    []engine.Run{{ID: testUpdateRun, State: engine.RunDone, Started: noon}},
+		}}, "/updates#press=apply-all",
+			[]string{"/updates/apply-all 303"}, []string{"ApplyAll"}, "", "Update all finished"},
+		// A running run's page reloads when an entry moves on (its op
+		// starts), while the run itself still runs.
+		{"update all's run page follows its entries", func() *fakeEngine {
+			waiting := engine.Run{ID: testUpdateRun, State: engine.RunRunning, Started: noon, Entries: []engine.RunOutcome{{Entry: "bazarr"}}}
+			started := waiting
+			started.Entries = []engine.RunOutcome{{Entry: "bazarr", Op: opUpdateBazarr}}
+			return &fakeEngine{runReads: []engine.Run{waiting, started}, updates: engine.Updates{Runs: []engine.Run{started}}}
+		}(), "/updates/runs/" + testUpdateRun, nil, nil, "", "In progress"},
 		// The undo's confirm, then the undo's page.
 		{"the undo's confirm", installedHere(), "/apps/bazarr/undo",
 			[]string{"/apps/bazarr/remove 303"}, []string{"Remove"},
@@ -238,7 +266,14 @@ var statusPathRE = regexp.MustCompile(`^/apps/[^/]+/ops/[^/]+/status$`)
 // fields (the first admin's password, twice, or the tile key), and ticks a
 // draft's two choices, as a person would.
 const pressScript = `window.addEventListener("load", function () {
-  var keys = location.hash === "#press=discard" ? ["discard"] : ["install", "remove", "tilekey", "review"];
+  var choice = location.hash.slice(7);
+  var update = location.pathname === "/updates" && ["check", "apply", "apply-all"].indexOf(choice) !== -1;
+  if (update) {
+    // A Location without a fragment inherits the original fragment.
+    if (sessionStorage.getItem("pressed-update")) return;
+    sessionStorage.setItem("pressed-update", "yes");
+  }
+  var keys = update ? [choice] : choice === "discard" ? ["discard"] : ["install", "remove", "tilekey", "review"];
   for (var i = 0; i < keys.length; i++) {
     var f = document.querySelector('form[method="post"][action$="/' + keys[i] + '"]');
     if (!f) continue;
@@ -248,6 +283,8 @@ const pressScript = `window.addEventListener("load", function () {
       if (c && !c.disabled) c.checked = true;
     });
     f.querySelectorAll('input[type="password"]').forEach(function (p) { p.value = "` + browserSecret + `"; });
+    var details = f.closest("details");
+    if (details) details.open = true;
     f.querySelector('button[type="submit"]').click();
     return;
   }
@@ -358,6 +395,8 @@ func (b *browserServer) open(t *testing.T, chrome, path string) string {
 // cut with "…" and text for screen readers only (.sr-only, cut to a pixel on
 // purpose) are left out.
 const layoutScript = `window.addEventListener("load", function () {
+  var bulk = document.querySelector("details.update-confirm:not(.update-confirm-single)");
+  if (bulk) bulk.open = true;
   document.fonts.ready.then(function () {
     var problems = [];
     var root = document.documentElement;
@@ -453,6 +492,11 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 		eng.ops = map[string]api.OpStatus{opLong: st}
 		eng.activity = []engine.Op{st.Op, {ID: "20261128T110000123456789-remove-" + long3, Kind: "remove", App: long3, Draft: gone.ID, State: "done",
 			Started: noon.Add(-time.Hour), Ended: noon.Add(-time.Hour + 8*time.Second), By: engine.Who{Via: "page"}}}
+		draftUpdate := bazarrUpdate
+		draftUpdate.Name = strings.Repeat("w", len(long2))
+		eng.updates = engine.Updates{Checked: noon, Entries: []engine.EntryState{draftUpdate},
+			Runs: []engine.Run{{ID: testUpdateRun, State: engine.RunStopped, Started: noon,
+				Entries: []engine.RunOutcome{{Entry: long2, Outcome: engine.OutcomeSkipped, Reason: "its images changed since the list was shown"}}}}}
 		return eng
 	}
 	// Under /busy, an install of a draft as long runs, so its notice shows
@@ -527,6 +571,7 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 	for path, want := range map[string]string{"/": `id="drafts"`, "/drafts/" + odd.ID: `id="proposed"`, review: `action="/drafts/` + odd.ID + `/install"`,
 		"/apps/" + long2: "stack undo " + long2, "/apps/" + long2 + "/ops/" + opLong: "Open " + long2, "/apps/" + long2 + "/undo": "Take " + long2 + " out?",
 		"/installed": "from a draft", "/activity": "Undo " + long3 + ", from a draft", "/drafts/" + gone.ID: "This draft was discarded",
+		"/updates": "Update all (1)", "/updates/runs/" + testUpdateRun: "Update all stopped",
 		"/busy/drafts/" + odd.ID: "installing " + long3, "/busy/apps/" + long2 + "/undo": "installing " + long3,
 		"/nodrafts/drafts/" + odd.ID: "Drafts unreadable", "/nodrafts/": "aurora-store drafts"} {
 		// The page alone, to check it's the one meant.

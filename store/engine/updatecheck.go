@@ -269,13 +269,51 @@ func (e *Engine) check(ctx context.Context, asked string, read func()) error {
 		e.checkLog("update check: %s: %s", ent.Name, s.State)
 		u.Entries = append(u.Entries, s)
 	}
-	if e.stopping() { // a stop during the last entry: its answer may be the stop's
+	e.setImageDates(ctx, u.Entries)
+	if e.stopping() { // a stop during the last entry or date lookup
 		return cutShort()
 	}
 	if room.short {
 		u.Note = room.why
 	}
 	return e.writeUpdates(u)
+}
+
+// setImageDates reads optional display metadata in one bounded inspection.
+// Only immutable IDs from the checked entries are passed to Docker. A
+// missing image or date doesn't affect update eligibility.
+func (e *Engine) setImageDates(ctx context.Context, entries []EntryState) {
+	args := []string{"image", "inspect", "--format", "{{.Id}} {{json .Created}}", "--"}
+	dates := map[string]time.Time{}
+	for _, entry := range entries {
+		for _, id := range []string{entry.Running, entry.Candidate} {
+			if _, seen := dates[id]; !seen && digestRE.MatchString(id) {
+				args = append(args, id)
+				dates[id] = time.Time{}
+			}
+		}
+	}
+	if len(dates) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	// Docker can return dates for the images it found alongside an error
+	// for a missing ID. Accept only rows matching an ID we asked for.
+	out, _ := e.Run.Run(ctx, "docker", args...)
+	for _, line := range strings.Split(out, "\n") {
+		id, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if _, asked := dates[id]; asked {
+			var date time.Time
+			if json.Unmarshal([]byte(value), &date) == nil {
+				dates[id] = date
+			}
+		}
+	}
+	for i := range entries {
+		entry := &entries[i]
+		entry.RunningCreated, entry.CandidateCreated = dates[entry.Running], dates[entry.Candidate]
+	}
 }
 
 // pullRoom checks Docker's disk before each pull, and once it's short
@@ -1200,7 +1238,36 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	if s.Failed != "" && s.Failed == s.candidateKey() {
 		s.State = StateFailed
 	}
+	s.TooBig = e.tooBig(ctx, ent)
 	return s
+}
+
+// tooBig says whether a whole-folder entry's settings folder holds more than
+// wholeLimit to copy, as its update's rule 4.1 would find (the same walk, its
+// skips included), within rule 4.1's bound. Anything it can't tell (no
+// folder, a link, too slow) is false: the update itself decides.
+func (e *Engine) tooBig(ctx context.Context, ent UpdateEntry) bool {
+	if !ent.Copies.Whole {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, updatePrecheck)
+	defer cancel()
+	for _, svc := range ent.Services {
+		folder, err := e.settingsFolder(ctx, ent, svc)
+		if err != nil {
+			return false
+		}
+		fd, err := openDirNoLinks(folder)
+		if err != nil {
+			return false
+		}
+		_, _, err = listFiles(ctx, fd, ent.Copies, wholeLimit, false)
+		syscall.Close(fd)
+		if errors.Is(err, errTooBig) {
+			return true
+		}
+	}
+	return false
 }
 
 // idle is an entry that reads missing or stopped: Since says when a check

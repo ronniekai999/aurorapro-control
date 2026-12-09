@@ -16,24 +16,23 @@ import (
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
-func TestTheUpdateRoutesAreRootsAndCheckNowRunsInTheBackground(t *testing.T) {
+func TestThePageMayReadUpdatesAndCheckNowRunsInTheBackground(t *testing.T) {
 	c, _, _, uid := setupAs(t, nil)
 	ctx := context.Background()
 	uid.Store(pageUID)
 	var u engine.Updates
 	var ae *Error
-	if err := c.Do(ctx, "GET", "/v1/updates", nil, &u); !errors.As(err, &ae) || ae.Status != 403 {
-		t.Fatalf("the page can't read the list before step 2.1: %v", err)
+	if err := c.Do(ctx, "GET", "/v1/updates", nil, &u); err != nil || u.Entries == nil {
+		t.Fatalf("the page cannot read the list: %+v %v", u, err)
 	}
-	if err := c.Do(ctx, "POST", "/v1/updates/check", struct{}{}, nil); !errors.As(err, &ae) || ae.Status != 403 {
-		t.Fatalf("nor check: %v", err)
+	if err := c.Do(ctx, "POST", "/v1/updates/check", CheckRequest{}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("the page must name its signed-in user: %v", err)
 	}
-	uid.Store(0)
 	if err := c.Do(ctx, "GET", "/v1/updates", nil, &u); err != nil || !u.Checked.IsZero() || u.Entries == nil {
 		t.Fatalf("before any check: %+v %v", u, err)
 	}
 	var started CheckStarted
-	if err := c.Do(ctx, "POST", "/v1/updates/check", struct{}{}, &started); err != nil || !started.Checking {
+	if err := c.Do(ctx, "POST", "/v1/updates/check", CheckRequest{User: "page-tester"}, &started); err != nil || !started.Checking {
 		t.Fatalf("Check now: %+v %v", started, err)
 	}
 	deadline := time.Now().Add(10 * time.Second)
@@ -52,8 +51,11 @@ func TestTheUpdateRoutesAreRootsAndCheckNowRunsInTheBackground(t *testing.T) {
 	if u.Checked.IsZero() || u.Asked != "person" || len(u.Entries) == 0 {
 		t.Fatalf("after it: %+v", u)
 	}
-	if err := c.Do(ctx, "POST", "/v1/updates/check", struct{}{}, nil); !errors.As(err, &ae) || ae.Status != 429 {
-		t.Fatalf("a second within 15 minutes: %v", err)
+	if u.CheckAgain.Sub(started.Started) != 15*time.Minute {
+		t.Fatalf("cooldown doesn't start at the check: %+v", u)
+	}
+	if err := c.Do(ctx, "POST", "/v1/updates/check", CheckRequest{User: "page-tester"}, nil); !errors.As(err, &ae) || ae.Status != 429 || ae.RetryAfter <= 0 || ae.RetryAfter > 15*time.Minute {
+		t.Fatalf("a second within 15 minutes: %+v %v", ae, err)
 	}
 }
 
@@ -143,18 +145,18 @@ func TestCheckNowIsRefusedWhileAnOpWasntPutBack(t *testing.T) {
 	}
 }
 
-// An update through the API: root's (the page's tab comes with step 2.1),
+// An update through the API:
 // its body checked, the image ids it names passed to the engine (which
 // refuses ones that changed since the list was shown), and 409 while an
 // op holds the engine's lock.
-func TestTheApplyRouteIsRootsAndPassesItsImagesToTheEngine(t *testing.T) {
+func TestTheApplyRoutePassesItsImagesToTheEngine(t *testing.T) {
 	release := make(chan struct{})
 	c, e, srv, uid := setupAs(t, slowProbe{release: release})
 	ctx := context.Background()
 	var ae *Error
 	uid.Store(pageUID)
-	if err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "sonarr"}, nil); !errors.As(err, &ae) || ae.Status != 403 {
-		t.Fatalf("the page can't apply before step 2.1: %v", err)
+	if err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "sonarr"}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("the page can't apply without naming its user: %v", err)
 	}
 	uid.Store(0)
 	if err := c.Do(ctx, "POST", "/v1/updates/apply", struct{ Name int }{1}, nil); !errors.As(err, &ae) || ae.Status != 400 {
@@ -303,8 +305,7 @@ func TestAnOpRecoverPutsBackReadsAsRunningMeanwhile(t *testing.T) {
 	}
 }
 
-// Update all through the API (step 1.4): root's alone until the page's tab,
-// its body checked, 202 with the run's id once it's recorded, and the run's
+// Update all through the API: 202 with the run's id once it's recorded, and the run's
 // record from GET /v1/ops/{id} (the page may read it there).
 func TestTheUpdateAllRouteStartsARunAndAnswersIt(t *testing.T) {
 	release := make(chan struct{})
@@ -312,8 +313,8 @@ func TestTheUpdateAllRouteStartsARunAndAnswersIt(t *testing.T) {
 	ctx := context.Background()
 	var ae *Error
 	uid.Store(pageUID)
-	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, nil); !errors.As(err, &ae) || ae.Status != 403 {
-		t.Fatalf("the page can't start a run before step 2.1: %v", err)
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "sonarr"}}}, nil); !errors.As(err, &ae) || ae.Status != 400 {
+		t.Fatalf("the page can't start a run without naming its user: %v", err)
 	}
 	uid.Store(0)
 	if err := c.Do(ctx, "POST", "/v1/update-all", struct{ Entries int }{1}, nil); !errors.As(err, &ae) || ae.Status != 400 {
@@ -322,8 +323,9 @@ func TestTheUpdateAllRouteStartsARunAndAnswersIt(t *testing.T) {
 	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{}, nil); !errors.As(err, &ae) || ae.Status != 400 {
 		t.Fatalf("an empty list: %v", err)
 	}
+	uid.Store(pageUID)
 	var started RunStarted
-	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "nothing-like-it"}}}, &started); err != nil || !engine.IsRunID(started.Run) {
+	if err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{User: "page-tester", Entries: []engine.RunEntry{{Name: "nothing-like-it"}}}, &started); err != nil || !engine.IsRunID(started.Run) {
 		t.Fatalf("a run: %+v %v", started, err)
 	}
 	srv.Wait()
@@ -617,5 +619,146 @@ func TestForCallerNeverTrimsTheEnginesOwnRecord(t *testing.T) {
 	op := engine.Op{ID: "x", Kind: "update", Update: run}
 	if forCaller(as(0), &op); op.Update != run {
 		t.Error("root's answer isn't the record as it is")
+	}
+}
+
+func TestEveryUpdateWriteRechecksThePageGate(t *testing.T) {
+	c, e, srv, uid := setupAs(t, nil)
+	uid.Store(pageUID)
+	probes := 0
+	srv.Gate.Probe = func(context.Context) error {
+		probes++
+		return NotLocalError{Setting: "OAUTH_PROVIDERS_test"}
+	}
+	ctx := context.Background()
+	for _, request := range []struct {
+		path string
+		body any
+	}{
+		{"/v1/updates/check", CheckRequest{User: "page-tester"}},
+		{"/v1/updates/apply", ApplyRequest{Name: "bazarr", User: "page-tester"}},
+		{"/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "bazarr"}}, User: "page-tester"}},
+	} {
+		srv.Gate.Set(nil) // the hourly check's previous, now stale, result
+		err := c.Do(ctx, "POST", request.path, request.body, nil)
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Status != 503 || ae.Reason != ReasonPageOff {
+			t.Errorf("%s did not fail closed: %v", request.path, err)
+		}
+	}
+	list, err := e.UpdateList()
+	if err != nil || list.Checking || !list.Checked.IsZero() || len(list.Runs) != 0 || probes != 3 {
+		t.Fatalf("probes=%d, list=%+v, err=%v", probes, list, err)
+	}
+}
+
+// A check asked with no caller on the request (a route wired somewhere the
+// guard didn't set one, as step 3.1 will wire the proposer's) is refused,
+// never run as root's.
+func TestACheckWithNoCallerIsRefusedNotRunAsRoots(t *testing.T) {
+	_, e, srv, _ := setupAs(t, nil)
+	w := httptest.NewRecorder()
+	srv.checkUpdates(w, httptest.NewRequest("POST", "/v1/updates/check", strings.NewReader("{}")))
+	if w.Code != 400 {
+		t.Fatalf("a check with no caller: %d %s", w.Code, w.Body.String())
+	}
+	srv.wg.Wait()
+	if list, err := e.UpdateList(); err != nil || list.Checking || !list.Checked.IsZero() {
+		t.Fatalf("a check ran: %+v, %v", list, err)
+	}
+}
+
+// The page is told why its update was refused in the engine's fixed words
+// alone (ReasonRefused), never an error's own text; root's command line
+// gets the error as it was.
+func TestThePagesRefusedUpdateGetsTheEnginesFixedWords(t *testing.T) {
+	c, _, srv, uid := setupAs(t, nil)
+	srv.Gate.Probe = func(context.Context) error { return nil }
+	ctx := context.Background()
+	img := "sha256:" + strings.Repeat("a", 64)
+	cand := "sha256:" + strings.Repeat("b", 64)
+	refused := func(name string) *Error {
+		t.Helper()
+		err := c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: name, Running: img, Candidate: cand, User: "page-tester"}, nil)
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Status != 400 {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return ae
+	}
+	uid.Store(pageUID)
+	// Not on the list: a plain error, whose text names the entry. The page
+	// gets the generic fixed words.
+	if ae := refused("nosuchapp"); ae.Reason != ReasonRefused || ae.Message != engine.RefusalWords(errors.New("x")) || strings.Contains(ae.Message, "nosuchapp") {
+		t.Errorf("an unknown entry: %+v", ae)
+	}
+	// Root's command line gets the engine's own words.
+	uid.Store(0)
+	if ae := refused("nosuchapp"); ae.Reason != "" || !strings.Contains(ae.Message, "isn't on the Store's update list") {
+		t.Errorf("root's: %+v", ae)
+	}
+	// Update all refused before its run is recorded: the same for the page.
+	uid.Store(pageUID)
+	err := c.Do(ctx, "POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "Not An ID"}}, User: "page-tester"}, nil)
+	var ae *Error
+	if !errors.As(err, &ae) || ae.Status != 400 || ae.Reason != ReasonRefused || strings.Contains(ae.Message, "Not An ID") {
+		t.Errorf("update all: %v", err)
+	}
+}
+
+// An op that was journaled (its start told) and then failed at once is
+// answered 202 with its id, never with its error, however the two arrive:
+// beforeSelect lets both land before start() reads either.
+func TestAnOpThatStartedAndFailedAtOnceIsStillAnsweredWithItsID(t *testing.T) {
+	_, _, srv, _ := setupAs(t, nil)
+	srv.beforeSelect = srv.wg.Wait
+	for i := 0; i < 64; i++ {
+		w := httptest.NewRecorder()
+		srv.start(w, func(started func(string)) error {
+			started("20261209T010000000000000-update-bazarr")
+			return errors.New("put back at once")
+		})
+		if w.Code != 202 || !strings.Contains(w.Body.String(), "20261209T010000000000000-update-bazarr") {
+			t.Fatalf("try %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+}
+
+// Busy stays busy for the page (409, "The Store is busy"), never a refusal;
+// root's errors are left as they are.
+func TestBusyIsNotTurnedIntoARefusal(t *testing.T) {
+	page := engine.Who{Via: "page", UID: pageUID, Name: "page-tester"}
+	if err := pageRefusal(page, engine.ErrBusy); err != engine.ErrBusy {
+		t.Errorf("busy for the page: %v", err)
+	}
+	if err := pageRefusal(engine.Root, errors.New("whole words")); err == nil || err.Error() != "whole words" {
+		t.Errorf("root's: %v", err)
+	}
+	var rf refusal
+	if err := pageRefusal(page, errors.New("whole words")); !errors.As(err, &rf) || strings.Contains(err.Error(), "whole") {
+		t.Errorf("the page's: %v", err)
+	}
+}
+
+// An update journaled whose start was never told (its first save after the
+// op's own failed) is an op, not a refusal: the page is answered with its
+// id, as Update all records it, and never told nothing happened.
+func TestAJournaledUpdateWhoseStartWasntToldIsAnsweredWithItsID(t *testing.T) {
+	page := engine.Who{Via: "page", UID: pageUID, Name: "page-tester"}
+	var told []string
+	started := func(id string) { told = append(told, id) }
+	err := journaled(page, engine.Op{ID: "20261209T010000000000000-update-homepage"}, errors.New("put back"), false, started)
+	if len(told) != 1 || told[0] != "20261209T010000000000000-update-homepage" {
+		t.Errorf("its start wasn't told: %v", told)
+	}
+	var rf refusal
+	if errors.As(err, &rf) {
+		t.Errorf("a journaled update read as refused: %v", err)
+	}
+	// Told already: nothing more. Never journaled: the page's fixed words.
+	told = nil
+	journaled(page, engine.Op{ID: "x"}, errors.New("put back"), true, started)
+	if err := journaled(page, engine.Op{}, errors.New("not on the list"), false, started); len(told) != 0 || !errors.As(err, &rf) {
+		t.Errorf("told %v, refusal %v", told, err)
 	}
 }

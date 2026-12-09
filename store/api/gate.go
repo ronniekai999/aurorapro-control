@@ -25,6 +25,11 @@ import (
 // ReasonPageOff is the reason the engine gives the page when Gate is closed.
 const ReasonPageOff = "page_off"
 
+// ReasonRefused marks an update refused before anything changed, for the
+// page: its message is the engine's fixed words alone (engine.RefusalWords),
+// never an error's own text, which can quote a path or a command's output.
+const ReasonRefused = "refused"
+
 // Gate holds the last Tinyauth check: nil while Tinyauth has local users
 // only. Until the first check it's closed.
 type Gate struct {

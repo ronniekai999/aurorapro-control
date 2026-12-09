@@ -126,6 +126,13 @@ func (p *Page) Handler() (http.Handler, error) {
 	mux.HandleFunc("GET /{$}", p.catalog)
 	mux.HandleFunc("GET /installed", p.installedList)
 	mux.HandleFunc("GET /activity", p.activityList)
+	mux.HandleFunc("GET /updates", p.updatesPage)
+	mux.HandleFunc("POST /updates/check", p.checkUpdates)
+	mux.HandleFunc("GET /updates/check/status", p.updateStatus)
+	mux.HandleFunc("POST /updates/apply", p.applyUpdate)
+	mux.HandleFunc("POST /updates/apply-all", p.applyAll)
+	mux.HandleFunc("GET /updates/runs/{run}", p.updateRunPage)
+	mux.HandleFunc("GET /updates/runs/{run}/status", p.updateRunStatus)
 	mux.HandleFunc("GET /apps/{id}", p.app)
 	mux.HandleFunc("POST /apps/{id}/review", p.review)
 	mux.HandleFunc("POST /apps/{id}/install", p.install)
@@ -315,7 +322,7 @@ type view struct {
 	Static    string    // the static files' version
 	Dashboard string    // the dashboard's URL, or ""
 	Nav       navCounts // the nav's counts
-	Current   string    // the nav entry this page is under: catalog, installed or activity
+	Current   string    // the nav entry this page is under
 	Domain    string    // the stack's domain: an app's address is <subdomain>.<Domain>
 	Zone      zone      // the stack's time zone, which every time on the page is shown in
 
@@ -325,6 +332,8 @@ type view struct {
 
 	Installed []installedView // the Installed tab's apps
 	Activity  []activityView  // the Activity tab's ops
+	Updates   *updatesView
+	UpdateRun *engine.Run
 
 	Drafts  []draftCard   // the catalog's waiting drafts, newest first
 	Draft   *draftPage    // a draft's page: its proposer's words and its choices
@@ -548,6 +557,9 @@ func again(r *http.Request) string {
 	if d := r.PathValue("draft"); engine.ValidDraftID(d) {
 		return "/drafts/" + d
 	}
+	if strings.HasPrefix(r.URL.Path, "/updates/") {
+		return "/updates"
+	}
 	return "/"
 }
 
@@ -557,7 +569,8 @@ func (p *Page) engineDown(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.As(err, &ae) && ae.Reason == api.ReasonPageOff {
 		// The engine checks Tinyauth's settings at its start, every hour
 		// (every minute while it can't tell) and right before a page install,
-		// remove, discard or tile key, and answers the page nothing while one
+		// remove, discard, tile key, update check, update or Update all, and
+		// answers the page nothing while one
 		// is an OAuth or LDAP setting, or it can't tell.
 		v := p.base(r, "The Store page is off")
 		v.Problem = &problem{Code: 503, Kind: "Switched off", Title: "The Store page is switched off",
@@ -608,7 +621,7 @@ func (p *Page) render(w http.ResponseWriter, r *http.Request, code int, name str
 }
 
 // timed are the pages that show a time, so render reads the zone for them.
-var timed = map[string]bool{"installed": true, "activity": true, "app": true, "undo": true, "op": true, "draft": true}
+var timed = map[string]bool{"installed": true, "activity": true, "app": true, "undo": true, "op": true, "draft": true, "updates": true, "update-run": true}
 
 // refusal is what a 403 says, by reason.
 type refusal struct {
@@ -736,12 +749,14 @@ func (p *Page) load() error {
 			}
 			return many
 		},
-		"sentence": sentence,
-		"inc":      func(i int) int { return i + 1 },
-		"args":     func(v ...any) []any { return v },
+		"sentence":     sentence,
+		"inc":          func(i int) int { return i + 1 },
+		"updateOpLink": updateOpLink,
+		"runProgress":  runProgress,
+		"args":         func(v ...any) []any { return v },
 	}
 	p.pages = map[string]*template.Template{}
-	for _, name := range []string{"catalog", "installed", "activity", "app", "draft", "undo", "op", "problem"} {
+	for _, name := range []string{"catalog", "installed", "activity", "app", "draft", "undo", "op", "problem", "updates", "update-run"} {
 		t, err := template.New(name).Funcs(funcs).ParseFS(templateFS, "templates/layout.html", "templates/icons.html", "templates/parts.html", "templates/forms.html", "templates/"+name+".html")
 		if err != nil {
 			return err

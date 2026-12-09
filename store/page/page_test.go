@@ -28,29 +28,35 @@ import (
 // fakeEngine answers the page from what a test gives it, and records what
 // the page asked.
 type fakeEngine struct {
-	mu       sync.Mutex
-	apps     []api.CatalogApp
-	recs     []api.InstalledApp
-	groups   []string // nil: catalog.Groups
-	zone     string   // the stack's time zone the groups answer names ("": none)
-	activity []engine.Op
-	drafts   []engine.DraftView
-	draftErr error // Drafts' own (after err)
-	ops      map[string]api.OpStatus
-	seq      map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
-	review   *engine.Review            // nil: a passing review of what was asked
-	err      error                     // every call's
-	block    chan struct{}             // non-nil: Catalog waits until it's closed
-	ctxAware bool                      // Catalog fails, as the real client does, once its context has ended
-	stepErr  error                     // review, install and remove's
-	opID     string                    // what install and remove start
-	calls    int
-	asked    []string // every call, by name
-	sent     []sent   // review, install and remove's arguments
+	mu          sync.Mutex
+	apps        []api.CatalogApp
+	recs        []api.InstalledApp
+	groups      []string // nil: catalog.Groups
+	zone        string   // the stack's time zone the groups answer names ("": none)
+	activity    []engine.Op
+	drafts      []engine.DraftView
+	draftErr    error // Drafts' own (after err)
+	updates     engine.Updates
+	updateReads []engine.Updates
+	runReads    []engine.Run // UpdateRun's answers in turn, then the run in updates.Runs
+	updateID    string
+	ops         map[string]api.OpStatus
+	seq         map[string][]api.OpStatus // an op's answers in turn, before ops' (the last one stays)
+	review      *engine.Review            // nil: a passing review of what was asked
+	err         error                     // every call's
+	block       chan struct{}             // non-nil: Catalog waits until it's closed
+	ctxAware    bool                      // Catalog fails, as the real client does, once its context has ended
+	stepErr     error                     // review, install and remove's
+	opID        string                    // what install and remove start
+	calls       int
+	asked       []string // every call, by name
+	sent        []sent   // review, install and remove's arguments
 }
 
 type sent struct {
 	Method, App string
+	Update      api.ApplyRequest
+	UpdateAll   *api.UpdateAllRequest
 	Settings    catalog.Settings
 	Hash, User  string
 	Password    string          // an install's
@@ -691,7 +697,7 @@ func TestTheCatalog(t *testing.T) {
 	if !strings.Contains(body, `href="/apps/bazarr">Install`) {
 		t.Error("the card's button isn't Install")
 	}
-	for _, never := range []string{"<b>history", "Speedtest <Tracker>", "Paste your own compose", "Updates", "Recommended", "recover", "abandon", "Details"} {
+	for _, never := range []string{"<b>history", "Speedtest <Tracker>", "Paste your own compose", `action="/updates`, "Update all", "Recommended", "recover", "abandon", "Details"} {
 		if strings.Contains(body, never) {
 			t.Errorf("the catalog shows %q", never)
 		}
@@ -847,11 +853,14 @@ func TestWhenTheEngineSaysThePageIsOff(t *testing.T) {
 
 // The page can ask the engine only what the Store invariant lists: the
 // catalog, what's installed, the groups, the drafts, an op and the activity,
-// a review, install or remove, a draft's review, install or discard, and
-// saving a tile's key; never recover, abandon or propose.
+// a review, install or remove, a draft's review, install or discard, saving
+// a tile's key, and (container updates 2.1) the update list, a check, one
+// entry's update, Update all and a run; never recover, abandon, propose or
+// apply-settings.
 func TestThePageAsksTheEngineOnlyItsList(t *testing.T) {
 	allowedMethods := map[string]bool{"Catalog": true, "Installed": true, "Groups": true, "Drafts": true, "Activity": true, "Op": true,
-		"Review": true, "ReviewDraft": true, "Install": true, "InstallDraft": true, "Discard": true, "Remove": true, "SaveTileKey": true}
+		"Review": true, "ReviewDraft": true, "Install": true, "InstallDraft": true, "Discard": true, "Remove": true, "SaveTileKey": true,
+		"Updates": true, "CheckUpdates": true, "ApplyUpdate": true, "ApplyAll": true, "UpdateRun": true}
 	e := reflect.TypeOf((*Engine)(nil)).Elem()
 	for i := 0; i < e.NumMethod(); i++ {
 		if m := e.Method(i).Name; !allowedMethods[m] {

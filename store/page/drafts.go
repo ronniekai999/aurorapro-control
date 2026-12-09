@@ -514,8 +514,8 @@ func (p *Page) installedDraftView(ctx context.Context, rec api.InstalledApp, ds 
 
 // entryOpApp is an update's or an apply-settings' page for an entry the
 // catalog doesn't have (the stack's sonarr, plex: container updates 1.2c),
-// found by the op itself, whose app is the update list entry's name. Not the
-// list: GET /v1/updates is root's until the Updates tab (step 2.1).
+// found by the op itself, whose app is the update list entry's name, not by
+// the update list.
 func (p *Page) entryOpApp(ctx context.Context, id, op string) (*appView, error) {
 	if !opIDRE.MatchString(op) || !catalog.ValidID(id) {
 		return nil, nil
