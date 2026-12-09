@@ -99,7 +99,7 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			[]string{"/updates/check 303"}, []string{"CheckUpdates"}, "", "Check for updates to see"},
 		{"check cooldown returns to the tab without reposting", &fakeEngine{
 			stepErr: &api.Error{Status: http.StatusTooManyRequests, RetryAfter: time.Second},
-		}, "/updates#press=check", []string{"/updates/check 429"}, []string{"CheckUpdates"}, "", "Check now</button>"},
+		}, "/updates#press=check", []string{"/updates/check 429"}, []string{"CheckUpdates"}, "", `data-busy="Starting check…">Check now</button>`},
 		{"an individual update", func() *fakeEngine {
 			eng := &fakeEngine{opID: opUpdateBazarr, updates: engine.Updates{Entries: []engine.EntryState{bazarrUpdate}}}
 			eng.ops = map[string]api.OpStatus{opUpdateBazarr: entryOp(opUpdateBazarr, "update", "bazarr", "running", "copied its databases")}
@@ -478,6 +478,11 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 		eng.ops = map[string]api.OpStatus{opLong: st}
 		eng.activity = []engine.Op{st.Op, {ID: "20261128T110000123456789-remove-" + long3, Kind: "remove", App: long3, Draft: gone.ID, State: "done",
 			Started: noon.Add(-time.Hour), Ended: noon.Add(-time.Hour + 8*time.Second), By: engine.Who{Via: "page"}}}
+		draftUpdate := bazarrUpdate
+		draftUpdate.Name = long2
+		eng.updates = engine.Updates{Checked: noon, Entries: []engine.EntryState{draftUpdate},
+			Runs: []engine.Run{{ID: testUpdateRun, State: engine.RunStopped, Started: noon,
+				Entries: []engine.RunOutcome{{Entry: long2, Outcome: engine.OutcomeSkipped, Reason: "its images changed since the list was shown"}}}}}
 		return eng
 	}
 	// Under /busy, an install of a draft as long runs, so its notice shows
@@ -552,6 +557,7 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 	for path, want := range map[string]string{"/": `id="drafts"`, "/drafts/" + odd.ID: `id="proposed"`, review: `action="/drafts/` + odd.ID + `/install"`,
 		"/apps/" + long2: "stack undo " + long2, "/apps/" + long2 + "/ops/" + opLong: "Open " + long2, "/apps/" + long2 + "/undo": "Take " + long2 + " out?",
 		"/installed": "from a draft", "/activity": "Undo " + long3 + ", from a draft", "/drafts/" + gone.ID: "This draft was discarded",
+		"/updates": "Update all (1)", "/updates/runs/" + testUpdateRun: "Update all stopped",
 		"/busy/drafts/" + odd.ID: "installing " + long3, "/busy/apps/" + long2 + "/undo": "installing " + long3,
 		"/nodrafts/drafts/" + odd.ID: "Drafts unreadable", "/nodrafts/": "aurora-store drafts"} {
 		// The page alone, to check it's the one meant.
