@@ -1826,7 +1826,8 @@ func TestAnUncopiedUpdateRecordsOnlyAConfirmedStop(t *testing.T) {
 	}
 	op, err := e.newOp("update", "sonarr", catalog.Settings{}, Root)
 	must(t, err)
-	op.Update = &UpdateRun{Entry: entry, Running: d.container("sonarr").id, NewRan: true}
+	op.Update = &UpdateRun{Entry: entry, Running: d.container("sonarr").id, NewRan: true,
+		Containers: map[string]string{"sonarr": d.container("sonarr").inspectID("sonarr"), "sonarr4k": d.container("sonarr4k").inspectID("sonarr4k")}}
 	op.Undo = []Undo{{Kind: "put_back", App: "sonarr"}}
 	d.failStop = map[string]bool{"sonarr": true}
 
@@ -1836,10 +1837,15 @@ func TestAnUncopiedUpdateRecordsOnlyAConfirmedStop(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("read the op: %v", err)
 		}
-		if stored.State != "rollback_failed" || stored.Update.UncopiedLeftStopped != stopped ||
+		if stored.State != "rollback_failed" || stored.Update.ConfirmedUncopiedStop() != stopped ||
 			!strings.Contains(strings.Join(stored.Left, " "), want) || d.container("sonarr").running == stopped {
 			t.Fatalf("state %s, confirmed stop %v, sonarr running %v, left %q", stored.State,
 				stored.Update.UncopiedLeftStopped, d.container("sonarr").running, stored.Left)
+		}
+		activity, err := e.Activity(1)
+		if err != nil || len(activity) != 1 || activity[0].Update.ConfirmedUncopiedStop() != stopped ||
+			!strings.Contains(strings.Join(activity[0].Left, " "), want) {
+			t.Fatalf("activity didn't report the current outcome: %+v, %v", activity, err)
 		}
 	}
 	if err := e.rollback(ctx, op, errors.New("update stopped before copying")); err == nil {
@@ -1859,10 +1865,32 @@ func TestAnUncopiedUpdateRecordsOnlyAConfirmedStop(t *testing.T) {
 	d.containers["sonarr"] = c
 	d.failStop = map[string]bool{"sonarr": true}
 	d.mu.Unlock()
+	e.failSave = func(*Op) error { return errors.New("journal is read-only") }
 	if errs := e.RecoverNow(ctx); len(errs) != 1 {
 		t.Fatalf("recover after sonarr restarted: %v", errs)
 	}
+	check(false, "journal is read-only")
+	e.failSave = nil
+	if errs := e.RecoverNow(ctx); len(errs) != 1 {
+		t.Fatalf("recover after the journal is writable: %v", errs)
+	}
 	check(false, "its containers couldn't be stopped")
+}
+
+func TestAnUncopiedUpdateCannotConfirmAnEmptyServiceList(t *testing.T) {
+	e, d, _ := updFixture(t)
+	op, err := e.newOp("update", "sonarr", catalog.Settings{}, Root)
+	must(t, err)
+	op.Update = &UpdateRun{Entry: UpdateEntry{Copies: CopyRow{Files: []string{"sonarr.db"}}}, NewRan: true}
+	op.Undo = []Undo{{Kind: "put_back", App: "sonarr"}}
+	if err := e.rollback(context.Background(), op, errors.New("update stopped before copying")); err == nil ||
+		!strings.Contains(err.Error(), "couldn't be verified from the update journal") {
+		t.Fatalf("rollback: %v", err)
+	}
+	stored, ok, err := e.OpByID(op.ID)
+	if err != nil || !ok || stored.Update.UncopiedLeftStopped || !d.container("sonarr").running {
+		t.Fatalf("rollback changed its status or stopped the container: %+v, %v", stored, err)
+	}
 }
 
 // A whole folder that grew past the copy's 2 GiB limit since its copy is

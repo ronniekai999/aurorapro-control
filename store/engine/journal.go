@@ -780,13 +780,21 @@ func (e *Engine) Abandon(id, note string) error {
 
 // Activity lists the most recent ops, newest first.
 func (e *Engine) Activity(n int) ([]Op, error) {
+	e.umu.Lock()
+	defer e.umu.Unlock()
 	ops, err := e.ops()
 	if err != nil {
 		return nil, err
 	}
 	var out []Op
 	for i := len(ops) - 1; i >= 0 && len(out) < n; i-- {
-		out = append(out, *ops[i])
+		op := ops[i]
+		if e.unsaved != nil && e.unsaved.ID == op.ID && op.Update != nil && op.Update.UncopiedLeftStopped {
+			// A newer failure may have invalidated this confirmation.
+			op.Update.UncopiedLeftStopped = false
+			op.Left = append([]string(nil), e.unsaved.Left...)
+		}
+		out = append(out, *op)
 	}
 	return out, nil
 }
@@ -801,6 +809,11 @@ func (e *Engine) OpByID(id string) (Op, bool, error) {
 	if e.unsaved != nil && e.unsaved.ID == id {
 		op := *e.unsaved
 		op.Warnings = append(append([]string(nil), e.unsaved.Warnings...), "The journal couldn't record this ending; aurora-store recover records it.")
+		if op.Update != nil && op.Update.UncopiedLeftStopped {
+			u := *op.Update
+			u.UncopiedLeftStopped = false
+			op.Update = &u
+		}
 		e.umu.Unlock()
 		return op, true, nil
 	}

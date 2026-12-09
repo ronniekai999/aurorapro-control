@@ -313,7 +313,7 @@ func attentionNotice(op *engine.Op) *notice {
 		then = ". New installs and undos wait until recover has ended it. Look at it, then run recover, on the server:"
 	case op.Kind == "update" && op.State == "rollback_failed" && op.Update.NewRanUncopied():
 		then = ". Its new version ran on its files before their copies were complete. Check the reported failure, make sure the app's containers are stopped, then run recover on the server:"
-		if op.Update.UncopiedLeftStopped {
+		if op.Update.ConfirmedUncopiedStop() {
 			then = ". Its new version ran on its files before their copies were complete. Verify its containers are still stopped before setting the operation aside. Then start the new version or put back your own backup of its files:"
 			commands = []string{"aurora-store status " + op.ID, "aurora-store abandon " + op.ID}
 		}
@@ -1227,7 +1227,7 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 		v.Commands = server
 		if update && st.Update.NewRanUncopied() {
 			v.Lede = "The new version ran on its files before their copies were complete. Check the reported failure below, make sure the app's containers are stopped, then run recover on the server:"
-			if st.Update.UncopiedLeftStopped {
+			if st.Update.ConfirmedUncopiedStop() {
 				v.Lede = "The new version ran on its files before their copies were complete. Verify its containers are still stopped before setting the operation aside. Then start the new version or put back your own backup of its files:"
 				v.Commands = []string{"aurora-store status " + st.ID, "aurora-store abandon " + st.ID}
 			}

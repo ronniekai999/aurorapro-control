@@ -372,6 +372,7 @@ func TestAFailedPutBackGivesTheCommandItsLeftNames(t *testing.T) {
 		st.Undo = []engine.Undo{{Kind: "put_back", App: "sonarr"}}
 		st.Update.Entry.Copies, st.Update.NewRan, st.Update.CopiesComplete = copies, true, complete
 		st.Update.UncopiedLeftStopped = true
+		st.Update.Containers = map[string]string{"sonarr": "original-sonarr"}
 		st.Left = []string{"put_back sonarr: the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Run aurora-store abandon " +
 			opUpdateSonarr + ", then start the new version (its reference still names it) or put back your own backup of its files"}
 		return st
@@ -390,6 +391,11 @@ func TestAFailedPutBackGivesTheCommandItsLeftNames(t *testing.T) {
 			st := newRan(db, false)
 			st.Update.UncopiedLeftStopped = false
 			st.Left = []string{"put_back sonarr: the new version ran on its files before their copies were complete, and its containers couldn't be stopped: stop them by hand"}
+			return st
+		}(), false},
+		"the journal has no recorded services": {func() api.OpStatus {
+			st := newRan(db, false)
+			st.Update.Entry.Services = nil
 			return st
 		}(), false},
 		// Interrupted, recover runs its put-back first: it stops the new

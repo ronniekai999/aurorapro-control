@@ -54,6 +54,25 @@ func (r *UpdateRun) NewRanUncopied() bool {
 	return r != nil && r.NewRan && !r.CopiesComplete && !r.Entry.Copies.empty()
 }
 
+// ConfirmedUncopiedStop is evidence for the page's set-aside instructions.
+func (r *UpdateRun) ConfirmedUncopiedStop() bool {
+	return r.NewRanUncopied() && r.UncopiedLeftStopped && r.hasUncopiedStopTargets()
+}
+
+func (r *UpdateRun) hasUncopiedStopTargets() bool {
+	if len(r.Entry.Services) == 0 || len(r.Entry.Services) != len(r.Containers) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, svc := range r.Entry.Services {
+		if !catalogTagRE.MatchString(svc) || idLike(svc) || r.Containers[svc] == "" || seen[svc] {
+			return false
+		}
+		seen[svc] = true
+	}
+	return true
+}
+
 // leaveNewRan ends a put-back whose new version ran on files with no
 // complete copy (rule 5.1; Ronnie, Dec 7): the old version is never started
 // on what the new one may have migrated (Sonarr and Radarr refuse a newer
@@ -63,6 +82,9 @@ func (r *UpdateRun) NewRanUncopied() bool {
 // old image; and the op ends rollback_failed, for a person.
 func (e *Engine) leaveNewRan(ctx context.Context, op *Op) error {
 	run := op.Update
+	if !run.hasUncopiedStopTargets() {
+		return fixedErr("its containers couldn't be verified from the update journal; read the operation on the server before changing its state")
+	}
 	for _, svc := range run.Entry.Services {
 		c, ok, err := e.live(ctx, svc)
 		if err != nil {
