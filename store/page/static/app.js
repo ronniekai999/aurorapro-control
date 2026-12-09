@@ -203,8 +203,10 @@
         })
         .then(function (state) {
           if (note) note.hidden = true;
-          if (state.running === false || (initialProgress !== null && state.progress !== Number(initialProgress))) location.reload();
-          else setTimeout(poll, 3000);
+          if (state.running === false || (initialProgress !== null && state.progress !== Number(initialProgress))) {
+            // A rate-limited check can have rendered this page on a POST.
+            location.replace(location.pathname);
+          } else setTimeout(poll, 3000);
         })
         .catch(function () {
           if (note) note.hidden = false;
