@@ -97,6 +97,9 @@ func TestARealBrowsersFormsAreTaken(t *testing.T) {
 			"/apps/bazarr/ops/" + opInstall + "/status", ""},
 		{"check for updates", &fakeEngine{}, "/updates#press=check",
 			[]string{"/updates/check 303"}, []string{"CheckUpdates"}, "", "Check for updates to see"},
+		{"check cooldown returns to the tab without reposting", &fakeEngine{
+			stepErr: &api.Error{Status: http.StatusTooManyRequests, RetryAfter: time.Second},
+		}, "/updates#press=check", []string{"/updates/check 429"}, []string{"CheckUpdates"}, "", "Check now</button>"},
 		{"an individual update", func() *fakeEngine {
 			eng := &fakeEngine{opID: opUpdateBazarr, updates: engine.Updates{Entries: []engine.EntryState{bazarrUpdate}}}
 			eng.ops = map[string]api.OpStatus{opUpdateBazarr: entryOp(opUpdateBazarr, "update", "bazarr", "running", "copied its databases")}

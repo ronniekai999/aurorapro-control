@@ -190,7 +190,7 @@
     var progress = document.querySelector("[data-update-poll]");
     var cooldown = document.querySelector("[data-update-cooldown]");
     if (cooldown) {
-      setTimeout(function () { location.reload(); }, Number(cooldown.getAttribute("data-update-cooldown")));
+      setTimeout(function () { location.replace("/updates"); }, Number(cooldown.getAttribute("data-update-cooldown")));
     }
     if (!progress) return;
     var note = document.querySelector("[data-update-poll-note]");
