@@ -69,7 +69,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   displayed running and candidate image IDs. The engine checks those IDs against the
   current state and chooses the image itself. With each review, install, remove,
   discard, tile key or update action it passes the signed-in Tinyauth name for the
-  record only. It never sends an image, a path or Compose text: the image IDs an update
+  record only (a Check now's is checked and passes the gate, and isn't kept: a check
+  isn't an op). It never sends an image, a path or Compose text: the image IDs an update
   sends only catch a stale request, never name an image. The password
   is one secret, sent only for an app whose catalog entry asks for it (`FirstLogin`), and
   only when the engine's review asks for it: its settings folder is new, or holds no

@@ -144,9 +144,27 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.start(w, func(started func(string)) error {
-		_, err := s.Engine.Update(s.Ctx, req.Name, req.Running, req.Candidate, by, started)
-		return pageRefusal(by, err)
+		told := false
+		op, err := s.Engine.Update(s.Ctx, req.Name, req.Running, req.Candidate, by, func(id string) {
+			told = true
+			started(id)
+		})
+		return journaled(by, op, err, told, started)
 	})
+}
+
+// journaled is an update's answer: one journaled whose start was never told
+// (a save failed in between, so it was put back at once) is told now, so the
+// caller gets its id, as Update all records it, never "refused before
+// anything changed"; one refused before the journal is pageRefusal's.
+func journaled(by engine.Who, op engine.Op, err error, told bool, started func(string)) error {
+	if err != nil && op.ID != "" {
+		if !told {
+			started(op.ID)
+		}
+		return err
+	}
+	return pageRefusal(by, err)
 }
 
 // refusal is an update refused before anything changed, answered to the page

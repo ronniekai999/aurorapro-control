@@ -243,8 +243,8 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 }
 
 // who is who a request comes from, for the record: root, or the page with
-// the name it passed. Only a page's install, remove, discard or tile key
-// or update (need) must name one.
+// the name it passed. Only a page's install, remove, discard, tile key,
+// update check, update or Update all (need) must name one.
 func who(r *http.Request, user string, need bool) (engine.Who, error) {
 	if user != "" && !engine.ValidName(user) {
 		return engine.Who{}, errors.New("the user name must be 1 to 64 letters, digits and ._@-")

@@ -739,3 +739,26 @@ func TestBusyIsNotTurnedIntoARefusal(t *testing.T) {
 		t.Errorf("the page's: %v", err)
 	}
 }
+
+// An update journaled whose start was never told (its first save after the
+// op's own failed) is an op, not a refusal: the page is answered with its
+// id, as Update all records it, and never told nothing happened.
+func TestAJournaledUpdateWhoseStartWasntToldIsAnsweredWithItsID(t *testing.T) {
+	page := engine.Who{Via: "page", UID: pageUID, Name: "page-tester"}
+	var told []string
+	started := func(id string) { told = append(told, id) }
+	err := journaled(page, engine.Op{ID: "20261209T010000000000000-update-homepage"}, errors.New("put back"), false, started)
+	if len(told) != 1 || told[0] != "20261209T010000000000000-update-homepage" {
+		t.Errorf("its start wasn't told: %v", told)
+	}
+	var rf refusal
+	if errors.As(err, &rf) {
+		t.Errorf("a journaled update read as refused: %v", err)
+	}
+	// Told already: nothing more. Never journaled: the page's fixed words.
+	told = nil
+	journaled(page, engine.Op{ID: "x"}, errors.New("put back"), true, started)
+	if err := journaled(page, engine.Op{}, errors.New("not on the list"), false, started); len(told) != 0 || !errors.As(err, &rf) {
+		t.Errorf("told %v, refusal %v", told, err)
+	}
+}
