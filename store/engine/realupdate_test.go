@@ -21,6 +21,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/catalog"
 )
 
 // Container updates 1.2 against a real Docker daemon and a real compose: the
@@ -1941,6 +1943,62 @@ func TestARealTagMovedBeforeThePutBacksComposeIsRestoredAgain(t *testing.T) {
 		t.Error("the containers made from the moved tag don't count as ones that ran")
 	}
 	r.putBackPair(op)
+}
+
+// Run Caddy's put-back with a fixture service on the scratch daemon. Retag
+// only when the actual Compose recreate runs, after its guard and image check.
+func TestARealCaddyPutBackNeverStartsAnImageFromAMovedTag(t *testing.T) {
+	const svc = "homepage"
+	r := newReal(t, realOpts{services: []string{svc}, images: map[string][]string{
+		"v1": {"APPV=1"}, "v2": {"APPV=2"}, "v3": {"APPV=3"},
+	}})
+	old, ok := r.live(svc)
+	if !ok || !old.Running {
+		t.Fatalf("original fixture container: %+v", old)
+	}
+	ent, ok, err := r.e.Entry(svc)
+	if err != nil || !ok {
+		t.Fatalf("entry: %v (%t)", err, ok)
+	}
+	ent.Probes[svc] = UpdateProbe{Kind: probeCaddy}
+	r.e.Probe = &updProbe{} // the route probe passes without contacting live Caddy
+	r.sh("tag", r.img["v2"], r.ref)
+	r.compose("up", "-d", "--no-deps", svc, "--pull=never")
+	r.runs(svc, "v2")
+	op, err := r.e.newOp("update", svc, catalog.Settings{}, Root)
+	must(t, err)
+	op.Update = &UpdateRun{
+		Entry: ent, Ref: r.ref, Made: old.Made, Running: old.Image, Candidate: r.img["v2"],
+		Phase: phaseProbing, CaddyProject: old.Project,
+	}
+	op.Undo = []Undo{{Kind: "put_back", App: svc}}
+	must(t, r.e.save(op))
+	var moved bool
+	r.run.setBefore(func(args []string) error {
+		if !isUp(args) || moved {
+			return nil
+		}
+		moved = true
+		_, err := r.d.Run(r.ctx, "docker", "tag", r.img["v3"], r.ref)
+		return err
+	})
+	errs := r.e.Recover(r.ctx)
+	r.run.setBefore(nil)
+	if got := r.op(op.ID); !moved || len(errs) != 1 || got.State != "rollback_failed" {
+		t.Fatalf("put-back: %v (%s), retagged: %t", errs, got.State, moved)
+	}
+	if c, ok := r.live(svc); !ok || c.Image != r.img["v3"] || c.Running {
+		t.Fatalf("the unexpected image wasn't left stopped: %+v", c)
+	}
+	if started := r.sh("inspect", "--type", "container", "--format", "{{.State.StartedAt}}", svc); !strings.HasPrefix(started, "0001-01-01") {
+		t.Errorf("the unexpected image ran at %s", started)
+	}
+	r.recover()
+	r.runs(svc, "v1")
+	r.tagNames(old.Made, "v1")
+	if got := r.op(op.ID); got.State != "rolled_back" {
+		t.Fatalf("recovery: %s (%q)", got.State, got.Error)
+	}
 }
 
 // A setting changed in the compose file before recover: the put-back makes

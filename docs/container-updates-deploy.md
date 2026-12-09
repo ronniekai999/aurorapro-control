@@ -1,14 +1,8 @@
 # Container updates, Phase 1 on the server: the Store's engine and page (steps 1.2 to 1.4)
 
-**Not run yet.** This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go, from merged `main` at #55's merge (1.1 went earlier, with desktop drafts 3.2's deploy), then runs the first updates: Bazarr, one media app, and later each plumbing entry's first update from the command line.
+**Not run yet.** This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go (1.1 went earlier with desktop drafts 3.2), then runs the first updates: Bazarr, one media app, and later each plumbing entry's first update from the command line.
 
-**Written before Phase 1's PRs merged.** It was written against `updates-1.4` at `e49cf3b` (#55, built on #54, #49 and #51) and `main` at #53's merge. If a PR's review changes what's below, the PR that changes it updates this runbook too. What may still move:
-- **#55 (1.4):** the two marker strings steps 0 to 4 grep the programs for (`left for recover` in the engine, `part of Update all` in the page), and the open-run check (a run's `"state": "running"` in `updates.json`).
-- **#54 (1.3):** everything in step 9, Tinyauth's health path (step 0.6), and Caddy's guard checks.
-- **#49 (1.2b):** `apply-settings` (sections 11.1 to 11.4), and the warnings-but-exit-0 behaviour section 11.1 describes (a low left open on ClickUp).
-- **#51 (1.2c):** the page's words for update ops (steps 6 and 7).
-- **#50 (the 1.2 lows, part A; tests and CI only):** if it merges first, CI's `real-docker` job runs the whole real suite on Docker 29.10.1, which settles step 0.0's scratch run.
-- **The merge itself:** `main` already has #52 (the 1.2 lows, part B) and #53 (the proposer's cached update list). #55 must take `main` in before it merges, and step 0.0 checks that the tarball has all of them.
+Use green `main` after the final merges of #51 and #54. #55 brought in earlier versions of both steps. The final #51 protects the operator's recovery commands, and the final #54 protects Caddy during put-back. Step 0.0 checks that the source contains both follow-ups.
 
 **What changes:**
 - **The Store's engine and page** (`/usr/local/sbin/aurora-store`, `aurora-store-page`), built by `deploy/install.sh`. Since the live engine (desktop drafts 3.2's deploy, `main` at #46's merge, `235fa19`, with container updates 1.1's check) they bring:
@@ -58,26 +52,31 @@ Which failures stop what:
 
 ### 0.0 Mine, before I send the source
 
-In a checkout of aurorapro-control at the commit I'll send:
+In a clean checkout of aurorapro-control:
 ```
 git fetch origin && git checkout --detach origin/main
-git log --format=%s HEAD | grep -oE '^Merge pull request #(49|50|51|52|53|54|55) ' | sort -u
-m=$(git log --format=%H --grep '^Merge pull request #55 ' -1 HEAD); git diff --quiet "$m" HEAD -- store cmd deploy server go.mod go.sum Dockerfile && echo "no program change after #55's merge"
+git log --first-parent --format=%s HEAD | grep -oE '^Merge pull request #(49|50|51|52|53|54|55|57) ' | sort -u
+status_merge=$(git log --first-parent --format=%H --grep '^Merge pull request #51 ' -1 HEAD)
+plumbing_merge=$(git log --first-parent --format=%H --grep '^Merge pull request #54 ' -1 HEAD)
+if [ -n "$status_merge" ] && [ -n "$plumbing_merge" ] &&
+   git merge-base --is-ancestor "$status_merge" "$plumbing_merge" &&
+   git diff --quiet "$plumbing_merge" HEAD -- store cmd deploy server go.mod go.sum Dockerfile; then
+  echo 'both safety follow-ups present; no program change after PR #54'
+else
+  echo 'FAIL: missing a safety follow-up or program changes after PR #54' >&2
+fi
 git diff --quiet 235fa19 HEAD -- deploy server && echo "deploy and server as at 235fa19"
 git log --format='%h %s' -1
 ```
 It prints:
-- the merge lines of #49, #51, #52, #53, #54 and #55 (and #50 if it's merged);
-- `no program change after #55's merge`: the commit is #55's merge, or a later one that changes only documents (this runbook's own merge);
+- the merge lines of #49, #50, #51, #52, #53, #54, #55 and #57;
+- `both safety follow-ups present; no program change after PR #54`: the source includes the final #51 and #54 code and may include the runbook merge. `FAIL` stops the deploy;
 - `deploy and server as at 235fa19`: `install.sh`, the units, the route, the tile and `stack` are what's live;
 - the commit I name with the tarball.
 
 Then, on that commit:
 1. **CI.** Both jobs are green, `real-docker` included.
-2. **The real suite on the server's Docker** (CLAUDE.md: CI's runner brings its own Docker, older than the server's; the 1.2 lows, item 31).
-   - With #50 merged, CI's `real-docker` job runs the whole suite on Docker 29.10.1 and checks its own version: that run is it.
-   - Without #50, I run the suite on a scratch daemon of Docker 29.10.1, as `store/engine/realupdate_test.go`'s header says. It needs `exit 0` and the loop silent. I use Docker's static release, checked against its published sha256.
-   - Either way, I note the containerd and runc versions the daemon ran with, for step 0.2. CI's 29.10.1 had containerd v2.4.2 and runc 1.5.3.
+2. **The real suite on the server's Docker.** CI's `real-docker` job runs the suite on Docker 29.10.1 and checks the daemon's version. Note its containerd and runc versions for step 0.2.
 
 ### 0.1 The state
 
@@ -274,12 +273,35 @@ probe wg-easy 51821 /
 echo "tinyauth: $(curl -q -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:3010/api/healthcheck)"
 D=$(grep -m1 '^DOMAIN=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
 ua='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 aurora-store'
-echo "summary: $(curl -q -s -o /dev/null -m 10 -w '%{http_code}' --resolve "store.$D:443:127.0.0.1" "https://store.$D/api/summary")"
-for p in / /API/SUMMARY '/api/summary?x'; do
-  curl -q -s -o /dev/null -D - -m 10 -H 'Accept: text/html' -A "$ua" --resolve "store.$D:443:127.0.0.1" "https://store.$D$p" | tr -d '\r' |
-    awk -v p="$p" 'NR == 1 {c = $2} tolower($1) == "location:" {l = $2} tolower($1) == "x-tinyauth-location:" {t = 1}
-      END {ok = (c == 401 && t) || (c >= 300 && c < 400 && l ~ /\/login\?/ && l ~ /redirect_uri=https(:|%3A)(\/|%2F)(\/|%2F)store\./); print p ": " c " " (ok ? "Tinyauth login" : "NOT Tinyauth login")}'
-done
+echo "summary: $(curl -q --noproxy '*' -s -o /dev/null -m 10 -w '%{http_code}' --resolve "store.$D:443:127.0.0.1" "https://store.$D/api/summary")"
+guard_probe() { # guard_probe <host> <path> <label>
+  curl -q --noproxy '*' -s -o /dev/null -D - -m 10 -H 'Accept: text/html' -A "$ua" --resolve "$1:443:127.0.0.1" "https://$1$2" | tr -d '\r' |
+    awk -v host="$1" -v label="$3" '
+      NR == 1 {c = $2}
+      tolower($1) == "location:" {loc = $2}
+      tolower($1) == "x-tinyauth-location:" && length($2) {t = 1}
+      END {
+        ok = (c == 401 && t)
+        query_at = index(loc, "?")
+        if (c >= 300 && c < 400 && query_at) {
+          path = substr(loc, 1, query_at - 1)
+          sub(/^(https?:)?\/\/[^/]+/, "", path)
+          if (path == "/login") {
+            total = split(substr(loc, query_at + 1), params, "&")
+            for (i = 1; i <= total; i++) {
+              gsub(/%3[aA]/, ":", params[i]); gsub(/%2[fF]/, "/", params[i])
+              if (index(params[i], "redirect_uri=") == 1) {
+                ok = (index(params[i], "redirect_uri=https://" host "/") == 1)
+                break
+              }
+            }
+          }
+        }
+        print label ": " (c ? c : "000") " " (ok ? "Tinyauth login" : "NOT Tinyauth login")
+      }'
+}
+for p in / /API/SUMMARY '/api/summary?x'; do guard_probe "store.$D" "$p" "$p"; done
+guard_probe "$D" '/sonarr/' 'stack /sonarr/'
 docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; echo "caddy validate: exit $?"
 ```
 
@@ -288,7 +310,7 @@ It prints:
   - **Another code, or `000`** (no answer), holds that entry: its update would be refused ("isn't answering now"). Homepage answering `400` means its allowed hosts don't take the probe's address. SABnzbd answering `403` means its host check doesn't take its own published address. Send it.
 - **`tinyauth: 200`:** Tinyauth's health path is `/api/healthcheck`, from its API docs, so the engine's probe is right. Anything else holds Caddy's and Tinyauth's updates, both of which judge by it. Their refusals change nothing, so the deploy goes ahead (implementer's choice). A PR fixes the path before either updates.
 - **`summary:` any code:** Caddy answers the Store tile's route (`200`, or `503` when the page's check is off). `000` means Caddy didn't answer: stop.
-- **`/`, `/API/SUMMARY` and `/api/summary?x`, each `Tinyauth login`:** Caddy's guard checks pass with the live Caddy, as its update will be judged. A `NOT Tinyauth login` is a way past Tinyauth today, whatever the deploy: stop, and send it (implementer's choice).
+- **`/`, `/API/SUMMARY`, `/api/summary?x` and `stack /sonarr/`, each `Tinyauth login`:** the three Store routes and the stack route all ask for Tinyauth's login. `NOT Tinyauth login` means a required check failed. Stop and send the code.
 - **`caddy validate: exit 0`:** the live Caddyfile validates. Anything else holds Caddy's update. Its validate would refuse with both images and leave it as it is.
 
 ## 1. The source
@@ -300,6 +322,7 @@ tar -tzf /root/aurorapro-control-src-u14.tar.gz | cut -d/ -f1 | sort -u
 cd /opt/mediastack/store
 rm -rf src.new && mkdir src.new && tar -xzf /root/aurorapro-control-src-u14.tar.gz -C src.new --strip-components=1
 grep -c 'left for recover' src.new/store/engine/updateall.go; grep -c '"GET /v1/updates"' src.new/store/api/propose.go; grep -c errIDLike src.new/store/engine/update.go
+grep -c ConfirmedUncopiedStop src.new/store/page/flow.go; grep -c caddyPutBackPlan src.new/store/engine/putback.go
 old=src; [ -e /root/u14-backup/src.before ] && old=/root/u14-backup/src.before
 diff -rq "$old/deploy" src.new/deploy >/dev/null && cmp -s "$old/server/stack" src.new/server/stack && echo "deploy files and stack same"
 cmp -s install.sh "$old/deploy/install.sh" && echo "install.sh is its source's" || echo "install.sh differs from its source"
@@ -308,7 +331,7 @@ cmp -s install.sh "$old/deploy/install.sh" && echo "install.sh is its source's" 
 It prints:
 - the fingerprint I sent;
 - `aurorapro-control`;
-- three counts, each `1` or more: Update all (#55), the proposer's update list (#53), and the id-like names check (#52) are in the source;
+- five counts, each `1` or more: Update all (#55), the proposer's update list (#53), the id-like names check (#52), and the final #51 and #54 safety changes are in the source;
 - `deploy files and stack same`: only the programs change;
 - `install.sh is its source's`: the `install.sh` step 2 keeps is the one the live source carries. This compares the copy now, which desktop drafts 3.2's didn't (that deploy's follow-ups, item 2).
 
@@ -536,7 +559,7 @@ It prints `0` when none is. With the engine up, `1` means a run is under way: wa
 
 The first update of each is run from the command line, each on its own, not by Update all, the page or Lumi (the plan's Phase 4). For each:
 - **A second root SSH session, logged in before you start and kept open until it's done,** is the way back in. For wg-easy, it must be one that doesn't run through the VPN (from the LAN, or the host's console).
-- **Run step 0.6's block first,** and run it again after. Its codes, `Tinyauth login` three times, and `caddy validate: exit 0` must still hold.
+- **Run step 0.6's block first,** and run it again after. Its codes, `Tinyauth login` four times, and `caddy validate: exit 0` must still hold.
 - **Don't use the Store page meanwhile.** Updating Caddy or Tinyauth drops its connection for a moment, and Tinyauth asks for a login again; the op runs on.
 
 ### 9.1 Caddy
@@ -546,9 +569,9 @@ aurora-store updates apply caddy
 ```
 Its log, in order:
 - rule 4.1's checks: Tinyauth answering, the tile's route, the guarded paths;
-- `Caddy's config validates with the new image` (in a one-off container, with the old Caddy still running);
+- `Caddy's config validates with the new image` (in a one-off container using the recorded candidate image ID, with the old Caddy still running);
 - no copies;
-- the new container: every site behind Caddy drops for a few seconds;
+- the new container is created stopped. The engine verifies its image and Compose project, then starts it by full container ID. Every site behind Caddy drops for a few seconds;
 - its probe, the tile's route;
 - `the Store page's host still asks for Tinyauth's login`.
 
@@ -557,7 +580,7 @@ After it: step 0.6's block, and `aurora-store updates | awk '$1 == "caddy"'` rea
 - **Put back with nothing stopped, reading `failed last time`:** the new image refuses the live config, and the old one takes it.
 - **Reading `update` with "Caddy's config doesn't validate":** both images refuse it: the config is what's wrong. Send me `docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; echo "exit $?"`.
 - **Put back with "couldn't tell whether Caddy's sites still ask for Tinyauth's login":** Tinyauth didn't answer. The image isn't marked bad. Look at Tinyauth first.
-- **`rollback_failed`:** the sites may be down. From the second session, section 10.2.
+- **`rollback_failed`:** the sites may be down. Put-back verifies the recorded old image before starting Caddy. An unexpected image staged after a tag move is left stopped. From the second session, follow section 10.2.
 
 ### 9.2 Tinyauth
 
@@ -574,9 +597,9 @@ Its log, in order:
 
 After it: step 0.6's block, step 4's `/api/summary` line (`200`), and sign in to the Store page again.
 
-- **Put back with "the Store page's check finds an OAuth or LDAP setting in the new Tinyauth":** it reads `failed last time`, and the page's check was run again after the put-back.
+- **Put back with "the Store page's check finds an OAuth or LDAP setting or a config file in the new Tinyauth":** it reads `failed last time`, and the page's check was run again after the put-back.
 - **Put back with "couldn't tell":** it reads `update`, and nothing is marked bad. Caddy didn't answer, or the page's check couldn't read Tinyauth's settings.
-- **While it runs,** the page's check keeps its answer from before the update until the new Tinyauth is judged (PR #54's review, L6). The Store page is unused meanwhile anyway.
+- **While it runs,** the Store page is closed until the active Tinyauth passes its settings check. The page stays closed while Tinyauth put-back is unresolved or the operation journal cannot be read. Use the root CLI from the second SSH session for recovery.
 
 ### 9.3 wg-easy
 
@@ -627,7 +650,7 @@ aurora-store updates | awk -v e=<entry> '$1 == e'
   - **Short of room:** free room on the disk it names first, then recover.
   - **Plex, whose own downloaded version is what failed:** section 11.4 first.
   - **"a container … that has run" under compose's temporary name, `<12 hex>_<name>`:** what it ran on isn't known, so a person decides. Send it; don't remove it yourself.
-  - **"the new version ran before its copies were complete"** (a `stack update` or `compose up` mid-update): nothing was started, and the tags are left as they were. `aurora-store abandon <op id> "<note>"`, then either start the new version, or put back your own backup. Your call, after a look with me. Then section 10.5.
+  - **"the new version ran before its copies were complete"** (a `stack update` or `compose up` mid-update): the Store leaves the tags as they were. If the status reports an inspection or stop failure, check and stop the affected containers, then run `aurora-store recover` to verify the stop. Use `aurora-store abandon <op id> "<note>"` only after the recovery record confirms the stop and you verify every affected container is still stopped. Then decide whether to start the new version or restore your own backup, and follow section 10.5.
   - **Docker itself restarted or crashed mid-update:** the op ends `rollback_failed`, and the engine's start leaves it for you. Run recover.
 - **After a recover or an abandon, run `aurora-store updates check`** (or wait for the night) before trusting the list. An abandon or a `rollback_failed` end doesn't rewrite the entry, and its next update is refused by its ids until a check does (the 1.2 lows, item 7). After a put-back of an op cut off late, the entry's reason reads empty until the next check.
 - **An apply-settings op always ends `done`,** never `rollback_failed`: its warnings say what didn't happen. Recover never runs it again, so a warning of one that names `aurora-store recover` doesn't apply to it (1.2b's review, L3), and recover's own problems don't repeat its warnings (L4). A temporary container it names: send it.
@@ -778,8 +801,8 @@ A week after each update, rule 7 (after the nightly check) removes its rollback 
 ## Afterwards
 
 Send me what steps 0 to 7 and 13 printed. Then I record the deploy:
-- In CLAUDE.md's `server/` bullet: the date, `main` at #55's merge, the engine and page with container updates 1.2 to 1.4, and this deploy's copies.
-- Dropping the Workflow line "no deploy of the Store's programs from `main` until 1.4's merge".
+- In CLAUDE.md's `server/` bullet: the date, the exact commit shipped, the engine and page with container updates 1.2 to 1.4, and this deploy's copies.
+- Clearing the Workflow line that holds Phase 1 for the #51 and #54 safety follow-ups.
 - The plan's Progress, and ClickUp's 4.1.
 - The first updates, and anything steps 0.3 to 0.6 held.
 - The removals below, once you've run them.

@@ -48,10 +48,29 @@ const newRanWords = "the new version ran before its copies were complete, so the
 
 // NewRanUncopied says the new version ran on the entry's files before their
 // copies were complete (rule 5.1): its put-back never starts the old version
-// on them, and ends rollback_failed for a person, who abandons the op
-// (leaveNewRan). The page gives abandon, not recover, then.
+// on them. It advises setting the op aside only once leaveNewRan verifies
+// that the containers are stopped.
 func (r *UpdateRun) NewRanUncopied() bool {
 	return r != nil && r.NewRan && !r.CopiesComplete && !r.Entry.Copies.empty()
+}
+
+// ConfirmedUncopiedStop is evidence for the page's set-aside instructions.
+func (r *UpdateRun) ConfirmedUncopiedStop() bool {
+	return r.NewRanUncopied() && r.UncopiedLeftStopped && r.hasUncopiedStopTargets()
+}
+
+func (r *UpdateRun) hasUncopiedStopTargets() bool {
+	if len(r.Entry.Services) == 0 || len(r.Entry.Services) != len(r.Containers) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, svc := range r.Entry.Services {
+		if !catalogTagRE.MatchString(svc) || idLike(svc) || r.Containers[svc] == "" || seen[svc] {
+			return false
+		}
+		seen[svc] = true
+	}
+	return true
 }
 
 // leaveNewRan ends a put-back whose new version ran on files with no
@@ -62,19 +81,33 @@ func (r *UpdateRun) NewRanUncopied() bool {
 // reference still names what last ran on its files, and the rollback tag the
 // old image; and the op ends rollback_failed, for a person.
 func (e *Engine) leaveNewRan(ctx context.Context, op *Op) error {
-	for _, svc := range op.Update.Entry.Services {
+	run := op.Update
+	if !run.hasUncopiedStopTargets() {
+		return fixedErr("its containers couldn't be verified from the update journal; read the operation on the server before changing its state")
+	}
+	for _, svc := range run.Entry.Services {
 		c, ok, err := e.live(ctx, svc)
 		if err != nil {
 			return err
 		}
 		if ok && c.Running {
-			if _, err := e.Run.Run(ctx, "docker", "stop", svc); err != nil {
+			if _, err := e.Run.Run(ctx, "docker", "stop", c.ID); err != nil {
 				return fixedErr("the new version ran on its files before their copies were complete, and its containers couldn't be stopped: stop them by hand")
 			}
 		}
 	}
+	for _, svc := range run.Entry.Services {
+		c, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if ok && c.Running {
+			return fixedErr("a container is still running on files without complete copies: stop it by hand before running recover")
+		}
+	}
+	run.UncopiedLeftStopped = true
 	e.logf(op.ID, "✗ %s: its containers are left stopped", newRanWords)
-	return fixedErr(fmt.Sprintf("the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Run aurora-store abandon %s, then start the new version (its reference still names it) or put back your own backup of its files", op.ID))
+	return fixedErr(fmt.Sprintf("the new version ran on its files before their copies were complete, so the old version isn't started on them and its containers are left stopped. Verify the containers are still stopped before running aurora-store abandon %s, then start the new version (its reference still names it) or put back your own backup of its files", op.ID))
 }
 
 // pass is one run of rules 5.1 to 5.3: what it restored, and whether it
@@ -84,6 +117,7 @@ type pass struct {
 	extra     int             // restores beyond the first (one is allowed, rule 5.1)
 	started   bool
 	recreated bool
+	caddy     *ApplyRun // verified project and old image for staged Caddy recovery
 }
 
 func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
@@ -91,7 +125,22 @@ func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
 	if run == nil {
 		return errors.New("the operation has no update record")
 	}
+	if run.UncopiedLeftStopped {
+		// Clear the last attempt's evidence before a retry can fail or stop.
+		run.UncopiedLeftStopped = false
+		if err := e.save(op); err != nil {
+			return err
+		}
+	}
 	ent := run.Entry
+	p := &pass{restored: map[string]bool{}}
+	if plumbingKind(ent) == probeCaddy {
+		p.caddy, err = e.caddyPutBackPlan(ctx, op)
+		if err != nil {
+			return err
+		}
+		ent = p.caddy.composeEntry()
+	}
 	if gate := e.tinyauthGate(ent); gate != nil {
 		gate.Suspend()
 		defer func() { e.gateAfterPutBack(ctx, op, gate, err) }()
@@ -130,12 +179,16 @@ func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
 	if run.NewRanUncopied() {
 		return e.leaveNewRan(ctx, op)
 	}
-	p := &pass{restored: map[string]bool{}}
 	// A stop can be under way only once the update has stopped something
 	// (rule 4.6) or recreated (4.7): before, nothing of the engine's or its
 	// compose touched a container, so there's nothing to settle, and a stop
 	// and start of the app would be the Store's own change (PR #47's review).
 	if e.recovering && run.Phase != "" && run.Phase != phaseTagged {
+		if p.caddy != nil {
+			if err := e.verifyApplyProject(ctx, p.caddy); err != nil {
+				return err
+			}
+		}
 		if err := e.settle(ctx, op, ent, settleRecover); err != nil {
 			if errors.Is(err, errSettle) {
 				return fixedErr("its running containers couldn't be stopped first, so it isn't put back yet")
@@ -204,7 +257,11 @@ func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
 // retagBack is rule 5.2.
 func (e *Engine) retagBack(ctx context.Context, op *Op) error {
 	run := op.Update
-	if _, err := e.Run.Run(ctx, "docker", "tag", run.Rollback, run.Made); err != nil {
+	source := run.Rollback
+	if plumbingKind(run.Entry) == probeCaddy {
+		source = run.Running
+	}
+	if _, err := e.Run.Run(ctx, "docker", "tag", source, run.Made); err != nil {
 		return fixedErr("its old image couldn't be tagged back onto its reference")
 	}
 	if run.Ref != run.Made {
@@ -338,6 +395,9 @@ func (e *Engine) restoreCopies(ctx context.Context, op *Op, p *pass, force map[s
 func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]bool, error) {
 	run := op.Update
 	ent := run.Entry
+	if p.caddy != nil {
+		ent = p.caddy.composeEntry()
+	}
 	// noCompose is why compose can't be asked (rule 9, or its settings' hash
 	// can't be read): each old container is then started as it is, as after
 	// the guard's refusal below, so a recover's settle never leaves a
@@ -359,6 +419,9 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 		c, ok, err := e.live(ctx, svc)
 		if err != nil {
 			return nil, err
+		}
+		if ok && p.caddy != nil && !c.inProject(ent, svc, p.caddy.Project) {
+			return nil, fixedErr("Caddy's container isn't from the original Compose project, so it was left alone")
 		}
 		at[svc], there[svc] = c, ok
 		if _, restored := run.Restored[svc]; restored {
@@ -397,8 +460,8 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 				// Judged with the guard's refusal below.
 			case h == c.Hash:
 				if !c.Running {
-					if _, err := e.Run.Run(ctx, "docker", "start", svc); err != nil {
-						return nil, fixedErr(svc + "'s old container couldn't be started")
+					if err := e.startOldContainer(ctx, p, svc, c); err != nil {
+						return nil, err
 					}
 					p.started = true
 					e.logf(op.ID, "✓ started %s's old container", svc)
@@ -421,6 +484,9 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 	// above is taken with the same reference.
 	image := run.Made
 	gerr := noCompose
+	if gerr == nil && p.caddy != nil {
+		gerr = e.verifyApplyProject(ctx, p.caddy)
+	}
 	if gerr == nil {
 		gerr = e.dryRunGuard(ctx, ent, viaCompose, image, guardPutBack)
 	}
@@ -435,7 +501,7 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 			self, _ := e.selfUpdating(ctx, ent, svc)
 			if ok && c.Image == run.Running && !(self && p.restored[svc]) {
 				if !c.Running {
-					if _, err := e.Run.Run(ctx, "docker", "start", svc); err != nil {
+					if err := e.startOldContainer(ctx, p, svc, c); err != nil {
 						left = true
 						continue
 					}
@@ -499,7 +565,11 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 			}
 			continue // nothing was restored: compose simply makes it again
 		}
-		if out, err := e.Run.Run(ctx, "docker", "rm", svc); err != nil && !strings.Contains(out, "No such") {
+		target := svc
+		if p.caddy != nil {
+			target = now.ID
+		}
+		if out, err := e.Run.Run(ctx, "docker", "rm", target); err != nil && !strings.Contains(out, "No such") {
 			if run.Restored != nil {
 				return map[string]bool{svc: true}, nil // started meanwhile: Docker refuses a running one
 			}
@@ -510,7 +580,11 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 	if e.crash != nil && e.crash("put back: compose") {
 		return nil, errCrash // a test's crash between the removals and compose
 	}
-	if err := e.composeUp(ctx, ent, viaCompose, image); err != nil {
+	if p.caddy != nil {
+		if err := e.makeAndStartApplied(ctx, p.caddy); err != nil {
+			return nil, fmt.Errorf("couldn't restore Caddy from its old image: %w", err)
+		}
+	} else if err := e.composeUp(ctx, ent, viaCompose, image); err != nil {
 		return nil, fixedErr("compose couldn't make its old containers")
 	}
 	p.recreated = true
@@ -530,6 +604,23 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 	}
 	e.logf(op.ID, "✓ made %s again from the old image", strings.Join(viaCompose, " and "))
 	return nil, nil
+}
+
+func (e *Engine) startOldContainer(ctx context.Context, p *pass, svc string, c liveContainer) error {
+	target := svc
+	if p.caddy != nil {
+		if err := e.verifyApplyProject(ctx, p.caddy); err != nil {
+			return err
+		}
+		if c.Made != p.caddy.Made {
+			return fixedErr("Caddy's old container wasn't made from its recorded reference, so it was left stopped")
+		}
+		target = c.ID
+	}
+	if _, err := e.Run.Run(ctx, "docker", "start", target); err != nil {
+		return fixedErr(svc + "'s old container couldn't be started")
+	}
+	return nil
 }
 
 // composeUp runs compose up -d --no-deps for svcs in the entry's project, with
@@ -826,7 +917,14 @@ func (e *Engine) settle(ctx context.Context, op *Op, ent UpdateEntry, because st
 			return err
 		}
 		if ok && c.Running {
-			running, ids = append(running, svc), append(ids, svc)
+			target := svc
+			if ent.composeProject != "" {
+				if !c.inProject(ent, svc, ent.composeProject) {
+					return fixedErr(svc + "'s container isn't from the original Compose project, so it was left alone")
+				}
+				target = c.ID
+			}
+			running, ids = append(running, svc), append(ids, target)
 		}
 	}
 	if len(running) == 0 {

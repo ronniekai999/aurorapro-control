@@ -429,9 +429,10 @@ These rules hold in every step below.
       one may have migrated (Sonarr and Radarr refuse a newer database; an app that doesn't
       check could damage it). It stops each of the entry's containers that runs, leaves the
       tags as they are (the reference still names the new image, the rollback tag the old)
-      and ends the op `rollback_failed`, the log and the error saying so in fixed words with
-      what to do: `aurora-store abandon <op>`, then start the new version or put back the
-      person's own backup. A recover after does the same.
+      and ends the op `rollback_failed`. Once it confirms the containers are stopped, it
+      records that and offers `aurora-store abandon <op>`. Verify they are still stopped
+      before setting it aside, then start the new version or put back your own backup. If
+      it could not confirm the stop, check the reported failure and run recover again.
    2. Tag the rollback image back onto the app's reference; for an `update` whose compose
       files name another reference (Emby's `:beta`), tag it onto the reference the
       container was made from, and put the new reference back where it was before the
@@ -848,7 +849,12 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     and the update ends put back with that reason, leaving the entry `update` rather than
     `failed last time`, so a Tinyauth outage never marks a good Caddy image bad. A
     put-back's probe of the old Caddy is the summary route alone, so a Tinyauth outage
-    mid-update never turns a put-back into `rollback_failed`.
+    mid-update never turns a put-back into `rollback_failed`. Caddy's put-back stages
+    the recorded old image in the original Compose project. It verifies the container
+    before starting it by full ID. If the tag changes during the put-back, the
+    unexpected container stays stopped and recovery can retry. For an earlier journal
+    that lacks the project name, recovery requires the original container's full ID
+    from the journal. If that container is gone, recovery leaves the service alone.
   - Tinyauth (a put-back's probe of the old Tinyauth is its health path alone, never the
     guard checks, so a Caddy or gate "can't tell" never turns a put-back into
     `rollback_failed`): its own health path (read at pickup), the same guard checks, and the engine's
@@ -1050,9 +1056,10 @@ a DM saying what the engine did; nobody else gets the tools or can press the car
 ### Phase 4: deploys
 Each step deploys from merged `main` in order, with its own runbook, after copying the
 Store's programs (`.bak-u<step>`, as earlier deploys did). Steps 1.1 to 1.4 (with 1.2b and
-1.2c) ship as one deploy, from `main` at 1.4's merge: a deliberate choice, not CLAUDE.md's
-rule for steps merged together (each of these merges on its own), so there's one backup of
-the programs and one runbook (`docs/container-updates-deploy.md`), and no deploy with updates but without 1.3's probes. The one
+1.2c) ship as one deploy, with one backup of the programs and one runbook
+(`docs/container-updates-deploy.md`). #55 merged with earlier versions of 1.2c and
+1.3, so the release uses green `main` after the final #51 and #54 safety follow-ups.
+This keeps 1.3's probes and recovery safeguards in the first update-capable release. The one
 exception (Ronnie, Dec 5): step 1.1 alone reaches the server earlier, with
 `plans/archive/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
 the check and no update op, so that deploy needs no probes, and 1.2 merges only after it. Its
@@ -1148,7 +1155,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | The page's `opIDRE` and a run's id | It takes a run's id with step 2.1's run view; until then no page route reads a run, and a run's id on an app's op page is a 404 (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | A run has no app, and no page shows one before the Updates tab |
 | The nightly check during a run | Skipped, and once the run ends the list's note says the night's check was skipped (implementer's choice, Dec 8) | The run holds the lock; the next night's check reads what the run left |
 | Update all from the command line | Sends only the entries reading `update`, and names the `failed last time` ones it leaves out (implementer's choice, Dec 8; for Ronnie's sign-off: 1.4's criteria say the command line passes the list it reads, `failed last time` listed as skipped) | The engine would skip the rest anyway; the run's record lists what it was asked |
-| Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy from `main` at 1.4's merge, rather than CLAUDE.md's one deploy per step (implementer's choice, for Ronnie's sign-off); 1.1 alone goes earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5) | One backup of the programs and one runbook, and never a live engine with updates but without 1.3's probes (1.1 has no update) |
+| Phase 1's deploy | Steps 1.1 to 1.4 (with 1.2b and 1.2c) in one deploy. #55 merged before the final #51 and #54 safety follow-ups, so use green `main` after both follow-ups. 1.1 alone went earlier, with desktop drafts' 3.2 deploy (Ronnie, Dec 5). | One backup and one runbook, with 1.3's probes and recovery safeguards in the first update-capable release. |
 | Check timing and limits | 03:17 nightly, Check now at most every 15 minutes, 10 GiB free before pulling, 5 GiB left after an update's copies (implementer's choice, for Ronnie's sign-off) | Clear of Speedtest Tracker's 4:30 test; Docker Hub's anonymous limits; room for a candidate |
 | Lumi's list and Check now | Read tier, no card (implementer's choice, for Ronnie's sign-off) | A check changes no container; the engine throttles it |
 | A failed-last-time entry | Update all skips it; its own Update ("Try again") retries it (implementer's choice, for Ronnie's sign-off) | A known-bad image shouldn't stop every night's run |
@@ -1197,7 +1204,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 1.2b apply-settings | merged (PR #49, Dec 8) |
 | 1.2c the deployed page names the new ops | in review |
 | 1.3 plumbing and monitoring | in review |
-| 1.4 update all | in review |
+| 1.4 update all | merged (PR #55, Dec 8) |
 | 2.1 Updates tab | planned |
 | 2.2 tile count | planned |
 | 3.1 proposer routes | planned |
