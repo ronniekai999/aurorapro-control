@@ -145,3 +145,84 @@ func (s *Server) applySettings(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 }
+
+// UpdateAllRequest is an Update all run (step 1.4, root's: aurora-store
+// updates apply --all): each entry with the image ids the caller read from
+// the list, so an entry whose images changed since is skipped.
+type UpdateAllRequest struct {
+	Entries []engine.RunEntry `json:"entries"`
+}
+
+// RunStarted answers a run once it's recorded.
+type RunStarted struct {
+	Run string `json:"run"`
+}
+
+// updateAll starts a run on the engine's lifetime and answers once it's
+// recorded (202, with its id), or refused before that (409 while another op
+// or a check holds the engine's lock). Each of its ops reads as running
+// while it runs, as start's do.
+func (s *Server) updateAll(w http.ResponseWriter, r *http.Request) {
+	var req UpdateAllRequest
+	if err := decode(r, &req); err != nil || len(req.Entries) == 0 {
+		fail(w, 400, errors.New("bad request: Update all names the entries and the image ids it showed"))
+		return
+	}
+	by, err := who(r, "", false)
+	if err != nil {
+		fail(w, 400, err)
+		return
+	}
+	runAll := s.runAll
+	if runAll == nil {
+		runAll = s.Engine.UpdateAll
+	}
+	// One channel, in order: a run's start always comes before its end, so a
+	// run that ended at once is still answered with its id.
+	type event struct {
+		id  string
+		err error
+	}
+	events := make(chan event, 2)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		_, err := runAll(s.Ctx, req.Entries, by, s.runHooks(func(id string) { events <- event{id: id} }))
+		events <- event{err: err}
+	}()
+	ev := <-events
+	if ev.id != "" {
+		reply(w, 202, RunStarted{Run: ev.id})
+		return
+	}
+	code := 400
+	if errors.Is(ev.err, engine.ErrBusy) {
+		code = 409
+	}
+	err = ev.err
+	if err == nil {
+		err = errors.New("the run ended before it was recorded")
+	}
+	fail(w, code, err)
+}
+
+// runHooks are a run's: started gets its id, and each op is held (read as
+// running) from its start to its end.
+func (s *Server) runHooks(started func(string)) engine.RunHooks {
+	return engine.RunHooks{
+		Started: started,
+		OpStarted: func(id string) {
+			s.mu.Lock()
+			if s.running == nil {
+				s.running = map[string]bool{}
+			}
+			s.running[id] = true
+			s.mu.Unlock()
+		},
+		OpEnded: func(id string) {
+			s.mu.Lock()
+			delete(s.running, id)
+			s.mu.Unlock()
+		},
+	}
+}

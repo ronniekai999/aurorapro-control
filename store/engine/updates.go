@@ -67,9 +67,14 @@ const (
 type UpdateProbe struct {
 	// Kind: "store" (the Store app's catalog check), "http" (GET of Path on
 	// the host address and port docker inspect shows published for Port),
-	// "running" (running and not restarted for 60 s), or "later" (named at
-	// step 1.3's pickup: Caddy's summary route, Tinyauth's health path,
-	// wg-easy's).
+	// "running" (running and not restarted for 60 s), and from step 1.3
+	// "front" (wg-easy's: its front page on the published address of Port
+	// answers as a draft's front page may), "caddy" (the Store tile's route
+	// through Caddy answers; an update then runs the guard checks) and
+	// "tinyauth" (Path on 127.0.0.1:3010, the Caddyfile's forward_auth: it
+	// publishes no port; an update then runs the guard checks and the Store
+	// page's check). With no published port, "http" and "front" wait for
+	// "running".
 	Kind string `json:"kind"`
 	Port int    `json:"port,omitempty"` // the container port whose published address is dialled
 	Path string `json:"path,omitempty"`
@@ -107,6 +112,9 @@ type UpdateEntry struct {
 	SelfUpdating bool `json:"self_updating,omitempty"`
 	// Own is a Store app: the engine's own project (apps/<id>).
 	Own bool `json:"own,omitempty"`
+	// PutBackNote is the warning shown if the update may have started the
+	// new image. AutoKuma can lose the history of any monitors it deletes.
+	PutBackNote string `json:"put_back_note,omitempty"`
 	// composeProject pins commands to a verified project during apply-settings.
 	// The project name itself is journaled on ApplyRun.
 	composeProject string
@@ -116,10 +124,7 @@ func probeHTTP(port int, path string) UpdateProbe {
 	return UpdateProbe{Kind: "http", Port: port, Path: path}
 }
 
-var (
-	probeRunning = UpdateProbe{Kind: "running"}
-	probeLater   = UpdateProbe{Kind: "later"}
-)
+var probeRunning = UpdateProbe{Kind: "running"}
 
 // stackEntries are the entries that aren't Store apps, in Update all's
 // order within their groups. From the server, Dec 5 (the plan's table); the
@@ -141,9 +146,11 @@ func (e *Engine) stackEntries() []UpdateEntry {
 			Dir: filepath.Join(ms, "monitoring"), Files: []string{"compose.yaml"},
 			Settings: settings, Copies: stackRows[name], Probes: one(name, probeRunning)}
 	}
-	caddy := media("caddy", []string{"caddy"}, "", one("caddy", probeLater))
+	autokuma := monitoring("autokuma", "/data")
+	autokuma.PutBackNote = "If the new AutoKuma deleted Uptime Kuma monitors (ON_DELETE: delete), the old version can recreate them from its monitor files. Their previous history is lost if they were deleted."
+	caddy := media("caddy", []string{"caddy"}, "", one("caddy", UpdateProbe{Kind: probeCaddy}))
 	caddy.Group = GroupPlumbing
-	wg := media("wg-easy", []string{"wg-easy"}, "/etc/wireguard", one("wg-easy", probeLater))
+	wg := media("wg-easy", []string{"wg-easy"}, "/etc/wireguard", one("wg-easy", UpdateProbe{Kind: probeFront, Port: 51821}))
 	wg.Group = GroupPlumbing
 	return []UpdateEntry{
 		media("sabnzbd", []string{"sabnzbd"}, "/config", one("sabnzbd", probeHTTP(8080, "/sabnzbd/api?mode=version"))),
@@ -157,12 +164,12 @@ func (e *Engine) stackEntries() []UpdateEntry {
 		media("homepage", []string{"homepage"}, "", one("homepage", probeHTTP(3000, "/api/healthcheck"))),
 		{Name: "seerr", Group: GroupMedia, Services: []string{"seerr"}, Dir: filepath.Join(ms, "seerr"),
 			Files: []string{"compose.yaml"}, Settings: "/app/config", Copies: stackRows["seerr"], Probes: one("seerr", probeHTTP(5055, "/api/v1/status"))},
-		monitoring("autokuma", "/data"),
+		autokuma,
 		monitoring("beszel-agent", ""),
 		monitoring("diun", "/data"),
 		caddy,
 		{Name: "tinyauth", Group: GroupPlumbing, Services: []string{"tinyauth"}, Dir: filepath.Join(ms, "tinyauth"),
-			Files: []string{"compose.yaml"}, Settings: "/data", Copies: stackRows["tinyauth"], Probes: one("tinyauth", probeLater)},
+			Files: []string{"compose.yaml"}, Settings: "/data", Copies: stackRows["tinyauth"], Probes: one("tinyauth", UpdateProbe{Kind: probeTinyauth, Path: tinyauthHealth})},
 		wg,
 	}
 }
@@ -313,6 +320,8 @@ type Updates struct {
 	Asked   string       `json:"asked,omitempty"` // "person" or "schedule"
 	Note    string       `json:"note,omitempty"`  // a check cut short, or short of space
 	Entries []EntryState `json:"entries"`
+	// Runs are the Update all runs of the last week (step 1.4).
+	Runs []Run `json:"runs,omitempty"`
 	// Checking is set while a check runs (from Started), in the answer only.
 	Checking bool      `json:"checking"`
 	Started  time.Time `json:"started,omitzero"`
@@ -377,6 +386,11 @@ func (e *Engine) UpdateList() (Updates, error) {
 	u, err := e.readUpdates()
 	if err != nil {
 		return u, err
+	}
+	for i, r := range u.Runs {
+		if ended, ok := e.endedRun(r.ID); ok && r.State == RunRunning {
+			u.Runs[i] = ended // it ended; the list couldn't record that
+		}
 	}
 	e.checks.mu.Lock()
 	if !e.checks.started.IsZero() {

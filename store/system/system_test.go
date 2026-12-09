@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -158,6 +159,127 @@ func TestAddress(t *testing.T) {
 	h := HTTP{CaddyAddr: srv.Listener.Addr().String(), RootCAs: pool}
 	if err := h.Address(context.Background(), "bazarr.aurorapro.app", "/", false); err == nil {
 		t.Fatal("a wrong certificate passed")
+	}
+}
+
+// Answers (container updates 1.3: Caddy's probe) takes any HTTP answer at
+// the path, through Caddy on the host with the real certificate, as asked
+// (no browser's headers): the Store page's own 503 and Caddy's own 502 too.
+func TestAnswers(t *testing.T) {
+	code := 200
+	var saw string
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		saw = r.Host + " " + r.RequestURI + " " + r.Header.Get("Accept")
+		w.WriteHeader(code)
+	}))
+	defer srv.Close()
+	pool := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	h := HTTP{CaddyAddr: srv.Listener.Addr().String(), RootCAs: pool}
+	for _, code = range []int{200, 401, 404, 502, 503} {
+		if err := h.Answers(context.Background(), "example.com", "/api/summary"); err != nil {
+			t.Errorf("%d: %v", code, err)
+		}
+		if saw != "example.com /api/summary " {
+			t.Errorf("it asked %q", saw)
+		}
+	}
+	if err := h.Answers(context.Background(), "bazarr.aurorapro.app", "/api/summary"); err == nil {
+		t.Error("a wrong certificate passed")
+	}
+	srv.Close()
+	if err := h.Answers(context.Background(), "example.com", "/api/summary"); err == nil {
+		t.Error("no answer passed")
+	}
+}
+
+// Guarded (container updates 1.3: the guard checks) asks a path as sent, as a
+// browser would, and takes only Tinyauth's answer for this address: its login
+// naming this host and path to come back to (the stack's domain itself, for
+// its /sonarr/, as much as the Store page's host).
+func TestGuarded(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer func(w http.ResponseWriter, r *http.Request)
+		ok     bool
+	}{
+		"tinyauth's login for it": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri="+url.QueryEscape("https://example.com"+r.RequestURI), http.StatusTemporaryRedirect)
+		}, true},
+		"tinyauth's 401": {func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("X-Tinyauth-Location", "https://auth.example.org/login")
+			w.WriteHeader(401)
+		}, true},
+		"the page itself": {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }, false},
+		"the page's 503":  {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, false},
+		"a login for another address": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fother.example.com%2F", http.StatusFound)
+		}, false},
+		// The stack's domain is asked itself (its /sonarr/): a login for a
+		// host under it, or for a longer name, isn't its own.
+		"a login for a host under it": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri="+url.QueryEscape("https://store.example.com"+r.RequestURI), http.StatusFound)
+		}, false},
+		"a login for a longer name": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri="+url.QueryEscape("https://example.com.example.org"+r.RequestURI), http.StatusFound)
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked []string
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.RequestURI)
+				if !strings.Contains(r.UserAgent(), "Mozilla/5.0") || !strings.Contains(r.Header.Get("Accept"), "text/html") {
+					w.WriteHeader(418) // Tinyauth answers browsers with its login page
+					return
+				}
+				c.answer(w, r)
+			}))
+			defer srv.Close()
+			pool := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+			h := HTTP{CaddyAddr: srv.Listener.Addr().String(), RootCAs: pool}
+			for _, path := range []string{"/", "/API/SUMMARY", "/api/summary?x", "/sonarr/"} {
+				if err := h.Guarded(context.Background(), "example.com", path); (err == nil) != c.ok || errors.Is(err, engine.ErrGuardUnavailable) {
+					t.Errorf("%s: %v", path, err)
+				}
+			}
+			if strings.Join(asked, " ") != "/ /API/SUMMARY /api/summary?x /sonarr/" {
+				t.Errorf("it asked %q", asked)
+			}
+			srv.Close()
+			if err := h.Guarded(context.Background(), "example.com", "/"); !errors.Is(err, engine.ErrGuardUnavailable) {
+				t.Errorf("without an HTTP response: %v", err)
+			}
+		})
+	}
+}
+
+// FrontPageAt is FrontPage on a published address (container updates 1.3:
+// wg-easy's web port).
+func TestFrontPageAt(t *testing.T) {
+	code := 302
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			w.WriteHeader(418)
+			return
+		}
+		w.WriteHeader(code)
+	}))
+	defer srv.Close()
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	h := HTTP{}
+	for _, c := range []struct {
+		code int
+		ok   bool
+	}{{200, true}, {302, true}, {401, true}, {404, false}, {502, false}} {
+		code = c.code
+		if err := h.FrontPageAt(context.Background(), addr); (err == nil) != c.ok {
+			t.Errorf("%d: %v", c.code, err)
+		}
+	}
+	if err := h.FrontPageAt(context.Background(), "example.com:80"); err == nil {
+		t.Error("a name that isn't an address passed")
+	}
+	srv.Close()
+	if err := h.FrontPageAt(context.Background(), addr); err == nil {
+		t.Error("no answer passed")
 	}
 }
 

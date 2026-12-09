@@ -92,11 +92,55 @@ func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 	}, now, nil
 }
 
+// lockForNightly takes the engine's lock for the nightly check, waiting
+// for another op's end, but never for an Update all run's (step 1.4): one
+// under way, or one that takes the lock while the check waits, skips the
+// check, and the run says so in the list's note when it ends.
+func (e *Engine) lockForNightly(ctx context.Context) error {
+	poll := e.nightlyPoll
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	for {
+		if e.runActive.Load() {
+			at := e.Now().UnixNano()
+			e.nightlySkippedAt.Store(at)
+			if e.nightlyMarked != nil {
+				e.nightlyMarked()
+			}
+			if e.runActive.Load() {
+				return errors.New("skipped: an Update all run is under way")
+			}
+			// The run ended meanwhile: checked after all, unless the run
+			// already took the mark to note it.
+			if !e.nightlySkippedAt.CompareAndSwap(at, 0) {
+				return errors.New("skipped: an Update all run was under way")
+			}
+		}
+		if e.mu.TryLock() {
+			return nil
+		}
+		if e.stopping() {
+			return errNotNow
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-e.Stopping:
+			return errNotNow
+		case <-time.After(poll):
+		}
+	}
+}
+
 // NightlyCheck is the scheduled check (rule 1): it waits for an op to end,
 // then checks, then cleans up (rule 7). It's skipped, saying why, while an
-// op wasn't finished or put back (ready()).
+// op wasn't finished or put back (ready()), or while an Update all run holds
+// the lock (lockForNightly).
 func (e *Engine) NightlyCheck(ctx context.Context) error {
-	e.mu.Lock()
+	if err := e.lockForNightly(ctx); err != nil {
+		return err
+	}
 	// The lock goes before the check's mark, as in CheckNow.
 	var n uint64 // 0: no check started (they're numbered from 1)
 	defer func() { e.unlockThenEnd(n) }()
@@ -209,7 +253,7 @@ func (e *Engine) check(ctx context.Context, asked string, read func()) error {
 	ctx, cancel := e.untilStopping(ctx)
 	defer cancel()
 	room := &pullRoom{e: e}
-	u := Updates{Checked: e.Now().UTC(), Asked: asked, Entries: []EntryState{}}
+	u := Updates{Checked: e.Now().UTC(), Asked: asked, Entries: []EntryState{}, Runs: keepRuns(prev.Runs, e.Now())}
 	cutShort := func() error {
 		prev.Note = "the last check was cut short by the engine stopping"
 		if err := e.writeUpdates(prev); err != nil {

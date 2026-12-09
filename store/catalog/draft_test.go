@@ -528,6 +528,11 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"a double dash", func(d *Draft) { d.Image = "fresh--rss" }, "LinuxServer's names"},
 		{"a leading digit", func(d *Draft) { d.Image = "2fa" }, "LinuxServer's names"},
 		{"capitals", func(d *Draft) { d.Image = "FreshRSS" }, "LinuxServer's names"},
+		// Hex alone: Docker reads a name it doesn't find as the start of a
+		// container's or image's id (Ronnie, Dec 8).
+		{"hex alone", func(d *Draft) { d.Image = "cafe" }, "start of a container's id"},
+		{"hex alone, longer", func(d *Draft) { d.Image = "decade0" }, "start of a container's id"},
+		{"hex alone, short", func(d *Draft) { d.Image = "ab" }, "start of a container's id"}, // a container's id has no shortest prefix
 		{"no image", func(d *Draft) { d.Image = "" }, "LinuxServer's names"},
 		{"a summary with $", func(d *Draft) { d.Summary = "costs $0" }, "at most 200 characters"},
 		{"a summary with a no-break space", func(d *Draft) { d.Summary = "an RSS\u00a0reader" }, "at most 200 characters"},
@@ -596,7 +601,7 @@ func TestCheckDraftRefuses(t *testing.T) {
 		{"a blank category", func(d *Draft) { d.Category = " " }, "category"},
 		{"a long category", func(d *Draft) { d.Category = strings.Repeat("a", 81) }, "category"},
 		{"a reserved address", func(d *Draft) { d.Image = "mail" }, "default subdomain"},
-		{"an ID too long for an address", func(d *Draft) { d.Image = strings.Repeat("a", 32) }, "id must be"},
+		{"an ID too long for an address", func(d *Draft) { d.Image = "z" + strings.Repeat("a", 31) }, "id must be"},
 		{"no port", func(d *Draft) { d.Port = 0 }, "port out of range"},
 		{"a port past the end", func(d *Draft) { d.Port = 70000 }, "port out of range"},
 		{"shared memory without a desktop", func(d *Draft) { d.ShmMiB = 1024 }, "desktop apps only"},
@@ -819,5 +824,44 @@ func TestNoBuiltInAppTakesTheDraftPorts(t *testing.T) {
 		if a.HostPort >= DraftPortMin && a.HostPort <= DraftPortMax {
 			t.Errorf("%s uses port %d, which drafts take", a.ID, a.HostPort)
 		}
+	}
+}
+
+// A name with a letter past f, or a dash, is never read as an id: a draft
+// may have it.
+func TestADraftNamedLikeHexButNotPasses(t *testing.T) {
+	for _, name := range []string{"cafes", "dead-beef", "facet", "bee2go"} {
+		d := freshRSS()
+		d.Image = name
+		if err := CheckDraft(d); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// No catalog app's ID is hex alone (Ronnie, Dec 8): Docker could read it as
+// the start of another container's id, and the install undo removes the
+// app's container by name.
+func TestNoCatalogIDIsHexAlone(t *testing.T) {
+	for _, a := range Apps {
+		if HexAlone(a.ID) {
+			t.Errorf("%s is hex alone", a.ID)
+		}
+	}
+	for _, id := range []string{"cafe", "abc123", "decade"} {
+		if !HexAlone(id) {
+			t.Errorf("%s isn't read as hex alone", id)
+		}
+	}
+	for _, id := range []string{"cafes", "dead-beef", "bazarr", ""} {
+		if HexAlone(id) {
+			t.Errorf("%s is read as hex alone", id)
+		}
+	}
+	// The rule is for names newly chosen: an App ID read back (an installed
+	// app's record, the update list) is still valid, so an app installed
+	// under such a name can still be found and undone.
+	if !ValidID("cafe") {
+		t.Error("ValidID refuses a hex name, so an installed one couldn't be read back")
 	}
 }

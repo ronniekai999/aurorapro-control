@@ -80,12 +80,33 @@ type Engine struct {
 	AddressTimeout time.Duration // how long Caddy gets to serve the address (certificate included)
 	KeyTimeout     time.Duration // how long the app gets to write its API key
 	MadeTimeout    time.Duration // how long the app's check that its first admin is made gets (madeTimeout)
-	Poll           time.Duration // between health, address and key checks
+	// ValidateTimeout bounds each of Caddy's validates in its update
+	// (container updates 1.3; 0: validateTimeout).
+	ValidateTimeout time.Duration
+	Poll            time.Duration // between health, address and key checks
 	// Stopping, once closed, ends every wait at once (errStopping), so an
 	// op a stop finds waiting on the app puts itself back rather than
 	// holding the stop for up to HealthTimeout. The server closes it on
 	// SIGTERM; nil never ends a wait.
 	Stopping <-chan struct{}
+	// Gate closes Store page access while Tinyauth changes and checks the
+	// active container before resuming access. Operations that would change
+	// Tinyauth require a gate.
+	Gate PageGate
+	// runActive is set while an Update all run holds the lock (step 1.4): the
+	// nightly check is skipped then, and nightlySkippedAt (when it was due,
+	// Unix nanoseconds) tells the run to say so in the list's note.
+	runActive        atomic.Bool
+	nightlySkippedAt atomic.Int64
+	// endedRuns holds each run this engine ended whose end the list
+	// couldn't record, by id, until recover records it.
+	endedMu   sync.Mutex
+	endedRuns map[string]Run
+	// nightlyPoll is how often a nightly check waiting for another op's
+	// lock looks again (whether a run has taken it meanwhile); nightlyMarked
+	// is a test's look between its skip mark and its second read.
+	nightlyPoll   time.Duration
+	nightlyMarked func()
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's

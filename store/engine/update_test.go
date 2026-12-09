@@ -195,6 +195,8 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return last + "\n", nil, true
 	case args[0] == "compose" && hasArg(args, "up"):
 		return d.composeUp(args)
+	case args[0] == "compose" && hasArg(args, "run"):
+		return d.composeRun(args)
 	case args[0] == "ps" && len(args) > 3 && strings.HasPrefix(args[3], "name=_"):
 		svc := strings.TrimSuffix(strings.TrimPrefix(args[3], "name=_"), "$")
 		var names []string
@@ -235,6 +237,74 @@ func (d *updDocker) updateCmd(args []string) (string, error, bool) {
 		return "", nil, true
 	}
 	return "", nil, false
+}
+
+// exitStatus is a command's exit status as system.Exec's error carries it
+// (*exec.ExitError's ExitCode); the fake's other failures carry none.
+type exitStatus int
+
+func (s exitStatus) Error() string { return "exit status " + strconv.Itoa(int(s)) }
+func (s exitStatus) ExitCode() int { return int(s) }
+
+// composeRun is compose's run --rm --no-deps -T --pull=never --entrypoint
+// /bin/sh <service> -c <validateScript>, Caddy's validate (step 1.3): it
+// refuses (the script's validateRefused, as caddy validate's exit 1 makes it)
+// when the image it runs, the one its compose files (or a scratch override of
+// the engine's) name, is in refuses. Compose's own errors exit 1.
+func (d *updDocker) composeRun(args []string) (string, error, bool) {
+	run := slices.Index(args, "run")
+	rest := args[run+1:]
+	entrypoint := ""
+	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
+		switch rest[0] {
+		case "--pull=never", "--rm", "--no-deps", "-T":
+		case "--entrypoint":
+			if len(rest) < 2 {
+				return "--entrypoint needs a value", exitStatus(1), true
+			}
+			entrypoint, rest = rest[1], rest[1:]
+		default:
+			return "unexpected flag " + rest[0], exitStatus(1), true
+		}
+		rest = rest[1:]
+	}
+	if !hasArg(args[run:], "--pull=never") {
+		return "compose run without --pull=never: it may pull", exitStatus(1), true
+	}
+	if len(rest) == 0 {
+		return "no service", exitStatus(1), true
+	}
+	if entrypoint != "/bin/sh" || len(rest) != 3 || rest[1] != "-c" || rest[2] != validateScript {
+		return "not Caddy's validate in its shell", exitStatus(1), true
+	}
+	image, err := validateImage(args[:run])
+	if err != nil {
+		return "", err, true
+	}
+	if !strings.HasPrefix(image, "sha256:") || !d.known(image) {
+		return "validate needs a known immutable image", exitStatus(1), true
+	}
+	if d.refuses[image] {
+		return "Error: adapting config using caddyfile: something", exitStatus(validateRefused), true
+	}
+	return "Valid configuration\n", nil, true
+}
+
+func validateImage(args []string) (string, error) {
+	for i, a := range args {
+		if a == "-f" && strings.Contains(args[i+1], string(filepath.Separator)+"compose-") {
+			b, err := os.ReadFile(args[i+1])
+			if err != nil {
+				return "", err
+			}
+			for _, l := range strings.Split(string(b), "\n") {
+				if v, ok := strings.CutPrefix(l, "    image: "); ok {
+					return strconv.Unquote(v)
+				}
+			}
+		}
+	}
+	return "", errors.New("validate has no image override")
 }
 
 func (c updContainer) inspectID(name string) string {
@@ -393,6 +463,7 @@ type updProbe struct {
 	calls   []string
 	answer  func(addr, path string) error // nil: every app answers 200
 	version string                        // what Plex's /identity reports
+	guard   func(host, path string) error // nil: Tinyauth guards every path asked (step 1.3)
 }
 
 func (p *updProbe) Health(ctx context.Context, port int, path string) error {
@@ -646,9 +717,6 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 				d.mu.Unlock()
 			},
 			want: "isn't running"},
-		{name: "plumbing waits for its probes",
-			run:  func(s EntryState) (string, string, string) { return "caddy", s.Running, s.Candidate },
-			want: string(errLaterProbes)},
 		{name: "a name not on the list",
 			run:  func(s EntryState) (string, string, string) { return "lumi", s.Running, s.Candidate },
 			want: "isn't on the Store's update list"},
@@ -659,9 +727,6 @@ func TestRefusalsBeforeAnythingChangesJournalNothing(t *testing.T) {
 				d.mu.Unlock()
 			},
 			want: "changed since"},
-		{name: "monitoring waits for its probes",
-			run:  func(s EntryState) (string, string, string) { return "autokuma", s.Running, s.Candidate },
-			want: string(errLaterProbes)},
 		{name: "what to copy isn't known",
 			set: func(e *Engine, _ *updDocker, _ *updProbe) {
 				// An installed draft whose draft file is gone: no catalog

@@ -125,7 +125,7 @@ var Root = Who{Via: "root", UID: 0}
 // leaves enough to put things back at the next start.
 type Op struct {
 	ID       string           `json:"id"`
-	Kind     string           `json:"kind"` // install, remove or tilekey
+	Kind     string           `json:"kind"` // install, remove, tilekey, update or apply_settings
 	App      string           `json:"app"`
 	Settings catalog.Settings `json:"settings"`
 	State    string           `json:"state"` // running, done, rolled_back, rollback_failed
@@ -142,6 +142,8 @@ type Op struct {
 	Left []string `json:"left,omitempty"`
 	// By is who started it (ops journaled before the Store page have none).
 	By Who `json:"by,omitzero"`
+	// Run is the Update all run an update op was part of (step 1.4).
+	Run string `json:"run,omitempty"`
 	// Admin is, for an install of an app that makes its first admin account
 	// from its settings, whether this install gave it the password typed at
 	// install ("typed") or found the account there ("kept"). Never the
@@ -231,13 +233,16 @@ func (u Undo) What() string {
 
 func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), id) }
 
-func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who) (*Op, error) {
+func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who, with ...func(*Op)) (*Op, error) {
 	if err := by.Check(); err != nil {
 		return nil, err
 	}
 	now := e.Now().UTC()
 	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + kind + "-" + app
 	op := &Op{ID: base, Kind: kind, App: app, Settings: s, By: by, State: "running", Started: now}
+	for _, f := range with {
+		f(op) // set before its first save (an update's run)
+	}
 	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
 		return nil, err
 	}
@@ -672,7 +677,13 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 	// the engine can't tell whether it ended well, so it takes the safe side.
 	ops, err := e.ops()
 	if err != nil {
+		if e.Gate != nil {
+			e.Gate.SetJournalReadable(false)
+		}
 		return []error{err}
+	}
+	if e.Gate != nil {
+		defer e.Gate.SetJournalReadable(true)
 	}
 	newest := map[string]string{}
 	for _, op := range ops {
@@ -684,10 +695,20 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 			continue
 		}
 		if newest[op.App] != op.ID {
+			if op.Update != nil {
+				if gate := e.tinyauthGate(op.Update.Entry); gate != nil {
+					gate.Suspend()
+				}
+			}
 			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
 			continue
 		}
 		if atStart && op.Kind == "update" && op.State == "rollback_failed" {
+			if op.Update != nil {
+				if gate := e.tinyauthGate(op.Update.Entry); gate != nil {
+					gate.Suspend()
+				}
+			}
 			errs = append(errs, fmt.Errorf("update %s ended rollback_failed, and the engine's start leaves it as it is; read aurora-store status %s, then run aurora-store recover", op.App, op.ID))
 			continue
 		}
@@ -710,6 +731,11 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 			errs = append(errs, err)
 		}
 	}
+	// An Update all run a crash or a stop cut short (step 1.4): stopped,
+	// each entry's outcome read from its op as it's left now.
+	if err := e.stopStaleRuns(); err != nil {
+		errs = append(errs, fmt.Errorf("an Update all run cut short couldn't be marked stopped: %v", err))
+	}
 	return errs
 }
 
@@ -728,8 +754,11 @@ func (e *Engine) ops() ([]*Op, error) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(e.journalDir(), d.Name(), "op.json"))
-		if err != nil {
+		if os.IsNotExist(err) {
 			continue // an op folder whose record was never written has nothing to undo
+		}
+		if err != nil {
+			return nil, fmt.Errorf("journal %s: %w", d.Name(), err)
 		}
 		var op Op
 		if err := json.Unmarshal(b, &op); err != nil {
@@ -774,6 +803,12 @@ func (e *Engine) Abandon(id, note string) error {
 	}
 	if e.unsaved != nil && e.unsaved.ID == id {
 		e.clearUnsaved()
+	}
+	if op.App == probeTinyauth && (op.Update != nil || op.Apply != nil) && e.Gate != nil {
+		// Discard any result left by the interrupted operation. The next
+		// gate check will inspect the container the operator leaves in place.
+		e.Gate.Suspend()
+		e.Gate.Resume()
 	}
 	return nil
 }
