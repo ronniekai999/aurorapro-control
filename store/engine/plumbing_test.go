@@ -336,22 +336,61 @@ func TestCaddyPutBackLeavesAnUnexpectedImageStoppedAndRecovers(t *testing.T) {
 
 func TestCaddyPutBackInfersTheProjectForAnEarlierJournal(t *testing.T) {
 	e, d, _, _ := plumbingFixture(t, "caddy")
-	old := d.container("caddy")
-	e.crash = func(step string) bool { return step == "phase probing" }
+	old, ok, err := e.live(context.Background(), "caddy")
+	if err != nil || !ok {
+		t.Fatalf("original Caddy: %v (%t)", err, ok)
+	}
+	e.crash = func(step string) bool { return step == "tagged the new image" }
 	op, err := updateOf(t, e, "caddy")
 	if !errors.Is(err, errCrash) {
 		t.Fatalf("update: %v", err)
 	}
 	e.crash = nil
 	op.Update.CaddyProject = ""
+	op.Update.Phase = phaseRecreating // the journal advanced before Compose ran
 	must(t, e.save(&op))
 	if errs := e.RecoverAtStart(context.Background()); len(errs) != 0 {
 		t.Fatalf("recover: %v", errs)
 	}
 	got, _, err := e.OpByID(op.ID)
 	must(t, err)
-	if c := d.container("caddy"); got.Update.CaddyProject != c.project || got.State != "rolled_back" || c.id != old.id || !c.running {
+	if c := d.container("caddy"); got.Update.CaddyProject != old.Project || got.State != "rolled_back" || c.inspectID("caddy") != old.ID || c.id != old.Image || !c.running {
 		t.Fatalf("Caddy's legacy record wasn't recovered: %s, project %q, container %+v", got.State, got.Update.CaddyProject, c)
+	}
+}
+
+func TestCaddyPutBackDoesNotInferTheProjectFromAReplacement(t *testing.T) {
+	e, d, _, _ := plumbingFixture(t, "caddy")
+	e.crash = func(step string) bool { return step == "tagged the new image" }
+	op, err := updateOf(t, e, "caddy")
+	if !errors.Is(err, errCrash) {
+		t.Fatalf("update: %v", err)
+	}
+	e.crash = nil
+	op.Update.CaddyProject = ""
+	op.Update.Phase = phaseRecreating
+	must(t, e.save(&op))
+	replacement := d.container("caddy")
+	replacement.cid = strings.Repeat("f", 64)
+	replacement.project = "replacement-project"
+	d.containers["caddy"] = replacement
+	d.projectNames = map[string]string{e.StackDir: replacement.project}
+	before := len(d.calls)
+	if errs := e.RecoverAtStart(context.Background()); len(errs) != 1 || !strings.Contains(errs[0].Error(), "don't identify its original Compose project") {
+		t.Fatalf("recover: %v", errs)
+	}
+	if got := d.container("caddy"); got != replacement {
+		t.Fatalf("recovery changed Caddy in the replacement project: %+v", got)
+	}
+	for _, call := range d.calls[before:] {
+		if !strings.HasPrefix(call, "docker inspect ") {
+			t.Errorf("recovery touched Docker before identifying the original project: %s", call)
+		}
+	}
+	got, _, err := e.OpByID(op.ID)
+	must(t, err)
+	if got.State != "rollback_failed" || got.Update.CaddyProject != "" {
+		t.Fatalf("recover: %s, project %q", got.State, got.Update.CaddyProject)
 	}
 }
 

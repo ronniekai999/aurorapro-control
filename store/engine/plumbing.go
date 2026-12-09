@@ -420,8 +420,8 @@ func (e *Engine) caddyRecreatePlan(ctx context.Context, run *UpdateRun) (*ApplyR
 }
 
 // caddyPutBackPlan selects the old reference and its recorded immutable
-// image. An earlier journal may lack the project name. In that case a
-// surviving original container or the recorded update image can identify it.
+// image. For an earlier journal without the project name, only the
+// original container's recorded full ID can establish its project.
 func (e *Engine) caddyPutBackPlan(ctx context.Context, op *Op) (*ApplyRun, error) {
 	run := op.Update
 	if run.CaddyProject == "" {
@@ -430,10 +430,8 @@ func (e *Engine) caddyPutBackPlan(ctx context.Context, op *Op) (*ApplyRun, error
 		if err != nil {
 			return nil, err
 		}
-		old := c.Image == run.Running && c.Made == run.Made
-		candidate := c.Image == run.Candidate && c.Made == run.Ref
-		if !ok || !c.inProject(run.Entry, svc, "") || (!old && !candidate) {
-			return nil, fixedErr("the Caddy journal and surviving container don't identify its original Compose project")
+		if !ok || c.ID != run.Containers[svc] || c.Image != run.Running || c.Made != run.Made || !c.inProject(run.Entry, svc, "") {
+			return nil, fixedErr("the Caddy journal and surviving original container don't identify its original Compose project, so the Store left it alone")
 		}
 		run.CaddyProject = c.Project
 		if err := e.save(op); err != nil {

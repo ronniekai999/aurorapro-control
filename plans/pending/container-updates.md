@@ -844,8 +844,8 @@ media app); CI's real-Docker test shows an update, a put-back and a recover.
     the recorded old image in the original Compose project. It verifies the container
     before starting it by full ID. If the tag changes during the put-back, the
     unexpected container stays stopped and recovery can retry. For an earlier journal
-    that lacks the project name, recovery needs a surviving container that matches
-    the journal's old or candidate image and reference.
+    that lacks the project name, recovery requires the original container's full ID
+    from the journal. If that container is gone, recovery leaves the service alone.
   - Tinyauth (a put-back's probe of the old Tinyauth is its health path alone, never the
     guard checks, so a Caddy or gate "can't tell" never turns a put-back into
     `rollback_failed`): its own health path (read at pickup), the same guard checks, and the engine's
