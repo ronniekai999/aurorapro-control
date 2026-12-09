@@ -696,7 +696,7 @@ func TestTheCatalog(t *testing.T) {
 	if !strings.Contains(body, `href="/apps/bazarr">Install`) {
 		t.Error("the card's button isn't Install")
 	}
-	for _, never := range []string{"<b>history", "Speedtest <Tracker>", "Paste your own compose", "Updates", "Recommended", "recover", "abandon", "Details"} {
+	for _, never := range []string{"<b>history", "Speedtest <Tracker>", "Paste your own compose", `action="/updates`, "Update all", "Recommended", "recover", "abandon", "Details"} {
 		if strings.Contains(body, never) {
 			t.Errorf("the catalog shows %q", never)
 		}
@@ -852,11 +852,14 @@ func TestWhenTheEngineSaysThePageIsOff(t *testing.T) {
 
 // The page can ask the engine only what the Store invariant lists: the
 // catalog, what's installed, the groups, the drafts, an op and the activity,
-// a review, install or remove, a draft's review, install or discard, and
-// saving a tile's key; never recover, abandon or propose.
+// a review, install or remove, a draft's review, install or discard, saving
+// a tile's key, and (container updates 2.1) the update list, a check, one
+// entry's update, Update all and a run; never recover, abandon, propose or
+// apply-settings.
 func TestThePageAsksTheEngineOnlyItsList(t *testing.T) {
 	allowedMethods := map[string]bool{"Catalog": true, "Installed": true, "Groups": true, "Drafts": true, "Activity": true, "Op": true,
-		"Review": true, "ReviewDraft": true, "Install": true, "InstallDraft": true, "Discard": true, "Remove": true, "SaveTileKey": true}
+		"Review": true, "ReviewDraft": true, "Install": true, "InstallDraft": true, "Discard": true, "Remove": true, "SaveTileKey": true,
+		"Updates": true, "CheckUpdates": true, "ApplyUpdate": true, "ApplyAll": true, "UpdateRun": true}
 	e := reflect.TypeOf((*Engine)(nil)).Elem()
 	for i := 0; i < e.NumMethod(); i++ {
 		if m := e.Method(i).Name; !allowedMethods[m] {
