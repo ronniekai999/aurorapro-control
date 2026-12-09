@@ -751,6 +751,7 @@ func (p *Page) load() error {
 		"sentence":     sentence,
 		"inc":          func(i int) int { return i + 1 },
 		"updateOpLink": updateOpLink,
+		"runProgress":  runProgress,
 		"args":         func(v ...any) []any { return v },
 	}
 	p.pages = map[string]*template.Template{}

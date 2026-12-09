@@ -187,3 +187,22 @@ func TestUpdatesRunShowsTheRecordedOutcomesAndLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdatesRunDistinguishesActiveAndWaitingEntries(t *testing.T) {
+	run := engine.Run{ID: testUpdateRun, State: engine.RunRunning, Started: noon,
+		Entries: []engine.RunOutcome{
+			{Entry: "bazarr", Op: opUpdateBazarr, Outcome: engine.OutcomeNotReached},
+			{Entry: "sonarr", Outcome: engine.OutcomeNotReached},
+		}}
+	h := newHarness(t, &fakeEngine{updates: engine.Updates{Runs: []engine.Run{run}}})
+	w := h.do("GET", updatesPath+"/runs/"+testUpdateRun, "", as(allowed))
+	body := text(w)
+	if w.Code != http.StatusOK || !strings.Contains(body, ">In progress<") ||
+		!strings.Contains(body, ">Waiting<") || strings.Contains(body, ">not reached<") {
+		t.Fatalf("running update: %d %s", w.Code, body)
+	}
+	w = h.do("GET", updatesPath+"/runs/"+testUpdateRun+"/status", "", as(allowed))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"progress":1`) {
+		t.Fatalf("status: %d %s", w.Code, w.Body.String())
+	}
+}

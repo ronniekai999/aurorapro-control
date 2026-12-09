@@ -249,7 +249,7 @@ func (p *Page) updateRunPage(w http.ResponseWriter, r *http.Request) {
 
 func (p *Page) updateStatus(w http.ResponseWriter, r *http.Request) {
 	list, err := p.Engine.Updates(r.Context())
-	writeUpdateStatus(w, list.Checking, err)
+	writeUpdateStatus(w, list.Checking, 0, err)
 }
 
 func (p *Page) updateRunStatus(w http.ResponseWriter, r *http.Request) {
@@ -259,16 +259,32 @@ func (p *Page) updateRunStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	run, err := p.Engine.UpdateRun(r.Context(), id)
-	writeUpdateStatus(w, run.State == engine.RunRunning, err)
+	writeUpdateStatus(w, run.State == engine.RunRunning, runProgress(&run), err)
 }
 
-func writeUpdateStatus(w http.ResponseWriter, running bool, err error) {
+// Every run entry can advance twice: first when it starts an operation, then
+// when it records an outcome. Skips advance once.
+func runProgress(run *engine.Run) int {
+	progress := 0
+	for _, entry := range run.Entries {
+		if entry.Op != "" {
+			progress++
+		}
+		if entry.Outcome != "" && entry.Outcome != engine.OutcomeNotReached {
+			progress++
+		}
+	}
+	return progress
+}
+
+func writeUpdateStatus(w http.ResponseWriter, running bool, progress int, err error) {
 	if err != nil {
 		http.Error(w, "The Store's status is unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(struct {
-		Running bool `json:"running"`
-	}{running})
+		Running  bool `json:"running"`
+		Progress int  `json:"progress"`
+	}{running, progress})
 }

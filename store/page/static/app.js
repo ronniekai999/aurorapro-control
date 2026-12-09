@@ -194,6 +194,7 @@
     }
     if (!progress) return;
     var note = document.querySelector("[data-update-poll-note]");
+    var initialProgress = progress.getAttribute("data-update-progress");
     function poll() {
       fetch(progress.getAttribute("data-update-poll"), { credentials: "same-origin", cache: "no-store", redirect: "error" })
         .then(function (response) {
@@ -202,7 +203,7 @@
         })
         .then(function (state) {
           if (note) note.hidden = true;
-          if (state.running === false) location.reload();
+          if (state.running === false || (initialProgress !== null && state.progress !== Number(initialProgress))) location.reload();
           else setTimeout(poll, 3000);
         })
         .catch(function () {

@@ -1,6 +1,6 @@
 {{define "content"}}
 {{$run := .UpdateRun}}
-<section class="hero"{{if eq $run.State "running"}} data-update-poll="/updates/runs/{{$run.ID}}/status"{{end}}>
+<section class="hero"{{if eq $run.State "running"}} data-update-poll="/updates/runs/{{$run.ID}}/status" data-update-progress="{{runProgress $run}}"{{end}}>
 <div class="hero-text">
 <h1>Update all</h1>
 <p class="lede" role="status">{{if eq $run.State "running"}}Update all is running.{{else if eq $run.State "done"}}Update all finished.{{else}}Update all stopped. Review the outcomes below.{{end}}</p>
@@ -19,9 +19,9 @@
 <li class="update-row update-outcome">
 <div class="update-entry"><h3>{{.Entry}}</h3></div>
 <div>
-{{if .Outcome}}<span class="chip{{if eq .Outcome "done"}} chip-green{{else}} chip-amber{{end}}">{{.Outcome}}</span>
-{{else if .Op}}<span class="chip chip-teal">In progress</span>
-{{else if eq $run.State "running"}}<span class="chip">Waiting</span>
+{{if and (eq $run.State "running") (or (not .Outcome) (eq .Outcome "not reached"))}}
+{{if .Op}}<span class="chip chip-teal">In progress</span>{{else}}<span class="chip">Waiting</span>{{end}}
+{{else if .Outcome}}<span class="chip{{if eq .Outcome "done"}} chip-green{{else}} chip-amber{{end}}">{{.Outcome}}</span>
 {{else}}<span class="chip">Outcome unavailable</span>{{end}}
 {{if .Reason}}<p class="note">{{sentence .Reason}}</p>{{end}}
 </div>
