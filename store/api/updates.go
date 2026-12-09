@@ -57,7 +57,9 @@ type CheckRequest struct {
 // within 15 minutes of the last one asked for that got past its first reads
 // (engine.CheckNow).
 func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
-	if uid, _ := r.Context().Value(callerKey{}).(int); uid != 0 {
+	// Root's command line sends no name; anyone else, or a request with no
+	// caller at all, goes through who() and the page's gate (fail closed).
+	if uid, ok := r.Context().Value(callerKey{}).(int); !ok || uid != 0 {
 		var req CheckRequest
 		if err := decode(r, &req); err != nil {
 			fail(w, 400, errors.New("bad request: a check names who asked"))

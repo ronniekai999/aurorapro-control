@@ -651,3 +651,19 @@ func TestEveryUpdateWriteRechecksThePageGate(t *testing.T) {
 		t.Fatalf("probes=%d, list=%+v, err=%v", probes, list, err)
 	}
 }
+
+// A check asked with no caller on the request (a route wired somewhere the
+// guard didn't set one, as step 3.1 will wire the proposer's) is refused,
+// never run as root's.
+func TestACheckWithNoCallerIsRefusedNotRunAsRoots(t *testing.T) {
+	_, e, srv, _ := setupAs(t, nil)
+	w := httptest.NewRecorder()
+	srv.checkUpdates(w, httptest.NewRequest("POST", "/v1/updates/check", strings.NewReader("{}")))
+	if w.Code != 400 {
+		t.Fatalf("a check with no caller: %d %s", w.Code, w.Body.String())
+	}
+	srv.wg.Wait()
+	if list, err := e.UpdateList(); err != nil || list.Checking || !list.Checked.IsZero() {
+		t.Fatalf("a check ran: %+v, %v", list, err)
+	}
+}

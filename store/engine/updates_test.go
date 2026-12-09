@@ -113,6 +113,10 @@ type updDocker struct {
 	// another container, as Docker's fallback to an id's start does for a
 	// name it doesn't find.
 	answerAs map[string]string
+	// created: image id -> its Created date (RFC 3339), for the dates the
+	// check reads with one image inspect (step 2.1). An id not listed
+	// answers as Docker does for a missing image: no row, and an error.
+	created map[string]string
 }
 
 type tempContainer struct {
@@ -202,6 +206,17 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		j := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 		return fmt.Sprintf("%s %s %s %s %s\n", j("/"+last), j(c.image), j(c.id), j(c.running), j(c.hash)), nil
+	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{.Id}} {{json .Created}}":
+		var rows []string
+		var err error
+		for _, id := range args[slices.Index(args, "--")+1:] {
+			if c, ok := d.created[id]; ok {
+				rows = append(rows, id+" "+strconv.Quote(c))
+			} else {
+				err = errors.New("exit 1")
+			}
+		}
+		return strings.Join(rows, "\n") + "\n", err
 	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{.Id}}":
 		id, ok := d.images[last]
 		if !ok {

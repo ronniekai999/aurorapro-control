@@ -69,7 +69,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   displayed running and candidate image IDs. The engine checks those IDs against the
   current state and chooses the image itself. With each review, install, remove,
   discard, tile key or update action it passes the signed-in Tinyauth name for the
-  record only. It sends no file paths or Compose text. The password
+  record only. It never sends an image, a path or Compose text: the image IDs an update
+  sends only catch a stale request, never name an image. The password
   is one secret, sent only for an app whose catalog entry asks for it (`FirstLogin`), and
   only when the engine's review asks for it: its settings folder is new, or holds no
   database yet (step 3.1), or holds one the journal doesn't vouch for (`firstAdminMade`,
@@ -319,7 +320,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (`docker inspect` of its name, its image reference, its image id, whether it runs, and
   compose's config-hash label alone, never its environment or other labels; from step
   1.2, of Plex's environment its `VERSION` alone, picked out by Docker's own template, for
-  the list's note when it isn't `docker`), and runs compose's
+  the list's note when it isn't `docker`; from step 2.1, each entry's running and
+  candidate image's build date, in one `docker image inspect` of `.Id` and `.Created` by
+  image ID alone, for the Updates tab, a date it can't read left out), and runs compose's
   `config --format json <service>` (read in memory for that service's image only: the
   JSON holds `.env` values, never logged, kept or shown) and `config --hash` (with a
   scratch override in `/var/lib/aurora-store/updates/`, removed after) in its project.
