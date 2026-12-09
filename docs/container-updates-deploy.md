@@ -24,7 +24,7 @@ Use green `main` after the final merges of #51 and #54. #55 brought in earlier v
 - **Some things must never run while an op is under way or `rollback_failed`:** `stack update`, `setup.sh`, `stack install` and the others in section 12.
 
 **How to run it:**
-- **As root, in bash, inside `tmux` or `screen`.** A dropped SSH session in the middle of a step would leave it half done (implementer's choice).
+- **As root, in bash, inside `tmux` or `screen`, with Python 3 available.** A dropped SSH session in the middle of a step would leave it half done (implementer's choice).
 - **At a quiet time, away from 03:17.** Step 3 restarts the engine and the page. A restart waits for a running check, and cuts its downloads short.
 - **Don't use the Store page until step 4 is done.**
 - **If a check doesn't match, stop there and send me what it printed.** Every step can be run again.
@@ -54,19 +54,27 @@ Which failures stop what:
 
 In a clean checkout of aurorapro-control:
 ```
-git fetch origin && git checkout --detach origin/main
-git log --first-parent --format=%s HEAD | grep -oE '^Merge pull request #(49|50|51|52|53|54|55|57) ' | sort -u
-status_merge=$(git log --first-parent --format=%H --grep '^Merge pull request #51 ' -1 HEAD)
-plumbing_merge=$(git log --first-parent --format=%H --grep '^Merge pull request #54 ' -1 HEAD)
-if [ -n "$status_merge" ] && [ -n "$plumbing_merge" ] &&
-   git merge-base --is-ancestor "$status_merge" "$plumbing_merge" &&
-   git diff --quiet "$plumbing_merge" HEAD -- store cmd deploy server go.mod go.sum Dockerfile; then
-  echo 'both safety follow-ups present; no program change after PR #54'
-else
-  echo 'FAIL: missing a safety follow-up or program changes after PR #54' >&2
+(
+set -eu
+git fetch origin
+release=$(git rev-parse --verify origin/main)
+for pr in 49 50 51 52 53 54 55 57; do
+  merge=$(git log --first-parent --format=%H --grep "^Merge pull request #$pr " -1 "$release")
+  if [ -z "$merge" ]; then echo "FAIL: missing PR #$pr on main" >&2; exit 1; fi
+  git show -s --format='%h %s' "$merge"
+done
+status_merge=$(git log --first-parent --format=%H --grep '^Merge pull request #51 ' -1 "$release")
+plumbing_merge=$(git log --first-parent --format=%H --grep '^Merge pull request #54 ' -1 "$release")
+if ! git merge-base --is-ancestor "$status_merge" "$plumbing_merge" ||
+   ! git diff --quiet "$plumbing_merge" "$release" -- store cmd deploy server go.mod go.sum Dockerfile; then
+  echo 'FAIL: missing a safety follow-up or program changes after PR #54' >&2; exit 1
 fi
-git diff --quiet 235fa19 HEAD -- deploy server && echo "deploy and server as at 235fa19"
-git log --format='%h %s' -1
+echo 'both safety follow-ups present; no program change after PR #54'
+git diff --quiet 235fa19 "$release" -- deploy server ||
+  { echo 'FAIL: deploy or server changes since 235fa19' >&2; exit 1; }
+echo 'deploy and server as at 235fa19'
+git log --format='%H %s' -1 "$release"
+)
 ```
 It prints:
 - the merge lines of #49, #50, #51, #52, #53, #54, #55 and #57;
@@ -80,12 +88,59 @@ Then, on that commit:
 
 ### 0.1 The state
 
+Define this check in the root Bash session. Reuse it in step R2 and R3. It reads the actual journal and run states and stops on malformed or unreadable records. It prints only counts.
+```
+store_idle() {
+  python3 - /var/lib/aurora-store "${1:-}" <<'PYTHON'
+import json
+import stat
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+before_deploy = sys.argv[2] == "before-deploy"
+try:
+    ops = []
+    for folder in (root / "journal").iterdir():
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            continue
+        try:
+            ops.append(json.loads((folder / "op.json").read_text()))
+        except FileNotFoundError:
+            continue  # An op with no saved record has nothing to undo.
+    try:
+        updates = json.loads((root / "updates.json").read_text())
+    except FileNotFoundError:
+        updates = {}  # An engine that has never checked has no cache.
+    if any(op["state"] not in {"running", "rollback_failed", "done", "rolled_back", "abandoned"}
+           for op in ops):
+        raise ValueError()
+    runs = updates.get("runs", [])
+    if any(run["state"] not in {"running", "done", "stopped"} for run in runs):
+        raise ValueError()
+    opened = sum(op["state"] in {"running", "rollback_failed"} for op in ops)
+    updated = sum(op["kind"] in {"update", "apply_settings"} for op in ops)
+    running = sum(run["state"] == "running" for run in runs)
+except (OSError, AttributeError, KeyError, ValueError, TypeError):
+    sys.exit("FAIL: the Store journal or update cache could not be read")
+print(f"Open operations: {opened}")
+print(f"Recorded updates or apply-settings operations: {updated}")
+print(f"Running Update all runs: {running}")
+sys.exit(int(bool(opened or running or (before_deploy and updated))))
+PYTHON
+}
+```
+
+Run this check before taking the deployment baseline:
+```
+store_idle before-deploy
+```
+
+All three counts must be `0`. The existing engine has never started an update or apply-settings operation. If a count is higher, or the check exits with an error, stop and inspect the state with the current engine before proceeding.
+
 ```
 install -d -m 0700 /root/u14-backup
 [ -e /root/u14-backup/started ] || date '+%F %T' > /root/u14-backup/started
-grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
-grep -lE '"kind": "(update|apply_settings)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
-if [ -e /var/lib/aurora-store/updates.json ]; then grep -c '"state": "running"' /var/lib/aurora-store/updates.json; else echo "no updates.json"; fi
 sha256sum /opt/mediastack/stack | cut -c1-16
 grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store; grep -ac 'left for recover' /usr/local/sbin/aurora-store
 if [ ! -e /root/u14-backup/programs.sha256 ] && [ "$(grep -ac 'left for recover' /usr/local/sbin/aurora-store)" = 0 ] && [ "$(grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store)" -ge 1 ]; then
@@ -102,9 +157,6 @@ aurora-store updates
 ```
 
 It prints:
-- **`0`:** no op is running or waiting to be put back.
-- **`0`:** no update or apply-settings op has ever been journaled. The live engine can't start one, so none is open that it couldn't put back.
-- **`0`** (or `no updates.json`): no Update all run is open. The live engine has none.
 - **`0d240f3177d3b8ca`:** 1.8's `stack`, which this deploy keeps.
 - **`1` or more, then `0`:** the live engine is desktop drafts 3.2's. On a second try after step 3, the second count is `1` or more: this deploy's engine is live.
 - **`2`:** the record of the live programs. It's written once, and only while desktop drafts 3.2's engine is live. Step 2 and the rollback check against it.
@@ -113,7 +165,6 @@ It prints:
 - **The installed apps,** one a line: `bazarr`, `dozzle`, `speedtest-tracker`, and any draft. Each is a Store entry.
 - **The list as the live engine's last check left it:** send it. Each entry reads one state. `not root's`, `settings changed`, `unreadable` and `split` are looked at in step 5.
 
-If any of the first three counts isn't `0`, stop and send me the output. Run nothing else: an op that's open is read before anything is done about it.
 
 ### 0.2 Versions, and the engine's unit
 
@@ -275,33 +326,39 @@ D=$(grep -m1 '^DOMAIN=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
 ua='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 aurora-store'
 echo "summary: $(curl -q --noproxy '*' -s -o /dev/null -m 10 -w '%{http_code}' --resolve "store.$D:443:127.0.0.1" "https://store.$D/api/summary")"
 guard_probe() { # guard_probe <host> <path> <label>
-  curl -q --noproxy '*' -s -o /dev/null -D - -m 10 -H 'Accept: text/html' -A "$ua" --resolve "$1:443:127.0.0.1" "https://$1$2" | tr -d '\r' |
-    awk -v host="$1" -v label="$3" '
-      NR == 1 {c = $2}
-      tolower($1) == "location:" {loc = $2}
-      tolower($1) == "x-tinyauth-location:" && length($2) {t = 1}
-      END {
-        ok = (c == 401 && t)
-        query_at = index(loc, "?")
-        if (c >= 300 && c < 400 && query_at) {
-          path = substr(loc, 1, query_at - 1)
-          sub(/^(https?:)?\/\/[^/]+/, "", path)
-          if (path == "/login") {
-            total = split(substr(loc, query_at + 1), params, "&")
-            for (i = 1; i <= total; i++) {
-              gsub(/%3[aA]/, ":", params[i]); gsub(/%2[fF]/, "/", params[i])
-              if (index(params[i], "redirect_uri=") == 1) {
-                ok = (index(params[i], "redirect_uri=https://" host "/") == 1)
-                break
-              }
-            }
-          }
-        }
-        print label ": " (c ? c : "000") " " (ok ? "Tinyauth login" : "NOT Tinyauth login")
-      }'
+  curl -q --noproxy '*' -s -o /dev/null -D - -m 10 -H 'Accept: text/html' -A "$ua" --resolve "$1:443:127.0.0.1" "https://$1$2" |
+    python3 -c '
+import sys
+from urllib.parse import parse_qs, unquote, urlsplit
+
+host, label = sys.argv[1:]
+code, headers = "000", {}
+for line in sys.stdin:
+    if line.startswith("HTTP/"):
+        fields = line.split()
+        code = fields[1] if len(fields) >= 2 and fields[1].isdigit() else "000"
+        headers = {}
+    elif ":" in line:
+        name, value = line.split(":", 1)
+        headers.setdefault(name.lower(), value.strip())
+ok = code == "401" and bool(headers.get("x-tinyauth-location"))
+if 300 <= int(code) < 400:
+    try:
+        loc = urlsplit(headers.get("location", ""))
+        redirect = parse_qs(loc.query, keep_blank_values=True).get("redirect_uri", [""])[0]
+        ok = unquote(loc.path) == "/login" and redirect.startswith("https://" + host + "/")
+    except ValueError:
+        ok = False
+print(f"{label}: {code} " + ("Tinyauth login" if ok else "NOT Tinyauth login"))
+sys.exit(0 if ok else 1)
+' "$1" "$3"
 }
-for p in / /API/SUMMARY '/api/summary?x'; do guard_probe "store.$D" "$p" "$p"; done
-guard_probe "$D" '/sonarr/' 'stack /sonarr/'
+(
+failed=0
+for p in / /API/SUMMARY '/api/summary?x'; do guard_probe "store.$D" "$p" "$p" || failed=1; done
+guard_probe "$D" '/sonarr/' 'stack /sonarr/' || failed=1
+if [ "$failed" != 0 ]; then echo 'FAIL: Caddy guard check' >&2; exit 1; fi
+)
 docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; echo "caddy validate: exit $?"
 ```
 
@@ -315,52 +372,100 @@ It prints:
 
 ## 1. The source
 
-I send `aurorapro-control-src-u14.tar.gz`, a `git archive --prefix=aurorapro-control/` of step 0.0's commit, and its fingerprint (the first 16 hex of its sha256).
+I send `aurorapro-control-src-u14.tar.gz`, a `git archive --prefix=aurorapro-control/` of step 0.0's commit, with the exact commit and full SHA-256 checksum.
 ```
-sha256sum /root/aurorapro-control-src-u14.tar.gz | cut -c1-16
-tar -tzf /root/aurorapro-control-src-u14.tar.gz | cut -d/ -f1 | sort -u
+(
+set -eu -o pipefail
+archive=/root/aurorapro-control-src-u14.tar.gz
+read -r -p 'Enter the published 64-character SHA-256: ' expected
+[[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+printf '%s  %s\n' "$expected" "$archive" | sha256sum --strict -c -
+prefix=$(tar -tzf "$archive" | cut -d/ -f1 | sort -u)
+[ "$prefix" = aurorapro-control ]
+echo "$prefix"
 cd /opt/mediastack/store
-rm -rf src.new && mkdir src.new && tar -xzf /root/aurorapro-control-src-u14.tar.gz -C src.new --strip-components=1
-grep -c 'left for recover' src.new/store/engine/updateall.go; grep -c '"GET /v1/updates"' src.new/store/api/propose.go; grep -c errIDLike src.new/store/engine/update.go
-grep -c ConfirmedUncopiedStop src.new/store/page/flow.go; grep -c caddyPutBackPlan src.new/store/engine/putback.go
-old=src; [ -e /root/u14-backup/src.before ] && old=/root/u14-backup/src.before
-diff -rq "$old/deploy" src.new/deploy >/dev/null && cmp -s "$old/server/stack" src.new/server/stack && echo "deploy files and stack same"
-cmp -s install.sh "$old/deploy/install.sh" && echo "install.sh is its source's" || echo "install.sh differs from its source"
+rm -rf src.new
+mkdir src.new
+tar -xzf "$archive" -C src.new --strip-components=1
+grep -c 'left for recover' src.new/store/engine/updateall.go
+grep -c '"GET /v1/updates"' src.new/store/api/propose.go
+grep -c errIDLike src.new/store/engine/update.go
+grep -c ConfirmedUncopiedStop src.new/store/page/flow.go
+grep -c caddyPutBackPlan src.new/store/engine/putback.go
+old=src
+if [ -e /root/u14-backup/src.before ]; then old=/root/u14-backup/src.before; fi
+diff -rq "$old/deploy" src.new/deploy >/dev/null
+cmp -s "$old/server/stack" src.new/server/stack
+echo "deploy files and stack same"
+install_script=install.sh
+if [ -e /root/u14-backup/install.sh.before ]; then install_script=/root/u14-backup/install.sh.before; fi
+cmp -s "$install_script" "$old/deploy/install.sh"
+echo "install.sh baseline matches its source"
+)
 ```
 
 It prints:
-- the fingerprint I sent;
+- `OK` for the archive's full SHA-256;
 - `aurorapro-control`;
 - five counts, each `1` or more: Update all (#55), the proposer's update list (#53), the id-like names check (#52), and the final #51 and #54 safety changes are in the source;
 - `deploy files and stack same`: only the programs change;
-- `install.sh is its source's`: the `install.sh` step 2 keeps is the one the live source carries. This compares the copy now, which desktop drafts 3.2's didn't (that deploy's follow-ups, item 2).
+- `install.sh baseline matches its source`: the original installed script matches the original source.
 
 ## 2. Back up
 
 Run it on every try. A second try keeps the first try's copies, which are from before this deploy, and puts the new source in place again. A program's copy gets its `.bak-u14` name only once it's whole.
 ```
+(
+set -eu -o pipefail
 cd /opt/mediastack/store
-[ -e /root/u14-backup/install.sh.before ] || cp -p install.sh /root/u14-backup/install.sh.before
-[ -e /root/u14-backup/updates.json.before ] || { [ -e /var/lib/aurora-store/updates.json ] && cp -p /var/lib/aurora-store/updates.json /root/u14-backup/updates.json.before; }
-if [ -d src.new ]; then
-  if [ -e /root/u14-backup/src.before ]; then rm -rf src; else mv src /root/u14-backup/src.before; fi && mv src.new src
-else echo "no src.new: run step 1 first"; fi
+store_idle before-deploy
+test -d src.new
+backup=/root/u14-backup
+stage=$(mktemp -d "$backup/.stage.XXXXXX")
+if [ ! -e "$backup/install.sh.before" ]; then
+  cp -p install.sh "$stage/install.sh"
+  mv -T "$stage/install.sh" "$backup/install.sh.before"
+fi
+if [ ! -e "$backup/src.before" ]; then
+  cp -a src "$stage/src"
+  mv -T "$stage/src" "$backup/src.before"
+fi
+if [ ! -e "$backup/updates.json.before" ] && [ -e /var/lib/aurora-store/updates.json ]; then
+  cp -p /var/lib/aurora-store/updates.json "$stage/updates.json"
+  mv -T "$stage/updates.json" "$backup/updates.json.before"
+fi
 for f in /usr/local/sbin/aurora-store /usr/local/sbin/aurora-store-page; do
-  if [ -e "$f.bak-u14" ]; then echo "$f.bak-u14 kept from before"
-  else cp -p "$f" "$f.bak-u14.new" && cmp -s "$f" "$f.bak-u14.new" && mv "$f.bak-u14.new" "$f.bak-u14" && echo "$f backed up"; fi
+  if [ -e "$f.bak-u14" ]; then
+    echo "$f.bak-u14 kept from before"
+  else
+    cp -p "$f" "$f.bak-u14.new"
+    cmp -s "$f" "$f.bak-u14.new"
+    mv -T "$f.bak-u14.new" "$f.bak-u14"
+    echo "$f backed up"
+  fi
 done
-awk '{print $1 "  " $2 ".bak-u14"}' /root/u14-backup/programs.sha256 | sha256sum -c
-grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store.bak-u14; grep -ac 'left for recover' /usr/local/sbin/aurora-store.bak-u14
-cmp -s /root/u14-backup/install.sh.before /root/u14-backup/src.before/deploy/install.sh && echo "install.sh.before is the old source's" || echo "install.sh.before differs from the old source's"
-grep -c 'left for recover' src/store/engine/updateall.go
-stat -c '%a %U' /root/u14-backup
+awk '{print $1 "  " $2 ".bak-u14"}' "$backup/programs.sha256" | sha256sum --strict -c -
+grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store.bak-u14
+grep -ac 'left for recover' /usr/local/sbin/aurora-store.bak-u14 || [ "$?" = 1 ]
+cmp -s "$backup/install.sh.before" "$backup/src.before/deploy/install.sh"
+echo "install.sh.before is the old source's"
+grep -c 'left for recover' src.new/store/engine/updateall.go
+stat -c '%a %U' "$backup"
+previous=$(mktemp -d "$PWD/.u14-source.XXXXXX")
+if [ -e src ]; then mv -T src "$previous/src"; fi
+if ! mv -T src.new src; then
+  if [ -d "$previous/src" ]; then mv -T "$previous/src" src; fi
+  echo 'FAIL: could not put the verified source in place' >&2; exit 1
+fi
+rm -r -- "$stage" "$previous"
+)
 ```
 
 It prints:
 - **`… backed up`** for both programs, or `… kept from before`.
 - **`OK`** for both: the copies match step 0.1's record.
 - **`1` or more, then `0`:** the copies are desktop drafts 3.2's programs.
-- **`install.sh.before is the old source's`:** the rollback's `install.sh` is a true copy. `differs` means the live `install.sh` wasn't its source's: stop and send it.
+- **`install.sh.before is the old source's`:** the rollback's `install.sh` matches the archived source.
 - **`1`:** the new source is in place.
 - **`700 root`.**
 
@@ -370,8 +475,15 @@ It prints:
 
 `install.sh` puts the new engine in place and restarts it, then the page: it stops the page's socket and service, and starts them again on the new page. A restart of the engine waits for an op or a check under way. With nothing open (step 0.1), it puts nothing back and starts in seconds.
 ```
-cd /opt/mediastack/store && cp src/deploy/install.sh . && bash install.sh
-grep -ac 'left for recover' /usr/local/sbin/aurora-store; grep -ac 'part of Update all' /usr/local/sbin/aurora-store-page
+(
+set -eu
+cd /opt/mediastack/store
+store_idle before-deploy
+cp src/deploy/install.sh .
+env -u PAGE_NAMES_FILE -u PAGE_ASK_NAMES SRC="$PWD/src" STACK_DIR=/opt/mediastack bash install.sh
+grep -ac 'left for recover' /usr/local/sbin/aurora-store
+grep -ac 'part of Update all' /usr/local/sbin/aurora-store-page
+)
 ```
 
 It asks nothing. Among its lines, check for:
@@ -406,7 +518,7 @@ To go on later, start again at step 0.
 ```
 systemctl is-active aurora-store aurora-store-page.socket aurora-store-page.service
 [ "$(ls -1 /var/lib/aurora-store/journal | LC_ALL=C sort | tail -1)" = "$(cat /root/u14-backup/newest-op.before)" ] && echo "no op since step 0" || echo "AN OP since step 0"
-grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
+store_idle
 aurora-store activity >/dev/null && echo "activity reads"
 runuser -u aurora-store-propose -- curl -q -s -o /dev/null -w '%{http_code}\n' -m 10 --unix-socket /run/aurora-store-propose/propose.sock http://store/v1/updates
 curl -q -s -o /dev/null -w '%{http_code}\n' -m 10 --unix-socket /run/aurora-store-propose/propose.sock http://store/v1/updates
@@ -419,7 +531,7 @@ aurora-store updates | head -1
 It prints:
 - **`active`** three times.
 - **`no op since step 0`:** the restart cut nothing off. `AN OP since step 0`: stop and send me `aurora-store activity | head -3`.
-- **`0`.**
+- **`0` open operations and running Update all runs.**
 - **`activity reads`.** An error instead (the engine not answering) is a stop.
 - **`200`:** the proposer (Lumi's mcp-store) is answered the cached update list (#53). It still starts nothing: a check or an update needs the main socket.
 - **`403`:** root is refused there, as for every route of that socket.
@@ -679,7 +791,7 @@ echo "$c runs: $(docker inspect -f '{{.Image}}' "$c" 2>/dev/null | cut -c8-19)"
 ```
 It prints the reference the container was made from, which image each of the three names (12 hex each, or nothing), and the image the container runs. A `ref: none` (the container is gone): send it.
 
-To go on with the old version: `docker tag "aurora-store/rollback:$e-$op" "$ref"`, then `aurora-store updates check`. To keep the new one, leave the tag.
+Before bringing an older image back, verify the operation's recorded original image and reference, the current Compose reference, and the databases that version can read. A surviving container can point at a different reference. Restore the matching backup before starting the old image if the newer version migrated its files. Review the exact operation and Compose settings before moving any tag or starting a container. After recovery, run `aurora-store updates check`.
 
 An abandoned op's copies and rollback tag are never removed by rule 7. Once the app has run well for a week, removing them is your call:
 - `docker rmi "aurora-store/rollback:$e-$op"` (and `…-ref` if there is one): by name, never forced.
@@ -708,7 +820,7 @@ aurora-store updates | awk -v e=<name> '$1 == e'
 - **It exits `0` even when its `!` lines say the settings weren't applied, or the app didn't answer** (1.2b's lows, item 3): read them, and send them.
 
 By entry:
-- **Caddy:** first, `docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1; echo "exit $?"` must print `exit 0`. Apply-settings doesn't validate the config first (PR #54's review), so a broken one would take every site down, and the op would still end `done`.
+- **Caddy:** hold apply-settings until the intended Caddyfile has been validated with the Compose mounts and environment that will actually be applied. The running container checks only its current mounts and environment. Apply-settings records a warning after recreating Caddy, so its final state cannot serve as the preflight.
 - **Plex on `VERSION: latest`:** its start downloads Plex's newest version, with nothing copied (1.2b's lows, item 4).
 - **wg-easy:** the VPN drops for a moment: use the session that doesn't go through it.
 - **Caddy and Tinyauth:** the guard checks, and Tinyauth's page check, run as warnings.
@@ -736,15 +848,7 @@ for c in "$a" "$b"; do i=$(docker inspect -f '{{.Image}}' "$c"); echo "$c runs $
 ```
 Read `radarr` and `radarr4k` for the other pair. Send me what it prints: this is a stop point.
 
-The usual case is that a `stack update` or `compose up` made one of them from a newer image the tag now names, and the other still runs the older one. Moving the newer one back isn't possible: the arrs refuse a database a newer version migrated. So the older one is brought up to the newer image, after a copy of its own databases by hand (implementer's choice; the alternative is to leave the pair split, its updates refused, until you decide otherwise):
-```
-s=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/config"}}{{.Source}}{{end}}{{end}}' "$b"); k="/root/split-$b-$(date +%F)"
-docker stop "$b"
-install -d -m 0700 "$k" && cp -a "$s"/config.xml "$s"/*.db* "$k/" && ls "$k" | wc -l
-cd /opt/mediastack && docker compose up -d --no-deps --pull=never "$b"
-for c in "$a" "$b"; do echo "$c $(docker inspect -f '{{.State.Status}}' "$c") $(docker inspect -f '{{.Image}}' "$c" | cut -c8-19)"; done
-```
-Set `b` to the one on the older image first (`a` to the other). The copy is root's alone, and holds its keys. The `ls` prints how many files it copied: two or more. The last line prints both containers running, on the same image. Then `aurora-store updates check` (once 15 minutes have passed): the pair reads `current` or `update`. Remove the copy once the app has run well for a week.
+Keep the pair out of the canary and Update all until the two images have been reconciled on the server. If a separate recovery brings the older member of the pair forward, verify the target image and current Compose settings, stop and verify that container by full ID, and back up its databases and configuration before staging a replacement. Confirm the staged image and mounts before starting it. Keep the backup until the pair has run well for a week, then run `aurora-store updates check` before using the normal update flow.
 
 ### 11.4 Plex's `VERSION`
 
@@ -776,7 +880,7 @@ Holding the package (`apt-mark hold`, or your package manager's) would keep an u
 
 ## 12. Never, while an op is under way or `rollback_failed`
 
-"Open" means step 0.1's first or third count (the ops running or waiting to be put back, and the Update all runs under way) prints anything but `0`. `aurora-store activity` prints only an error while the engine is down: that's a stop too. While anything is open, never:
+"Open" means `store_idle` reports an open op, an Update all run under way, or unreadable state. `aurora-store activity` prints only an error while the engine is down: that's a stop too. While anything is open, never:
 - **Run `stack update`, `setup.sh`, `stack install` or `stack remove`.** None takes the Store's lock. At any time, they also bring images in with no copies and no probe; the next check reads such an entry as `update`, its tag moved.
 - **Start, stop, restart or remake a listed container by hand** (`docker start`, `stop`, `restart`, `docker compose up`), or with Lumi's restart tools. A restart mid-copy is caught and put back (rule 4.6). After a failed restore, an app is never started by hand (section 10.2).
 - **Upgrade or restart Docker, containerd or the compose plugin.** The engine's unit requires Docker, so it stops with it. A daemon crash mid-update ends the op `rollback_failed`.
@@ -826,32 +930,61 @@ It puts back desktop drafts 3.2's engine and page (`.bak-u14`): container update
 
 **R1. Lumi's update card, once it exists.** Phase 3 gives Lumi an update card. If it has one by then, turn it off first (step 3.2's lines in `lumi.yaml`). An older engine can't take its presses. Until then there's nothing to do. Lumi's read of the cached update list (#53) is answered `403` by the older engine, which is harmless.
 
-**R2. Nothing open.** An older engine can't put back an update, finish an apply-settings (its `settings_up` undo is unknown to it, so it would end `rollback_failed` and lock the Store), or end an Update all run. So, with this deploy's engine still live:
+**R2. Nothing open.** Keep the current engine in place until its operations are finished. It understands update rollbacks, apply-settings and Update all journal entries that the old engine cannot safely finish. Keep other operators out of the Store during rollback.
 ```
-grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
-grep -c '"state": "running"' /var/lib/aurora-store/updates.json
+store_idle
 ```
-- `0` twice: go on.
-- Anything else: wait for a run under way to end, or run `aurora-store recover` for an op, then check again.
-- Still above `0`: stop, and send me the counts.
+- **Open operations and running Update all runs each `0`:** go on. Finished operations can still appear in the recorded count.
+- **Any open work or an error:** stop. Let an active run finish, or use the current engine's recovery from section 10 if an op is waiting to be put back. Repeat R2 before continuing.
 
-**R3. The programs.** Run R2's check once more: `0` twice, else stop. Then:
+**R3. The programs.** The following block stops at the first failed check. It verifies both backups and stages the old source before stopping services. It checks the journal again after shutdown before replacing anything.
 ```
-systemctl stop aurora-store-page.socket aurora-store-page aurora-store
+(
+set -eu -o pipefail
+store_idle
+programs=$(mktemp -d /usr/local/sbin/.u14-rollback.XXXXXX)
+cd /opt/mediastack/store
+source=$(mktemp -d "$PWD/.u14-rollback.XXXXXX")
 for f in aurora-store aurora-store-page; do
-  cp -p /usr/local/sbin/$f.bak-u14 /usr/local/sbin/$f.new && mv -f /usr/local/sbin/$f.new /usr/local/sbin/$f
-  cmp -s /usr/local/sbin/$f /usr/local/sbin/$f.bak-u14 && echo "$f put back" || echo "$f NOT put back"
+  cp -p "/usr/local/sbin/$f.bak-u14" "$programs/$f"
 done
-cd /opt/mediastack/store && [ -d /root/u14-backup/src.before ] && rm -rf src && cp -a /root/u14-backup/src.before src && cp -p /root/u14-backup/install.sh.before install.sh && echo "the Store's source put back" || echo "the Store's source NOT put back"
-systemctl reset-failed aurora-store aurora-store-page.service aurora-store-page.socket 2>/dev/null
+awk '{sub("^/usr/local/sbin/", "", $2); print $1 "  " $2}' /root/u14-backup/programs.sha256 > "$programs/expected"
+(cd "$programs" && sha256sum aurora-store aurora-store-page | cmp -s expected -) ||
+  { echo 'FAIL: the two rollback programs do not match the baseline' >&2; exit 1; }
+cp -a /root/u14-backup/src.before "$source/src"
+cp -p /root/u14-backup/install.sh.before "$source/install.sh"
+cmp -s "$source/src/deploy/install.sh" "$source/install.sh"
+systemctl stop aurora-store-page.socket aurora-store-page.service aurora-store.service
+for unit in aurora-store-page.socket aurora-store-page.service aurora-store.service; do
+  [ "$(systemctl show -p ActiveState --value "$unit")" = inactive ]
+done
+store_idle
+for f in aurora-store aurora-store-page; do
+  mv -fT "$programs/$f" "/usr/local/sbin/$f"
+  echo "$f put back"
+done
+sha256sum --strict -c /root/u14-backup/programs.sha256
+mv -T src "$source/src.replaced"
+mv -T "$source/src" src
+mv -fT "$source/install.sh" install.sh
+echo "the Store's source put back"
 systemctl start aurora-store
-SECONDS=0; while [ "$SECONDS" -lt 60 ] && ! aurora-store list >/dev/null 2>&1; do sleep 1; done
+SECONDS=0
+while ! aurora-store list >/dev/null 2>&1; do
+  [ "$SECONDS" -lt 60 ] || { echo 'FAIL: the restored engine did not answer' >&2; exit 1; }
+  sleep 1
+done
 systemctl start aurora-store-page.socket aurora-store-page.service
 systemctl is-active aurora-store aurora-store-page.socket aurora-store-page.service
-sha256sum -c /root/u14-backup/programs.sha256
-grep -ac 'left for recover' /usr/local/sbin/aurora-store
-curl -q -s -o /dev/null -m 10 -w '%{http_code}\n' --unix-socket /var/lib/aurora-store-page/sock/page.sock http://store.aurorapro.app/
+grep -ac 'left for recover' /usr/local/sbin/aurora-store || [ "$?" = 1 ]
+D=$(grep -m1 '^DOMAIN=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
+code=$(curl -q -s -o /dev/null -m 10 -w '%{http_code}' --unix-socket /var/lib/aurora-store-page/sock/page.sock "http://store.$D/")
+echo "$code"
+[ "$code" = 403 ] || { echo 'FAIL: the restored Store page did not reject a request without an identity' >&2; exit 1; }
+rm -r -- "$programs" "$source"
+)
 ```
+If the block fails between shutdown and restart, leave the services stopped until the journal and both binaries have been checked. If it fails after restart, check the status and page response before returning the Store to service. The staging directories are left in place on failure.
 
 It stops the page's socket, the page and the engine, puts the programs back, and starts the engine before the socket and the page. It prints:
 - `aurora-store put back` and `aurora-store-page put back`;
