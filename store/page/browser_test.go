@@ -387,6 +387,8 @@ func (b *browserServer) open(t *testing.T, chrome, path string) string {
 // cut with "…" and text for screen readers only (.sr-only, cut to a pixel on
 // purpose) are left out.
 const layoutScript = `window.addEventListener("load", function () {
+  var bulk = document.querySelector("details.update-confirm:not(.update-confirm-single)");
+  if (bulk) bulk.open = true;
   document.fonts.ready.then(function () {
     var problems = [];
     var root = document.documentElement;
@@ -483,7 +485,7 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 		eng.activity = []engine.Op{st.Op, {ID: "20261128T110000123456789-remove-" + long3, Kind: "remove", App: long3, Draft: gone.ID, State: "done",
 			Started: noon.Add(-time.Hour), Ended: noon.Add(-time.Hour + 8*time.Second), By: engine.Who{Via: "page"}}}
 		draftUpdate := bazarrUpdate
-		draftUpdate.Name = long2
+		draftUpdate.Name = strings.Repeat("w", len(long2))
 		eng.updates = engine.Updates{Checked: noon, Entries: []engine.EntryState{draftUpdate},
 			Runs: []engine.Run{{ID: testUpdateRun, State: engine.RunStopped, Started: noon,
 				Entries: []engine.RunOutcome{{Entry: long2, Outcome: engine.OutcomeSkipped, Reason: "its images changed since the list was shown"}}}}}
