@@ -116,7 +116,8 @@ try:
            for op in ops):
         raise ValueError()
     runs = updates.get("runs", [])
-    if any(run["state"] not in {"running", "done", "stopped"} for run in runs):
+    if not isinstance(runs, list) or any(
+            run["state"] not in {"running", "done", "stopped"} for run in runs):
         raise ValueError()
     opened = sum(op["state"] in {"running", "rollback_failed"} for op in ops)
     updated = sum(op["kind"] in {"update", "apply_settings"} for op in ops)
@@ -516,7 +517,9 @@ To go on later, start again at step 0.
 ## 4. After the install
 
 ```
-systemctl is-active aurora-store aurora-store-page.socket aurora-store-page.service
+for unit in aurora-store.service aurora-store-page.socket aurora-store-page.service; do
+  systemctl is-active "$unit" || break
+done
 [ "$(ls -1 /var/lib/aurora-store/journal | LC_ALL=C sort | tail -1)" = "$(cat /root/u14-backup/newest-op.before)" ] && echo "no op since step 0" || echo "AN OP since step 0"
 store_idle
 aurora-store activity >/dev/null && echo "activity reads"
@@ -663,9 +666,9 @@ Update each as it reads `update`, one at a time, with `aurora-store updates appl
 
 **Whether an Update all run is under way** (for `docs/nosuid-mounts.md`'s step 1, a reboot, or anything that restarts Docker):
 ```
-grep -c '"state": "running"' /var/lib/aurora-store/updates.json
+store_idle
 ```
-It prints `0` when none is. With the engine up, `1` means a run is under way: wait for it. With the engine down, `1` means a crash cut one off. The engine's next start marks it `stopped`.
+The running Update all count is `0` when no run is open. If a run remains open with the engine up, wait for it. If the engine is down, its next start marks a run interrupted by the shutdown as `stopped`. An unreadable state is a stop, as in step 0.1.
 
 ## 9. Plumbing's first updates: Caddy, Tinyauth and wg-easy
 
@@ -975,7 +978,9 @@ while ! aurora-store list >/dev/null 2>&1; do
   sleep 1
 done
 systemctl start aurora-store-page.socket aurora-store-page.service
-systemctl is-active aurora-store aurora-store-page.socket aurora-store-page.service
+for unit in aurora-store.service aurora-store-page.socket aurora-store-page.service; do
+  systemctl is-active "$unit"
+done
 grep -ac 'left for recover' /usr/local/sbin/aurora-store || [ "$?" = 1 ]
 D=$(grep -m1 '^DOMAIN=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
 code=$(curl -q -s -o /dev/null -m 10 -w '%{http_code}' --unix-socket /var/lib/aurora-store-page/sock/page.sock "http://store.$D/")
