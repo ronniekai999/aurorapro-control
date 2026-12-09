@@ -134,7 +134,9 @@ type Op struct {
 	Steps    []Step           `json:"steps"`
 	Undo     []Undo           `json:"undo"` // taken back last first
 	Error    string           `json:"error,omitempty"`
-	Warnings []string         `json:"warnings,omitempty"`
+	// PuttingBack is live status from the API, never set in the journal.
+	PuttingBack bool     `json:"putting_back,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
 	// Left is what a failed put-back couldn't take back yet. A retry
 	// replaces it, and clears it once everything is back.
 	Left []string `json:"left,omitempty"`
@@ -231,13 +233,16 @@ func (u Undo) What() string {
 
 func (e *Engine) opDir(id string) string { return filepath.Join(e.journalDir(), id) }
 
-func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who) (*Op, error) {
+func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who, with ...func(*Op)) (*Op, error) {
 	if err := by.Check(); err != nil {
 		return nil, err
 	}
 	now := e.Now().UTC()
 	base := strings.ReplaceAll(now.Format("20060102T150405.000000000"), ".", "") + "-" + kind + "-" + app
 	op := &Op{ID: base, Kind: kind, App: app, Settings: s, By: by, State: "running", Started: now}
+	for _, f := range with {
+		f(op) // set before its first save (an update's run)
+	}
 	if err := os.MkdirAll(e.journalDir(), 0o700); err != nil {
 		return nil, err
 	}
@@ -310,6 +315,13 @@ func (e *Engine) backup(op *Op, path string) (string, error) {
 	}
 }
 
+// UpdatePutBackRunning reports whether the engine is putting this update
+// back, including before the rollback has saved its first journal change.
+func (e *Engine) UpdatePutBackRunning(id string) bool {
+	active := e.puttingBackUpdate.Load()
+	return active != nil && *active == id
+}
+
 // rollback takes the op's changes back, last first. It goes on past a
 // failure, so as much as possible is put back, and reports every failure.
 func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
@@ -319,11 +331,26 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 		e.logf(op.ID, "✗ %s", cause)
 		return e.rollbackApply(ctx, op, cause)
 	}
-	if op.Error == "" {
+	update := op.Kind == "update"
+	if update {
+		id := op.ID
+		e.puttingBackUpdate.Store(&id)
+		defer e.puttingBackUpdate.Store(nil)
+	}
+	firstFailure := op.Error == ""
+	if firstFailure {
 		op.Error = cause.Error() // a retry keeps the first cause
 	}
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
+	if update && firstFailure {
+		// Preserve the first cause and any failed-candidate mark for recover.
+		// With nothing to copy, the put-back may save nothing before its
+		// probe. This save is best effort so a failure cannot stop the undo.
+		if err := e.save(op); err != nil {
+			e.logf(op.ID, "! the journal couldn't record that it's putting things back (%v); it goes on", err)
+		}
+	}
 	var failed []string
 	kept := false // something it left in place: a key in use, a folder not empty
 	for i := len(op.Undo) - 1; i >= 0; i-- {
@@ -650,7 +677,13 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 	// the engine can't tell whether it ended well, so it takes the safe side.
 	ops, err := e.ops()
 	if err != nil {
+		if e.Gate != nil {
+			e.Gate.SetJournalReadable(false)
+		}
 		return []error{err}
+	}
+	if e.Gate != nil {
+		defer e.Gate.SetJournalReadable(true)
 	}
 	newest := map[string]string{}
 	for _, op := range ops {
@@ -662,10 +695,20 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 			continue
 		}
 		if newest[op.App] != op.ID {
+			if op.Update != nil {
+				if gate := e.tinyauthGate(op.Update.Entry); gate != nil {
+					gate.Suspend()
+				}
+			}
 			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
 			continue
 		}
 		if atStart && op.Kind == "update" && op.State == "rollback_failed" {
+			if op.Update != nil {
+				if gate := e.tinyauthGate(op.Update.Entry); gate != nil {
+					gate.Suspend()
+				}
+			}
 			errs = append(errs, fmt.Errorf("update %s ended rollback_failed, and the engine's start leaves it as it is; read aurora-store status %s, then run aurora-store recover", op.App, op.ID))
 			continue
 		}
@@ -711,8 +754,11 @@ func (e *Engine) ops() ([]*Op, error) {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(e.journalDir(), d.Name(), "op.json"))
-		if err != nil {
+		if os.IsNotExist(err) {
 			continue // an op folder whose record was never written has nothing to undo
+		}
+		if err != nil {
+			return nil, fmt.Errorf("journal %s: %w", d.Name(), err)
 		}
 		var op Op
 		if err := json.Unmarshal(b, &op); err != nil {
@@ -757,6 +803,12 @@ func (e *Engine) Abandon(id, note string) error {
 	}
 	if e.unsaved != nil && e.unsaved.ID == id {
 		e.clearUnsaved()
+	}
+	if op.App == probeTinyauth && (op.Update != nil || op.Apply != nil) && e.Gate != nil {
+		// Discard any result left by the interrupted operation. The next
+		// gate check will inspect the container the operator leaves in place.
+		e.Gate.Suspend()
+		e.Gate.Resume()
 	}
 	return nil
 }

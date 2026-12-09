@@ -15,6 +15,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // errLeaveForRecover is a put-back whose probe wait the engine's stop ended:
@@ -44,6 +45,14 @@ const errRestoredTwice = fixedErr("a container was started on its restored datab
 // newRanWords is the op's log line when the new version ran before the
 // update's own recreate, with no copies taken yet (rule 5.1).
 const newRanWords = "the new version ran before its copies were complete, so the old version isn't started on its files"
+
+// NewRanUncopied says the new version ran on the entry's files before their
+// copies were complete (rule 5.1): its put-back never starts the old version
+// on them, and ends rollback_failed for a person, who abandons the op
+// (leaveNewRan). The page gives abandon, not recover, then.
+func (r *UpdateRun) NewRanUncopied() bool {
+	return r != nil && r.NewRan && !r.CopiesComplete && !r.Entry.Copies.empty()
+}
 
 // leaveNewRan ends a put-back whose new version ran on files with no
 // complete copy (rule 5.1; Ronnie, Dec 7): the old version is never started
@@ -77,18 +86,17 @@ type pass struct {
 	recreated bool
 }
 
-func (e *Engine) putBack(ctx context.Context, op *Op) error {
+func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
 	run := op.Update
 	if run == nil {
 		return errors.New("the operation has no update record")
 	}
 	ent := run.Entry
-	if plumbingKind(ent) == probeTinyauth {
-		// Once more after the put-back, whatever it ends with, so the failed
-		// version's answer doesn't keep the Store page off for an hour.
-		defer e.gateAfterPutBack(ctx, op)
+	if gate := e.tinyauthGate(ent); gate != nil {
+		gate.Suspend()
+		defer func() { e.gateAfterPutBack(ctx, op, gate, err) }()
 	}
-	if err := e.halfMade(ctx, op, ent); err != nil {
+	if err := e.halfMade(ctx, op, ent, putBackNext); err != nil {
 		return err
 	}
 	// 5.1's new_ran: a container made from another image than the old one
@@ -119,7 +127,7 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 			}
 		}
 	}
-	if run.NewRan && !run.CopiesComplete && !ent.Copies.empty() {
+	if run.NewRanUncopied() {
 		return e.leaveNewRan(ctx, op)
 	}
 	p := &pass{restored: map[string]bool{}}
@@ -128,7 +136,10 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 	// compose touched a container, so there's nothing to settle, and a stop
 	// and start of the app would be the Store's own change (PR #47's review).
 	if e.recovering && run.Phase != "" && run.Phase != phaseTagged {
-		if err := e.settle(ctx, op, ent); err != nil {
+		if err := e.settle(ctx, op, ent, settleRecover); err != nil {
+			if errors.Is(err, errSettle) {
+				return fixedErr("its running containers couldn't be stopped first, so it isn't put back yet")
+			}
 			return err
 		}
 	}
@@ -182,8 +193,8 @@ func (e *Engine) putBack(ctx context.Context, op *Op) error {
 		}
 		return fmt.Errorf("%s didn't answer after it was put back: %v", svc, err)
 	}
-	newRan := run.NewRan || run.Phase == phaseRecreating || run.Phase == phaseProbing
-	if ent.PutBackNote != "" && newRan {
+	mayHaveRun := run.NewRan || run.Phase == phaseRecreating || run.Phase == phaseProbing
+	if ent.PutBackNote != "" && mayHaveRun {
 		op.Warnings = append(op.Warnings, ent.PutBackNote)
 		e.logf(op.ID, "! %s", ent.PutBackNote)
 	}
@@ -288,11 +299,9 @@ func (e *Engine) restoreCopies(ctx context.Context, op *Op, p *pass, force map[s
 			}
 			stopped[svc], there[svc] = c, ok
 		}
-		for _, svc := range todo {
-			if err := e.restoreDir(op, svc); err != nil {
-				e.logf(op.ID, "✗ %s's copies couldn't be restored: %v", svc, err)
-				return fixedErr("its databases couldn't be restored, so it's left stopped; aurora-store recover tries again")
-			}
+		if svc, err := e.restoreDirs(op, todo); err != nil {
+			e.logf(op.ID, "✗ %s's copies couldn't be restored: %v", svc, err)
+			return fixedErr("its databases couldn't be restored, so it's left stopped; aurora-store recover tries again")
 		}
 		started := false
 		for _, svc := range todo {
@@ -526,7 +535,7 @@ func (e *Engine) bringBack(ctx context.Context, op *Op, p *pass) (map[string]boo
 // composeUp runs compose up -d --no-deps for svcs in the entry's project, with
 // the scratch override naming image when image isn't "". Its output is never
 // logged (rule 9).
-func (e *Engine) composeUp(ctx context.Context, ent UpdateEntry, svcs []string, image string) error {
+func (e *Engine) composeUp(ctx context.Context, ent UpdateEntry, svcs []string, image string, flags ...string) error {
 	args := ent.composeArgs()
 	if image != "" {
 		scratch, err := e.scratchOverride(ent, svcs, image)
@@ -536,7 +545,8 @@ func (e *Engine) composeUp(ctx context.Context, ent UpdateEntry, svcs []string, 
 		defer os.Remove(scratch)
 		args = append(args, "-f", scratch)
 	}
-	_, err := e.Run.Run(ctx, "docker", append(append(append(args, "up", "-d", "--no-deps"), svcs...), pullNever)...)
+	args = append(append(append(args, "up", "-d", "--no-deps"), svcs...), pullNever)
+	_, err := e.Run.Run(ctx, "docker", append(args, flags...)...)
 	return err
 }
 
@@ -555,11 +565,15 @@ type liveContainer struct {
 	ID, Image, Finished string
 	Running             bool
 	Hash                string // com.docker.compose.config-hash
+	Made                string // .Config.Image: the reference it was made from
+	Project, Service    string // Compose labels
+	ProjectDir          string // com.docker.compose.project.working_dir
+	Created             time.Time
 }
 
 func (e *Engine) live(ctx context.Context, svc string) (liveContainer, bool, error) {
 	out, err := e.Run.Run(ctx, "docker", "inspect", "--type", "container", "--format",
-		`{{json .Name}} {{json .Id}} {{json .Image}} {{json .State.Running}} {{json .State.FinishedAt}} {{json (index .Config.Labels "com.docker.compose.config-hash")}}`, svc)
+		`{{json .Name}} {{json .Id}} {{json .Image}} {{json .State.Running}} {{json .State.FinishedAt}} {{json (index .Config.Labels "com.docker.compose.config-hash")}} {{json .Config.Image}} {{json (index .Config.Labels "com.docker.compose.project")}} {{json (index .Config.Labels "com.docker.compose.service")}} {{json (index .Config.Labels "com.docker.compose.project.working_dir")}} {{json .Created}}`, svc)
 	if err != nil {
 		if strings.Contains(out, "No such") {
 			return liveContainer{}, false, nil
@@ -575,10 +589,13 @@ func (e *Engine) live(ctx context.Context, svc string) (liveContainer, bool, err
 	var name string
 	var c liveContainer
 	dec := json.NewDecoder(strings.NewReader(line))
-	for _, v := range []any{&name, &c.ID, &c.Image, &c.Running, &c.Finished, &c.Hash} {
+	for _, v := range []any{&name, &c.ID, &c.Image, &c.Running, &c.Finished, &c.Hash, &c.Made, &c.Project, &c.Service, &c.ProjectDir, &c.Created} {
 		if err := dec.Decode(v); err != nil {
 			return liveContainer{}, false, fixedErr("its container couldn't be read")
 		}
+	}
+	if c.ID == "" {
+		return liveContainer{}, false, fixedErr("its container couldn't be read")
 	}
 	if name != "/"+svc {
 		return liveContainer{}, false, nil
@@ -656,62 +673,126 @@ var versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 // stop and remove the old, rename the new to <name>, start it).
 var composeTemp = regexp.MustCompile(`^[0-9a-f]{12}_(.+)$`)
 
-// halfMade removes, for each of the entry's services, the container a
-// recreate cut short left under its temporary name (the engine killed, or
-// the server down, mid-recreate: the update's own or a put-back's): one that
-// carries the service's compose labels in the entry's project and never
-// started holds nothing the app wrote, and is removed (never forced, never
-// its volumes). Left, compose's dry run names it, and the guard refuses
-// every put-back after. One that has started is left, and the put-back
-// stops: what it ran on isn't known.
-func (e *Engine) halfMade(ctx context.Context, op *Op, ent UpdateEntry) error {
+// leftTemp is a container a recreate cut short left under compose's
+// temporary name in the entry's project: its service, its name, whether it
+// has run (started, or runs), and whether the service's own container is
+// there beside it.
+type leftTemp struct {
+	svc, name, id string
+	image, made   string
+	ran, oldThere bool
+}
+
+// leftTemps finds, read only, each of the entry's services' containers a
+// recreate cut short left under compose's temporary name: one that carries
+// the service's compose labels in the entry's project (another's is never
+// the entry's, and compose's dry run, if it names it, refuses).
+func (e *Engine) leftTemps(ctx context.Context, ent UpdateEntry) ([]leftTemp, error) {
+	var out []leftTemp
 	for _, svc := range ent.Services {
-		out, err := e.stdout(ctx, "docker", "ps", "-a", "--filter", "name=_"+svc+"$", "--format", "{{.Names}}")
+		ps, err := e.stdout(ctx, "docker", "ps", "-a", "--filter", "name=_"+svc+"$", "--format", "{{.Names}}")
 		if err != nil {
-			return fixedErr("its containers couldn't be listed")
+			return nil, fixedErr("its containers couldn't be listed")
 		}
-		for _, name := range strings.Fields(out) {
+		for _, name := range strings.Fields(ps) {
 			if m := composeTemp.FindStringSubmatch(name); m == nil || m[1] != svc {
 				continue
 			}
 			info, err := e.stdout(ctx, "docker", "inspect", "--type", "container", "--format",
-				`{{json (index .Config.Labels "com.docker.compose.service")}} {{json (index .Config.Labels "com.docker.compose.project.working_dir")}} {{json .State.Running}} {{json .State.StartedAt}}`, name)
+				`{{json (index .Config.Labels "com.docker.compose.service")}} {{json (index .Config.Labels "com.docker.compose.project.working_dir")}} {{json .State.Running}} {{json .State.StartedAt}} {{json .Id}} {{json (index .Config.Labels "com.docker.compose.project")}} {{json .Image}} {{json .Config.Image}}`, name)
 			if err != nil {
-				return fixedErr("a container named " + name + " couldn't be read")
+				return nil, fixedErr("a container named " + name + " couldn't be read")
 			}
-			var service, dir, started string
+			var service, dir, started, id, project, image, made string
 			var running bool
 			dec := json.NewDecoder(strings.NewReader(info))
-			for _, v := range []any{&service, &dir, &running, &started} {
+			for _, v := range []any{&service, &dir, &running, &started, &id, &project, &image, &made} {
 				if err := dec.Decode(v); err != nil {
-					return fixedErr("a container named " + name + " couldn't be read")
+					return nil, fixedErr("a container named " + name + " couldn't be read")
 				}
 			}
-			if service != svc || dir != ent.Dir {
-				continue // not this entry's: compose's dry run, if it names it, refuses
+			if service != svc || dir != ent.Dir || (ent.composeProject != "" && project != ent.composeProject) {
+				continue
 			}
-			if running || !strings.HasPrefix(started, "0001-01-01") {
-				return fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, and it has run, so it's left for you (docker rm it once you know what it ran on, then aurora-store recover)", svc, name))
+			if id == "" {
+				return nil, fixedErr("a container named " + name + " couldn't be read")
 			}
-			// Compose's recreate mounts the old container's anonymous volumes
-			// in the new one: with the old one gone, this one alone holds
-			// them, and compose would make it afresh with new, empty ones.
-			if _, there, err := e.live(ctx, svc); err != nil {
-				return err
-			} else if !there {
-				anon, err := e.anonVolume(ctx, name)
-				if err != nil {
-					return err
-				}
-				if anon {
-					return fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, holding an anonymous volume its old container had, so it's left for you (rename it %s, then aurora-store recover)", svc, name, svc))
-				}
+			c, there, err := e.live(ctx, svc)
+			if err != nil {
+				return nil, err
 			}
-			if _, err := e.Run.Run(ctx, "docker", "rm", name); err != nil {
-				return fixedErr(fmt.Sprintf("%s's container %s, which compose made and never started, couldn't be removed", svc, name))
+			if ent.composeProject != "" {
+				there = there && c.inProject(ent, svc, ent.composeProject)
 			}
-			e.logf(op.ID, "✓ removed %s, which compose made for %s and never started (its recreate was cut short)", name, svc)
+			out = append(out, leftTemp{svc: svc, name: name, id: id, image: image, made: made, oldThere: there,
+				ran: running || !strings.HasPrefix(started, "0001-01-01")})
 		}
+	}
+	return out, nil
+}
+
+// halfNext words what a person does next with a container halfMade leaves
+// for them: ran after "docker rm it once you know what it ran on, then", for
+// one that has run (oldThere: the service's own container is there beside
+// it); anon after "rename it <svc>, then", for one holding an anonymous
+// volume its old container had, the old one gone. A put-back's next step is
+// recover; an apply-settings op has already ended done by then, so its words
+// say what finishes it by hand (PR #49's review).
+type halfNext struct {
+	ran  func(svc string, oldThere bool) string
+	anon func(t leftTemp) string
+}
+
+var putBackNext = halfNext{
+	ran:  func(string, bool) string { return "aurora-store recover" },
+	anon: func(leftTemp) string { return "aurora-store recover" },
+}
+
+// halfErr is halfMade's refusal: fixed words, and the service whose
+// container it left for a person (missing: its own container isn't there),
+// so what follows doesn't word that one again.
+type halfErr struct {
+	fixedErr
+	svc     string
+	missing bool
+}
+
+func (h halfErr) Unwrap() error { return h.fixedErr }
+
+// halfMade removes, for each of the entry's services, the container a
+// recreate cut short left under its temporary name (the engine killed, or
+// the server down, mid-recreate: the update's own or a put-back's, or
+// apply-settings'): one that carries the service's compose labels in the
+// entry's project and never started holds nothing the app wrote, and is
+// removed (never forced, never its volumes). Left, compose's dry run names
+// it, and the guard refuses every put-back after. One that has started is
+// left, and the put-back stops: what it ran on isn't known. next words what
+// the person does then.
+func (e *Engine) halfMade(ctx context.Context, op *Op, ent UpdateEntry, next halfNext) error {
+	temps, err := e.leftTemps(ctx, ent)
+	if err != nil {
+		return err
+	}
+	for _, t := range temps {
+		if t.ran {
+			return halfErr{fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, and it has run, so it's left for you (docker rm it once you know what it ran on, then %s)", t.svc, t.name, next.ran(t.svc, t.oldThere))), t.svc, !t.oldThere}
+		}
+		// Compose's recreate mounts the old container's anonymous volumes
+		// in the new one: with the old one gone, this one alone holds
+		// them, and compose would make it afresh with new, empty ones.
+		if !t.oldThere {
+			anon, err := e.anonVolume(ctx, t.id)
+			if err != nil {
+				return err
+			}
+			if anon {
+				return halfErr{fixedErr(fmt.Sprintf("compose left %s's container %s from a recreate cut short, holding an anonymous volume its old container had, so it's left for you (rename it %s, then %s)", t.svc, t.name, t.svc, next.anon(t))), t.svc, true}
+			}
+		}
+		if _, err := e.Run.Run(ctx, "docker", "rm", t.id); err != nil {
+			return fixedErr(fmt.Sprintf("%s's container %s, which compose made and never started, couldn't be removed", t.svc, t.name))
+		}
+		e.logf(op.ID, "✓ removed %s, which compose made for %s and never started (its recreate was cut short)", t.name, t.svc)
 	}
 	return nil
 }
@@ -728,23 +809,39 @@ func (e *Engine) halfMade(ctx context.Context, op *Op, ent UpdateEntry) error {
 // own commands finish before the next), so it skips this, and so does one
 // whose update never got past tagged: nothing was stopped or recreated, so
 // 5.4's untouched case (the app ran its old image throughout) stands.
-func (e *Engine) settle(ctx context.Context, op *Op, ent UpdateEntry) error {
-	var running []string
+// Apply-settings' settings_up runs it too, when compose can't be run
+// (settingsUp). because is the log line's reason.
+func (e *Engine) settle(ctx context.Context, op *Op, ent UpdateEntry, because string) error {
+	var running, ids []string
 	for _, svc := range ent.Services {
+		if op.Apply != nil {
+			c, ok, err := e.appliedContainer(ctx, op.Apply, svc)
+			if err == nil && ok && c.Running {
+				running, ids = append(running, svc), append(ids, c.ID)
+			}
+			continue // startStopped reads again and reports any mismatches
+		}
 		c, ok, err := e.live(ctx, svc)
 		if err != nil {
 			return err
 		}
 		if ok && c.Running {
-			running = append(running, svc)
+			running, ids = append(running, svc), append(ids, svc)
 		}
 	}
 	if len(running) == 0 {
 		return nil
 	}
-	if _, err := e.Run.Run(ctx, "docker", append([]string{"stop"}, running...)...); err != nil {
-		return fixedErr("its running containers couldn't be stopped first, so it isn't put back yet")
+	if _, err := e.Run.Run(ctx, "docker", append([]string{"stop"}, ids...)...); err != nil {
+		return errSettle
 	}
-	e.logf(op.ID, "✓ stopped %s first: a stop under way when the engine went down could otherwise land once it's back", strings.Join(running, " and "))
+	e.logf(op.ID, "✓ stopped %s first: %s", strings.Join(running, " and "), because)
 	return nil
 }
+
+// settle's reasons, for its log line, and its docker stop's failure.
+const (
+	errSettle     = fixedErr("its running containers couldn't be stopped first")
+	settleRecover = "a stop under way when the engine went down could otherwise land once it's back"
+	settleCompose = "a stop compose's recreate left under way could otherwise land once the op reads done"
+)

@@ -13,6 +13,21 @@ import (
 	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
+// forCaller trims an op for the caller: the page isn't handed an update's
+// copies' record (each copied file's name, size, owner, mode and hash) or
+// its folders' (their names, owners and modes), which it shows nowhere;
+// root's answer, for the command line, keeps them. The op's update record is
+// copied first, never changed in place: the engine may hand out its own
+// (OpByID's ending the journal couldn't save).
+func forCaller(r *http.Request, op *engine.Op) {
+	if uid, ok := r.Context().Value(callerKey{}).(int); (ok && uid == 0) || op.Update == nil {
+		return
+	}
+	u := *op.Update
+	u.Copies, u.Dirs = nil, nil
+	op.Update = &u
+}
+
 // CheckStarted answers Check now: the check runs on in the background.
 type CheckStarted struct {
 	Checking bool      `json:"checking"`
@@ -158,27 +173,37 @@ func (s *Server) updateAll(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err)
 		return
 	}
-	startedCh := make(chan string, 1)
-	errCh := make(chan error, 1)
+	runAll := s.runAll
+	if runAll == nil {
+		runAll = s.Engine.UpdateAll
+	}
+	// One channel, in order: a run's start always comes before its end, so a
+	// run that ended at once is still answered with its id.
+	type event struct {
+		id  string
+		err error
+	}
+	events := make(chan event, 2)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		_, err := s.Engine.UpdateAll(s.Ctx, req.Entries, by, s.runHooks(func(id string) { startedCh <- id }))
-		errCh <- err
+		_, err := runAll(s.Ctx, req.Entries, by, s.runHooks(func(id string) { events <- event{id: id} }))
+		events <- event{err: err}
 	}()
-	select {
-	case id := <-startedCh:
-		reply(w, 202, RunStarted{Run: id})
-	case err := <-errCh:
-		code := 400
-		if errors.Is(err, engine.ErrBusy) {
-			code = 409
-		}
-		if err == nil {
-			err = errors.New("the run ended before it was recorded")
-		}
-		fail(w, code, err)
+	ev := <-events
+	if ev.id != "" {
+		reply(w, 202, RunStarted{Run: ev.id})
+		return
 	}
+	code := 400
+	if errors.Is(ev.err, engine.ErrBusy) {
+		code = 409
+	}
+	err = ev.err
+	if err == nil {
+		err = errors.New("the run ended before it was recorded")
+	}
+	fail(w, code, err)
 }
 
 // runHooks are a run's: started gets its id, and each op is held (read as

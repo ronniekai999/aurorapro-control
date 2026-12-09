@@ -34,15 +34,21 @@ type Gate struct {
 	Probe func(context.Context) error
 	Log   func(string)
 
-	checking sync.Mutex // one check at a time, so results are recorded in order
+	initCheck sync.Once
+	checking  chan struct{} // a check can time out waiting its turn
 
-	mu   sync.Mutex
-	err  error
-	set  bool
-	wake chan struct{} // told when a result is "can't tell", so Watch retries soon
+	mu                sync.Mutex
+	err               error
+	set               bool
+	suspended         bool
+	journalUnreadable bool
+	generation        uint64        // discards checks spanning a gate change
+	wake              chan struct{} // told when a result is "can't tell", so Watch retries soon
 }
 
 var errNotChecked = errors.New("the engine hasn't checked Tinyauth's settings yet")
+var errGateSuspended = errors.New("Tinyauth is being changed or waiting to be put back")
+var errGateJournal = errors.New("the engine couldn't read the operation journal to check whether Tinyauth is waiting to be put back")
 
 // Err is why the page may not be answered now, or nil.
 func (g *Gate) Err() error {
@@ -51,6 +57,16 @@ func (g *Gate) Err() error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.errLocked()
+}
+
+func (g *Gate) errLocked() error {
+	if g.journalUnreadable {
+		return errGateJournal
+	}
+	if g.suspended {
+		return errGateSuspended
+	}
 	if !g.set {
 		return errNotChecked
 	}
@@ -63,15 +79,73 @@ func (g *Gate) Err() error {
 func (g *Gate) Set(err error) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.suspended || g.journalUnreadable {
+		return false
+	}
+	return g.setLocked(err)
+}
+
+func (g *Gate) setLocked(err error) bool {
 	changed := !g.set || (g.err == nil) != (err == nil) || (err != nil && g.err.Error() != err.Error())
 	g.err, g.set = err, true
 	if isCantTell(err) {
-		select {
-		case g.wakeLocked() <- struct{}{}:
-		default: // Watch has been told already
-		}
+		g.wakeWatch()
 	}
 	return changed
+}
+
+func (g *Gate) wakeWatch() {
+	select {
+	case g.wakeLocked() <- struct{}{}:
+	default: // Watch has been told already
+	}
+}
+
+// Suspend closes the page before Tinyauth can be replaced. Only the engine's
+// explicit checks record a result until it resumes the gate.
+func (g *Gate) Suspend() {
+	g.mu.Lock()
+	wasSuspended := g.suspended
+	g.suspended = true
+	g.generation++
+	g.err, g.set = nil, false
+	g.mu.Unlock()
+	if !wasSuspended {
+		g.logResult(errGateSuspended)
+	}
+}
+
+// Resume uses the engine's check of the active Tinyauth, or stays closed if
+// that check didn't finish. Watch can refresh the gate again from here.
+func (g *Gate) Resume() {
+	g.mu.Lock()
+	wasSuspended := g.suspended
+	g.suspended = false
+	g.generation++
+	g.wakeWatch()
+	err := g.errLocked()
+	g.mu.Unlock()
+	if wasSuspended {
+		g.logResult(err)
+	}
+}
+
+// SetJournalReadable holds the page closed when recovery cannot determine
+// whether a Tinyauth update is pending. Clearing it leaves any separate
+// Tinyauth hold in effect.
+func (g *Gate) SetJournalReadable(readable bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	unreadable := !readable
+	if g.journalUnreadable == unreadable {
+		return
+	}
+	g.journalUnreadable = unreadable
+	g.generation++
+	if unreadable {
+		g.err, g.set = nil, false
+	}
+	g.wakeWatch()
 }
 
 func (g *Gate) wakeLocked() chan struct{} {
@@ -92,13 +166,29 @@ var errCheckCut = errors.New("the engine's check of Tinyauth's settings didn't f
 // error (it fails closed). With no Probe, it returns what the gate already
 // says.
 func (g *Gate) Check(ctx context.Context) error {
+	return g.check(ctx, false)
+}
+
+func (g *Gate) check(ctx context.Context, explicit bool) error {
 	if g == nil || g.Probe == nil {
 		return g.Err()
 	}
-	g.checking.Lock()
-	defer g.checking.Unlock()
+	g.initCheck.Do(func() { g.checking = make(chan struct{}, 1) })
+	select {
+	case g.checking <- struct{}{}:
+		defer func() { <-g.checking }()
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
+	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
+	}
+	g.mu.Lock()
+	blocked, generation := g.suspended || g.journalUnreadable, g.generation
+	blockedReason := g.errLocked()
+	g.mu.Unlock()
+	if blocked && !explicit {
+		return blockedReason
 	}
 	c, cancel := context.WithTimeout(ctx, time.Minute)
 	err := g.Probe(c)
@@ -106,42 +196,64 @@ func (g *Gate) Check(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("%w: %v", errCheckCut, ctx.Err())
 	}
-	if g.Set(err) && g.Log != nil {
-		if err == nil {
-			g.Log("Store page: on (Tinyauth has local users only)")
-		} else {
-			g.Log("Store page: off: " + err.Error())
-		}
+	g.mu.Lock()
+	if generation != g.generation {
+		g.mu.Unlock()
+		return errGateSuspended
+	}
+	changed := g.setLocked(err)
+	g.mu.Unlock()
+	if changed && !blocked {
+		g.logResult(err)
 	}
 	return err
 }
 
+func (g *Gate) logResult(err error) {
+	if g.Log == nil {
+		return
+	}
+	if err == nil {
+		g.Log("Store page: on (Tinyauth has local users only)")
+	} else {
+		g.Log("Store page: off: " + err.Error())
+	}
+}
+
 // CheckNow is Check as the engine reads it (container updates 1.3: a
 // Tinyauth update is judged by it, and the check after its put-back clears
-// what a failed version left): on, off (an OAuth or LDAP setting), or can't
-// tell (anything else, a check cut short included). The gate keeps the
-// result, as it keeps any check's.
+// what a failed version left): on, off (an OAuth or LDAP setting, or a config
+// file: the page is off because of either, so a new Tinyauth that adds one
+// fails its update, never put back as can't tell and offered again by every
+// check), or can't tell (anything else, a check cut short included). The gate
+// keeps the result, as it keeps any check's; Watch still checks a config file
+// again within its retry, as it did.
 func (g *Gate) CheckNow(ctx context.Context) engine.GateState {
-	err := g.Check(ctx)
+	err := g.check(ctx, true)
 	var nl NotLocalError
+	var cf ConfigFileError
 	switch {
 	case err == nil:
 		return engine.GateOn
-	case errors.As(err, &nl):
+	case errors.As(err, &nl), errors.As(err, &cf):
 		return engine.GateOff
 	}
 	return engine.GateCantTell
 }
 
-// isCantTell says whether a result is "can't tell" (an error that isn't a
-// setting found): those are checked again sooner.
+// isCantTell says whether a result is "can't tell" (an error that isn't an
+// OAuth or LDAP setting found): those are checked again sooner, a config
+// file among them (the engine can't read it).
 func isCantTell(err error) bool {
 	var nl NotLocalError
 	return err != nil && !errors.As(err, &nl)
 }
 
 // cantTell says whether the last result was "can't tell".
-func (g *Gate) cantTell() bool { return isCantTell(g.Err()) }
+func (g *Gate) cantTell() bool {
+	err := g.Err()
+	return err != errGateSuspended && err != errGateJournal && isCantTell(err)
+}
 
 // Watch checks again until ctx ends: every interval, or after retry while
 // the last result was "can't tell" (Docker didn't answer, say). A "can't
@@ -190,6 +302,14 @@ func (e NotLocalError) Error() string {
 	return "Tinyauth has an OAuth or LDAP setting (" + e.Setting + "); the page takes local Tinyauth users only, since another kind of login could carry the same name"
 }
 
+// ConfigFileError is Tinyauth reading a config file, which the engine can't
+// check, so the page stays off.
+type ConfigFileError struct{ Setting string }
+
+func (e ConfigFileError) Error() string {
+	return "Tinyauth reads a config file (" + e.Setting + "), which the engine can't check, so the page stays off"
+}
+
 // The Docker templates print names only: each environment variable's name,
 // and each argument that starts with "-", up to any "=". A setting's value
 // never leaves Docker.
@@ -210,8 +330,9 @@ var (
 )
 
 // Check says whether Tinyauth has local users only: nil if so, a
-// NotLocalError naming the setting if not, any other error if it can't tell
-// (Docker doesn't answer, no such container, a config file it can't read).
+// NotLocalError naming the setting if not, a ConfigFileError naming the
+// setting when it reads a config file (which the engine can't read), any
+// other error if it can't tell (Docker doesn't answer, no such container).
 // Errors never carry a value.
 func (t Tinyauth) Check(ctx context.Context) error {
 	env, err := t.names(ctx, envNamesTemplate)
@@ -237,7 +358,7 @@ func (t Tinyauth) Check(ctx context.Context) error {
 	}
 	for _, n := range append(env, flags...) {
 		if configEnvRE.MatchString(n) || configFlagRE.MatchString(n) {
-			return fmt.Errorf("Tinyauth reads a config file (%s), which the engine can't check, so the page stays off", shown(n))
+			return ConfigFileError{Setting: shown(n)}
 		}
 	}
 	return nil

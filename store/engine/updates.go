@@ -112,9 +112,12 @@ type UpdateEntry struct {
 	SelfUpdating bool `json:"self_updating,omitempty"`
 	// Own is a Store app: the engine's own project (apps/<id>).
 	Own bool `json:"own,omitempty"`
-	// PutBackNote is what a put-back says once its new version has run
-	// (AutoKuma's: its monitors made again, their history lost; rule 8).
+	// PutBackNote is the warning shown if the update may have started the
+	// new image. AutoKuma can lose the history of any monitors it deletes.
 	PutBackNote string `json:"put_back_note,omitempty"`
+	// composeProject pins commands to a verified project during apply-settings.
+	// The project name itself is journaled on ApplyRun.
+	composeProject string
 }
 
 func probeHTTP(port int, path string) UpdateProbe {
@@ -144,7 +147,7 @@ func (e *Engine) stackEntries() []UpdateEntry {
 			Settings: settings, Copies: stackRows[name], Probes: one(name, probeRunning)}
 	}
 	autokuma := monitoring("autokuma", "/data")
-	autokuma.PutBackNote = "AutoKuma's new version ran: if it deleted the Uptime Kuma monitors it made (ON_DELETE: delete), the old one has made them again from its monitor files, with their history lost"
+	autokuma.PutBackNote = "If the new AutoKuma deleted Uptime Kuma monitors (ON_DELETE: delete), the old version can recreate them from its monitor files. Their previous history is lost if they were deleted."
 	caddy := media("caddy", []string{"caddy"}, "", one("caddy", UpdateProbe{Kind: probeCaddy}))
 	caddy.Group = GroupPlumbing
 	wg := media("wg-easy", []string{"wg-easy"}, "/etc/wireguard", one("wg-easy", UpdateProbe{Kind: probeFront, Port: 51821}))
@@ -276,9 +279,14 @@ type EntryState struct {
 	Digest    string `json:"digest,omitempty"`
 	// Failed marks the candidate that was tried and put back (step 1.2 sets
 	// it): kept while that candidate is still the one, and while the entry is
-	// pinned (whatever it runs then, rule 1); dropped once a check of the
-	// unpinned entry finds another candidate, or none (it runs that one, or
-	// what the registry names).
+	// pinned (whatever it runs then, rule 1). A check that ends at a state
+	// before the registry is asked (missing, stopped, not root's,
+	// unreadable, split, settings changed), or in doubt, keeps it as it was,
+	// and so does one that offers a fix while the app's own tag names the
+	// image that failed (rule 2's offer, step 1.2b: the mark stays beside the
+	// fix). Otherwise a check of the unpinned entry that finds another
+	// candidate, or none (it runs that one, or what the registry names),
+	// drops it, and so does an update that ends done.
 	Failed string `json:"failed,omitempty"`
 	// Version is, for an entry that updates itself inside its container
 	// (Plex), the VERSION its container was made with when it isn't
@@ -378,6 +386,11 @@ func (e *Engine) UpdateList() (Updates, error) {
 	u, err := e.readUpdates()
 	if err != nil {
 		return u, err
+	}
+	for i, r := range u.Runs {
+		if ended, ok := e.endedRun(r.ID); ok && r.State == RunRunning {
+			u.Runs[i] = ended // it ended; the list couldn't record that
+		}
 	}
 	e.checks.mu.Lock()
 	if !e.checks.started.IsZero() {

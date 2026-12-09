@@ -95,7 +95,7 @@ func usage(code int) {
   aurora-store install <app> [settings] [-y]
   aurora-store remove <app> [-y]        takes it out; its settings are kept
   aurora-store activity                 recent installs and removes
-  aurora-store status <op>              one operation's steps and log
+  aurora-store status <op>              one operation's steps and log (or an Update all run's outcomes)
   aurora-store recover [--restore-again <op>]
                                         put back an operation that didn't end cleanly
                                         (--restore-again: an update's copies, restored regardless)
@@ -189,9 +189,9 @@ func serve(args []string) error {
 	// The page is answered only while Tinyauth has local users only: checked
 	// before the engine serves anyone (below), then every hour (within a
 	// minute after any check that couldn't tell), and again right before a
-	// page install or remove. The engine gets the check before its start-up
-	// recover (container updates 1.3): a Tinyauth update put back there hands
-	// its result to the gate.
+	// page install or remove. The engine gets the gate before start-up
+	// recovery so it can keep the page closed during Tinyauth changes and
+	// inspect the restored container before serving requests.
 	gate := &api.Gate{
 		Probe: api.Tinyauth{Run: system.Exec{}, Container: *tinyauth}.Check,
 		Log:   func(l string) { fmt.Println(l) },
@@ -329,7 +329,7 @@ func startPropose(sock, proposer string, lookupUser, lookupGroup func(string) (i
 // proposeConns is how many connections the proposer's socket takes at once.
 const proposeConns = 4
 
-// proposeHTTP is the proposer's socket's server: its four routes for uid,
+// proposeHTTP is the proposer's socket's server: its allowlisted routes for uid,
 // each connection's caller read from the socket (SO_PEERCRED), with read,
 // write and idle timeouts and a small header limit, so a slow or stuck
 // caller can't hold it.
@@ -885,6 +885,9 @@ func status(args []string) error {
 	if len(args) != 1 {
 		usage(2)
 	}
+	if engine.IsRunID(args[0]) {
+		return runStatus(args[0])
+	}
 	var s api.OpStatus
 	if err := client().Do(context.Background(), "GET", "/v1/ops/"+args[0], nil, &s); err != nil {
 		return err
@@ -1043,7 +1046,7 @@ func followRun(id string) error {
 	for {
 		var run engine.Run
 		if err := c.Do(context.Background(), "GET", "/v1/ops/"+id, nil, &run); err != nil {
-			return err
+			return fmt.Errorf("%v; once the engine answers, aurora-store status %s shows how the run went", err, id)
 		}
 		for _, o := range run.Entries {
 			if o.Op != "" && !said[o.Entry] {
@@ -1082,8 +1085,33 @@ func followRun(id string) error {
 			}
 			return fmt.Errorf("the run stopped at %s: see aurora-store status %s (run %s)", outcomeLine(o), o.Op, id)
 		}
-		return fmt.Errorf("the run stopped before it ended (the engine stopping?); the rest weren't reached (run %s)", id)
+		return fmt.Errorf("the run stopped; the lines above say why (aurora-store status %s shows the run)", id)
 	}
+}
+
+// runStatus prints an Update all run's record: its state and each entry's
+// outcome (aurora-store status <op> on one of its ops has the op's log).
+func runStatus(id string) error {
+	var run engine.Run
+	if err := client().Do(context.Background(), "GET", "/v1/ops/"+id, nil, &run); err != nil {
+		return err
+	}
+	fmt.Printf("update_all: %s (started %s", run.State, run.Started.Local().Format("2006-01-02 15:04"))
+	if !run.Ended.IsZero() {
+		fmt.Printf(", ended %s", run.Ended.Local().Format("15:04"))
+	}
+	fmt.Println(")")
+	for _, o := range run.Entries {
+		line := "  " + o.Entry + ": " + o.Outcome
+		if o.Op != "" {
+			line += " (journal: " + o.Op + ")"
+		}
+		if o.Reason != "" {
+			line += " (" + o.Reason + ")"
+		}
+		fmt.Println(line)
+	}
+	return nil
 }
 
 func outcomeLine(o engine.RunOutcome) string {
@@ -1151,6 +1179,12 @@ func printUpdates(ctx context.Context) error {
 	}
 	if u.Checking {
 		fmt.Printf("a check is running (since %s)\n", u.Started.Local().Format("15:04"))
+	}
+	for _, r := range u.Runs {
+		if r.State == engine.RunRunning {
+			// It holds the engine's lock: every other operation answers busy.
+			fmt.Printf("An Update all run is under way: aurora-store status %s\n", r.ID)
+		}
 	}
 	if u.Checked.IsZero() {
 		fmt.Println("no check has run yet: aurora-store updates check")

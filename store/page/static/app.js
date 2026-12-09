@@ -92,6 +92,7 @@
     if (!op || !op.hasAttribute("data-running")) return;
     var statusURL = op.getAttribute("data-status-url");
     var pageURL = op.getAttribute("data-page-url");
+    var title = op.querySelector("[data-put-back-title]");
     var steps = op.querySelector("[data-steps]");
     var count = op.querySelector("[data-steps-count]");
     var log = op.querySelector("[data-log]");
@@ -117,6 +118,13 @@
     }
 
     function draw(st) {
+      if (st.putting_back && title) {
+        var putBackTitle = title.getAttribute("data-put-back-title");
+        if (title.textContent !== putBackTitle) {
+          document.title = document.title.replace(title.textContent, function () { return putBackTitle; });
+          title.textContent = putBackTitle;
+        }
+      }
       steps.textContent = "";
       st.steps.forEach(function (s) {
         var li = el("li", "step step-done");

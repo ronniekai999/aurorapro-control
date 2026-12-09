@@ -80,20 +80,33 @@ type Engine struct {
 	AddressTimeout time.Duration // how long Caddy gets to serve the address (certificate included)
 	KeyTimeout     time.Duration // how long the app gets to write its API key
 	MadeTimeout    time.Duration // how long the app's check that its first admin is made gets (madeTimeout)
-	Poll           time.Duration // between health, address and key checks
+	// ValidateTimeout bounds each of Caddy's validates in its update
+	// (container updates 1.3; 0: validateTimeout).
+	ValidateTimeout time.Duration
+	Poll            time.Duration // between health, address and key checks
 	// Stopping, once closed, ends every wait at once (errStopping), so an
 	// op a stop finds waiting on the app puts itself back rather than
 	// holding the stop for up to HealthTimeout. The server closes it on
 	// SIGTERM; nil never ends a wait.
 	Stopping <-chan struct{}
-	// Gate runs the Store page's local-users check and hands its result to
-	// the API's gate (container updates 1.3: a Tinyauth update is judged by
-	// it); nil, and Tinyauth isn't updated.
+	// Gate closes Store page access while Tinyauth changes and checks the
+	// active container before resuming access. Operations that would change
+	// Tinyauth require a gate.
 	Gate PageGate
 	// runActive is set while an Update all run holds the lock (step 1.4): the
-	// nightly check is skipped then, and nightlySkipped tells the run to say
-	// so in the list's note when it ends.
-	runActive, nightlySkipped atomic.Bool
+	// nightly check is skipped then, and nightlySkippedAt (when it was due,
+	// Unix nanoseconds) tells the run to say so in the list's note.
+	runActive        atomic.Bool
+	nightlySkippedAt atomic.Int64
+	// endedRuns holds each run this engine ended whose end the list
+	// couldn't record, by id, until recover records it.
+	endedMu   sync.Mutex
+	endedRuns map[string]Run
+	// nightlyPoll is how often a nightly check waiting for another op's
+	// lock looks again (whether a run has taken it meanwhile); nightlyMarked
+	// is a test's look between its skip mark and its second read.
+	nightlyPoll   time.Duration
+	nightlyMarked func()
 
 	mu sync.Mutex // one operation at a time
 	// dmu guards the drafts folder: every read and write of it (propose's
@@ -116,6 +129,8 @@ type Engine struct {
 	// (settle).
 	recovering bool
 	umu        sync.Mutex // guards unsaved for OpByID, which runs without mu
+	// The active update put-back's ID, read by status without the engine lock.
+	puttingBackUpdate atomic.Pointer[string]
 
 	// Reg asks the registry, through the Docker daemon, for a reference's
 	// current digest (container updates, rule 1); nil: every entry reads
@@ -133,8 +148,11 @@ type Engine struct {
 	// engine's lock and before it clears its mark.
 	checkUnlocked func()
 	ownerUID      int
+	// precheckFor is rule 4.1's bound in tests (0: updatePrecheck).
+	precheckFor time.Duration
 	// ranSince is when an update's wait first saw each container running
-	// (ranFor), by service and restart count; used with mu held.
+	// (ranFor), by service and run (its restart count and StartedAt); used
+	// with mu held.
 	ranSince map[string]time.Time
 
 	// Test seams: crash makes a step return as if the process died there

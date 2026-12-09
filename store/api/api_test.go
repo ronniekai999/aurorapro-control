@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -443,10 +444,14 @@ func TestTheCallerCheck(t *testing.T) {
 			t.Errorf("root was refused %s", rt.pattern)
 		}
 	}
-	// recover and abandon, as the page would send them.
+	// recover and abandon, as the page would send them, and the last
+	// recover's problems (they name ops and apps; the page never shows them).
 	uid.Store(990)
 	if got := status(t, c, "POST", "/v1/recover", ""); got != 403 {
 		t.Errorf("recover from the page: %d", got)
+	}
+	if got := status(t, c, "GET", "/v1/recover", ""); got != 403 {
+		t.Errorf("the last recover, read from the page: %d", got)
 	}
 	if got := status(t, c, "POST", "/v1/abandon", `{"op":"x","note":"y"}`); got != 403 {
 		t.Errorf("abandon from the page: %d", got)
@@ -676,6 +681,7 @@ func TestTheTinyauthCheck(t *testing.T) {
 		err        error
 		local      bool   // nil: local users only
 		notLocal   string // the setting a NotLocalError names
+		config     string // the setting a ConfigFileError names
 	}{
 		"local users only":      {env: base, flags: "--log-level\n", local: true},
 		"OAuth (v5)":            {env: base + "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID\n", notLocal: "TINYAUTH_OAUTH_PROVIDERS_GITHUB_CLIENTID"},
@@ -686,8 +692,8 @@ func TestTheTinyauthCheck(t *testing.T) {
 		"OAuth (v4)":            {env: base + "GITHUB_CLIENT_ID\n", notLocal: "GITHUB_CLIENT_ID"},
 		"LDAP by a flag":        {env: base, flags: "--ldap.address\n", notLocal: "--ldap.address"},
 		"OAuth by a flag":       {env: base, flags: "--oauth.providers.github.clientid\n", notLocal: "--oauth.providers.github.clientid"},
-		"a config file":         {env: base + "TINYAUTH_CONFIGFILE\n"},
-		"a config file flag":    {env: base, flags: "--config-file\n"},
+		"a config file":         {env: base + "TINYAUTH_CONFIGFILE\n", config: "TINYAUTH_CONFIGFILE"},
+		"a config file flag":    {env: base, flags: "--config-file\n", config: "--config-file"},
 		"Docker doesn't answer": {err: errors.New("exit status 1")},
 		"no settings listed":    {env: "\n"},
 	} {
@@ -695,6 +701,7 @@ func TestTheTinyauthCheck(t *testing.T) {
 			d := &fakeDocker{env: c.env, flags: c.flags, err: c.err}
 			err := Tinyauth{Run: d, Container: "tinyauth"}.Check(context.Background())
 			var nl NotLocalError
+			var cf ConfigFileError
 			switch {
 			case c.local:
 				if err != nil {
@@ -704,8 +711,12 @@ func TestTheTinyauthCheck(t *testing.T) {
 				if !errors.As(err, &nl) || nl.Setting != c.notLocal || !strings.Contains(err.Error(), c.notLocal) {
 					t.Fatalf("got %v", err)
 				}
+			case c.config != "":
+				if !errors.As(err, &cf) || cf.Setting != c.config || errors.As(err, &nl) || !strings.Contains(err.Error(), "reads a config file ("+c.config+")") {
+					t.Fatalf("got %v", err)
+				}
 			default:
-				if err == nil || errors.As(err, &nl) {
+				if err == nil || errors.As(err, &nl) || errors.As(err, &cf) {
 					t.Fatalf("can't tell, but got %v", err)
 				}
 			}
@@ -756,12 +767,11 @@ func TestTheTinyauthTemplatesPrintNamesOnly(t *testing.T) {
 	}
 }
 
-// Check logs one line per change of result, naming the setting only, and
-// Watch checks again every interval, or within the retry while the last
-// result was "can't tell".
 // CheckNow is the gate's check as the engine reads it (container updates 1.3:
-// a Tinyauth update is judged by it): on, off for an OAuth or LDAP setting,
-// can't tell otherwise, and the gate keeps each result.
+// a Tinyauth update is judged by it): on, off for an OAuth or LDAP setting or
+// a config file (the page is off either way, so a Tinyauth image that adds
+// one fails its update rather than being put back as can't tell), can't tell
+// otherwise, and the gate keeps each result.
 func TestTheGateCheckNowAsTheEngineReadsIt(t *testing.T) {
 	var result error
 	g := &Gate{Probe: func(context.Context) error { return result }}
@@ -772,6 +782,8 @@ func TestTheGateCheckNowAsTheEngineReadsIt(t *testing.T) {
 	}{
 		{nil, engine.GateOn},
 		{NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, engine.GateOff},
+		{ConfigFileError{Setting: "TINYAUTH_CONFIGFILE"}, engine.GateOff},
+		{fmt.Errorf("the check: %w", ConfigFileError{Setting: "--config-file"}), engine.GateOff},
 		{errors.New("Docker didn't answer"), engine.GateCantTell},
 	} {
 		result = c.result
@@ -789,6 +801,93 @@ func TestTheGateCheckNowAsTheEngineReadsIt(t *testing.T) {
 	}
 }
 
+func TestGateStaysClosedDuringTinyauthChange(t *testing.T) {
+	started, release, result := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	var calls atomic.Int32
+	g := &Gate{Probe: func(context.Context) error {
+		if calls.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+		return nil
+	}}
+	g.Set(nil)
+	go func() { result <- g.Check(context.Background()) }()
+	<-started
+	g.Suspend()
+	close(release)
+	if err := <-result; !errors.Is(err, errGateSuspended) {
+		t.Fatalf("check of the old container finished with %v", err)
+	}
+	if err := g.Check(context.Background()); !errors.Is(err, errGateSuspended) || calls.Load() != 1 {
+		t.Fatalf("ordinary check during replacement: %v, %d probes", err, calls.Load())
+	}
+	if state := g.CheckNow(context.Background()); state != engine.GateOn || !errors.Is(g.Err(), errGateSuspended) {
+		t.Fatalf("explicit check during replacement: %v, page: %v", state, g.Err())
+	}
+	g.Resume()
+	if err := g.Err(); err != nil {
+		t.Fatalf("page after verified replacement: %v", err)
+	}
+	g.Suspend()
+	g.Resume()
+	if err := g.Err(); !errors.Is(err, errNotChecked) {
+		t.Fatalf("page without a fresh result: %v", err)
+	}
+}
+
+func TestGateCheckHonorsDeadlineWhileAnotherCheckRuns(t *testing.T) {
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	g := &Gate{Probe: func(context.Context) error {
+		close(started)
+		<-release
+		return nil
+	}}
+	go func() {
+		defer close(done)
+		g.Check(context.Background())
+	}()
+	<-started
+	defer func() { close(release); <-done }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	result := make(chan engine.GateState, 1)
+	go func() { result <- g.CheckNow(ctx) }()
+	select {
+	case state := <-result:
+		if state != engine.GateCantTell {
+			t.Fatalf("check after its deadline: %v", state)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the check waited for the earlier probe past its deadline")
+	}
+}
+
+func TestGateKeepsJournalAndTinyauthHoldsSeparate(t *testing.T) {
+	g := &Gate{Probe: func(context.Context) error { return nil }}
+	g.Set(nil)
+	g.SetJournalReadable(false)
+	if err := g.Check(context.Background()); !errors.Is(err, errGateJournal) {
+		t.Fatalf("ordinary check with an unreadable journal: %v", err)
+	}
+	g.SetJournalReadable(true)
+	if err := g.Err(); !errors.Is(err, errNotChecked) {
+		t.Fatalf("after reading the journal, before the fresh check: %v", err)
+	}
+	if err := g.Check(context.Background()); err != nil {
+		t.Fatalf("a fresh check after the journal is readable: %v", err)
+	}
+	g.SetJournalReadable(false)
+	g.Suspend()
+	g.SetJournalReadable(true)
+	if err := g.Check(context.Background()); !errors.Is(err, errGateSuspended) {
+		t.Fatalf("journal repair reopened an unresolved Tinyauth change: %v", err)
+	}
+}
+
+// Check logs one line per change of result, naming the setting only, and
+// Watch checks again every interval, or within the retry while the last
+// result was "can't tell".
 func TestTheGateChecks(t *testing.T) {
 	var mu sync.Mutex
 	results := []error{nil, nil, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, NotLocalError{Setting: "TINYAUTH_LDAP_ADDRESS"}, nil}

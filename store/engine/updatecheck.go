@@ -92,17 +92,55 @@ func (e *Engine) CheckNow() (func(ctx context.Context), time.Time, error) {
 	}, now, nil
 }
 
+// lockForNightly takes the engine's lock for the nightly check, waiting
+// for another op's end, but never for an Update all run's (step 1.4): one
+// under way, or one that takes the lock while the check waits, skips the
+// check, and the run says so in the list's note when it ends.
+func (e *Engine) lockForNightly(ctx context.Context) error {
+	poll := e.nightlyPoll
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	for {
+		if e.runActive.Load() {
+			at := e.Now().UnixNano()
+			e.nightlySkippedAt.Store(at)
+			if e.nightlyMarked != nil {
+				e.nightlyMarked()
+			}
+			if e.runActive.Load() {
+				return errors.New("skipped: an Update all run is under way")
+			}
+			// The run ended meanwhile: checked after all, unless the run
+			// already took the mark to note it.
+			if !e.nightlySkippedAt.CompareAndSwap(at, 0) {
+				return errors.New("skipped: an Update all run was under way")
+			}
+		}
+		if e.mu.TryLock() {
+			return nil
+		}
+		if e.stopping() {
+			return errNotNow
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-e.Stopping:
+			return errNotNow
+		case <-time.After(poll):
+		}
+	}
+}
+
 // NightlyCheck is the scheduled check (rule 1): it waits for an op to end,
 // then checks, then cleans up (rule 7). It's skipped, saying why, while an
-// op wasn't finished or put back (ready()).
+// op wasn't finished or put back (ready()), or while an Update all run holds
+// the lock (lockForNightly).
 func (e *Engine) NightlyCheck(ctx context.Context) error {
-	if e.runActive.Load() {
-		// An Update all run holds the lock for hours, maybe: skipped, and the
-		// run says so in the list's note when it ends (step 1.4).
-		e.nightlySkipped.Store(true)
-		return errors.New("skipped: an Update all run is under way")
+	if err := e.lockForNightly(ctx); err != nil {
+		return err
 	}
-	e.mu.Lock()
 	// The lock goes before the check's mark, as in CheckNow.
 	var n uint64 // 0: no check started (they're numbered from 1)
 	defer func() { e.unlockThenEnd(n) }()
@@ -615,6 +653,9 @@ func (ent UpdateEntry) optional(f string) bool {
 // optional files only when they're there, then extra.
 func (ent UpdateEntry) composeArgs(extra ...string) []string {
 	args := []string{"compose", "--project-directory", ent.Dir}
+	if ent.composeProject != "" {
+		args = append(args, "--project-name", ent.composeProject)
+	}
 	for _, f := range ent.Files {
 		p := filepath.Join(ent.Dir, f)
 		if ent.optional(f) {
@@ -646,30 +687,36 @@ func (e *Engine) stdout(ctx context.Context, name string, args ...string) (strin
 // in memory and never logged, kept or shown (rule 9); only the reference, once
 // it's a valid one, is kept.
 func (e *Engine) composeRef(ctx context.Context, ent UpdateEntry, svc string) (string, error) {
-	out, err := e.stdout(ctx, "docker", ent.composeArgs("config", "--format", "json", svc)...)
-	if err != nil {
-		return "", fixedErr("its compose files couldn't be read")
-	}
-	start := strings.Index(out, "{")
-	if nl := strings.Index(out, "\n{"); nl >= 0 && !strings.HasPrefix(out, "{") {
-		start = nl + 1 // past any warning on combined output
-	}
-	if start < 0 {
-		return "", fixedErr("its compose files couldn't be read")
-	}
 	var cfg struct {
 		Services map[string]struct {
 			Image string `json:"image"`
 		} `json:"services"`
 	}
-	if err := json.NewDecoder(strings.NewReader(out[start:])).Decode(&cfg); err != nil {
-		return "", fixedErr("its compose files couldn't be read")
+	if err := e.readComposeConfig(ctx, ent, &cfg, svc); err != nil {
+		return "", err
 	}
 	ref := cfg.Services[svc].Image
 	if !validRef(ref) {
 		return "", fixedErr("its compose files don't name one image for it")
 	}
 	return ref, nil
+}
+
+// readComposeConfig decodes only the fields the caller needs. Its output can
+// contain credentials, so the output and parser errors stay out of the log.
+func (e *Engine) readComposeConfig(ctx context.Context, ent UpdateEntry, target any, svcs ...string) error {
+	out, err := e.stdout(ctx, "docker", ent.composeArgs(append([]string{"config", "--format", "json"}, svcs...)...)...)
+	if err != nil {
+		return fixedErr("its compose files couldn't be read")
+	}
+	start := strings.Index(out, "{")
+	if nl := strings.Index(out, "\n{"); nl >= 0 && !strings.HasPrefix(out, "{") {
+		start = nl + 1 // past any warning on combined output
+	}
+	if start < 0 || json.NewDecoder(strings.NewReader(out[start:])).Decode(target) != nil {
+		return fixedErr("its compose files couldn't be read")
+	}
+	return nil
 }
 
 var hashLineRE = regexp.MustCompile(`^(\S+) ([a-f0-9]{64})$`)
@@ -775,9 +822,12 @@ func (e *Engine) candidateID(ctx context.Context, name string) string {
 // untagging alone would leave it on Docker's disk.
 // pulled says this check downloaded id: only then does a failed tag remove
 // it (an image that was here already is someone else's to keep).
-func (e *Engine) tagCandidate(ctx context.Context, name, id string, pulled bool) error {
+// keepOldOnError keeps a previously offered fix under its tag if Docker
+// refuses the replacement. That fix was pulled by digest and can be removed
+// by that digest after the tag moves.
+func (e *Engine) tagCandidate(ctx context.Context, name, id string, pulled, keepOldOnError bool) error {
 	old := e.candidateID(ctx, name)
-	if old != "" && old != id {
+	if !keepOldOnError && old != "" && old != id {
 		// The old tag off by name first (never forced): an image it alone
 		// named, with no digest reference to remove it by (one a pull by
 		// tag outside the Store put on the app's tag, on the containerd
@@ -1213,11 +1263,12 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 					digest = prev.Failed
 				}
 			}
-			if digest != "" && digest == prev.Failed {
+			failedTag := prev.Failed == "id:"+tagID || (digest != "" && digest == prev.Failed)
+			if failedTag {
 				// The image that failed is back on the tag: the registry is
 				// asked anyway (rule 2; Ronnie, Dec 7), so a fix upstream
 				// is offered without anyone pulling again.
-				id, dg, ok, doubt := e.fixedSinceFailed(ctx, ent, ref, c, tagID, prev.Failed, room)
+				id, dg, ok, doubt := e.fixedSinceFailed(ctx, ent, ref, c, tagID, digest, prev, room)
 				if ok {
 					return id, dg, ReasonNewImage, true, nil
 				}
@@ -1230,7 +1281,7 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 					return "", "", "", false, doubt
 				}
 			}
-			if err := e.tagCandidate(ctx, ent.Name, tagID, false); err != nil {
+			if err := e.tagCandidate(ctx, ent.Name, tagID, false, failedTag); err != nil {
 				return "", "", "", false, err
 			}
 			return tagID, digest, ReasonTagMoved, false, nil
@@ -1294,20 +1345,20 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 	if id == c.ID {
 		return id, dg, "", false, nil // the same image after all: current
 	}
-	if err := e.tagCandidate(ctx, ent.Name, id, !here); err != nil {
+	if err := e.tagCandidate(ctx, ent.Name, id, !here, false); err != nil {
 		return "", "", "", false, err
 	}
 	return id, dg, reason, false, nil
 }
 
 // fixedSinceFailed is rule 2 for an entry whose tag names the image that
-// failed (tagID, by its digest failed): the image the registry names for ref
+// failed (tagID, with digest failed when known): the image the registry names for ref
 // when that's neither the failed image nor the one running (c), downloaded
 // if it isn't here and tagged as the candidate. A no (ok false) is either
 // the registry's answer (it names the failed image or the running one), or,
 // with doubt set, a check that couldn't tell (the registry silent, the
 // running image's digests, no room, a download or read that fails).
-func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref string, c container, tagID, failed string, room *pullRoom) (id, digest string, ok bool, doubt error) {
+func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref string, c container, tagID, failed string, prev EntryState, room *pullRoom) (id, digest string, ok bool, doubt error) {
 	if e.Reg == nil {
 		return "", "", false, fixedErr("the engine has no way to ask the registry")
 	}
@@ -1324,6 +1375,9 @@ func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref stri
 	}
 	if _, match := digestMatch(ds, ref, dg); match {
 		return "", "", false, nil // the registry names what runs: nothing newer
+	}
+	if prev.Digest == dg && prev.Candidate != "" && prev.Candidate != c.ID && prev.Candidate != tagID && e.candidateID(ctx, ent.Name) == prev.Candidate {
+		return prev.Candidate, dg, true, nil
 	}
 	pull := repoOf(ref) + "@" + dg
 	id, here, err := e.imageID(ctx, pull)
@@ -1351,7 +1405,7 @@ func (e *Engine) fixedSinceFailed(ctx context.Context, ent UpdateEntry, ref stri
 	if id == c.ID || id == tagID {
 		return "", "", false, nil // the running or the failed image, by another digest
 	}
-	if err := e.tagCandidate(ctx, ent.Name, id, !here); err != nil {
+	if err := e.tagCandidate(ctx, ent.Name, id, !here, true); err != nil {
 		return "", "", false, err
 	}
 	e.checkLog("update check: %s: the image that failed is on its tag again, and the registry names another", ent.Name)

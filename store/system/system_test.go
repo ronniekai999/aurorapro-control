@@ -193,7 +193,9 @@ func TestAnswers(t *testing.T) {
 }
 
 // Guarded (container updates 1.3: the guard checks) asks a path as sent, as a
-// browser would, and takes only Tinyauth's answer for this address.
+// browser would, and takes only Tinyauth's answer for this address: its login
+// naming this host and path to come back to (the stack's domain itself, for
+// its /sonarr/, as much as the Store page's host).
 func TestGuarded(t *testing.T) {
 	for name, c := range map[string]struct {
 		answer func(w http.ResponseWriter, r *http.Request)
@@ -211,6 +213,14 @@ func TestGuarded(t *testing.T) {
 		"a login for another address": {func(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri=https%3A%2F%2Fother.example.com%2F", http.StatusFound)
 		}, false},
+		// The stack's domain is asked itself (its /sonarr/): a login for a
+		// host under it, or for a longer name, isn't its own.
+		"a login for a host under it": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri="+url.QueryEscape("https://store.example.com"+r.RequestURI), http.StatusFound)
+		}, false},
+		"a login for a longer name": {func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "https://auth.example.org/login?redirect_uri="+url.QueryEscape("https://example.com.example.org"+r.RequestURI), http.StatusFound)
+		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var asked []string
@@ -225,13 +235,17 @@ func TestGuarded(t *testing.T) {
 			defer srv.Close()
 			pool := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 			h := HTTP{CaddyAddr: srv.Listener.Addr().String(), RootCAs: pool}
-			for _, path := range []string{"/", "/API/SUMMARY", "/api/summary?x"} {
-				if err := h.Guarded(context.Background(), "example.com", path); (err == nil) != c.ok {
+			for _, path := range []string{"/", "/API/SUMMARY", "/api/summary?x", "/sonarr/"} {
+				if err := h.Guarded(context.Background(), "example.com", path); (err == nil) != c.ok || errors.Is(err, engine.ErrGuardUnavailable) {
 					t.Errorf("%s: %v", path, err)
 				}
 			}
-			if strings.Join(asked, " ") != "/ /API/SUMMARY /api/summary?x" {
+			if strings.Join(asked, " ") != "/ /API/SUMMARY /api/summary?x /sonarr/" {
 				t.Errorf("it asked %q", asked)
+			}
+			srv.Close()
+			if err := h.Guarded(context.Background(), "example.com", "/"); !errors.Is(err, engine.ErrGuardUnavailable) {
+				t.Errorf("without an HTTP response: %v", err)
 			}
 		})
 	}
