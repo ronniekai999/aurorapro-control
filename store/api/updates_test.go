@@ -723,3 +723,19 @@ func TestAnOpThatStartedAndFailedAtOnceIsStillAnsweredWithItsID(t *testing.T) {
 		}
 	}
 }
+
+// Busy stays busy for the page (409, "The Store is busy"), never a refusal;
+// root's errors are left as they are.
+func TestBusyIsNotTurnedIntoARefusal(t *testing.T) {
+	page := engine.Who{Via: "page", UID: pageUID, Name: "page-tester"}
+	if err := pageRefusal(page, engine.ErrBusy); err != engine.ErrBusy {
+		t.Errorf("busy for the page: %v", err)
+	}
+	if err := pageRefusal(engine.Root, errors.New("whole words")); err == nil || err.Error() != "whole words" {
+		t.Errorf("root's: %v", err)
+	}
+	var rf refusal
+	if err := pageRefusal(page, errors.New("whole words")); !errors.As(err, &rf) || strings.Contains(err.Error(), "whole") {
+		t.Errorf("the page's: %v", err)
+	}
+}

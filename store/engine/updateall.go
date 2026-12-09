@@ -94,6 +94,14 @@ type RunHooks struct {
 // stopped, the entries after it not reached. It returns once the run ends;
 // hooks.Started tells the caller its id once it's recorded.
 func (e *Engine) UpdateAll(ctx context.Context, list []RunEntry, by Who, hooks RunHooks) (Run, error) {
+	run, err := e.updateAll(ctx, list, by, hooks)
+	if err != nil && run.ID == "" && !errors.Is(err, ErrBusy) {
+		e.logRefusal("update all", err)
+	}
+	return run, err
+}
+
+func (e *Engine) updateAll(ctx context.Context, list []RunEntry, by Who, hooks RunHooks) (Run, error) {
 	if err := by.Check(); err != nil {
 		return Run{}, err
 	}
@@ -345,12 +353,13 @@ func (e *Engine) runSkip(w RunEntry) string {
 	return "the last check didn't read it"
 }
 
-// skipWords is an update's refusal before anything changed, in fixed words
-// for the run's record (the engine's log has the whole of it).
 // RefusalWords is skipWords for a caller that may show only fixed words
 // (the Store page): an update refused before anything changed.
 func RefusalWords(err error) string { return skipWords(err) }
 
+// skipWords is an update's refusal before anything changed, in fixed words
+// for the run's record (the engine's log has the whole of it: logRefusal,
+// and Update all's own lines).
 func skipWords(err error) string {
 	var f fixedErr
 	switch {
