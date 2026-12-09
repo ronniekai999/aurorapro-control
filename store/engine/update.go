@@ -74,6 +74,9 @@ type UpdateRun struct {
 	// before the update's own recreate, so the new version ran without
 	// copies (kept for every later pass).
 	NewRan bool `json:"new_ran,omitempty"`
+	// UncopiedLeftStopped records that the last put-back confirmed no service
+	// was left running after an uncopied image ran.
+	UncopiedLeftStopped bool `json:"uncopied_left_stopped,omitempty"`
 	// Failed is set when the new image failed its start or its probe: the
 	// entry then reads failed last time once it's put back.
 	Failed bool `json:"failed,omitempty"`
