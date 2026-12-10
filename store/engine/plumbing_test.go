@@ -213,7 +213,7 @@ func TestCaddysUpdateValidatesItsConfigThenChecksTheGuards(t *testing.T) {
 	if !d.saw("compose-caddy.yaml run") {
 		t.Error("the first validate didn't pin the candidate in a scratch override")
 	}
-	p.askedAll(t, append([]string{"https://store.example.com/api/summary", "127.0.0.1:3010/api/healthcheck"}, guardedAsks()...)...)
+	p.askedAll(t, append([]string{"https://store.example.com/api/summary", "127.0.0.1:3010/api/healthz"}, guardedAsks()...)...)
 	if s := stateOf(t, e, "caddy"); s.State != StateCurrent {
 		t.Errorf("the list after it: %+v", s)
 	}
@@ -533,7 +533,7 @@ func TestTinyauthsUpdateChecksTheGateBeforeAndAfter(t *testing.T) {
 			if g.isSuspended() {
 				t.Error("the operation finished without restoring normal gate checks")
 			}
-			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary"}, guardedAsks()...)...)
+			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthz", "https://store.example.com/api/summary"}, guardedAsks()...)...)
 		})
 	}
 }
@@ -898,7 +898,7 @@ func TestApplySettingsOfTinyauthChecksTheGuardsAndTheGate(t *testing.T) {
 			if g.isSuspended() {
 				t.Error("apply-settings finished without restoring normal gate checks")
 			}
-			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthcheck", "https://store.example.com/api/summary"}, guardedAsks()...)...)
+			p.askedAll(t, append([]string{"127.0.0.1:3010/api/healthz", "https://store.example.com/api/summary"}, guardedAsks()...)...)
 			warnings := strings.Join(op.Warnings, " | ")
 			if c.warn == "" && warnings != "" || c.warn != "" && !strings.Contains(warnings, c.warn) {
 				t.Errorf("its warnings: %q", op.Warnings)

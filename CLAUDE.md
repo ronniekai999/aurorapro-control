@@ -577,7 +577,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   run first only by Caddy's default directive order, which `/sonarr/` stands for
   (Tinyauth answers it before anything is proxied, whether or not Sonarr runs), so a new
   Caddy that changes that order or its matcher handling fails there. Tinyauth's probe is
-  its health path (`/api/healthcheck`, from Tinyauth's API docs) on 127.0.0.1:3010, the
+  its health path (`/api/healthz`, Tinyauth's from v4 on; v3's `/api/healthcheck`, which
+  the engine asked until Dec 10, answers 404 on the live v5.2.0) on 127.0.0.1:3010, the
   Caddyfile's `forward_auth` (it runs on the host network and publishes no port); once
   it answers, the guard checks, then the Store page's local-users check (`store/api`'s
   gate, which `cmd/aurora-store` hands the engine before its start-up recover,

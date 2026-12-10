@@ -322,7 +322,7 @@ probe plex 32400 /identity
 probe homepage 3000 /api/healthcheck
 probe seerr 5055 /api/v1/status
 probe wg-easy 51821 /
-echo "tinyauth: $(curl -q -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:3010/api/healthcheck)"
+echo "tinyauth: $(curl -q -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:3010/api/healthz)"
 D=$(grep -m1 '^DOMAIN=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
 ua='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36 aurora-store'
 echo "summary: $(curl -q --noproxy '*' -s -o /dev/null -m 10 -w '%{http_code}' --resolve "store.$D:443:127.0.0.1" "https://store.$D/api/summary")"
@@ -366,7 +366,7 @@ docker exec caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfi
 It prints:
 - **Each app, `200`.** wg-easy's front page may also answer a 3xx, `401` or `403` (a redirect to its login counts). A Store app or Plex that isn't installed prints `no published port`.
   - **Another code, or `000`** (no answer), holds that entry: its update would be refused ("isn't answering now"). Homepage answering `400` means its allowed hosts don't take the probe's address. SABnzbd answering `403` means its host check doesn't take its own published address. Send it.
-- **`tinyauth: 200`:** Tinyauth's health path is `/api/healthcheck`, from its API docs, so the engine's probe is right. Anything else holds Caddy's and Tinyauth's updates, both of which judge by it. Their refusals change nothing, so the deploy goes ahead (implementer's choice). A PR fixes the path before either updates.
+- **`tinyauth: 200`:** Tinyauth's health path is `/api/healthz` (from v4 on), which the engine asks once the Tinyauth health fix is deployed. Anything else holds Caddy's and Tinyauth's updates, both of which judge by it. Their refusals change nothing. (On Dec 10 this runbook and the Phase 1 engine still asked v3's `/api/healthcheck`, which the live v5.2.0 answers 404, so section 9 waited for the fix's deploy.)
 - **`summary:` any code:** Caddy answers the Store tile's route (`200`, or `503` when the page's check is off). `000` means Caddy didn't answer: stop.
 - **`/`, `/API/SUMMARY`, `/api/summary?x` and `stack /sonarr/`, each `Tinyauth login`:** the three Store routes and the stack route all ask for Tinyauth's login. `NOT Tinyauth login` means a required check failed. Stop and send the code.
 - **`caddy validate: exit 0`:** the live Caddyfile validates. Anything else holds Caddy's update. Its validate would refuse with both images and leave it as it is.
