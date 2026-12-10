@@ -743,6 +743,10 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's
   programs, and Lumi's (`lumi:before-dd32`, and `/root/dd32-backup/lumi-*`: its source,
   `install.sh`, `lumi.yaml`, `compose.yaml` and `.env`) until the next deploy of Lumi.
+  (Dec 10: both halves and the folder were removed, after container updates' Phase 1
+  deploy had updated Bazarr and Prowlarr and run its first nightly check. Lumi's #79
+  and #81 deploys hadn't taken Lumi's half: it was still there then. This deploy's
+  rollback can't run now.)
 - The deploy needed no second try, so four of the five lows from #46's last runbook
   review (each about a second try) close, on the 3.2 ClickUp task. The fifth stays open
   (below): this deploy's copies of `install.sh` (`install.sh.before`,
@@ -798,7 +802,8 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
 - After the next reboot: the check in `docs/nosuid-mounts.md`.
 - This deploy's copies of `install.sh` (`install.sh.before` in `/root/dd32-backup`,
   and `lumi-install.sh.before`) were taken with a plain `cp -p` and never compared with
-  what they copied: compare them before a rollback leans on them.
+  what they copied: compare them before a rollback leans on them. (Closed Dec 10: the
+  copies were removed with the rest.)
 - The two desktops' folders (`/srv/appdata/firefox` and `/srv/appdata/chrome`, with
   their browser profiles and the test sessions' cookies) stay after the undos, as the
   Store never deletes app data, and a later install of either draft reuses them; whether
@@ -809,6 +814,7 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
 - Lumi's README still carries the d27 rollback, which can't run now. Its next deploy
   removes exactly `lumi:before-dd32` and `/root/dd32-backup/lumi-*`, never the whole
   folder, whose other half (`programs.sha256`, `src.before`, `install.sh.before`) is the
-  Store programs' rollback.
+  Store programs' rollback. (Not so: Lumi's #79 and #81 deploys left them. They were
+  removed Dec 10 with the programs' half, by container updates' Phase 1 record.)
 - A desktop's `/config` growth, image sizes and CPU video encoding: left to Ronnie's eye
   on the dashboard.

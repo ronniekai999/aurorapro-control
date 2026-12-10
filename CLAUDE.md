@@ -7,7 +7,8 @@ S3, done and deployed by Nov 29; its follow-ups are in ClickUp); Store drafts:
 code is in the lumi repo, and here it brought
 `store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
-`plans/pending/container-updates.md` (planned Dec 5; Phase 3's tools are in the lumi repo);
+`plans/pending/container-updates.md` (planned Dec 5; Phase 1 deployed Dec 8, 22:46 Indianapolis;
+Phase 3's tools are in the lumi repo);
 LinuxServer's desktop apps as drafts: `plans/archive/desktop-drafts.md` (done: deployed
 Dec 6, Firefox and Chrome run and undone; step 2.1 is in the lumi repo; its follow-ups
 are in ClickUp);
@@ -35,11 +36,15 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   Caddyfile or `setup.sh`) runs once, in the later step,
   after that step backs up what it replaces.
 - Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) is deployed: 1.1
-  with desktop drafts' step 3.2 deploy (Dec 6), the rest as one on Dec 9, from `main` at
-  #56's merge (28389f0, after the final #51 and #54 safety follow-ups), with one backup
-  of the programs (`.bak-u14`) and one runbook (`docs/container-updates-deploy.md`,
-  whose section 9, the plumbing entries' first updates, hasn't run yet). Step 2.1 (#58,
-  the Updates tab) is merged after it and deploys with step 4.2.
+  with desktop drafts' step 3.2 deploy (Dec 6), the rest as one on Dec 8 at 22:46
+  Indianapolis (Dec 9, 03:46 UTC), from `main` at #56's merge (28389f0, after the final
+  #51 and #54 safety follow-ups), with one backup of the programs (`.bak-u14`) and one
+  runbook (`docs/container-updates-deploy.md`, whose section 9, the plumbing entries'
+  first updates, hasn't run yet). Step 2.1 (#58, the Updates tab) merged after it and
+  ships with the next deploy of the Store's programs. Until Caddy, Tinyauth and wg-easy
+  have each had a first update by hand (section 9), no Update all runs while any of them
+  reads `update` (`aurora-store updates apply --all`, or the page's once 2.1 is live): it
+  would run their first updates unattended.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -701,7 +706,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed; no draft an older engine installed was
   still installed at desktop drafts 3.2's deploy (Dec 6) or since, and every draft the
-  live engine (3.2's deploy) installs gets the check and the frame rule. Chrome's
+  live engine (container updates' Phase 1's, Dec 8, as 3.2's before it) installs gets the
+  check and the frame rule. Chrome's
   logged-in desktop page answered `SAMEORIGIN` with no `Content-Security-Policy` (Dec 7;
   Firefox's wasn't looked at).
   Pinned through a real Caddy (`TestTheDraftRouteRefusesOtherOrigins`, CI's real-Caddy
@@ -770,14 +776,19 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   desktop drafts 3.2's deploy, from `main` at #46's merge (235fa19), with `stack`, the
   units, the page's route and tile and the proposer's user unchanged: the engine and page
   with desktop drafts (1.1, 1.2, 3.1) and container updates 1.1, whose nightly check first
-  ran on its own at 03:17 Indianapolis on Dec 7, and Lumi at #78's merge. Dec 9
-  (03:46 UTC): container updates' Phase 1, from `main` at #56's merge (28389f0), with
-  `stack`, the units, the page's route and tile and the proposer's user unchanged: the
-  engine and page with steps 1.2 to 1.4 (1.2b, 1.2c, 1.3). Bazarr (the Store app) and
-  Prowlarr (the media app) updated from the command line, both `done`, and its first
-  nightly check ran on its own at 03:17 Indianapolis on Dec 9; the plumbing entries'
-  first updates (the runbook's section 9) haven't run yet. Lumi at #81's merge (by Dec
-  8). The live
+  ran on its own at 03:17 Indianapolis on Dec 7, and Lumi at #78's merge. Dec 8, 22:46
+  Indianapolis (Dec 9, 03:46 UTC): container updates' Phase 1, from `main` at #56's merge
+  (28389f0), with `stack`, the units, the page's route and tile and the proposer's user
+  unchanged: the engine and page with steps 1.2 to 1.4 (1.2b, 1.2c, 1.3) and #52, #53
+  (the proposer's cached update list) and #57 (no draft name of hex digits alone).
+  Bazarr (the Store app, 22:49) and Prowlarr (the media app, 22:58) updated from the
+  command line, both `done`, and its first nightly check ran on its own at 03:17
+  Indianapolis on Dec 9; the plumbing entries' first updates (the runbook's section 9)
+  haven't run yet. The deploy's outputs (steps 0 to 7) weren't sent back: what's known
+  was read back on the server on Dec 10 (the archive's commit, the engine's start, the
+  activity, the list's header, the candidates and rollback tags), so what steps 0.3 to
+  0.6 printed or held isn't recorded. Lumi was already at #81's merge (deployed before,
+  checked Dec 8, 23:12 Indianapolis), unchanged by it. The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
   the stack's README and `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -890,7 +901,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     (`/usr/local/sbin/aurora-store.bak-s<step>` and `aurora-store-page.bak-s<step>`).
     Store drafts' deploys use the same scheme with a `d` and the step's dot dropped
     (`.bak-d18` for 1.8, named for the deploy that made the copy), and desktop drafts'
-    with `dd` (`.bak-dd32` for 3.2). Store drafts' copies (`.bak-d18`, `.bak-d18a`,
+    with `dd` (`.bak-dd32` for 3.2), and container updates' with `u` (`.bak-u14` for
+    Phase 1's 1.4). Store drafts' copies (`.bak-d18`, `.bak-d18a`,
     `/root/d18-backup` and install.sh's
     `/opt/mediastack/stack.bak.<date>` from 1.8) were removed on Dec 4, at step 7 of Store
     drafts 2.7's runbook (Lumi's README), once Phase 2 was live:
@@ -908,11 +920,17 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     copies, its `.env` among them, then the folder), so `docs/desktop-drafts-deploy.md`'s
     rollback can't run now. Container updates' Phase 1 deploy (Dec 9) copied desktop
     drafts 3.2's programs to `.bak-u14`, with their sha256s, the source, `install.sh` and
-    `updates.json` it replaced in `/root/u14-backup`: those are the one rollback to 3.2's
-    engine and page (`docs/container-updates-deploy.md`, "Rollback"), kept until the next
-    deploy of the Store's programs, which takes its own first. That engine can't put an
-    update back or finish an apply-settings: run no rollback while an `update` op is
-    running or `rollback_failed`, or an `apply_settings` op is running.
+    `updates.json` it replaced in `/root/u14-backup`: those are the one rollback to desktop
+    drafts 3.2's engine and page (`docs/container-updates-deploy.md`, "Rollback"), kept
+    until the next deploy of the Store's programs, which takes its own first. That engine
+    can't put an update back or finish an apply-settings: run no rollback while an
+    `update` op is running or `rollback_failed`, an `apply_settings` op is running, or an
+    Update all run is open (the runbook's `store_idle`, which `aurora-store activity`
+    can't show: a run has no line there). Behind it (the runbook's "What stays behind"):
+    the rollback tags and the journal's database copies of the updates done are no
+    longer removed by rule 7 (remove them by hand a week after each op), `updates.json`
+    loses its runs and failed-last-time marks at its next check, and #57's refusal of a
+    draft name of hex digits alone lapses.
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
     recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
@@ -925,8 +943,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
     `mv`, and start the engine before the socket and the page. That assumes the unit
-    files didn't change in between (neither S3, Store drafts, #38 nor desktop drafts 3.2's
-    deploy, with container updates 1.1, changed any); and
+    files didn't change in between (neither S3, Store drafts, #38, desktop drafts 3.2's
+    deploy, with container updates 1.1, nor container updates' Phase 1 changed any); and
     see above: an older engine writes public health routes with `path` alone. And an
     engine older than 3.4 takes Speedtest Tracker's database as holding its first admin
     without the app's word (3.3's on its health check, older ones on the database
