@@ -37,7 +37,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   after that step backs up what it replaces.
 - Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) is deployed: 1.1
   with desktop drafts' step 3.2 deploy (Dec 6), the rest as one on Dec 8 at 22:46
-  Indianapolis (Dec 9, 03:46 UTC), from `main` at #56's merge (28389f0, after the final
+  Indianapolis (Dec 9, 03:46 UTC; the engine unit's last start), from `main` at #56's
+  merge (the archive's commit; 28389f0, after the final
   #51 and #54 safety follow-ups), with one backup of the programs (`.bak-u14`) and one
   runbook (`docs/container-updates-deploy.md`, whose section 9, the plumbing entries'
   first updates, hasn't run yet). Step 2.1 (#58, the Updates tab) merged after it and
@@ -50,10 +51,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   nor the page enforces this (a guard is to follow, in ClickUp). Caddy's and Tinyauth's
   first updates wait for #60's deploy, which fixes Tinyauth's health path: Phase 1's
   engine asks v3's `/api/healthcheck`, which the live v5.2.0 answered 404 at step 0.6's
-  probe on Dec 10, so by its code it refuses both before anything changes; hold
-  Tinyauth's apply-settings until then too (it has no probe first, and would keep the
-  Store page closed through its 10-minute wait; the runbook's section 11.1 says so).
-  Tinyauth and wg-easy have no candidate yet.
+  probe on Dec 10 (UTC, as every Dec 10 here), so by its code it refuses both before
+  anything changes. Hold Caddy's and Tinyauth's apply-settings until then too (the
+  runbook's section 11.1): Tinyauth's has no probe first and would keep the Store page
+  closed through its 10-minute wait, and Caddy's guard checks stop at that 404, so
+  nothing would check that its sites still ask for Tinyauth's login. Tinyauth and
+  wg-easy have no candidate yet.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -916,7 +919,7 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   - Before any step below that recreates a container (`docker compose up -d`, a
     `--force-recreate`), check the Store is idle with `store_idle` (container updates'
     runbook, step 0.1): no op open or `rollback_failed`, no Update all run open. A
-    recreate mid-update makes its put-back stop the app and end `rollback_failed`.
+    recreate mid-update can make its put-back stop the app and end `rollback_failed`.
   - The Caddyfile: `cp` over the existing file (it's bind-mounted as one file, so a new
     file isn't seen), validate, then reload as for route files. Its admin API is a
     socket inside the container (`admin unix//run/caddy-admin.sock`), so a change to
@@ -946,17 +949,19 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     its source and settings in `/root/dd32-backup/lumi-*`; those were removed on Dec 10,
     once container updates' Phase 1 had updated Bazarr and Prowlarr and run its first
     nightly check (the programs' half, then `lumi:before-dd32` and the five `lumi-*`
-    copies, its `.env` among them, then the folder), so `docs/desktop-drafts-deploy.md`'s
+    copies, its `.env` among them by its runbook, then the folder), so
+    `docs/desktop-drafts-deploy.md`'s
     rollback can't run now. Container updates' Phase 1 deploy (Dec 8) copied desktop
     drafts 3.2's programs to `.bak-u14`, with their sha256s, the source, `install.sh` and
-    `updates.json` it replaced in `/root/u14-backup`: those are the one rollback to desktop
+    `updates.json` it replaced in `/root/u14-backup` (six entries on Dec 10; what each is,
+    is the runbook's): those are the one rollback to desktop
     drafts 3.2's engine and page (`docs/container-updates-deploy.md`, "Rollback"), kept
     until the next deploy of the Store's programs, which takes its own first. That
     engine can't put an update back or finish an apply-settings: run no rollback while
     an `update` op is running or `rollback_failed`, an `apply_settings` op is running,
     or an Update all run is open (check with the runbook's `store_idle`, defined in its
     step 0.1: `aurora-store activity` can't show a run, which has no line there). Behind
-    it, among the runbook's "What stays behind" (each in its list): the rollback tags
+    it, as the runbook's "What stays behind" lists: the rollback tags
     and the journal's database copies of the updates done are no longer removed by rule
     7 (remove them by hand a week after each op); `updates.json` loses its runs, the
     missing-or-stopped dates and Plex's `VERSION` note at its next check (its

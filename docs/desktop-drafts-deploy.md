@@ -401,7 +401,7 @@ Once Firefox is accepted, two sets of copies can go, and this deploy's stay:
   if docker image inspect lumi:before-d27 >/dev/null 2>&1; then docker rmi lumi:before-d27; else echo "no lumi:before-d27"; fi
   [ -d /root/d27-backup ] && rm -rf /root/d27-backup && echo "d27-backup removed" || echo "no /root/d27-backup"
   ```
-- **This deploy's copies** stay, each half until its own next deploy: the programs' (`*.bak-dd32`, and in `/root/dd32-backup` the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32` and `/root/dd32-backup/lumi-*`) until the next deploy of Lumi. Until then, the rollback below is the way back. (Removed Dec 10, both halves and the folder, after container updates' Phase 1 deploy had updated Bazarr and Prowlarr and run its first nightly check; Lumi's half had outlived Lumi's deploy or deploys after #78 (it was at #81). This rollback can't run now.)
+- **This deploy's copies** stay, each half until its own next deploy: the programs' (`*.bak-dd32`, and in `/root/dd32-backup` the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32` and `/root/dd32-backup/lumi-*`) until the next deploy of Lumi. Until then, the rollback below is the way back. (Removed Dec 10, both halves and the folder, after container updates' Phase 1 deploy had updated Bazarr and Prowlarr and run its first nightly check; Lumi's half was still there then; Lumi was at #81 when checked, and whether a Lumi deploy ran before the removal isn't recorded. This rollback can't run now.)
 
 ## Rollback
 

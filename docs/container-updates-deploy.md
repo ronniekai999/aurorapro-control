@@ -1,6 +1,6 @@
 # Container updates, Phase 1 on the server: the Store's engine and page (steps 1.2 to 1.4)
 
-**Run Dec 8, 2026** (installed 22:46 Indianapolis, Dec 9 03:46 UTC, from 28389f0): Bazarr and Prowlarr updated `done`, and the first nightly check ran at 03:17 Indianapolis on Dec 9. Desktop drafts 3.2's copies were removed Dec 10. Section 9, the plumbing entries' first updates, hasn't run yet; nor has rule 7's first removal (step 13, at Dec 16's nightly check). Steps 0.2 to 0.6 run again before section 8's or 9's next update, with the `docs/nosuid-mounts.md` check and a look at Homepage's tile and Uptime Kuma: their outputs from Dec 8 weren't sent back. This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go (1.1 went earlier with desktop drafts 3.2), then runs the first updates: Bazarr, one media app, and later each plumbing entry's first update from the command line.
+**Run Dec 8, 2026** (installed 22:46 Indianapolis, Dec 9 03:46 UTC, from 28389f0; both from the engine unit's last start and the archive's commit, neither program's hash read): Bazarr and Prowlarr updated `done`, and the first nightly check ran at 03:17 Indianapolis on Dec 9. Desktop drafts 3.2's copies were removed Dec 10. Section 9, the plumbing entries' first updates, hasn't run yet; nor has rule 7's first removal (step 13, at Dec 16's nightly check). Steps 0.2 to 0.6 run again before section 8's or 9's next update, with the `docs/nosuid-mounts.md` check and a look at Homepage's tile and Uptime Kuma: their outputs from Dec 8 weren't sent back. This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go (1.1 went earlier with desktop drafts 3.2), then runs the first updates: Bazarr, one media app, and later each plumbing entry's updates from the command line (section 9) until one of each has ended `done`.
 
 Use green `main` after the final merges of #51 and #54. #55 brought in earlier versions of both steps. The final #51 protects the operator's recovery commands, and the final #54 protects Caddy during put-back. Step 0.0 checks that the source contains both follow-ups.
 
@@ -650,7 +650,7 @@ Update each as it reads `update`, one at a time, with `aurora-store updates appl
 - **Speedtest Tracker:** its probe also asks Laravel whether a migration is still to run, as its install does.
 - **Seerr:** updates only with its settings folder under `APPDATA` (step 0.4).
 - **An installed draft:** copies its whole settings folder, refused above 2 GiB. A desktop's is copied without its `.cache`.
-- **Caddy, Tinyauth and wg-easy:** the first update of each is step 9's.
+- **Caddy, Tinyauth and wg-easy:** their updates are step 9's until one update of each has ended `done`.
 
 **Update all** (`aurora-store updates apply --all`) updates every entry that reads `update`, one after another: the Store's apps, the media apps, monitoring, then Caddy, Tinyauth and wg-easy last. It stops at the first that doesn't end `done` (put back, when it can be). Use it only once each of Caddy, Tinyauth and wg-easy has had a first update by hand (step 9) that ended `done`, or while none of them reads `update`: Update all would run them unattended (implementer's choice; neither the engine nor the page enforces it). How it reads:
 - It lists the entries it will send, names the `failed last time` ones it leaves out, and asks `Update these N?`.
@@ -826,7 +826,7 @@ By entry:
 - **Caddy:** hold apply-settings until the intended Caddyfile has been validated with the Compose mounts and environment that will actually be applied. The running container checks only its current mounts and environment. Apply-settings records a warning after recreating Caddy, so its final state cannot serve as the preflight.
 - **Plex on `VERSION: latest`:** its start downloads Plex's newest version, with nothing copied (1.2b's lows, item 4).
 - **wg-easy:** the VPN drops for a moment: use the session that doesn't go through it.
-- **Caddy and Tinyauth:** the guard checks, and Tinyauth's page check, run as warnings. Until #60's deploy (Tinyauth's health path), Phase 1's engine asks a path the live Tinyauth answers `404`: hold Tinyauth's apply-settings (it would keep the Store page closed through its 10-minute wait), and expect a spurious "Tinyauth didn't answer" warning at the end of Caddy's.
+- **Caddy and Tinyauth:** the guard checks, and Tinyauth's page check, run as warnings. Until #60's deploy (Tinyauth's health path), Phase 1's engine asks a path the live Tinyauth answers `404`: hold both apply-settings. Tinyauth's would keep the Store page closed through its 10-minute wait. Caddy's guard checks stop at that 404, before they ask any guarded path, so nothing would check that Caddy's sites still ask for Tinyauth's login.
 
 ### 11.2 `settings changed` while its tag also moved
 
@@ -914,7 +914,7 @@ Send me what steps 0 to 7 and 13 printed. Then I record the deploy:
 - The first updates, and anything steps 0.3 to 0.6 held.
 - The removals below, once you've run them.
 
-Once this deploy is done (Bazarr and one media app updated, and the nightly check run), the copies desktop drafts 3.2's deploy kept can go. Its programs' half stays only until the next deploy of the Store's programs, which this is. Lumi's half was due at the next Lumi deploy (PR #79, Dec 7), so it may already be gone. (Dec 10: all of it was still there, Lumi's half too, and was removed by the block below: the programs' copies, `lumi:before-dd32`, five `lumi-*` entries, then the folder.) Each half separately, never the whole folder at once:
+Once this deploy is done (Bazarr and one media app updated, and the nightly check run), the copies desktop drafts 3.2's deploy kept can go. Its programs' half stays only until the next deploy of the Store's programs, which this is. Lumi's half was due at the next Lumi deploy (PR #79, Dec 7), so it may already be gone. (Dec 10: the block below removed the programs' copies, `lumi:before-dd32` and five `lumi-*` entries, then the folder; what each `lumi-*` entry was is from desktop drafts 3.2's runbook, not read.) Each half separately, never the whole folder at once:
 ```
 rm /usr/local/sbin/aurora-store.bak-dd32 /usr/local/sbin/aurora-store-page.bak-dd32 && rm -r /root/dd32-backup/src.before && rm /root/dd32-backup/programs.sha256 /root/dd32-backup/install.sh.before && echo "dd32's programs' copies removed"
 if docker image inspect lumi:before-dd32 >/dev/null 2>&1; then docker rmi lumi:before-dd32; else echo "no lumi:before-dd32"; fi
@@ -958,6 +958,7 @@ cp -a /root/u14-backup/src.before "$source/src"
 cp -p /root/u14-backup/install.sh.before "$source/install.sh"
 cmp -s "$source/src/deploy/install.sh" "$source/install.sh"
 systemctl stop aurora-store-page.socket aurora-store-page.service aurora-store.service
+systemctl reset-failed aurora-store-page.socket aurora-store-page.service aurora-store.service 2>/dev/null || true
 for unit in aurora-store-page.socket aurora-store-page.service aurora-store.service; do
   [ "$(systemctl show -p ActiveState --value "$unit")" = inactive ]
 done
