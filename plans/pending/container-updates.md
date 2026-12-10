@@ -1074,8 +1074,8 @@ apply-settings takes it: tag the running image back onto its reference by hand, 
 apply-settings, then update), and that an engine
 start with an update to put back runs that put-back's probes (up to 10 minutes) before it
 serves, so meanwhile the page and Lumi read the engine as not answering. It also says:
-never run `stack update`, `setup.sh` or `stack install` while a Store op runs or one is
-`rollback_failed`; while an update is `rollback_failed` after a failed restore, its files
+never run `stack update`, `setup.sh`, `stack install` or `stack remove` while a Store op
+runs or one is `rollback_failed`, or an Update all run is open; while an update is `rollback_failed` after a failed restore, its files
 are half restored and its tag is where the passes left it (the new image until a pass has
 retagged it, the old one after), so never start it by hand (run
 `aurora-store recover`); when a put-back's probe failed but the old version is up, `recover`
@@ -1208,5 +1208,5 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); ships with the next deploy of the Store's programs |
 | 2.2 tile count | planned |
 | 3.1 proposer routes | planned |
-| 3.2 Lumi's tools and card | planned |
+| 3.2 Lumi's tools and card | planned (Lumi's read-only `store.updates`, which reads the cached list, is already live since Lumi #80) |
 | Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0: Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come, Caddy's and Tinyauth's after Tinyauth's health path fix (#60) is deployed. The Updates tab's and Lumi's deploys planned |

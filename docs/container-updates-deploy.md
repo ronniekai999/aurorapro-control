@@ -652,7 +652,7 @@ Update each as it reads `update`, one at a time, with `aurora-store updates appl
 - **An installed draft:** copies its whole settings folder, refused above 2 GiB. A desktop's is copied without its `.cache`.
 - **Caddy, Tinyauth and wg-easy:** the first update of each is step 9's.
 
-**Update all** (`aurora-store updates apply --all`) updates every entry that reads `update`, one after another: the Store's apps, the media apps, monitoring, then Caddy, Tinyauth and wg-easy last. It stops at the first that doesn't end `done` (put back, when it can be). Use it only once each of Caddy, Tinyauth and wg-easy has had its first update by hand (step 9), or while none of them reads `update`: Update all would run them unattended (implementer's choice). How it reads:
+**Update all** (`aurora-store updates apply --all`) updates every entry that reads `update`, one after another: the Store's apps, the media apps, monitoring, then Caddy, Tinyauth and wg-easy last. It stops at the first that doesn't end `done` (put back, when it can be). Use it only once each of Caddy, Tinyauth and wg-easy has had a first update by hand (step 9) that ended `done`, or while none of them reads `update`: Update all would run them unattended (implementer's choice; neither the engine nor the page enforces it). How it reads:
 - It lists the entries it will send, names the `failed last time` ones it leaves out, and asks `Update these N?`.
 - Then `run: <run id>`, each entry's journal and log as it runs, and its outcome:
   - `done`;
@@ -664,7 +664,7 @@ Update each as it reads `update`, one at a time, with `aurora-store updates appl
 - It exits non-zero when the run stopped.
 - The run holds the Store from start to end: no install, Check now or recover meanwhile, and that night's check is skipped if it's running at 03:17 (the list's note says so after).
 
-**Whether an Update all run is under way** (for `docs/nosuid-mounts.md`'s step 1, a reboot, or anything that restarts Docker):
+**Whether an Update all run is under way** (for a reboot, or anything that restarts Docker; `docs/nosuid-mounts.md`'s step 1 has a line of its own):
 ```
 store_idle
 ```
@@ -672,7 +672,7 @@ The running Update all count is `0` when no run is open. If a run remains open w
 
 ## 9. Plumbing's first updates: Caddy, Tinyauth and wg-easy
 
-The first update of each is run from the command line, each on its own, not by Update all, the page or Lumi (the plan's Phase 4). For each:
+Each update of these three is run from the command line, each on its own, not by Update all, the page or Lumi (the plan's Phase 4), until one of it has ended `done`: one that was put back is run by hand again. For each:
 - **A second root SSH session, logged in before you start and kept open until it's done,** is the way back in. For wg-easy, it must be one that doesn't run through the VPN (from the LAN, or the host's console).
 - **Run step 0.6's block first,** and run it again after. Its codes, `Tinyauth login` four times, and `caddy validate: exit 0` must still hold.
 - **Don't use the Store page meanwhile.** Updating Caddy or Tinyauth drops its connection for a moment, and Tinyauth asks for a login again; the op runs on.
@@ -931,7 +931,7 @@ This deploy's copies stay until the next deploy of the Store's programs: `*.bak-
 
 It puts back desktop drafts 3.2's engine and page (`.bak-u14`): container updates 1.1's check, and no update. Use it if a step above says to, or later to go back while the copies remain, and only while no later deploy of the Store's programs has run. Run its steps in order.
 
-**R1. Lumi's update card, once it exists.** Phase 3 gives Lumi an update card. If it has one by then, turn it off first (step 3.2's lines in `lumi.yaml`). An older engine can't take its presses. Until then there's nothing to do. Lumi's read of the cached update list (#53) is answered `403` by the older engine, which is harmless.
+**R1. Lumi's update card, once it exists.** Phase 3 gives Lumi an update card. If it has one by then, turn it off first (step 3.2's lines in `lumi.yaml`). An older engine can't take its presses. Until then there's nothing to do. Lumi's read of the cached update list (#53) is answered `403` by the older engine: its `store.updates` tool (live since Lumi #80) errors, and nothing else is affected.
 
 **R2. Nothing open.** Keep the current engine in place until its operations are finished. It understands update rollbacks, apply-settings and Update all journal entries that the old engine cannot safely finish. Keep other operators out of the Store during rollback. In a new shell, define `store_idle` from step 0.1 first.
 ```
@@ -1003,5 +1003,6 @@ It stops the page's socket, the page and the engine, puts the programs back, and
 - **Every update already done stays.** The apps run their new images: a rollback of the programs puts back no update.
 - **The update ops in the journal.** The older page names them "Install" in Activity (1.2c is what names them), and its engine reads them as ended ops. Harmless.
 - **The rollback tags and the journal's copies.** The older engine's clean-up doesn't know them. A week after each op ended, remove them by hand, as section 10.5 says for an abandoned op. `docker image ls aurora-store/rollback --format '{{.Tag}}'` lists the tags.
-- **`updates.json`.** The older engine reads it, and its next check rewrites it without the runs and the missing-or-stopped dates. It keeps the `failed last time` marks (desktop drafts 3.2's engine has them), but not 1.2b's re-offer of a fixed image for a failed one.
-- **The proposer's cached update list:** answered `403`.
+- **`updates.json`.** The older engine reads it, and its next check rewrites it without the runs, the missing-or-stopped dates and Plex's `VERSION` note. It keeps the `failed last time` marks (desktop drafts 3.2's engine has them), but not 1.2b's re-offer of a fixed image for a failed one.
+- **The proposer's cached update list:** answered `403`, so Lumi's `store.updates` tool (live since Lumi #80) errors until this deploy's engine is back.
+- **#57's refusal of a draft name of hex digits alone** lapses: the older engine takes such a name.
