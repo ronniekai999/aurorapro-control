@@ -15,7 +15,7 @@ After it, Phase 1's runbook (`docs/container-updates-deploy.md`) section 9 runs:
 - **At a quiet time, away from 03:17 Indianapolis time.** Step 3 restarts the engine and the page. A restart waits for a running check, and cuts its downloads short.
 - **Don't use the Store page until step 4.**
 - **If a check doesn't match, stop there and send me what it printed.** Every step can be run again.
-- **Nothing here prints a secret.** Commands print names, states, codes, counts, op ids and the commit. This runbook's blocks read only the `DOMAIN` line from `.env`, and don't print it; Phase 1's steps 0.3 and 0.4, run again in section 5, also read `APPDATA` and `COMPOSE_PROFILES`: 0.4 prints the `APPDATA` path, which is no secret, and neither prints `COMPOSE_PROFILES`. `aurora-store status` isn't used.
+- **Nothing here prints a secret.** Commands print names, states, codes, counts, paths, op ids and the commit. This runbook's own blocks read only the `DOMAIN` line from `.env`; install.sh (step 3) also reads `DASH_HOST` and `APPDATA` and prints the Store page's host, as at every deploy; Phase 1's steps 0.3 and 0.4, run again in section 5, also read `APPDATA` and `COMPOSE_PROFILES`: 0.4 prints the `APPDATA` path, which is no secret, and neither prints `COMPOSE_PROFILES`. `aurora-store status` isn't used.
 
 ## 0. Before
 
@@ -126,7 +126,7 @@ It prints:
 - **`1` or more, `0`, `0`, then `1` or more:** the live engine and page are Phase 1's (the last count is a word only Phase 1's page and later have). On a second try after step 3: `1` or more four times, this deploy's are live.
 - **`2`:** the record of the live programs, written once, only while Phase 1's are live. Step 2 and the rollback check against it.
 - **`2`:** Phase 1's copies of desktop drafts 3.2's programs (`*.bak-u14`). They stay until this deploy is accepted ("Afterwards"). `0` (gone already) is fine too: they're the way back only to the engine before Phase 1's.
-- **`checked <date> <time> (asked by the schedule)`**, or `(asked by a person)` after an `aurora-store updates check`: either is fine.
+- **`checked <date> <time> (asked by the schedule)`**, or `(asked by a person)` after an `aurora-store updates check`: either is fine. `a check is running (since …)` instead: a check is under way; wait a few minutes and run the block again.
 
 ### 0.2 Versions
 
@@ -143,6 +143,8 @@ Put the archive at `/root/aurorapro-control-src-u21.tar.gz`. The block asks for 
 (
 set -eu -o pipefail
 archive=/root/aurorapro-control-src-u21.tar.gz
+cd /opt/mediastack/store
+rm -rf src.new
 read -r -p 'Enter the published 64-character SHA-256: ' expected
 [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo 'FAIL: not a SHA-256' >&2; exit 1; }
 read -r -p 'Enter the published 40-character commit: ' commit
@@ -157,8 +159,6 @@ t.next()
 print(t.pax_headers.get("comment", ""))' "$archive")
 [ "$archived" = "$commit" ] || { echo "FAIL: the archive is of another commit" >&2; exit 1; }
 echo "the archive is of $commit"
-cd /opt/mediastack/store
-rm -rf src.new
 mkdir src.new
 tar -xzf "$archive" -C src.new --strip-components=1
 grep -c '"/api/healthz"' src.new/store/engine/plumbing.go
@@ -172,10 +172,11 @@ install_script=install.sh
 if [ -e /root/u21-backup/install.sh.before ]; then install_script=/root/u21-backup/install.sh.before; fi
 cmp -s "$install_script" "$old/deploy/install.sh" || { echo 'FAIL: install.sh differs from its source' >&2; exit 1; }
 echo "install.sh baseline matches its source"
+printf '%s\n' "$commit" > src.new/.u21-verified
 )
 ```
 
-It prints `OK`, `aurorapro-control`, `the archive is of <the commit>`, `1` and `1` or more (the fix and the Updates tab are in the source), `deploy files and stack same` and `install.sh baseline matches its source`. A line that starts `FAIL`, or a block that ends before the last line: stop and send it.
+It prints `OK`, `aurorapro-control`, `the archive is of <the commit>`, `1` and `1` or more (the fix and the Updates tab are in the source), `deploy files and stack same` and `install.sh baseline matches its source`. A line that starts `FAIL`, or a block that ends before the last line: stop and send it. Only a run that gets to the end marks the source as checked (`src.new/.u21-verified`, written last); steps 2 and 3 refuse a source without that mark, and every run of this block starts by removing `src.new`.
 
 ## 2. Back up
 
@@ -185,7 +186,7 @@ Run it on every try; a second try keeps the first try's copies, which are from b
 set -eu -o pipefail
 cd /opt/mediastack/store
 store_idle
-test -d src.new
+[ -s src.new/.u21-verified ] || { echo 'FAIL: the source is not checked: run step 1 again' >&2; exit 1; }
 backup=/root/u21-backup
 stage=$(mktemp -d "$backup/.stage.XXXXXX")
 if [ ! -e "$backup/install.sh.before" ]; then
@@ -242,7 +243,7 @@ As at Phase 1's step 3: `install.sh` puts the new engine in place and restarts i
 set -eu
 cd /opt/mediastack/store
 store_idle
-grep -q '"/api/healthz"' src/store/engine/plumbing.go || { echo 'FAIL: the source is not this release: run steps 1 and 2 again' >&2; exit 1; }
+[ -s src/.u21-verified ] && grep -q '"/api/healthz"' src/store/engine/plumbing.go || { echo 'FAIL: the source is not this release: run steps 1 and 2 again' >&2; exit 1; }
 ls -1 /var/lib/aurora-store/journal | LC_ALL=C sort | tail -1 > /root/u21-backup/newest-op.before
 cat /root/u21-backup/newest-op.before
 cp src/deploy/install.sh .
@@ -337,8 +338,12 @@ Send me what steps 0 to 4 printed. I record the deploy in CLAUDE.md's `server/` 
 
 Once this deploy is accepted (step 4's tab read as above, and a nightly check run on its engine, with section 6's dates), Phase 1's copies of desktop drafts 3.2's programs can go. They're the way back only to the engine before Phase 1's, which this deploy's own copies replace:
 ```
-rm /usr/local/sbin/aurora-store.bak-u14 /usr/local/sbin/aurora-store-page.bak-u14 && rm -r /root/u14-backup && echo "u14's copies removed"
+rm -f /usr/local/sbin/aurora-store.bak-u14 /usr/local/sbin/aurora-store-page.bak-u14
+rm -rf /root/u14-backup
+ls /usr/local/sbin/*.bak-u14 /root/u14-backup 2>/dev/null | wc -l
 ```
+
+It prints `0`: both copies and the folder are gone.
 
 This deploy's copies stay until the next deploy of the Store's programs: `*.bak-u21`, and in `/root/u21-backup` the sha256s, `src.before`, `install.sh.before` and `updates.json.before`. Until then, the rollback below is the way back.
 
@@ -407,7 +412,7 @@ echo "$recover"
 [ "$recover" -ge 1 ] || { echo 'FAIL: the restored engine is not Phase 1'"'"'s' >&2; exit 1; }
 grep -ac '/updates/apply-all' /usr/local/sbin/aurora-store-page || [ "$?" = 1 ]
 D=$(grep -m1 '^DOMAIN=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
-code=$(curl -q -s -o /dev/null -m 10 -w '%{http_code}' --unix-socket /var/lib/aurora-store-page/sock/page.sock "http://store.$D/")
+code=$(curl -q -s -o /dev/null -m 10 -w '%{http_code}' --unix-socket /var/lib/aurora-store-page/sock/page.sock "http://store.$D/" || true)
 echo "$code"
 [ "$code" = 403 ] || { echo 'FAIL: the restored Store page did not reject a request without an identity' >&2; exit 1; }
 rm -r -- "$programs" "$source"
