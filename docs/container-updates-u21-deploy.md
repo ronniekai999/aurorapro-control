@@ -1,6 +1,6 @@
 # Container updates on the server: Tinyauth's health path and the Updates tab (u21)
 
-**Not run yet.** Written Dec 10, 2026 (Ronnie's call that day: a small deploy of `main`, not waiting for step 2.2's tile). It deploys the Store's engine and page from `main` at this runbook's PR merge (#60), which carries:
+**Not run yet.** Written Dec 10, 2026 (Ronnie's call that day: a small deploy of `main`, not waiting for step 2.2's tile). It deploys the Store's engine and page from `main` once this runbook's PR (#60) has merged (at #60's merge, or at #59's, the docs-only record, if that lands after it), which carries:
 - **Tinyauth's health path** (`/api/healthz`, Tinyauth's from v4 on). Phase 1's engine asks v3's `/api/healthcheck`, which the live v5.2.0 answers `404`, so Caddy's and Tinyauth's first updates (Phase 1's runbook, section 9) are refused until this is live.
 - **Step 2.1, the Updates tab** (#58): the list on the Store page, Check now, Update, Update all and a run's page.
 
@@ -8,14 +8,14 @@ Nothing else changes: step 0.0 checks that #58 and #60 are the only merges since
 
 After it, Phase 1's runbook (`docs/container-updates-deploy.md`) section 9 runs: Caddy's first update now, and Tinyauth's and wg-easy's once each first reads `update` (section 5 below).
 
-**Run each of Caddy's, Tinyauth's and wg-easy's updates by hand from the command line (section 9) until one of them has ended `done`:** never by that entry's Update or Try again on the new tab, by Lumi (once Phase 3 gives it an update card), or by Update all. Until all three have had theirs, use Update all (the tab's, or `aurora-store updates apply --all`) only while none of the three reads `update`. Update all would run their first updates unattended, without section 9's second session. Neither the engine nor the page enforces this yet (a guard is to follow); the rule does.
+**Caddy's, Tinyauth's and wg-easy's updates are each run by hand from the command line (section 9) until one update of that entry has ended `done` (one that was put back doesn't count):** never by that entry's Update or Try again on the new tab, by Lumi (once Phase 3 gives it an update card), or by Update all. Until each of the three has had one, use Update all (the tab's, or `aurora-store updates apply --all`) only while none of the three reads `update`. Update all would run their first updates unattended, without section 9's second session. Neither the engine nor the page enforces this yet (a guard is to follow); the rule does.
 
 **How to run it:**
 - **As root, in bash, inside `tmux` or `screen`, with Python 3 available** (`store_idle` and step 1 use it). A dropped SSH session in the middle of a step would leave it half done.
 - **At a quiet time, away from 03:17 Indianapolis time.** Step 3 restarts the engine and the page. A restart waits for a running check, and cuts its downloads short.
 - **Don't use the Store page until step 4.**
 - **If a check doesn't match, stop there and send me what it printed.** Every step can be run again.
-- **Nothing here prints a secret.** Commands print names, states, codes, counts, op ids and the commit. Only the `DOMAIN` line is read from `.env`, and it isn't printed. `aurora-store status` isn't used.
+- **Nothing here prints a secret.** Commands print names, states, codes, counts, op ids and the commit. This runbook's blocks read only the `DOMAIN` line from `.env`, and don't print it; Phase 1's steps 0.3 and 0.4, run again in section 5, also read `APPDATA` and `COMPOSE_PROFILES`, and print neither. `aurora-store status` isn't used.
 
 ## 0. Before
 
@@ -30,12 +30,12 @@ release=$(git rev-parse --verify origin/main)
 for pr in 56 58 60; do
   merge=$(git log --first-parent --format=%H --grep "^Merge pull request #$pr " -1 "$release")
   if [ -z "$merge" ]; then echo "FAIL: missing PR #$pr on main" >&2; exit 1; fi
-  git show -s --format='%h %s' "$merge"
+  echo "$(git show -s --format='%h %s' "$merge") (head $(git rev-parse --short=7 "$merge^2"))"
 done
 git grep -q '"/api/healthz"' "$release" -- store/engine/plumbing.go ||
   { echo 'FAIL: the Tinyauth health fix is not on main' >&2; exit 1; }
 while read -r commit subject; do
-  git diff --quiet "$commit^1" "$commit" -- store cmd deploy server go.mod go.sum Dockerfile && continue
+  git diff --quiet "$commit^1" "$commit" -- store cmd deploy server go.mod go.sum Dockerfile .dockerignore && continue
   case "$subject" in
     "Merge pull request #58 "*|"Merge pull request #60 "*) ;;
     *) echo "FAIL: $subject changes the programs" >&2; exit 1 ;;
@@ -48,7 +48,7 @@ echo 'deploy and server as at 235fa19'
 git log --format='%H %s' -1 "$release"
 )
 ```
-It prints the merge lines of #56, #58 and #60, `programs: only #58 and #60 since the live engine`, `deploy and server as at 235fa19`, and the commit I name with the archive.
+It prints the merge lines of #56, #58 and #60, each with its PR's head: #58's must be `4292ef2` and #60's the head its last review read (a later push to the branch would ship unreviewed code). Then `programs: only #58 and #60 since the live engine`, `deploy and server as at 235fa19`, and the commit I name with the archive.
 
 Then, on that commit, both CI jobs are green, `real-docker` included. I send `aurorapro-control-src-u21.tar.gz` (a `git archive --format=tar.gz --prefix=aurorapro-control/` of that commit), its full SHA-256 and the commit's full id.
 
@@ -228,6 +228,8 @@ echo "the new source is in place"
 
 It prints `store_idle`'s three counts (`0` open, `0` running), `… backed up` (or `… kept from before`) twice, `OK` twice (the copies match step 0.1's record), `1` or more then `0` (the copies are Phase 1's programs), `install.sh.before is the old source's`, `700 root` and `the new source is in place`.
 
+If step 3 won't follow in the same sitting, put the source back with step 3's put-back block (under its "Before `== the engine`"), so that a later `install.sh` can't deploy this release without these checks; to go on later, start again at step 0.1.
+
 ## 3. Install
 
 As at Phase 1's step 3: `install.sh` puts the new engine in place and restarts it, then the page. With nothing open, the engine's restart puts nothing back and starts in seconds.
@@ -300,14 +302,14 @@ It prints:
 
 Then, in a browser, on the Store page (after Tinyauth's login):
 - **The Updates tab** is in the top bar. It lists the four groups with each entry's state and its reason, and the last check's time with "Nightly".
-- **No dates yet:** an entry with a candidate reads "Date unavailable" for its images (one with none shows "—"), and no "too big" mark shows, until this engine writes them: at its first nightly check, or for one entry at its apply-settings. Phase 1's engine wrote none. Section 6 checks them the morning after.
+- **No dates yet:** each image an entry runs or has waiting reads "Date unavailable" ("—" where there's no image, such as an entry with no candidate), and no "too big" mark shows, until this engine writes them: at its first nightly check, or for one entry at its apply-settings. Phase 1's engine wrote none. Section 6 checks them the morning after.
 - **Caddy** reads `update` with an Update button. **Don't press it**: its first update is section 5, by hand. The same holds for Tinyauth and wg-easy if they read `update`, and for Update all while any of the three does.
 - **Activity** lists the old ops, Bazarr's and Prowlarr's updates named as updates.
 - **Don't press Check now** until Caddy's first update is done (section 6 says when).
 
 ## 5. Phase 1's section 9
 
-Run `docs/container-updates-deploy.md` section 9 as written, each entry on its own, from the command line, with its second root SSH session and step 0.6's block before and after. First run Phase 1's steps 0.2 to 0.6 once more (their Dec 8 outputs weren't sent back): they change nothing, and their holds apply. Step 0.6's block now asks `/api/healthz` and must print `tinyauth: 200`.
+Run `docs/container-updates-deploy.md` section 9 as written, each entry on its own, from the command line, with its second root SSH session and step 0.6's block before and after. First run Phase 1's steps 0.2 to 0.6 once more (their Dec 8 outputs weren't sent back): they change nothing, and their holds apply. Also run the `docs/nosuid-mounts.md` check and look at Homepage's tile and Uptime Kuma, which Phase 1's steps 6 and 7 asked for and weren't sent back either. After each update below, two minutes on, run the `docs/nosuid-mounts.md` check again: the update made new containers. Step 0.6's block now asks `/api/healthz` and must print `tinyauth: 200`.
 - **9.1 Caddy: now.** It read `update` on Dec 10.
 - **9.2 Tinyauth and 9.3 wg-easy: when each first reads `update`.** Neither has a candidate yet: `aurora-store updates apply tinyauth` would only answer that it reads `current`, so there's nothing to apply. Look each morning (`aurora-store updates | awk '$1 == "tinyauth" || $1 == "wg-easy"'`) and run its section then. Until each has had one that ended `done`, the rule at the top holds; one put back is run by hand again.
 - **9.4 the monitoring entries:** as Phase 1's step 8 says, when each reads `update`.
@@ -315,7 +317,7 @@ Run `docs/container-updates-deploy.md` section 9 as written, each entry on its o
 ## 6. The page's own buttons, live
 
 Phase 2's "Verified when" asks for Check now, one Update and Update all from the page on the server (and step 2.2's tile count, which ships later). This deploy's page sends its first writes here, after Caddy's update:
-- **Update:** the next media app or Store app that reads `update`, from its Update button. The op's page follows it to `done`, and Activity names it from the Store page.
+- **Update:** the next media app or Store app that reads `update`, from its Update button, with Phase 1's step 8 notes for that entry. The op's page follows it to `done`, and Activity names it from the Store page. Two minutes on, run the `docs/nosuid-mounts.md` check: the update made a new container.
 - **Check now:** once, after that update. The tab shows "Manual" with the new time, and a second press within 15 minutes is greyed with its wait.
 - **Update all:** the first morning two or more entries read `update` and none of Caddy, Tinyauth and wg-easy does. Its run's page lists each entry's outcome.
 - **The morning after the first nightly check on this engine:** the dates show (days in Indianapolis time) on the entries Docker could date, and the header reads "Nightly".
@@ -335,7 +337,7 @@ This deploy's copies stay until the next deploy of the Store's programs: `*.bak-
 
 ## Rollback
 
-It puts back Phase 1's engine and page (`.bak-u21`). Updates still work, except Caddy's and Tinyauth's: the restored engine asks Tinyauth's old health path again, so it refuses both (rule 4.1, before anything changes). The page has no Updates tab. **After a rollback, don't run section 9.1 or 9.2**: Phase 1's step 0.6 block asks `/api/healthz` and would print `tinyauth: 200`, but the restored engine asks the old path. Run its steps in order, only while no later deploy of the Store's programs has run.
+It puts back Phase 1's engine and page (`.bak-u21`). Updates still work, except Caddy's and Tinyauth's: the restored engine asks Tinyauth's old health path again, so it refuses both (rule 4.1, before anything changes). Hold Tinyauth's apply-settings again too (it has no probe first, so it would keep the Store page closed through its 10-minute wait), and expect a misleading Tinyauth warning at the end of Caddy's. The page has no Updates tab. **After a rollback, don't run section 9.1 or 9.2**: Phase 1's step 0.6 block asks `/api/healthz` and would print `tinyauth: 200`, but the restored engine asks the old path. Run its steps in order, only while no later deploy of the Store's programs has run.
 
 **R1. Lumi.** Nothing: Lumi has no update card yet, and its read of the cached list is answered by Phase 1's engine as by this one.
 
@@ -367,6 +369,7 @@ cp -p /root/u21-backup/install.sh.before "$source/install.sh"
 cmp -s "$source/src/deploy/install.sh" "$source/install.sh" ||
   { echo 'FAIL: install.sh.before is not the old source'"'"'s' >&2; exit 1; }
 systemctl stop aurora-store-page.socket aurora-store-page.service aurora-store.service
+systemctl reset-failed aurora-store-page.socket aurora-store-page.service aurora-store.service 2>/dev/null || true
 for unit in aurora-store-page.socket aurora-store-page.service aurora-store.service; do
   [ "$(systemctl show -p ActiveState --value "$unit")" = inactive ] ||
     { echo "FAIL: $unit did not stop" >&2; exit 1; }
