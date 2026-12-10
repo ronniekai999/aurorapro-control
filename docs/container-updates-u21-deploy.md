@@ -8,7 +8,7 @@ Nothing else changes: step 0.0 checks that #58 and #60 are the only merges since
 
 After it, Phase 1's runbook (`docs/container-updates-deploy.md`) section 9 runs: Caddy's first update now, and Tinyauth's and wg-easy's once each first reads `update` (section 5 below).
 
-**Until each of Caddy, Tinyauth and wg-easy has had its first update by hand from the command line:** never press that entry's Update or Try again on the new tab, and use Update all (the tab's, or `aurora-store updates apply --all`) only while none of the three reads `update`. Update all would run their first updates unattended, without section 9's second session. The engine doesn't enforce this; the rule does.
+**Run each of Caddy's, Tinyauth's and wg-easy's updates by hand from the command line (section 9) until one of them has ended `done`:** never by that entry's Update or Try again on the new tab, by Lumi (once Phase 3 gives it an update card), or by Update all. Until all three have had theirs, use Update all (the tab's, or `aurora-store updates apply --all`) only while none of the three reads `update`. Update all would run their first updates unattended, without section 9's second session. Neither the engine nor the page enforces this yet (a guard is to follow); the rule does.
 
 **How to run it:**
 - **As root, in bash, inside `tmux` or `screen`, with Python 3 available** (`store_idle` and step 1 use it). A dropped SSH session in the middle of a step would leave it half done.
@@ -117,8 +117,6 @@ if [ ! -e /root/u21-backup/programs.sha256 ] && [ "$(grep -ac 'left for recover'
     mv "$t" /root/u21-backup/programs.sha256
 fi
 wc -l < /root/u21-backup/programs.sha256
-[ -e /root/u21-backup/newest-op.before ] || ls -1 /var/lib/aurora-store/journal | LC_ALL=C sort | tail -1 > /root/u21-backup/newest-op.before
-cat /root/u21-backup/newest-op.before
 ls /usr/local/sbin/aurora-store.bak-u14 /usr/local/sbin/aurora-store-page.bak-u14 2>/dev/null | wc -l
 aurora-store updates | head -1
 ```
@@ -126,9 +124,8 @@ aurora-store updates | head -1
 It prints:
 - **`1` or more, then `0`, then `0`:** the live engine and page are Phase 1's. On a second try after step 3: `1` or more three times, this deploy's are live.
 - **`2`:** the record of the live programs, written once, only while Phase 1's are live. Step 2 and the rollback check against it.
-- **The newest op's id:** step 4 checks that no op starts between here and the engine's restart.
 - **`2`:** Phase 1's copies of desktop drafts 3.2's programs (`*.bak-u14`). They stay until this deploy is accepted ("Afterwards").
-- **`checked <date> <time> (asked by the schedule)`.**
+- **`checked <date> <time> (asked by the schedule)`**, or `(asked by a person)` after an `aurora-store updates check`: either is fine.
 
 ### 0.2 Versions
 
@@ -239,6 +236,8 @@ As at Phase 1's step 3: `install.sh` puts the new engine in place and restarts i
 set -eu
 cd /opt/mediastack/store
 store_idle
+ls -1 /var/lib/aurora-store/journal | LC_ALL=C sort | tail -1 > /root/u21-backup/newest-op.before
+cat /root/u21-backup/newest-op.before
 cp src/deploy/install.sh .
 env -u PAGE_NAMES_FILE -u PAGE_ASK_NAMES SRC="$PWD/src" STACK_DIR=/opt/mediastack bash install.sh
 grep -ac '/api/healthz' /usr/local/sbin/aurora-store
@@ -246,7 +245,7 @@ grep -ac '/updates/apply-all' /usr/local/sbin/aurora-store-page
 )
 ```
 
-It asks nothing. Among its lines, check for:
+It prints `store_idle`'s counts and the newest op's id (step 4 checks that no op starts between here and the engine's restart), then install.sh's lines. It asks nothing. Among its lines, check for:
 - the units `unchanged`;
 - `aurora-store is running`;
 - `aurora-store-page is running`, `no name: 403` and `an allowed name: 200, with the catalog from the engine`;
@@ -277,7 +276,7 @@ To go on later, start again at step 0.1.
 for unit in aurora-store.service aurora-store-page.socket aurora-store-page.service; do
   systemctl is-active "$unit" || break
 done
-[ "$(ls -1 /var/lib/aurora-store/journal | LC_ALL=C sort | tail -1)" = "$(cat /root/u21-backup/newest-op.before)" ] && echo "no op since step 0" || echo "AN OP since step 0"
+[ "$(ls -1 /var/lib/aurora-store/journal | LC_ALL=C sort | tail -1)" = "$(cat /root/u21-backup/newest-op.before)" ] && echo "no op since step 3" || echo "AN OP since step 3"
 store_idle
 aurora-store activity >/dev/null && echo "activity reads"
 runuser -u aurora-store-propose -- curl -q -s -o /dev/null -w '%{http_code}\n' -m 10 --unix-socket /run/aurora-store-propose/propose.sock http://store/v1/updates
@@ -290,27 +289,27 @@ aurora-store updates | head -1
 
 It prints:
 - **`active`** three times.
-- **`no op since step 0`.** `AN OP since step 0`: stop and send `aurora-store activity | head -3`.
+- **`no op since step 3`.** `AN OP since step 3`: stop and send `aurora-store activity | head -3`.
 - **`0` open operations and running Update all runs.**
 - **`activity reads`.** An error instead (the engine not answering) is a stop.
 - **`200`:** Lumi's read of the cached list.
 - **`200`:** the tile. A `503` means the page's Tinyauth check is off: send it.
 - **`mcp-store check`'s two `OK` lines.**
 - **`tinyauth: 200`.**
-- **`checked <date> <time> (asked by the schedule)`:** Phase 1's engine's last check, read by the new one.
+- **`checked <date> <time> (asked by the schedule)`** (or `asked by a person`): Phase 1's engine's last check, read by the new one.
 
 Then, in a browser, on the Store page (after Tinyauth's login):
 - **The Updates tab** is in the top bar. It lists the four groups with each entry's state and its reason, and the last check's time with "Nightly".
-- **Every entry's dates read "Date unavailable"** (and no "too big" mark shows) until the first nightly check on this engine: only a check writes them, and Phase 1's didn't. Step 6 checks them the morning after.
+- **No dates yet:** an entry with a candidate reads "Date unavailable" for its images (one with none shows "—"), and no "too big" mark shows, until this engine writes them: at its first nightly check, or for one entry at its apply-settings. Phase 1's engine wrote none. Section 6 checks them the morning after.
 - **Caddy** reads `update` with an Update button. **Don't press it**: its first update is section 5, by hand. The same holds for Tinyauth and wg-easy if they read `update`, and for Update all while any of the three does.
 - **Activity** lists the old ops, Bazarr's and Prowlarr's updates named as updates.
 - **Don't press Check now** until Caddy's first update is done (section 6 says when).
 
 ## 5. Phase 1's section 9
 
-Run `docs/container-updates-deploy.md` section 9 as written, each entry on its own, from the command line, with its second root SSH session and step 0.6's block before and after. That block now asks `/api/healthz` and must print `tinyauth: 200`.
-- **9.1 Caddy: now.** It reads `update` (the Dec 9 check found a candidate).
-- **9.2 Tinyauth and 9.3 wg-easy: when each first reads `update`.** Neither has a candidate yet: `aurora-store updates apply tinyauth` would only answer that the last check found no update. Look each morning (`aurora-store updates | awk '$1 == "tinyauth" || $1 == "wg-easy"'`) and run its section then. Until both have had theirs, the rule at the top holds.
+Run `docs/container-updates-deploy.md` section 9 as written, each entry on its own, from the command line, with its second root SSH session and step 0.6's block before and after. First run Phase 1's steps 0.2 to 0.6 once more (their Dec 8 outputs weren't sent back): they change nothing, and their holds apply. Step 0.6's block now asks `/api/healthz` and must print `tinyauth: 200`.
+- **9.1 Caddy: now.** It read `update` on Dec 10.
+- **9.2 Tinyauth and 9.3 wg-easy: when each first reads `update`.** Neither has a candidate yet: `aurora-store updates apply tinyauth` would only answer that it reads `current`, so there's nothing to apply. Look each morning (`aurora-store updates | awk '$1 == "tinyauth" || $1 == "wg-easy"'`) and run its section then. Until each has had one that ended `done`, the rule at the top holds; one put back is run by hand again.
 - **9.4 the monitoring entries:** as Phase 1's step 8 says, when each reads `update`.
 
 ## 6. The page's own buttons, live
@@ -340,17 +339,19 @@ It puts back Phase 1's engine and page (`.bak-u21`). Updates still work, except 
 
 **R1. Lumi.** Nothing: Lumi has no update card yet, and its read of the cached list is answered by Phase 1's engine as by this one.
 
-**R2. Nothing open.** Keep this engine in place until its operations are finished.
+**R2. Nothing open.** Keep this engine in place until its operations are finished. In a new shell, define `store_idle` from step 0.1 first.
 ```
 store_idle; echo "exit $?"
 ```
 - **Open operations and running Update all runs each `0`, and `exit 0`:** go on.
+- **`store_idle: command not found`:** define it (step 0.1) and run R2 again.
 - **Any open work, `FAIL` or `exit 1`:** stop. Let a run finish, or recover an op with this engine (Phase 1's section 10), then run R2 again.
 
 **R3. The programs.** The block stops at the first failed check. It verifies both copies and stages the old source before stopping the services, and checks the journal again after they've stopped, before replacing anything.
 ```
 (
 set -eu -o pipefail
+type store_idle >/dev/null 2>&1 || { echo 'FAIL: define store_idle (step 0.1) first' >&2; exit 1; }
 store_idle
 programs=$(mktemp -d /usr/local/sbin/.u21-rollback.XXXXXX)
 cd /opt/mediastack/store
