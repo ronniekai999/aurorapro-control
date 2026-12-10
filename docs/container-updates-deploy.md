@@ -933,7 +933,7 @@ It puts back desktop drafts 3.2's engine and page (`.bak-u14`): container update
 
 **R1. Lumi's update card, once it exists.** Phase 3 gives Lumi an update card. If it has one by then, turn it off first (step 3.2's lines in `lumi.yaml`). An older engine can't take its presses. Until then there's nothing to do. Lumi's read of the cached update list (#53) is answered `403` by the older engine, which is harmless.
 
-**R2. Nothing open.** Keep the current engine in place until its operations are finished. It understands update rollbacks, apply-settings and Update all journal entries that the old engine cannot safely finish. Keep other operators out of the Store during rollback.
+**R2. Nothing open.** Keep the current engine in place until its operations are finished. It understands update rollbacks, apply-settings and Update all journal entries that the old engine cannot safely finish. Keep other operators out of the Store during rollback. In a new shell, define `store_idle` from step 0.1 first.
 ```
 store_idle
 ```

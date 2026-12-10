@@ -748,8 +748,8 @@ Done Dec 7, 2026. The plan's PR (#43) merged as its approval after seven reviews
   since #78 (it was at #81) hadn't taken Lumi's half: it was still there then. This
   deploy's rollback can't run now.)
 - The deploy needed no second try, so four of the five lows from #46's last runbook
-  review (each about a second try) close, on the 3.2 ClickUp task. The fifth stays open
-  (below): this deploy's copies of `install.sh` (`install.sh.before`,
+  review (each about a second try) close, on the 3.2 ClickUp task. The fifth stayed open
+  until Dec 10 (below): this deploy's copies of `install.sh` (`install.sh.before`,
   `lumi-install.sh.before`), which a rollback puts back, were taken with a plain `cp -p`
   and never compared.
 - The morning after (Dec 7, with no desktop installed): the check read `asked by the

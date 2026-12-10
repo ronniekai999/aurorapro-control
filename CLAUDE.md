@@ -44,8 +44,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   ships with the next deploy of the Store's programs. Each of Caddy, Tinyauth and
   wg-easy has its first update by hand from the command line (section 9), never by the
   page's Update or Try again (once 2.1 is live), by Lumi (Phase 3) or by Update all
-  (`aurora-store updates apply --all`, or the page's): until all three have had theirs,
-  Update all runs only while none of them reads `update`.
+  (`aurora-store updates apply --all`, or the page's): until each has had one that ended
+  `done`, Update all runs only while none of them reads `update` (Caddy does since Dec
+  9's check). Section 9 waits for Tinyauth's health path fix (#60): Phase 1's engine
+  asks v3's `/api/healthcheck`, which the live v5.2.0 answers 404, so it refuses
+  Caddy's and Tinyauth's updates before anything changes.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -779,21 +782,26 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   with desktop drafts (1.1, 1.2, 3.1) and container updates 1.1, whose nightly check first
   ran on its own at 03:17 Indianapolis on Dec 7, and Lumi at #78's merge. Dec 8, 22:46
   Indianapolis (Dec 9, 03:46 UTC): container updates' Phase 1, from `main` at #56's merge
-  (28389f0), with `stack`, the units, the page's route and tile and the proposer's user
-  unchanged: the engine and page with steps 1.2 to 1.4 (1.2b, 1.2c, 1.3) and #52, #53
-  (the proposer's cached update list) and #57 (no draft name of hex digits alone).
+  (28389f0): the engine and page with steps 1.2 to 1.4 (1.2b, 1.2c, 1.3) and #52, #53
+  (the proposer's cached update list) and #57 (no draft name of hex digits alone), with
+  `stack`, the units, the page's route and tile and the proposer's user unchanged (from
+  the source: `deploy/` and `server/` at 28389f0 are as at 235fa19; install.sh's own
+  lines weren't sent back).
   Bazarr (the Store app, 22:49) and Prowlarr (the media app, 22:58) updated from the
   command line, both `done`, and its first nightly check ran on its own at 03:17
   Indianapolis on Dec 9; the plumbing entries' first updates (the runbook's section 9)
   haven't run yet. The deploy's outputs (steps 0 to 7) weren't sent back: what's known
   was read back on the server on Dec 10 (the archive's commit, the engine's start, the
-  activity, the list's header, the candidates and rollback tags), so what steps 0.2 to
-  0.6 printed or held, its "Information only" items and steps 6 and 7's checks by hand
-  (the new versions, Homepage's tile, Uptime Kuma, Prowlarr's indexer test, the
-  `docs/nosuid-mounts.md` check after the two recreated containers) aren't recorded, and
-  Bazarr and Prowlarr were updated without anyone looking at those holds. Steps 0.2 to
-  0.6 change nothing: they run again before section 8's or 9's next update. Lumi was already at #81's merge (deployed before,
-  checked Dec 8, 23:12 Indianapolis), unchanged by it. The live
+  activity, the list's header, the candidates and rollback tags; the page's program
+  wasn't read back), so what steps 0.2 to 0.6 printed or held, its "Information only"
+  items, steps 3 to 5's lines (install.sh's checks, step 4's answers and `mcp-store
+  check`, step 5's list) and steps 6 and 7's checks by hand (the new versions,
+  Homepage's tile, Uptime Kuma, Prowlarr's indexer test, the `docs/nosuid-mounts.md`
+  check after the two recreated containers) aren't recorded, and Bazarr and Prowlarr
+  were updated without those holds being reviewed. Steps 0.2 to 0.6 change nothing:
+  they run again before section 8's or 9's next update. Lumi was at its master #81
+  (c90de56) when Ronnie checked it on the server; this deploy doesn't change Lumi, and
+  when it reached #81 isn't recorded here. The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
   the stack's README and `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -930,11 +938,13 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     until the next deploy of the Store's programs, which takes its own first. That engine
     can't put an update back or finish an apply-settings: run no rollback while an
     `update` op is running or `rollback_failed`, an `apply_settings` op is running, or an
-    Update all run is open (the runbook's `store_idle`, which `aurora-store activity`
-    can't show: a run has no line there). Behind it, among the runbook's "What stays
+    Update all run is open (check with the runbook's `store_idle`, defined in its step
+    0.1: `aurora-store activity` can't show a run, which has no line there). Behind it,
+    among the runbook's "What stays
     behind": the rollback tags and the journal's database copies of the updates done are
     no longer removed by rule 7 (remove them by hand a week after each op);
-    `updates.json` loses its runs and the missing-or-stopped dates at its next check (its
+    `updates.json` loses its runs, the missing-or-stopped dates and Plex's `VERSION`
+    note at its next check (its
     failed-last-time marks stay: that engine keeps them), and 1.2b's re-offer of a fixed
     image lapses; the older page names the update ops "Install" in Activity; Lumi's read
     of the cached update list gets `403`, so its `store.updates` tool errors; and #57's
@@ -946,7 +956,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     `apply_settings` op is running (an engine from before container updates 1.2 can't
     put an update back, and one from before 1.2b can't finish an apply-settings: its
     `settings_up` undo is unknown to it, so it ends `rollback_failed` and locks the
-    Store; check it before every deploy of the programs too). Then
+    Store; check it before every deploy of the programs too), and no Update all run is
+    open (`store_idle`). Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and

@@ -1066,7 +1066,7 @@ the check and no update op, so that deploy needs no probes, and 1.2 merges only 
 first real update is a Store app (Bazarr), then one media app. Each plumbing
 entry's first update is run from the server's command line (`aurora-store updates apply`),
 with a root SSH session kept open as the way back in (for wg-easy, one that doesn't run
-through the VPN), before the page or Lumi is used for it. The runbook also says what a
+through the VPN), before the page, Lumi or Update all is used for it. The runbook also says what a
 compose upgrade does (rule 3: the dry-run guard refuses until its lines are added, and every
 entry may read `settings changed`), how to bring a `split` pair level, how to free an entry
 that reads `settings changed` while its tag has also moved (neither an update nor
@@ -1209,4 +1209,4 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 2.2 tile count | planned |
 | 3.1 proposer routes | planned |
 | 3.2 Lumi's tools and card | planned |
-| Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0: Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come. The Updates tab's and Lumi's deploys planned |
+| Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0: Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come, Caddy's and Tinyauth's after Tinyauth's health path fix (#60) is deployed. The Updates tab's and Lumi's deploys planned |
