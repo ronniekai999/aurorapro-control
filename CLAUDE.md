@@ -41,18 +41,19 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   #51 and #54 safety follow-ups), with one backup of the programs (`.bak-u14`) and one
   runbook (`docs/container-updates-deploy.md`, whose section 9, the plumbing entries'
   first updates, hasn't run yet). Step 2.1 (#58, the Updates tab) merged after it and
-  ships with the next deploy of the Store's programs. Run each of Caddy's, Tinyauth's
-  and wg-easy's updates by hand from the command line (section 9) until one of them has
-  ended `done`: never by the page's Update or Try again (once 2.1 is live), Lumi (Phase
-  3) or Update all (`aurora-store updates apply --all`, or the page's). Until all three
-  have had theirs, run Update all only while none of them reads `update` (Caddy did on
-  Dec 10). Neither the engine nor the page enforces this (a guard is to follow, in
-  ClickUp). Caddy's and Tinyauth's first updates wait for Tinyauth's health path fix
-  (#60): Phase 1's engine asks v3's `/api/healthcheck`, which the live v5.2.0 answered
-  404 at step 0.6's probe on Dec 10, so by its code it refuses both before anything
-  changes; hold Tinyauth's apply-settings until then too (it has no probe first, and
-  would keep the Store page closed through its 10-minute wait). wg-easy has no
-  candidate yet.
+  ships with the next deploy of the Store's programs. Caddy's, Tinyauth's and wg-easy's
+  updates are each run by hand from the command line (section 9) until one update of
+  that entry has ended `done` (one that was put back doesn't count): never by the page's
+  Update or Try again (once 2.1 is live), Lumi (Phase 3) or Update all (`aurora-store
+  updates apply --all`, or the page's). Until each of the three has had one, run Update
+  all only while none of them reads `update` (Caddy did on Dec 10). Neither the engine
+  nor the page enforces this (a guard is to follow, in ClickUp). Caddy's and Tinyauth's
+  first updates wait for #60's deploy, which fixes Tinyauth's health path: Phase 1's
+  engine asks v3's `/api/healthcheck`, which the live v5.2.0 answered 404 at step 0.6's
+  probe on Dec 10, so by its code it refuses both before anything changes; hold
+  Tinyauth's apply-settings until then too (it has no probe first, and would keep the
+  Store page closed through its 10-minute wait; the runbook's section 11.1 says so).
+  Tinyauth and wg-easy have no candidate yet.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -493,7 +494,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   `rollback_failed` or abandoned. Files a put-back set aside stay until someone removes
   them. `stack update`, `setup.sh`, `stack install` and `stack remove` take no Store
   lock: never run them while a Store op runs or one is `rollback_failed`, or an Update
-  all run is open (`store_idle`). CI's `real-docker` job runs the
+  all run is open (`store_idle`, container updates' runbook step 0.1). CI's
+  `real-docker` job runs the
   scenarios against real Docker: the server's 29.10.1 (Docker's static binaries, by
   their published sha256, in place of the runner's own under its systemd units, the
   job checking the daemon's version and its containerd's and runc's) on the
@@ -799,8 +801,9 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   was read back on the server on Dec 10 (the archive's commit, the engine's start, the
   activity, the list's header, Caddy reading `update`, the candidates and rollback tags,
   `/root/u14-backup`'s six entries and the `.bak-u14` copies, and that the page has no
-  `/updates/apply-all`; neither program's hash was read, so their contents are the
-  source's at 28389f0), so what steps 0.2 to 0.6 printed or held, its "Information only"
+  `/updates/apply-all`; neither program's hash was read, so that they were built from
+  28389f0 is inferred from the archive's commit, and 22:46 is the engine unit's last
+  start), so what steps 0.2 to 0.6 printed or held, its "Information only"
   items, steps 3 to 5's lines (install.sh's checks, step 4's answers and `mcp-store
   check`, step 5's list) and steps 6 and 7's checks by hand (the new versions,
   Homepage's tile, Uptime Kuma, Prowlarr's indexer test, the `docs/nosuid-mounts.md`
@@ -910,6 +913,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     place, so a run that's under way never reads a mix of old and new text. `stack` is
     deployed by `deploy/install.sh`, which does that and refuses a live copy it doesn't
     know (`deploy/stack.known.sha256`).
+  - Before any step below that recreates a container (`docker compose up -d`, a
+    `--force-recreate`), check the Store is idle with `store_idle` (container updates'
+    runbook, step 0.1): no op open or `rollback_failed`, no Update all run open. A
+    recreate mid-update makes its put-back stop the app and end `rollback_failed`.
   - The Caddyfile: `cp` over the existing file (it's bind-mounted as one file, so a new
     file isn't seen), validate, then reload as for route files. Its admin API is a
     socket inside the container (`admin unix//run/caddy-admin.sock`), so a change to
@@ -953,9 +960,10 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     and the journal's database copies of the updates done are no longer removed by rule
     7 (remove them by hand a week after each op); `updates.json` loses its runs, the
     missing-or-stopped dates and Plex's `VERSION` note at its next check (its
-    failed-last-time marks stay: that engine keeps them), and 1.2b's re-offer of a fixed
-    image lapses; the older page names the update ops "Install" in Activity; Lumi's read
-    of the cached update list gets `403`, so its `store.updates` tool errors; and #57's
+    failed-last-time marks stay: that engine keeps them), and 1.2b's re-offer (while the
+    app's tag names the failed image) and its week-old candidates' removal lapse; the
+    older page names the update ops "Install" in Activity; Lumi's read
+    of the cached update list gets `403`, so its `store.updates` (when on) errors; and #57's
     refusal of a draft name of hex digits alone lapses.
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
     recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
@@ -964,8 +972,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     `apply_settings` op is running (an engine from before container updates 1.2 can't
     put an update back, and one from before 1.2b can't finish an apply-settings: its
     `settings_up` undo is unknown to it, so it ends `rollback_failed` and locks the
-    Store; check it before every deploy of the programs too), and no Update all run is
-    open (`store_idle`). Then
+    Store), and no Update all run is open (`store_idle`); check all three before every
+    deploy of the programs too. Then
     check no operation is running or waiting to be put back (`aurora-store activity`;
     an older engine can't finish or put back an op a newer one started), stop the page's
     socket, the page and the engine, copy each program back through a `.new` file and
