@@ -1,16 +1,21 @@
 # Container updates on the server: Tinyauth's health path and the Updates tab (u21)
 
-**Not run yet.** Written Dec 10, 2026 (Ronnie's call that day: a small deploy of `main`, not waiting for step 2.2's tile). It deploys the Store's engine and page from `main` at this runbook's PR merge, which carries:
+**Not run yet.** Written Dec 10, 2026 (Ronnie's call that day: a small deploy of `main`, not waiting for step 2.2's tile). It deploys the Store's engine and page from `main` at this runbook's PR merge (#60), which carries:
 - **Tinyauth's health path** (`/api/healthz`, Tinyauth's from v4 on). Phase 1's engine asks v3's `/api/healthcheck`, which the live v5.2.0 answers `404`, so Caddy's and Tinyauth's first updates (Phase 1's runbook, section 9) are refused until this is live.
 - **Step 2.1, the Updates tab** (#58): the list on the Store page, Check now, Update, Update all and a run's page.
 
-Nothing else changes: `install.sh`, the units, the page's route and tile, `stack` and the proposer's user are as at desktop drafts 3.2's deploy (235fa19), as they were for Phase 1's. Lumi is unchanged. Step 2.2's tile count ships later, with its own deploy.
+Nothing else changes: step 0.0 checks that #58 and #60 are the only merges since the live engine's (`28389f0`, #56's merge) that change a program, and that `install.sh`, the units, the page's route and tile, `stack` and the proposer's user are as at desktop drafts 3.2's deploy (`235fa19`), as they were for Phase 1's. Lumi is unchanged. Step 2.2's tile count ships later, with its own deploy.
 
-After it, Phase 1's runbook (`docs/container-updates-deploy.md`) section 9 runs as written: Caddy, Tinyauth, wg-easy and the monitoring entries' first updates, each by hand from the command line.
+After it, Phase 1's runbook (`docs/container-updates-deploy.md`) section 9 runs: Caddy's first update now, and Tinyauth's and wg-easy's once each first reads `update` (section 5 below).
 
-**Until each of Caddy, Tinyauth and wg-easy has had its first update by hand, don't press their Update buttons on the new tab, and don't use Update all** (the tab's or `aurora-store updates apply --all`) while any of them reads `update`: Update all would run their first updates unattended.
+**Until each of Caddy, Tinyauth and wg-easy has had its first update by hand from the command line:** never press that entry's Update or Try again on the new tab, and use Update all (the tab's, or `aurora-store updates apply --all`) only while none of the three reads `update`. Update all would run their first updates unattended, without section 9's second session. The engine doesn't enforce this; the rule does.
 
-Run every step as root, in one Bash session, unless a step says otherwise.
+**How to run it:**
+- **As root, in bash, inside `tmux` or `screen`, with Python 3 available** (`store_idle` and step 1 use it). A dropped SSH session in the middle of a step would leave it half done.
+- **At a quiet time, away from 03:17 Indianapolis time.** Step 3 restarts the engine and the page. A restart waits for a running check, and cuts its downloads short.
+- **Don't use the Store page until step 4.**
+- **If a check doesn't match, stop there and send me what it printed.** Every step can be run again.
+- **Nothing here prints a secret.** Commands print names, states, codes, counts, op ids and the commit. Only the `DOMAIN` line is read from `.env`, and it isn't printed. `aurora-store status` isn't used.
 
 ## 0. Before
 
@@ -22,26 +27,85 @@ In a clean checkout of aurorapro-control:
 set -eu
 git fetch origin
 release=$(git rev-parse --verify origin/main)
-for pr in 56 58; do
+for pr in 56 58 60; do
   merge=$(git log --first-parent --format=%H --grep "^Merge pull request #$pr " -1 "$release")
   if [ -z "$merge" ]; then echo "FAIL: missing PR #$pr on main" >&2; exit 1; fi
   git show -s --format='%h %s' "$merge"
 done
 git grep -q '"/api/healthz"' "$release" -- store/engine/plumbing.go ||
   { echo 'FAIL: the Tinyauth health fix is not on main' >&2; exit 1; }
+while read -r commit subject; do
+  git diff --quiet "$commit^1" "$commit" -- store cmd deploy server go.mod go.sum Dockerfile && continue
+  case "$subject" in
+    "Merge pull request #58 "*|"Merge pull request #60 "*) ;;
+    *) echo "FAIL: $subject changes the programs" >&2; exit 1 ;;
+  esac
+done < <(git log --first-parent --format='%H %s' "28389f0741289ba96b953a6d80a6fe2d1dc5cef6..$release")
+echo 'programs: only #58 and #60 since the live engine'
 git diff --quiet 235fa19 "$release" -- deploy server ||
   { echo 'FAIL: deploy or server changes since 235fa19' >&2; exit 1; }
 echo 'deploy and server as at 235fa19'
 git log --format='%H %s' -1 "$release"
 )
 ```
-Then, on that commit, both CI jobs are green, `real-docker` included. I send the archive and its SHA-256 with the commit.
+It prints the merge lines of #56, #58 and #60, `programs: only #58 and #60 since the live engine`, `deploy and server as at 235fa19`, and the commit I name with the archive.
+
+Then, on that commit, both CI jobs are green, `real-docker` included. I send `aurorapro-control-src-u21.tar.gz` (a `git archive --format=tar.gz --prefix=aurorapro-control/` of that commit), its full SHA-256 and the commit's full id.
 
 ### 0.1 The state
 
-Define `store_idle` exactly as Phase 1's runbook step 0.1 does (`docs/container-updates-deploy.md`), in this session. Then:
+Define this check in the root Bash session (the same as Phase 1's runbook step 0.1). Steps 2, 3, 4 and the rollback use it. It reads the journal and the runs, stops on a malformed or unreadable record, and prints only counts.
 ```
-store_idle
+store_idle() {
+  python3 - /var/lib/aurora-store "${1:-}" <<'PYTHON'
+import json
+import stat
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+before_deploy = sys.argv[2] == "before-deploy"
+try:
+    ops = []
+    for folder in (root / "journal").iterdir():
+        if not stat.S_ISDIR(folder.lstat().st_mode):
+            continue
+        try:
+            ops.append(json.loads((folder / "op.json").read_text()))
+        except FileNotFoundError:
+            continue  # An op with no saved record has nothing to undo.
+    try:
+        updates = json.loads((root / "updates.json").read_text())
+    except FileNotFoundError:
+        updates = {}  # An engine that has never checked has no cache.
+    if any(op["state"] not in {"running", "rollback_failed", "done", "rolled_back", "abandoned"}
+           for op in ops):
+        raise ValueError()
+    runs = updates.get("runs", [])
+    if not isinstance(runs, list) or any(
+            run["state"] not in {"running", "done", "stopped"} for run in runs):
+        raise ValueError()
+    opened = sum(op["state"] in {"running", "rollback_failed"} for op in ops)
+    updated = sum(op["kind"] in {"update", "apply_settings"} for op in ops)
+    running = sum(run["state"] == "running" for run in runs)
+except (OSError, AttributeError, KeyError, ValueError, TypeError):
+    sys.exit("FAIL: the Store journal or update cache could not be read")
+print(f"Open operations: {opened}")
+print(f"Recorded updates or apply-settings operations: {updated}")
+print(f"Running Update all runs: {running}")
+sys.exit(int(bool(opened or running or (before_deploy and updated))))
+PYTHON
+}
+```
+
+Then, on its own:
+```
+store_idle; echo "exit $?"
+```
+It prints `Open operations: 0`, the recorded updates (Phase 1's so far, Bazarr's and Prowlarr's at least: any number is fine), `Running Update all runs: 0` and `exit 0`. Anything else (open work, `FAIL`, or `exit 1`): stop, and send it.
+
+Only then:
+```
 install -d -m 0700 /root/u21-backup
 [ -e /root/u21-backup/started ] || date '+%F %T' > /root/u21-backup/started
 grep -ac 'left for recover' /usr/local/sbin/aurora-store; grep -ac '/api/healthz' /usr/local/sbin/aurora-store
@@ -60,10 +124,9 @@ aurora-store updates | head -1
 ```
 
 It prints:
-- **`Open operations: 0` and `Running Update all runs: 0`.** The recorded count is Phase 1's updates so far (Bazarr's and Prowlarr's at least): any number is fine. Exit status 1 (open work, or an error): stop, and send it.
 - **`1` or more, then `0`, then `0`:** the live engine and page are Phase 1's. On a second try after step 3: `1` or more three times, this deploy's are live.
 - **`2`:** the record of the live programs, written once, only while Phase 1's are live. Step 2 and the rollback check against it.
-- **The newest op's id:** step 4 checks no op starts between here and the engine's restart.
+- **The newest op's id:** step 4 checks that no op starts between here and the engine's restart.
 - **`2`:** Phase 1's copies of desktop drafts 3.2's programs (`*.bak-u14`). They stay until this deploy is accepted ("Afterwards").
 - **`checked <date> <time> (asked by the schedule)`.**
 
@@ -77,18 +140,25 @@ docker compose version --short
 
 ## 1. The source
 
-I send `aurorapro-control-src-u21.tar.gz`, a `git archive --prefix=aurorapro-control/` of step 0.0's commit, with the commit and its full SHA-256.
+Put the archive at `/root/aurorapro-control-src-u21.tar.gz`. The block asks for the SHA-256 and the commit I sent, and checks the archive against both.
 ```
 (
 set -eu -o pipefail
 archive=/root/aurorapro-control-src-u21.tar.gz
 read -r -p 'Enter the published 64-character SHA-256: ' expected
-[[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+[[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo 'FAIL: not a SHA-256' >&2; exit 1; }
+read -r -p 'Enter the published 40-character commit: ' commit
+[[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo 'FAIL: not a commit id' >&2; exit 1; }
 printf '%s  %s\n' "$expected" "$archive" | sha256sum --strict -c -
 prefix=$(tar -tzf "$archive" | cut -d/ -f1 | sort -u)
-[ "$prefix" = aurorapro-control ]
+[ "$prefix" = aurorapro-control ] || { echo 'FAIL: the archive has another folder' >&2; exit 1; }
 echo "$prefix"
-gzip -dc "$archive" | git get-tar-commit-id
+archived=$(python3 -I -c 'import sys, tarfile
+t = tarfile.open(sys.argv[1], "r:gz")
+t.next()
+print(t.pax_headers.get("comment", ""))' "$archive")
+[ "$archived" = "$commit" ] || { echo "FAIL: the archive is of another commit" >&2; exit 1; }
+echo "the archive is of $commit"
 cd /opt/mediastack/store
 rm -rf src.new
 mkdir src.new
@@ -97,17 +167,21 @@ grep -c '"/api/healthz"' src.new/store/engine/plumbing.go
 grep -c 'apply-all' src.new/store/page/page.go
 old=src
 if [ -e /root/u21-backup/src.before ]; then old=/root/u21-backup/src.before; fi
-diff -rq "$old/deploy" src.new/deploy >/dev/null
-cmp -s "$old/server/stack" src.new/server/stack
+diff -rq "$old/deploy" src.new/deploy >/dev/null || { echo 'FAIL: deploy/ differs from the live source' >&2; exit 1; }
+cmp -s "$old/server/stack" src.new/server/stack || { echo 'FAIL: stack differs from the live source' >&2; exit 1; }
 echo "deploy files and stack same"
+install_script=install.sh
+if [ -e /root/u21-backup/install.sh.before ]; then install_script=/root/u21-backup/install.sh.before; fi
+cmp -s "$install_script" "$old/deploy/install.sh" || { echo 'FAIL: install.sh differs from its source' >&2; exit 1; }
+echo "install.sh baseline matches its source"
 )
 ```
 
-It prints `OK`, `aurorapro-control`, the commit's full id (the one I named), `1` and `1` or more (the fix and the Updates tab are in the source), and `deploy files and stack same`.
+It prints `OK`, `aurorapro-control`, `the archive is of <the commit>`, `1` and `1` or more (the fix and the Updates tab are in the source), `deploy files and stack same` and `install.sh baseline matches its source`. A line that starts `FAIL`, or a block that ends before the last line: stop and send it.
 
 ## 2. Back up
 
-Run it on every try; a second try keeps the first try's copies.
+Run it on every try; a second try keeps the first try's copies, which are from before this deploy, and puts the new source in place again.
 ```
 (
 set -eu -o pipefail
@@ -155,11 +229,11 @@ echo "the new source is in place"
 )
 ```
 
-It prints `… backed up` (or `… kept from before`) twice, `OK` twice, `1` or more then `0` (the copies are Phase 1's programs), `install.sh.before is the old source's`, `700 root` and `the new source is in place`.
+It prints `store_idle`'s three counts (`0` open, `0` running), `… backed up` (or `… kept from before`) twice, `OK` twice (the copies match step 0.1's record), `1` or more then `0` (the copies are Phase 1's programs), `install.sh.before is the old source's`, `700 root` and `the new source is in place`.
 
 ## 3. Install
 
-As at Phase 1's step 3: with nothing open, the engine's restart puts nothing back and starts in seconds.
+As at Phase 1's step 3: `install.sh` puts the new engine in place and restarts it, then the page. With nothing open, the engine's restart puts nothing back and starts in seconds.
 ```
 (
 set -eu
@@ -172,9 +246,30 @@ grep -ac '/updates/apply-all' /usr/local/sbin/aurora-store-page
 )
 ```
 
-Among its lines, as at Phase 1's step 3: the units, `store.caddy`, `stack` and the tile `unchanged`; `aurora-store is running`; `aurora-store-page is running` with `no name: 403` and `an allowed name: 200, with the catalog from the engine`; `the proposer's socket answers the proposer only`; `Done.`. Then `1` or more, twice: the new engine and page are live.
+It asks nothing. Among its lines, check for:
+- the units `unchanged`;
+- `aurora-store is running`;
+- `aurora-store-page is running`, `no name: 403` and `an allowed name: 200, with the catalog from the engine`;
+- `/opt/mediastack/caddy-apps/store.caddy unchanged`;
+- `/opt/mediastack/stack unchanged`;
+- the Store tile `unchanged`;
+- under `== the catalog`, the installed apps, `on`;
+- `the proposer's socket answers the proposer only`;
+- `Done.`
 
-A `FAIL` line: stop and send it. Before `== the engine`, only the source and `install.sh` were replaced: put them back as Phase 1's step 3 says, with `u21` for `u14` and `/api/healthz` for `left for recover` in its test (`= 0` means the old engine is still live). Under `== the engine` or later: roll back (R2, then R3).
+Its `WARN couldn't read Tinyauth's user list` line, if it prints one, is the same as at the earlier deploys. Then `1` or more, twice: the new engine and page are live.
+
+If it stops with a `FAIL` line, don't go on, and send it to me:
+- **Before `== the engine`:** nothing is replaced but the Store's source and its `install.sh` (steps 2 and 3). Don't roll back. If you stop the deploy there, put the source back, so that a later `install.sh` can't deploy this release without these checks:
+  ```
+  if [ "$(grep -ac '/api/healthz' /usr/local/sbin/aurora-store)" = 0 ]; then
+    cd /opt/mediastack/store && [ -d /root/u21-backup/src.before ] && rm -rf src && cp -a /root/u21-backup/src.before src && cp -p /root/u21-backup/install.sh.before install.sh && echo "the Store's source put back" || echo "the Store's source NOT put back"
+  else echo "this deploy's engine is live: the Store's source stays"; fi
+  ```
+- **Under `== the engine` or later:** roll back (R2, then R3).
+- **Under `== the proposer's socket`, at the very end:** everything else is installed and working. Send it to me before rolling back. Lumi's mcp-store is the only caller there.
+
+To go on later, start again at step 0.1.
 
 ## 4. After the install
 
@@ -193,23 +288,46 @@ echo "tinyauth: $(curl -q -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0
 aurora-store updates | head -1
 ```
 
-It prints `active` three times; `no op since step 0` (`AN OP since step 0`: stop and send `aurora-store activity | head -3`); `0` open operations and running runs; `activity reads`; `200` (Lumi's read of the list); `200` (the tile; a `503` means the page's Tinyauth check is off: send it); `mcp-store check`'s two `OK` lines; `tinyauth: 200`; and the list's header.
+It prints:
+- **`active`** three times.
+- **`no op since step 0`.** `AN OP since step 0`: stop and send `aurora-store activity | head -3`.
+- **`0` open operations and running Update all runs.**
+- **`activity reads`.** An error instead (the engine not answering) is a stop.
+- **`200`:** Lumi's read of the cached list.
+- **`200`:** the tile. A `503` means the page's Tinyauth check is off: send it.
+- **`mcp-store check`'s two `OK` lines.**
+- **`tinyauth: 200`.**
+- **`checked <date> <time> (asked by the schedule)`:** Phase 1's engine's last check, read by the new one.
 
 Then, in a browser, on the Store page (after Tinyauth's login):
-- **The Updates tab** is in the top bar. It lists the four groups with each entry's state, its reason and both images' dates (days in Indianapolis time; "Date unavailable" when Docker couldn't say), and the last check's time with "Nightly" or "Manual".
-- **Caddy** reads `update` with an Update button. **Don't press it**: its first update is Phase 1's section 9.1, by hand. The same holds for Tinyauth and wg-easy if they read `update`, and for Update all while any of them does.
+- **The Updates tab** is in the top bar. It lists the four groups with each entry's state and its reason, and the last check's time with "Nightly".
+- **Every entry's dates read "Date unavailable"** (and no "too big" mark shows) until the first nightly check on this engine: only a check writes them, and Phase 1's didn't. Step 6 checks them the morning after.
+- **Caddy** reads `update` with an Update button. **Don't press it**: its first update is section 5, by hand. The same holds for Tinyauth and wg-easy if they read `update`, and for Update all while any of the three does.
 - **Activity** lists the old ops, Bazarr's and Prowlarr's updates named as updates.
-- Don't press Check now: the nightly check is enough until the first updates are done.
+- **Don't press Check now** until Caddy's first update is done (section 6 says when).
 
 ## 5. Phase 1's section 9
 
-Now run `docs/container-updates-deploy.md` section 9 as written, each entry on its own, by hand: 9.1 Caddy, 9.2 Tinyauth, 9.3 wg-easy (from a session that doesn't run through the VPN), 9.4 the monitoring entries. Its step 0.6 block now asks `/api/healthz` and must print `tinyauth: 200`.
+Run `docs/container-updates-deploy.md` section 9 as written, each entry on its own, from the command line, with its second root SSH session and step 0.6's block before and after. That block now asks `/api/healthz` and must print `tinyauth: 200`.
+- **9.1 Caddy: now.** It reads `update` (the Dec 9 check found a candidate).
+- **9.2 Tinyauth and 9.3 wg-easy: when each first reads `update`.** Neither has a candidate yet: `aurora-store updates apply tinyauth` would only answer that the last check found no update. Look each morning (`aurora-store updates | awk '$1 == "tinyauth" || $1 == "wg-easy"'`) and run its section then. Until both have had theirs, the rule at the top holds.
+- **9.4 the monitoring entries:** as Phase 1's step 8 says, when each reads `update`.
+
+## 6. The page's own buttons, live
+
+Phase 2's "Verified when" asks for Check now, one Update and Update all from the page on the server (and step 2.2's tile count, which ships later). This deploy's page sends its first writes here, after Caddy's update:
+- **Update:** the next media app or Store app that reads `update`, from its Update button. The op's page follows it to `done`, and Activity names it from the Store page.
+- **Check now:** once, after that update. The tab shows "Manual" with the new time, and a second press within 15 minutes is greyed with its wait.
+- **Update all:** the first morning two or more entries read `update` and none of Caddy, Tinyauth and wg-easy does. Its run's page lists each entry's outcome.
+- **The morning after the first nightly check on this engine:** the dates show (days in Indianapolis time) on the entries Docker could date, and the header reads "Nightly".
+
+Send me what each showed (a screenshot without the browser's tab titles is fine). I record it as Phase 2's verification, but for the tile.
 
 ## Afterwards
 
-Send me what steps 0 to 4 printed, and the morning after the first nightly check on this engine, `aurora-store updates | head -2`. I record the deploy in CLAUDE.md's `server/` bullet (the date, the commit, its copies), the plan's Progress, and ClickUp.
+Send me what steps 0 to 4 printed. I record the deploy in CLAUDE.md's `server/` bullet (the date, the commit, its copies), the plan's Progress, and ClickUp, and section 6 as it comes.
 
-Once this deploy is accepted (the Updates tab read as above, and a nightly check run on its engine), Phase 1's copies of desktop drafts 3.2's programs can go. They're the way back only to the engine before Phase 1's, which this deploy's own copies replace:
+Once this deploy is accepted (step 4's tab read as above, and a nightly check run on its engine, with section 6's dates), Phase 1's copies of desktop drafts 3.2's programs can go. They're the way back only to the engine before Phase 1's, which this deploy's own copies replace:
 ```
 rm /usr/local/sbin/aurora-store.bak-u14 /usr/local/sbin/aurora-store-page.bak-u14 && rm -r /root/u14-backup && echo "u14's copies removed"
 ```
@@ -218,20 +336,82 @@ This deploy's copies stay until the next deploy of the Store's programs: `*.bak-
 
 ## Rollback
 
-It puts back Phase 1's engine and page (`.bak-u21`): every update works again, but Tinyauth's health path is v3's again (so Caddy's and Tinyauth's updates refuse), and the page has no Updates tab. Run its steps in order, only while no later deploy of the Store's programs has run.
+It puts back Phase 1's engine and page (`.bak-u21`). Updates still work, except Caddy's and Tinyauth's: the restored engine asks Tinyauth's old health path again, so it refuses both (rule 4.1, before anything changes). The page has no Updates tab. **After a rollback, don't run section 9.1 or 9.2**: Phase 1's step 0.6 block asks `/api/healthz` and would print `tinyauth: 200`, but the restored engine asks the old path. Run its steps in order, only while no later deploy of the Store's programs has run.
 
 **R1. Lumi.** Nothing: Lumi has no update card yet, and its read of the cached list is answered by Phase 1's engine as by this one.
 
-**R2. Nothing open.**
+**R2. Nothing open.** Keep this engine in place until its operations are finished.
 ```
+store_idle; echo "exit $?"
+```
+- **Open operations and running Update all runs each `0`, and `exit 0`:** go on.
+- **Any open work, `FAIL` or `exit 1`:** stop. Let a run finish, or recover an op with this engine (Phase 1's section 10), then run R2 again.
+
+**R3. The programs.** The block stops at the first failed check. It verifies both copies and stages the old source before stopping the services, and checks the journal again after they've stopped, before replacing anything.
+```
+(
+set -eu -o pipefail
 store_idle
+programs=$(mktemp -d /usr/local/sbin/.u21-rollback.XXXXXX)
+cd /opt/mediastack/store
+source=$(mktemp -d "$PWD/.u21-rollback.XXXXXX")
+for f in aurora-store aurora-store-page; do
+  cp -p "/usr/local/sbin/$f.bak-u21" "$programs/$f"
+done
+awk '{sub("^/usr/local/sbin/", "", $2); print $1 "  " $2}' /root/u21-backup/programs.sha256 > "$programs/expected"
+(cd "$programs" && sha256sum aurora-store aurora-store-page | cmp -s expected -) ||
+  { echo 'FAIL: the two rollback programs do not match the baseline' >&2; exit 1; }
+cp -a /root/u21-backup/src.before "$source/src"
+cp -p /root/u21-backup/install.sh.before "$source/install.sh"
+cmp -s "$source/src/deploy/install.sh" "$source/install.sh" ||
+  { echo 'FAIL: install.sh.before is not the old source'"'"'s' >&2; exit 1; }
+systemctl stop aurora-store-page.socket aurora-store-page.service aurora-store.service
+for unit in aurora-store-page.socket aurora-store-page.service aurora-store.service; do
+  [ "$(systemctl show -p ActiveState --value "$unit")" = inactive ] ||
+    { echo "FAIL: $unit did not stop" >&2; exit 1; }
+done
+store_idle
+for f in aurora-store aurora-store-page; do
+  mv -fT "$programs/$f" "/usr/local/sbin/$f"
+  echo "$f put back"
+done
+sha256sum --strict -c /root/u21-backup/programs.sha256
+if [ -e src ]; then mv -T src "$source/src.replaced"; fi
+mv -T "$source/src" src
+mv -fT "$source/install.sh" install.sh
+echo "the Store's source put back"
+systemctl start aurora-store
+SECONDS=0
+while ! aurora-store list >/dev/null 2>&1; do
+  [ "$SECONDS" -lt 60 ] || { echo 'FAIL: the restored engine did not answer' >&2; exit 1; }
+  sleep 1
+done
+systemctl start aurora-store-page.socket aurora-store-page.service
+for unit in aurora-store.service aurora-store-page.socket aurora-store-page.service; do
+  systemctl is-active "$unit"
+done
+grep -ac '/api/healthz' /usr/local/sbin/aurora-store || [ "$?" = 1 ]
+recover=$(grep -ac 'left for recover' /usr/local/sbin/aurora-store || true)
+echo "$recover"
+[ "$recover" -ge 1 ] || { echo 'FAIL: the restored engine is not Phase 1'"'"'s' >&2; exit 1; }
+grep -ac '/updates/apply-all' /usr/local/sbin/aurora-store-page || [ "$?" = 1 ]
+D=$(grep -m1 '^DOMAIN=' /opt/mediastack/.env | cut -d= -f2- | tr -d "\"'")
+code=$(curl -q -s -o /dev/null -m 10 -w '%{http_code}' --unix-socket /var/lib/aurora-store-page/sock/page.sock "http://store.$D/")
+echo "$code"
+[ "$code" = 403 ] || { echo 'FAIL: the restored Store page did not reject a request without an identity' >&2; exit 1; }
+rm -r -- "$programs" "$source"
+)
 ```
-Open operations and running Update all runs each `0`: go on. Any open work or an error: stop, let it finish or recover it with this engine (Phase 1's section 10), then run R2 again.
 
-**R3. The programs.** Phase 1's R3 (`docs/container-updates-deploy.md`, "Rollback"), with:
-- `u21` for `u14` throughout (`.bak-u21`, `/root/u21-backup`, the staging folders' `.u21-rollback.` names);
-- its check of the restored engine, `grep -ac 'left for recover' /usr/local/sbin/aurora-store || [ "$?" = 1 ]` printing `0`, replaced by `grep -ac '/api/healthz' /usr/local/sbin/aurora-store || [ "$?" = 1 ]` printing `0`, and `grep -ac 'left for recover' /usr/local/sbin/aurora-store` printing `1` or more.
+It prints:
+- `store_idle`'s counts twice (`0` open, `0` running);
+- `aurora-store put back` and `aurora-store-page put back`;
+- `OK` for both programs;
+- `the Store's source put back`;
+- `active` three times;
+- `0`, then `1` or more, then `0`: Phase 1's engine and page are live;
+- `403`: the page answers, and refuses a request with no name.
 
-It prints the same lines as Phase 1's R3, with those two counts.
+If the check after the stop finds open work or an unreadable state, it has replaced neither program: keep the page closed, start this deploy's engine (`systemctl start aurora-store`), resolve the work with Phase 1's section 10, and run R2 and R3 again. For another failure between the stop and the start, check the journal and both programs before starting any service. If it fails after the start, check the units and the page's answer before using the Store. The staging folders are left in place on a failure.
 
-**What stays behind Phase 1's engine:** every update done stays; Phase 1's engine reads every op and run this engine wrote, and `updates.json` as it is (the image dates and `too_big` marks are dropped at its next check, which is harmless); a page-started update op reads in Activity as any other.
+**What stays behind Phase 1's engine:** every update done stays; Phase 1's engine reads every op and run this engine wrote, and `updates.json` as it is (its next check drops the image dates and `too_big` marks, which is harmless); a page-started update op reads in Activity as any other, but for who started it.

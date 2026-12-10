@@ -1179,8 +1179,9 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
   `Created`) captured by the real-Docker job on 5.8.1, Dec 7.
 - Step 1.3: Tinyauth v5's health path (on 127.0.0.1:3010): answered Dec 10. It's
   `/api/healthz` (Tinyauth's from v4 on, per its v3 to v4 guide); `/api/healthcheck`,
-  from its older API docs, answered 404 on the live v5.2.0 at Phase 1's section 9,
-  holding Caddy's and Tinyauth's first updates until the fix's deploy.
+  which Tinyauth's API reference still listed on Dec 10, answered 404 on the live v5.2.0
+  in Phase 1's step 0.6 probe before section 9.1, holding Caddy's and Tinyauth's first
+  updates until the fix's deploy (`docs/container-updates-u21-deploy.md`).
 - Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
 - Step 1.3, how Caddy's validate tells a refused config from compose's own errors:
