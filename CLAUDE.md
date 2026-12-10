@@ -41,10 +41,11 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   #51 and #54 safety follow-ups), with one backup of the programs (`.bak-u14`) and one
   runbook (`docs/container-updates-deploy.md`, whose section 9, the plumbing entries'
   first updates, hasn't run yet). Step 2.1 (#58, the Updates tab) merged after it and
-  ships with the next deploy of the Store's programs. Until Caddy, Tinyauth and wg-easy
-  have each had a first update by hand (section 9), no Update all runs while any of them
-  reads `update` (`aurora-store updates apply --all`, or the page's once 2.1 is live): it
-  would run their first updates unattended.
+  ships with the next deploy of the Store's programs. Each of Caddy, Tinyauth and
+  wg-easy has its first update by hand from the command line (section 9), never by the
+  page's Update or Try again (once 2.1 is live), by Lumi (Phase 3) or by Update all
+  (`aurora-store updates apply --all`, or the page's): until all three have had theirs,
+  Update all runs only while none of them reads `update`.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -786,8 +787,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   Indianapolis on Dec 9; the plumbing entries' first updates (the runbook's section 9)
   haven't run yet. The deploy's outputs (steps 0 to 7) weren't sent back: what's known
   was read back on the server on Dec 10 (the archive's commit, the engine's start, the
-  activity, the list's header, the candidates and rollback tags), so what steps 0.3 to
-  0.6 printed or held isn't recorded. Lumi was already at #81's merge (deployed before,
+  activity, the list's header, the candidates and rollback tags), so what steps 0.2 to
+  0.6 printed or held, its "Information only" items and steps 6 and 7's checks by hand
+  (the new versions, Homepage's tile, Uptime Kuma, Prowlarr's indexer test, the
+  `docs/nosuid-mounts.md` check after the two recreated containers) aren't recorded, and
+  Bazarr and Prowlarr were updated without anyone looking at those holds. Steps 0.2 to
+  0.6 change nothing: they run again before section 8's or 9's next update. Lumi was already at #81's merge (deployed before,
   checked Dec 8, 23:12 Indianapolis), unchanged by it. The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
   the stack's README and `docker-compose.override.yml` stay on the server only.
@@ -918,7 +923,7 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     once container updates' Phase 1 had updated Bazarr and Prowlarr and run its first
     nightly check (the programs' half, then `lumi:before-dd32` and the five `lumi-*`
     copies, its `.env` among them, then the folder), so `docs/desktop-drafts-deploy.md`'s
-    rollback can't run now. Container updates' Phase 1 deploy (Dec 9) copied desktop
+    rollback can't run now. Container updates' Phase 1 deploy (Dec 8) copied desktop
     drafts 3.2's programs to `.bak-u14`, with their sha256s, the source, `install.sh` and
     `updates.json` it replaced in `/root/u14-backup`: those are the one rollback to desktop
     drafts 3.2's engine and page (`docs/container-updates-deploy.md`, "Rollback"), kept
@@ -926,11 +931,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     can't put an update back or finish an apply-settings: run no rollback while an
     `update` op is running or `rollback_failed`, an `apply_settings` op is running, or an
     Update all run is open (the runbook's `store_idle`, which `aurora-store activity`
-    can't show: a run has no line there). Behind it (the runbook's "What stays behind"):
-    the rollback tags and the journal's database copies of the updates done are no
-    longer removed by rule 7 (remove them by hand a week after each op), `updates.json`
-    loses its runs and failed-last-time marks at its next check, and #57's refusal of a
-    draft name of hex digits alone lapses.
+    can't show: a run has no line there). Behind it, among the runbook's "What stays
+    behind": the rollback tags and the journal's database copies of the updates done are
+    no longer removed by rule 7 (remove them by hand a week after each op);
+    `updates.json` loses its runs and the missing-or-stopped dates at its next check (its
+    failed-last-time marks stay: that engine keeps them), and 1.2b's re-offer of a fixed
+    image lapses; the older page names the update ops "Install" in Activity; Lumi's read
+    of the cached update list gets `403`, so its `store.updates` tool errors; and #57's
+    refusal of a draft name of hex digits alone lapses.
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
     recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it
