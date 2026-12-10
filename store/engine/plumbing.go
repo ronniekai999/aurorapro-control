@@ -18,11 +18,12 @@ import (
 )
 
 const (
-	// tinyauthHealth is Tinyauth's health path (its API docs:
-	// GET /api/healthcheck), asked on the address the Caddyfile's
-	// forward_auth dials: Tinyauth runs on the host network and publishes
-	// no port.
-	tinyauthHealth = "/api/healthcheck"
+	// tinyauthHealth is Tinyauth's health path: GET /api/healthz from v4 on
+	// (its v3 to v4 guide; v3's was /api/healthcheck, which v5 answers
+	// 404: the live v5.2.0 did, Dec 10), asked on the address the
+	// Caddyfile's forward_auth dials: Tinyauth runs on the host network and
+	// publishes no port.
+	tinyauthHealth = "/api/healthz"
 	// summaryPath is the Store tile's route: the one path of the Store
 	// page's host Caddy lets past Tinyauth (deploy/store.caddy). Any HTTP
 	// answer there means Caddy is up: the page's own (its fixed 503

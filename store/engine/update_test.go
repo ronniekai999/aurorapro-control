@@ -485,6 +485,12 @@ func (p *updProbe) HealthAt(_ context.Context, addr, path string) error {
 	p.calls = append(p.calls, addr+path)
 	f := p.answer
 	p.mu.Unlock()
+	// Tinyauth answers its health path alone, as the live v5.2.0 does (Dec
+	// 10): v3's /api/healthcheck gets 404 there. Written out, not the
+	// engine's constant, so every ask of Tinyauth is pinned to the path.
+	if addr == "127.0.0.1:3010" && path != "/api/healthz" {
+		return errors.New("404 Not Found")
+	}
 	if f != nil {
 		return f(addr, path)
 	}
