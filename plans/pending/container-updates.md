@@ -1063,10 +1063,12 @@ This keeps 1.3's probes and recovery safeguards in the first update-capable rele
 exception (Ronnie, Dec 5): step 1.1 alone reaches the server earlier, with
 `plans/archive/desktop-drafts.md`'s step 3.2 deploy, after its rule-9 pre-checks. 1.1 has
 the check and no update op, so that deploy needs no probes, and 1.2 merges only after it. Its
-first real update is a Store app (Bazarr), then one media app. Each plumbing
-entry's first update is run from the server's command line (`aurora-store updates apply`),
-with a root SSH session kept open as the way back in (for wg-easy, one that doesn't run
-through the VPN), before the page or Lumi is used for it. The runbook also says what a
+first real update is a Store app (Bazarr), then one media app. Each plumbing entry's
+updates are run from the server's command line (`aurora-store updates apply`), with a root
+SSH session kept open as the way back in (for wg-easy, one that doesn't run through the
+VPN), until one update of that entry has ended `done` (one that was put back doesn't
+count); only then may the page, Lumi or Update all update it. Neither the engine nor the page
+enforces this yet: an engine guard is to follow (ClickUp), before Phase 3 gives Lumi updates. The runbook also says what a
 compose upgrade does (rule 3: the dry-run guard refuses until its lines are added, and every
 entry may read `settings changed`), how to bring a `split` pair level, how to free an entry
 that reads `settings changed` while its tag has also moved (neither an update nor
@@ -1074,8 +1076,8 @@ apply-settings takes it: tag the running image back onto its reference by hand, 
 apply-settings, then update), and that an engine
 start with an update to put back runs that put-back's probes (up to 10 minutes) before it
 serves, so meanwhile the page and Lumi read the engine as not answering. It also says:
-never run `stack update`, `setup.sh` or `stack install` while a Store op runs or one is
-`rollback_failed`; while an update is `rollback_failed` after a failed restore, its files
+never run `stack update`, `setup.sh`, `stack install` or `stack remove` while a Store op
+runs or one is `rollback_failed`, or an Update all run is open; while an update is `rollback_failed` after a failed restore, its files
 are half restored and its tag is where the passes left it (the new image until a pass has
 retagged it, the old one after), so never start it by hand (run
 `aurora-store recover`); when a put-back's probe failed but the old version is up, `recover`
@@ -1083,7 +1085,7 @@ probes it again and keeps what it wrote (use `--restore-again` only if the new i
 the restored files where the engine couldn't see it); and an `abandon` leaves the app's tag
 wherever the op left it, possibly on the failed image, so after one, check the tag and put
 the rollback image back on it by hand before anything runs `compose up` there. A rollback of the programs to an engine without updates: first turn off Lumi's update
-card (3.2's lines in `lumi.yaml`), check no `update` op or update-all run is open (also
+card (3.2's lines in `lumi.yaml`), check no `update` or `apply_settings` op or update-all run is open (also
 before every deploy of the programs, not only a rollback) (an older
 engine can't put one back), then roll back as CLAUDE.md says.
 
@@ -1200,13 +1202,13 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Step | Status |
 | --- | --- |
 | 1.1 the list and the check | merged (#42, Dec 5); deployed with desktop drafts 3.2 |
-| 1.2 update one | merged (#47, Dec 7) |
-| 1.2b apply-settings | merged (#49, Dec 8) |
-| 1.2c the deployed page names the new ops | in review (its first part merged with #55, Dec 8) |
-| 1.3 plumbing and monitoring | in review (its first part merged with #55, Dec 8) |
-| 1.4 update all | merged (#55, Dec 8) |
-| 2.1 Updates tab | in review (PR #58); merges after Phase 1's deploy (Ronnie, Dec 9) |
+| 1.2 update one | merged (#47, Dec 7); deployed Dec 8 |
+| 1.2b apply-settings | merged (#49, Dec 8); deployed Dec 8 |
+| 1.2c the deployed page names the new ops | merged (#51, Dec 8); deployed Dec 8 |
+| 1.3 plumbing and monitoring | merged (#54, Dec 8); deployed Dec 8 |
+| 1.4 update all | merged (#55, Dec 8); deployed Dec 8 |
+| 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); ships with the next deploy of the Store's programs |
 | 2.2 tile count | planned |
 | 3.1 proposer routes | planned |
-| 3.2 Lumi's tools and card | planned |
-| Deploys | planned |
+| 3.2 Lumi's tools and card | planned (Lumi has a read-only `store.updates`, reading the cached list, since Lumi #80, offered only with `experience.admin_assist` on; whether the server's `lumi.yaml` turns it on isn't recorded) |
+| Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0 (the engine unit's start and the archive's commit): Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come, Caddy's and Tinyauth's after Tinyauth's health path fix (#60) is deployed. The Updates tab's and Lumi's deploys planned |

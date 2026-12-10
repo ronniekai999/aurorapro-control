@@ -1,6 +1,6 @@
 # Container updates, Phase 1 on the server: the Store's engine and page (steps 1.2 to 1.4)
 
-**Not run yet.** This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go (1.1 went earlier with desktop drafts 3.2), then runs the first updates: Bazarr, one media app, and later each plumbing entry's first update from the command line.
+**Run Dec 8, 2026** (installed 22:46 Indianapolis, Dec 9 03:46 UTC, from 28389f0; both from the engine unit's last start and the archive's commit, neither program's hash read): Bazarr and Prowlarr updated `done`, and the first nightly check ran at 03:17 Indianapolis on Dec 9. Desktop drafts 3.2's copies were removed Dec 10. Section 9, the plumbing entries' first updates, hasn't run yet; nor has rule 7's first removal (step 13, at Dec 16's nightly check). Steps 0.2 to 0.6 run again before section 8's or 9's next update, with the `docs/nosuid-mounts.md` check and a look at Homepage's tile and Uptime Kuma: their outputs from Dec 8 weren't sent back. This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go (1.1 went earlier with desktop drafts 3.2), then runs the first updates: Bazarr, one media app, and later each plumbing entry's updates from the command line (section 9) until one of each has ended `done`.
 
 Use green `main` after the final merges of #51 and #54. #55 brought in earlier versions of both steps. The final #51 protects the operator's recovery commands, and the final #54 protects Caddy during put-back. Step 0.0 checks that the source contains both follow-ups.
 
@@ -650,9 +650,9 @@ Update each as it reads `update`, one at a time, with `aurora-store updates appl
 - **Speedtest Tracker:** its probe also asks Laravel whether a migration is still to run, as its install does.
 - **Seerr:** updates only with its settings folder under `APPDATA` (step 0.4).
 - **An installed draft:** copies its whole settings folder, refused above 2 GiB. A desktop's is copied without its `.cache`.
-- **Caddy, Tinyauth and wg-easy:** the first update of each is step 9's.
+- **Caddy, Tinyauth and wg-easy:** their updates are step 9's until one update of each has ended `done`.
 
-**Update all** (`aurora-store updates apply --all`) updates every entry that reads `update`, one after another: the Store's apps, the media apps, monitoring, then Caddy, Tinyauth and wg-easy last. It stops at the first that doesn't end `done` (put back, when it can be). Use it only once each of Caddy, Tinyauth and wg-easy has had its first update by hand (step 9), or while none of them reads `update`: Update all would run them unattended (implementer's choice). How it reads:
+**Update all** (`aurora-store updates apply --all`) updates every entry that reads `update`, one after another: the Store's apps, the media apps, monitoring, then Caddy, Tinyauth and wg-easy last. It stops at the first that doesn't end `done` (put back, when it can be). Use it only once each of Caddy, Tinyauth and wg-easy has had a first update by hand (step 9) that ended `done`, or while none of them reads `update`: Update all would run them unattended (implementer's choice; neither the engine nor the page enforces it). How it reads:
 - It lists the entries it will send, names the `failed last time` ones it leaves out, and asks `Update these N?`.
 - Then `run: <run id>`, each entry's journal and log as it runs, and its outcome:
   - `done`;
@@ -664,7 +664,7 @@ Update each as it reads `update`, one at a time, with `aurora-store updates appl
 - It exits non-zero when the run stopped.
 - The run holds the Store from start to end: no install, Check now or recover meanwhile, and that night's check is skipped if it's running at 03:17 (the list's note says so after).
 
-**Whether an Update all run is under way** (for `docs/nosuid-mounts.md`'s step 1, a reboot, or anything that restarts Docker):
+**Whether an Update all run is under way** (for a reboot, or anything that restarts Docker; `docs/nosuid-mounts.md`'s step 1 has a line of its own):
 ```
 store_idle
 ```
@@ -672,7 +672,7 @@ The running Update all count is `0` when no run is open. If a run remains open w
 
 ## 9. Plumbing's first updates: Caddy, Tinyauth and wg-easy
 
-The first update of each is run from the command line, each on its own, not by Update all, the page or Lumi (the plan's Phase 4). For each:
+Each of these three is updated from the command line, each on its own, not by Update all, the page or Lumi (the plan's Phase 4), until one update of that entry has ended `done`: one that was put back doesn't count, and the next is run by hand again. For each:
 - **A second root SSH session, logged in before you start and kept open until it's done,** is the way back in. For wg-easy, it must be one that doesn't run through the VPN (from the LAN, or the host's console).
 - **Run step 0.6's block first,** and run it again after. Its codes, `Tinyauth login` four times, and `caddy validate: exit 0` must still hold.
 - **Don't use the Store page meanwhile.** Updating Caddy or Tinyauth drops its connection for a moment, and Tinyauth asks for a login again; the op runs on.
@@ -826,7 +826,7 @@ By entry:
 - **Caddy:** hold apply-settings until the intended Caddyfile has been validated with the Compose mounts and environment that will actually be applied. The running container checks only its current mounts and environment. Apply-settings records a warning after recreating Caddy, so its final state cannot serve as the preflight.
 - **Plex on `VERSION: latest`:** its start downloads Plex's newest version, with nothing copied (1.2b's lows, item 4).
 - **wg-easy:** the VPN drops for a moment: use the session that doesn't go through it.
-- **Caddy and Tinyauth:** the guard checks, and Tinyauth's page check, run as warnings.
+- **Caddy and Tinyauth:** the guard checks, and Tinyauth's page check, run as warnings. Until #60's deploy (Tinyauth's health path), Phase 1's engine asks a path the live Tinyauth answers `404`: hold both apply-settings. Tinyauth's would keep the Store page closed through its 10-minute wait. Caddy's guard checks stop at that 404, before they ask any guarded path, so nothing would check that Caddy's sites still ask for Tinyauth's login.
 
 ### 11.2 `settings changed` while its tag also moved
 
@@ -914,7 +914,7 @@ Send me what steps 0 to 7 and 13 printed. Then I record the deploy:
 - The first updates, and anything steps 0.3 to 0.6 held.
 - The removals below, once you've run them.
 
-Once this deploy is done (Bazarr and one media app updated, and the nightly check run), the copies desktop drafts 3.2's deploy kept can go. Its programs' half stays only until the next deploy of the Store's programs, which this is. Lumi's half was due at the next Lumi deploy (PR #79, Dec 7), so it may already be gone. Each half separately, never the whole folder at once:
+Once this deploy is done (Bazarr and one media app updated, and the nightly check run), the copies desktop drafts 3.2's deploy kept can go. Its programs' half stays only until the next deploy of the Store's programs, which this is. Lumi's half was due at the next Lumi deploy (PR #79, Dec 7), so it may already be gone. (Dec 10: the block below removed the programs' copies, `lumi:before-dd32` and five `lumi-*` entries, then the folder; what each `lumi-*` entry was is from desktop drafts 3.2's runbook, not read.) Each half separately, never the whole folder at once:
 ```
 rm /usr/local/sbin/aurora-store.bak-dd32 /usr/local/sbin/aurora-store-page.bak-dd32 && rm -r /root/dd32-backup/src.before && rm /root/dd32-backup/programs.sha256 /root/dd32-backup/install.sh.before && echo "dd32's programs' copies removed"
 if docker image inspect lumi:before-dd32 >/dev/null 2>&1; then docker rmi lumi:before-dd32; else echo "no lumi:before-dd32"; fi
@@ -931,9 +931,9 @@ This deploy's copies stay until the next deploy of the Store's programs: `*.bak-
 
 It puts back desktop drafts 3.2's engine and page (`.bak-u14`): container updates 1.1's check, and no update. Use it if a step above says to, or later to go back while the copies remain, and only while no later deploy of the Store's programs has run. Run its steps in order.
 
-**R1. Lumi's update card, once it exists.** Phase 3 gives Lumi an update card. If it has one by then, turn it off first (step 3.2's lines in `lumi.yaml`). An older engine can't take its presses. Until then there's nothing to do. Lumi's read of the cached update list (#53) is answered `403` by the older engine, which is harmless.
+**R1. Lumi's update card, once it exists.** Phase 3 gives Lumi an update card. If it has one by then, turn it off first (step 3.2's lines in `lumi.yaml`). An older engine can't take its presses. Until then there's nothing to do. Lumi's read of the cached update list (#53) is answered `403` by the older engine: Lumi's read-only `store.updates` (since Lumi #80, offered only with `experience.admin_assist` on) then errors, and nothing else is affected.
 
-**R2. Nothing open.** Keep the current engine in place until its operations are finished. It understands update rollbacks, apply-settings and Update all journal entries that the old engine cannot safely finish. Keep other operators out of the Store during rollback.
+**R2. Nothing open.** Keep the current engine in place until its operations are finished. It understands update rollbacks, apply-settings and Update all journal entries that the old engine cannot safely finish. Keep other operators out of the Store during rollback. In a new shell, define `store_idle` from step 0.1 first.
 ```
 store_idle
 ```
@@ -958,6 +958,7 @@ cp -a /root/u14-backup/src.before "$source/src"
 cp -p /root/u14-backup/install.sh.before "$source/install.sh"
 cmp -s "$source/src/deploy/install.sh" "$source/install.sh"
 systemctl stop aurora-store-page.socket aurora-store-page.service aurora-store.service
+systemctl reset-failed aurora-store-page.socket aurora-store-page.service aurora-store.service 2>/dev/null || true
 for unit in aurora-store-page.socket aurora-store-page.service aurora-store.service; do
   [ "$(systemctl show -p ActiveState --value "$unit")" = inactive ]
 done
@@ -1003,5 +1004,6 @@ It stops the page's socket, the page and the engine, puts the programs back, and
 - **Every update already done stays.** The apps run their new images: a rollback of the programs puts back no update.
 - **The update ops in the journal.** The older page names them "Install" in Activity (1.2c is what names them), and its engine reads them as ended ops. Harmless.
 - **The rollback tags and the journal's copies.** The older engine's clean-up doesn't know them. A week after each op ended, remove them by hand, as section 10.5 says for an abandoned op. `docker image ls aurora-store/rollback --format '{{.Tag}}'` lists the tags.
-- **`updates.json`.** The older engine reads it, and its next check rewrites it without the runs, the `failed last time` marks and the missing-or-stopped dates. A candidate that failed would read `update` again, so with this deploy's engine back, check before updating it.
-- **The proposer's cached update list:** answered `403`.
+- **`updates.json`.** The older engine reads it, and its next check rewrites it without the runs, the missing-or-stopped dates and Plex's `VERSION` note. It keeps the `failed last time` marks (desktop drafts 3.2's engine has them). 1.2b's re-offer lapses while the app's own tag names the failed image (that engine then takes the tag's image without asking the registry), and so does 1.2b's removal of the candidates of entries missing or stopped for a week.
+- **The proposer's cached update list:** answered `403`, so Lumi's read-only `store.updates` (since Lumi #80, offered only with `experience.admin_assist` on) errors until this deploy's engine is back.
+- **#57's refusal of a draft name of hex digits alone** lapses: the older engine takes such a name.

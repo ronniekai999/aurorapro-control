@@ -31,8 +31,9 @@ Restarting briefly stops the apps it restarts (every app, for all of them: Plex 
    ```
    aurora-store activity | head -5
    grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
+   u=$(aurora-store updates) && printf '%s\n' "$u" | grep -c 'Update all run is under way'
    ```
-   No line of the activity may read `running`, and the count must be `0`; from container updates' Phase 1 deploy, no Update all run may be under way either (it holds the Store between its updates). Otherwise, restart nothing, don't stop the Store and don't run `recover`: stop and send me the output. Stopping the engine puts back an op under way, and an op that wasn't finished or put back is read before anything is done about it: today that's a half-done install, remove or tile key; from Phase 1, an update's put-back also stops its app, and Plex's restores its copies over what it wrote since.
+   No line of the activity may read `running`, and both counts must be `0`: no Update all run may be under way either (it holds the Store between its updates, and the activity has no line for it). An error from either `aurora-store` command (the engine not answering; the last line then prints no count) is a stop too. Otherwise, restart nothing, don't stop the Store and don't run `recover`: stop and send me the output. Stopping the engine puts back an op under way, and an op that wasn't finished or put back is read before anything is done about it: a half-done install, remove or tile key, or an update, whose put-back also stops its app, and Plex's restores its copies over what it wrote since.
 2. Stop the Store, and check again (with the engine stopped the journal can't change):
    ```
    systemctl stop aurora-store-page.socket aurora-store-page aurora-store
