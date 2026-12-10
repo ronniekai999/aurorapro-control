@@ -34,11 +34,12 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   the proposer's user and group with its tmpfiles entry; never the compose files, the
   Caddyfile or `setup.sh`) runs once, in the later step,
   after that step backs up what it replaces.
-- Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) deploys as one,
-  with one backup of the programs (`.bak-u<step>`) and one runbook
-  (`docs/container-updates-deploy.md`). 1.1 alone went earlier, with desktop drafts' step
-  3.2 deploy. #55 merged with earlier 1.2c and 1.3 code, so the first Phase 1 deploy
-  uses green `main` after the final #51 and #54 safety follow-ups.
+- Container updates' Phase 1 (steps 1.1 to 1.4, with 1.2b and 1.2c) is deployed: 1.1
+  with desktop drafts' step 3.2 deploy (Dec 6), the rest as one on Dec 9, from `main` at
+  #56's merge (28389f0, after the final #51 and #54 safety follow-ups), with one backup
+  of the programs (`.bak-u14`) and one runbook (`docs/container-updates-deploy.md`,
+  whose section 9, the plumbing entries' first updates, hasn't run yet). Step 2.1 (#58,
+  the Updates tab) is merged after it and deploys with step 4.2.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -769,7 +770,14 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   desktop drafts 3.2's deploy, from `main` at #46's merge (235fa19), with `stack`, the
   units, the page's route and tile and the proposer's user unchanged: the engine and page
   with desktop drafts (1.1, 1.2, 3.1) and container updates 1.1, whose nightly check first
-  ran on its own at 03:17 Indianapolis on Dec 7, and Lumi at #78's merge. The live
+  ran on its own at 03:17 Indianapolis on Dec 7, and Lumi at #78's merge. Dec 9
+  (03:46 UTC): container updates' Phase 1, from `main` at #56's merge (28389f0), with
+  `stack`, the units, the page's route and tile and the proposer's user unchanged: the
+  engine and page with steps 1.2 to 1.4 (1.2b, 1.2c, 1.3). Bazarr (the Store app) and
+  Prowlarr (the media app) updated from the command line, both `done`, and its first
+  nightly check ran on its own at 03:17 Indianapolis on Dec 9; the plumbing entries'
+  first updates (the runbook's section 9) haven't run yet. Lumi at #81's merge (by Dec
+  8). The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
   the stack's README and `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -894,20 +902,17 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
     removal block found neither). Desktop drafts 3.2's deploy (Dec 6) copied #38's
     programs to `.bak-dd32`, with their sha256s and the source and `install.sh` it
     replaced in `/root/dd32-backup`, and Lumi's running image to `lumi:before-dd32`, with
-    its source and settings in `/root/dd32-backup/lumi-*`: those are the one rollback to
-    #38's engine and page and Lumi at #76's merge (`docs/desktop-drafts-deploy.md`,
-    "Rollback", run in its order: Lumi first, then any op left unfinished and the
-    waiting desktop drafts, which an older engine would install without their shared
-    memory, origin check and frame rule, then the programs). The programs' copies stay
-    until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32`,
-    `/root/dd32-backup/lumi-*`, its `.env` among them) until the next deploy of Lumi,
-    each of which takes its own first: never `rm -r` the whole folder for one half. Its
-    `install.sh.before` and `lumi-install.sh.before` were taken with a plain `cp -p` and
-    never compared: before a rollback leans on them, compare each by sha256 with what
-    it should be a copy of (first `src.before/deploy/install.sh`, and Lumi's
-    `install.sh` at #76's merge). Once a later Lumi deploy has run, R1 doesn't (and can't once
-    Lumi's half is gone), and R2 and R3 may run alone: #38's engine then refuses the
-    desktop drafts that Lumi proposes (their new fields), and takes the rest.
+    its source and settings in `/root/dd32-backup/lumi-*`; those were removed on Dec 10,
+    once container updates' Phase 1 had updated Bazarr and Prowlarr and run its first
+    nightly check (the programs' half, then `lumi:before-dd32` and the five `lumi-*`
+    copies, its `.env` among them, then the folder), so `docs/desktop-drafts-deploy.md`'s
+    rollback can't run now. Container updates' Phase 1 deploy (Dec 9) copied desktop
+    drafts 3.2's programs to `.bak-u14`, with their sha256s, the source, `install.sh` and
+    `updates.json` it replaced in `/root/u14-backup`: those are the one rollback to 3.2's
+    engine and page (`docs/container-updates-deploy.md`, "Rollback"), kept until the next
+    deploy of the Store's programs, which takes its own first. That engine can't put an
+    update back or finish an apply-settings: run no rollback while an `update` op is
+    running or `rollback_failed`, or an `apply_settings` op is running.
     (Whether older copies, such as S3's `.bak-s34`, are still on the server isn't
     recorded; any holds an engine from before Store drafts, 2.3's to 3.3's.)
     A rollback to such copies: undo first any app the older engine's catalog lacks (it

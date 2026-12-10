@@ -1,6 +1,6 @@
 # Container updates, Phase 1 on the server: the Store's engine and page (steps 1.2 to 1.4)
 
-**Not run yet.** This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go (1.1 went earlier with desktop drafts 3.2), then runs the first updates: Bazarr, one media app, and later each plumbing entry's first update from the command line.
+**Run Dec 9, 2026** (installed 03:46 UTC from 28389f0): Bazarr and Prowlarr updated `done`, and the first nightly check ran at 03:17 Indianapolis; Desktop drafts 3.2's copies were removed Dec 10. Section 9, the plumbing entries' first updates, hasn't run yet. This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go (1.1 went earlier with desktop drafts 3.2), then runs the first updates: Bazarr, one media app, and later each plumbing entry's first update from the command line.
 
 Use green `main` after the final merges of #51 and #54. #55 brought in earlier versions of both steps. The final #51 protects the operator's recovery commands, and the final #54 protects Caddy during put-back. Step 0.0 checks that the source contains both follow-ups.
 

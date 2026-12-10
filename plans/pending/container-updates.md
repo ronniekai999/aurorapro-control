@@ -1200,13 +1200,13 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | Step | Status |
 | --- | --- |
 | 1.1 the list and the check | merged (#42, Dec 5); deployed with desktop drafts 3.2 |
-| 1.2 update one | merged (#47, Dec 7) |
-| 1.2b apply-settings | merged (#49, Dec 8) |
-| 1.2c the deployed page names the new ops | in review (its first part merged with #55, Dec 8) |
-| 1.3 plumbing and monitoring | in review (its first part merged with #55, Dec 8) |
-| 1.4 update all | merged (#55, Dec 8) |
-| 2.1 Updates tab | in review (PR #58); merges after Phase 1's deploy (Ronnie, Dec 9) |
+| 1.2 update one | merged (#47, Dec 7); deployed Dec 9 |
+| 1.2b apply-settings | merged (#49, Dec 8); deployed Dec 9 |
+| 1.2c the deployed page names the new ops | merged (#51, Dec 9); deployed Dec 9 |
+| 1.3 plumbing and monitoring | merged (#54, Dec 9); deployed Dec 9 |
+| 1.4 update all | merged (#55, Dec 8); deployed Dec 9 |
+| 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); deploys with 4.2 |
 | 2.2 tile count | planned |
 | 3.1 proposer routes | planned |
 | 3.2 Lumi's tools and card | planned |
-| Deploys | planned |
+| Deploys | 4.1 (Phase 1) deployed Dec 9 from 28389f0: Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come. 4.2 and 4.3 planned |
