@@ -2,6 +2,9 @@
 
 The AuroraPro media server's stack scripts, and the Store that installs apps on it.
 
+[Dashboard installation and rollback](docs/dashboard-deploy.md) covers the optional
+Aurora activity widgets, local icons and Store shortcut for Homepage.
+
 ## What's here
 
 - `server/`: the stack as it lives in `/opt/mediastack` on the server: `setup.sh`,

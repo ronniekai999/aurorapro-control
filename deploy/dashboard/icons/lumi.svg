@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <title>Lumi</title>
+  <defs>
+    <linearGradient id="halo" x1="0" y1="0" x2=".5" y2="1">
+      <stop stop-color="#7B2FF7"/><stop offset=".55" stop-color="#00B4D8"/><stop offset="1" stop-color="#00D4AA"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#halo)" d="M28 5Q30 0 32 5C36 20 40 24 55 28Q60 30 55 32C40 36 36 40 32 55Q30 60 28 55C24 40 20 36 5 32Q0 30 5 28C20 24 24 20 28 5Z"/>
+  <circle fill="#11305A" cx="24" cy="30" r="3"/><circle fill="#11305A" cx="36" cy="30" r="3"/>
+  <path fill="#9257FF" d="M51 3 54 11 62 14 54 17 51 25 48 17 40 14 48 11Z"/>
+  <path fill="#00D4AA" d="M12 42 14 48 20 50 14 52 12 58 10 52 4 50 10 48Z"/>
+</svg>

@@ -6,6 +6,18 @@ on:
 permissions:
   contents: read
 jobs:
+  dashboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Dashboard rendering and rollback on Linux
+        run: |
+          sudo apt-get install -y python3-yaml util-linux
+          /usr/bin/python3 -B tests/dashboard_render_test.py
+          sudo /usr/bin/python3 -B tests/dashboard_install_test.py -v
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,0 +1,26 @@
+#tabs:has(> #aurora-store-link) {
+  display: flex;
+  align-items: stretch;
+  gap: .5rem;
+}
+#tabs:has(> #aurora-store-link) > [role="tablist"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+#aurora-store-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  min-height: 2.5rem;
+  padding-inline: 1.15rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+#aurora-store-link:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+@media (max-width: 639px) {
+  #tabs:has(> #aurora-store-link) { flex-direction: column; gap: .25rem; }
+}

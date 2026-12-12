@@ -153,7 +153,13 @@ services:
       HOMEPAGE_VAR_RADARR_KEY: ${RADARR_API_KEY:-}
       HOMEPAGE_VAR_RADARR4K_KEY: ${RADARR4K_API_KEY:-}
       HOMEPAGE_VAR_EMBY_KEY: ${EMBY_API_KEY:-}
+      HOMEPAGE_VAR_AURORA_DASHBOARD_KEY: ${AURORA_DASHBOARD_KEY:-}
+    # Keep HTTPS and its certificate. Reach the host's Caddy directly from
+    # mediastack_default, the network allowed to call /api/service.
+    extra_hosts:
+      - "${DOMAIN:-aurora.invalid}:host-gateway"
     volumes:
+      - ./dashboard-icons:/app/public/icons/aurorapro:ro
       - ${APPDATA}/homepage:/app/config
       - ${DATA_ROOT}:/data:ro       # only so it can show free space on the array
     ports:
