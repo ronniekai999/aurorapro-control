@@ -523,7 +523,7 @@ tile_services_yaml() {
 # tile_card <indent> <domain>: the card, between its markers.
 tile_card() {
   local i="$1" d="$2"
-  printf '%s\n' "$i$TILE_BEGIN" "$i- Store:" "$i    icon: mdi-storefront" "$i    href: https://store.$d" \
+  printf '%s\n' "$i$TILE_BEGIN" "$i- Store:" "$i    icon: ${tile_icon:-mdi-storefront}" "$i    href: https://store.$d" \
     "$i    description: Install apps from the catalog" "$i    widget:" "$i      type: customapi" \
     "$i      url: https://store.$d/api/summary" "$i      refreshInterval: 30000" "$i      mappings:" \
     "$i        - field: installed" "$i          label: Installed" "$i        - field: catalog" \
@@ -768,6 +768,7 @@ dash_update() {
 # stack does, in a new group at the end.
 tile_change() {
   local orig="$1" new="$2" rest="$2.rest" n nb ne ind
+  local tile_icon=mdi-storefront
   # Its markers: none, or one of each, in order.
   local rb="[[:space:]]*${TILE_BEGIN}[[:space:]]*" re="[[:space:]]*${TILE_END}[[:space:]]*"
   nb="$(grep -c -x "$rb" "$orig" || true)"
@@ -778,6 +779,16 @@ tile_change() {
     return 0
   fi
   [[ "$nb" == 0 ]] || tile_was="brought up to date in"
+  # Preserve the local icon installed by the dashboard release. Plain
+  # installs without the icons mount still use the built-in storefront.
+  if [[ "$nb" == 1 ]] && awk -v b="$TILE_BEGIN" -v e="$TILE_END" '
+    { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+    $0 == b { inside = 1 }
+    $0 == e { inside = 0 }
+    inside && $0 == "icon: /icons/aurorapro/store.svg" { found = 1 }
+    END { exit !found }' "$orig"; then
+    tile_icon=/icons/aurorapro/store.svg
+  fi
   # The file without the card (between its markers).
   awk -v b="$TILE_BEGIN" -v e="$TILE_END" '
     { t = $0; sub(/^[ \t]+/, "", t); sub(/[ \t]+$/, "", t) }

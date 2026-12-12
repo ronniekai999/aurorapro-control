@@ -122,7 +122,7 @@ RENDER_ERRORS = {
     "Expand YAML anchors before editing the dashboard.",
     "Duplicate service field.",
     "Use block YAML for dashboard services.",
-    "Multiple Aurora cards. Keep one before installing.",
+    "Multiple Aurora cards without a unique Watching card.",
     "Incomplete Aurora dashboard widget pair.",
     "No compatible dashboard group for the missing tile.",
     "Check existing Aurora card markers.",

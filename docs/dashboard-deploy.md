@@ -5,6 +5,13 @@ first. Leave the new credential unset. The dashboard installer enables it
 when installing the Homepage changes. No Lumi, Store engine, Tinyauth,
 Caddy or database update is required.
 
+The live Homepage v2.8.0 layout has two Aurora cards. **Right now → Watching**
+shows counts and current titles, refreshed every 15 seconds. **Apps → Watch**
+keeps the existing shortcut. Both use the local logo. Seerr, Newest requests,
+Lumi, Tinyauth login and the Store use local icons too. The Store link sits
+beside the two tabs on wide screens and below them on mobile. If a future
+Homepage version changes the tabs markup, the original Store card still works.
+
 ## Before applying
 
 Schedule a quiet period. The first application restarts Aurora, which can

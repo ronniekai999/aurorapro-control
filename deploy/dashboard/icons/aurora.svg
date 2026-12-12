@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- Aurora favicon: the in-app mark (AuroraMark in src/components/TopNav.tsx),
+       a rounded play triangle cut into three aurora bands, purple #7B2FF7,
+       blue #00B4D8 and teal #00D4AA from the top, the gaps between them open.
+       Same geometry as the mark; scripts/render-icons.mjs carries its own
+       copy and rasterizes the PWA icons. Solid fills read down to 16x16. -->
+  <defs>
+    <clipPath id="auroraFav">
+      <path d="M20.5 9.6C16.5 7.3 12 10.2 12 14.8v34.4c0 4.6 4.5 7.5 8.5 5.2l30-17.2c4-2.3 4-8.1 0-10.4z" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#auroraFav)">
+    <path d="M0 0H64V23.5C43 29.5 21 17.5 0 23.5Z" fill="#7B2FF7" />
+    <path d="M0 26.5C21 20.5 43 32.5 64 26.5V38.5C43 44.5 21 32.5 0 38.5Z" fill="#00B4D8" />
+    <path d="M0 41.5C21 35.5 43 47.5 64 41.5V64H0Z" fill="#00D4AA" />
+  </g>
+</svg>

@@ -1,0 +1,160 @@
+"""Exercise the actual dashboard transformer against nested and flat layouts."""
+import subprocess
+import sys
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import yaml
+
+DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
+sys.path.insert(0, str(DEPLOY / "dashboard"))
+import render
+
+DOMAIN = "media.example.org"
+BASE = """# Comments and other services must survive.
+- Apps:
+    - Watch:
+        # stack:plex begin
+        - Plex:
+            widget:
+              key: "{{HOMEPAGE_VAR_PLEX_KEY}}"
+        # stack:plex end
+    - Run the server:
+        - Tinyauth:
+            icon: old.svg # keep this
+            container: tinyauth
+- Requests:
+    - Newest requests:
+        icon: seerr.png
+    - Seerr:
+        icon: seerr.png
+    - Lumi:
+        icon: mdi-star
+        widget:
+          url: http://lumi:8088/dashboard
+"""
+
+
+class Dashboard(unittest.TestCase):
+    def render_twice(self, source):
+        updated = render.services(source, DOMAIN)
+        self.assertEqual(updated, render.services(updated, DOMAIN))
+        self.assertEqual(updated.count("/api/service/dashboard"), 2)
+        self.assertEqual(updated.count("Bearer {{HOMEPAGE_VAR_AURORA_DASHBOARD_KEY}}"), 2)
+        self.assertEqual(updated.count("- Store:"), 1)
+        return updated
+
+    def test_regenerated(self):
+        data = self.render_twice(BASE)
+        self.assertIn("# stack:plex end", data)
+        self.assertIn("{{HOMEPAGE_VAR_PLEX_KEY}}", data)
+        self.assertIn("tinyauth.svg # keep this", data)
+        self.assertIn("http://lumi:8088/dashboard", data)
+        self.assertEqual(data.count("/icons/aurorapro/seerr.svg"), 2)
+        for icon in set(render.ICONS.values()):
+            self.assertIn(render.ICON.format(icon), data)
+            ET.parse(DEPLOY / "dashboard/icons" / (icon + ".svg"))
+        card = yaml.safe_load(data)[0]["Apps"][0]["Watch"][0]["AuroraPro"]
+        self.assertEqual(card["href"], "https://" + DOMAIN)
+        counts, streams = card["widgets"]
+        self.assertEqual([x["field"] for x in counts["mappings"]], ["movies", "shows", "active_streams"])
+        self.assertEqual(streams["mappings"], dict(items="streams", name="title", label="remaining"))
+        for widget in card["widgets"]:
+            self.assertEqual(widget["refreshInterval"], 15000)
+            self.assertEqual(widget["url"], render.ENDPOINT)
+
+    def test_homepage_280_layout(self):
+        # Names, nesting and duplicates from the live server. No real settings.
+        fixture = """- Right now:
+    - Watching:
+        - Emby:
+            icon: emby.png
+        - Plex:
+            icon: plex.png
+        - Aurora:
+            icon: mdi-television-play
+            siteMonitor: https://{{HOMEPAGE_VAR_DOMAIN}}/api/health
+    - Requests:
+        - Seerr:
+            icon: old.png
+        - Newest requests:
+            icon: old.png
+    - Lumi:
+        - Lumi:
+            icon: old.png
+- Apps:
+    - Watch:
+        - Aurora:
+            href: https://{{HOMEPAGE_VAR_DOMAIN}}
+    - Run the server:
+        - Store:
+            icon: mdi-storefront
+            widget:
+              type: customapi
+              url: https://store.media.example.org/api/summary
+- Media apps:
+    - Seerr:
+        icon: old.png
+- Server:
+    - Tinyauth login:
+        icon: old.png
+"""
+        result = self.render_twice(fixture)
+        self.assertEqual(result.count("/icons/aurorapro/aurora.svg"), 2)
+        self.assertEqual(result.count("/icons/aurorapro/seerr.svg"), 3)
+        self.assertIn("/icons/aurorapro/tinyauth.svg", result)
+        parsed = yaml.safe_load(result)
+        watching = parsed[0]["Right now"][0]["Watching"][2]["Aurora"]
+        self.assertEqual(len(watching["widgets"]), 2)
+        self.assertIn("siteMonitor", watching)
+        self.assertNotIn("widgets", parsed[1]["Apps"][0]["Watch"][0]["Aurora"])
+        self.assertIn("https://store.media.example.org/api/summary", result)
+
+    def test_existing_widgets(self):
+        for old in ["widget:\n          type: other", "widgets:\n          - type: other"]:
+            data = self.render_twice(BASE + "- Streaming:\n    - Aurora Pro:\n        " + old + "\n")
+            widgets = yaml.safe_load(data)[-1]["Streaming"][0]["Aurora Pro"]["widgets"]
+            self.assertEqual([w["type"] for w in widgets], ["customapi", "customapi", "other"])
+
+    def test_unsafe_or_ambiguous_layout(self):
+        for data in [BASE + "- Other:\n    - Aurora: {icon: a}\n",
+                     BASE + "# aurora-store:tile begin\n", BASE.replace("Plex:", "Plex: &alias"),
+                     BASE.replace("Watch:", "Unrecognized:")]:
+            with self.assertRaises(ValueError):
+                render.services(data, DOMAIN)
+
+    def test_site_customizations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            before, after, again = [Path(tmp) / n for n in ("before", "after", "again")]
+            for folder in (before, after, again):
+                folder.mkdir()
+            (before / "services.yaml").write_text(BASE)
+            (before / "custom.js").write_text("// keep existing JS")
+            render.render(before, after, DOMAIN)
+            render.render(after, again, DOMAIN)
+            for file in after.iterdir():
+                self.assertEqual(file.read_bytes(), (again / file.name).read_bytes())
+            js = (after / "custom.js").read_text()
+            self.assertTrue(js.startswith("// keep existing JS\n"))
+            self.assertIn("https://store.media.example.org/", js)
+            self.assertNotIn("DASHBOARD_KEY", js)
+            with self.assertRaises(ValueError):
+                render.custom(render.END, "js", DOMAIN)
+            with self.assertRaises(ValueError):
+                render.render(before, again, 'bad.domain"')
+
+    def test_store_reinstall_keeps_icon(self):
+        installer = (DEPLOY / "install.sh").read_text()
+        functions = installer.split("# >>> store_tile:")[1].split("\n", 1)[1].split("# <<< store_tile")[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "services.yaml"
+            path.write_text(self.render_twice(BASE))
+            subprocess.run(["bash", "-c", "set -eu\n" + functions +
+                            '\ntile_domain=$2; tile_change "$1" "$1.new"', "_", str(path), DOMAIN], check=True)
+            self.assertEqual(path.read_bytes(), Path(str(path) + ".new").read_bytes())
+
+
+if __name__ == "__main__":
+    unittest.main()
