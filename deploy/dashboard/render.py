@@ -56,6 +56,18 @@ def custom(original, ext, domain):
     return original + ("\n" if original and not original.endswith("\n") else "") + managed + "\n"
 
 
+def shape(node):
+    # Compare only our widgets, including types, duplicate fields, order of
+    # mappings and exact header placement. Preserve unrelated user widgets.
+    if isinstance(node, yaml.ScalarNode):
+        return (node.tag, node.value)
+    if isinstance(node, yaml.SequenceNode):
+        return [shape(n) for n in node.value]
+    pairs = {shape(k): shape(v) for k, v in node.value if isinstance(k, yaml.ScalarNode)}
+    require(len(pairs) == len(node.value), "Duplicate service field.")
+    return pairs
+
+
 def cards(seq, groups, path=()):
     require(isinstance(seq, yaml.SequenceNode), "Expected a list of Homepage groups.")
     for item in seq.value:
@@ -105,6 +117,8 @@ def services(source, domain):
     aurora = [(path, node) for path, name, node in entries
               if ICONS.get(name.casefold().replace(" ", "")) == "aurora"]
     activity = [node for path, node in aurora if path == ("right now", "watching")]
+    restore_watching = "watching" in groups and not activity and any(
+        path == ("apps", "watch") for path, _ in aurora)
     if len(aurora) > 1:
         require(len(activity) == 1, "Multiple Aurora cards without a unique Watching card.")
     for path, name, card in entries:
@@ -132,16 +146,16 @@ def services(source, domain):
         if icon == "aurora":
             if "href" not in fields:
                 add += "href: https://" + domain + "\n"
-        if icon == "aurora" and (not activity or card is activity[0]):
+        if icon == "aurora" and not restore_watching and (not activity or card is activity[0]):
             if "widgets" in fields:
                 node = fields["widgets"]
                 require(isinstance(node, yaml.SequenceNode) and not node.flow_style
                         and "widget" not in fields, "Use one block-style widgets list for Aurora.")
-                existing = [v.value for w in node.value if isinstance(w, yaml.MappingNode)
-                            for k, v in w.value if k.value == "url" and isinstance(v, yaml.ScalarNode)]
-                count = existing.count(ENDPOINT)
-                if count:
-                    require(count == 2 and source.count("{{HOMEPAGE_VAR_AURORA_DASHBOARD_KEY}}") == 2,
+                managed = [w for w in node.value if isinstance(w, yaml.MappingNode)
+                           and any(k.value == "url" and v.value == ENDPOINT for k, v in w.value)]
+                if managed:
+                    expected = yaml.compose(WIDGETS, Loader=yaml.SafeLoader)
+                    require([shape(w) for w in managed] == shape(expected),
                             "Incomplete Aurora dashboard widget pair.")
                 else:
                     first = node.start_mark
@@ -178,8 +192,9 @@ def services(source, domain):
                 return
         raise ValueError("No compatible dashboard group for the missing tile.")
 
-    if "aurora" not in seen:
-        require("# stack:aurora" not in source and "/api/service/dashboard" not in source,
+    if "aurora" not in seen or restore_watching:
+        require((restore_watching or "# stack:aurora" not in source)
+                and "/api/service/dashboard" not in source,
                 "Check existing Aurora card markers.")
         insert(("watching", "watch", "streaming"), (
             "- AuroraPro:\n    icon: /icons/aurorapro/aurora.svg\n"
@@ -191,6 +206,8 @@ def services(source, domain):
         insert(("run the server",), store_tile(domain))
     for start, end, replacement in sorted(edits, reverse=True):
         source = source[:start] + replacement + source[end:]
+    require(source.count("{{HOMEPAGE_VAR_AURORA_DASHBOARD_KEY}}") == 2
+            and source.count("/api/service/dashboard") == 2, "Incomplete Aurora dashboard widget pair.")
     require(len(source.encode()) <= 1048576, "Rendered services.yaml is too large.")
     yaml.compose(source, Loader=yaml.SafeLoader)
     return source

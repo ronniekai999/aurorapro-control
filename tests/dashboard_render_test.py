@@ -112,6 +112,30 @@ class Dashboard(unittest.TestCase):
         self.assertNotIn("widgets", parsed[1]["Apps"][0]["Watch"][0]["Aurora"])
         self.assertIn("https://store.media.example.org/api/summary", result)
 
+    def test_missing_watching_card_does_not_convert_apps_shortcut(self):
+        data = self.render_twice("""- Right now:
+    - Watching:
+        - Emby:
+            icon: emby.png
+- Apps:
+    - Watch:
+        - Aurora:
+            href: https://media.example.org
+    - Run the server:
+        - Store:
+            icon: mdi-storefront
+""")
+        activity, shortcut = data.split("- Apps:")
+        self.assertEqual(activity.count("/api/service/dashboard"), 2)
+        self.assertNotIn("widgets:", shortcut)
+        self.assertIn("aurora.svg", shortcut)
+
+    def test_reject_widget_drift(self):
+        data = self.render_twice(BASE)
+        for field in ["label: remaining", "Authorization:", "field: shows", "refreshInterval: 15000"]:
+            with self.assertRaisesRegex(ValueError, "Incomplete Aurora"):
+                render.services(data.replace(field, "wrong: value", 1), DOMAIN)
+
     def test_existing_widgets(self):
         for old in ["widget:\n          type: other", "widgets:\n          - type: other"]:
             data = self.render_twice(BASE + "- Streaming:\n    - Aurora Pro:\n        " + old + "\n")

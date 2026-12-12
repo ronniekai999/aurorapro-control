@@ -199,7 +199,9 @@ def restore(folder, current):
         require(digest(saved) == before and digest(data) in (before, after),
                 f"Unexpected changes to {name}. Compare privately before rollback.")
         target[name] = saved
-    return target
+    # On a resumed rollback the files may already match the backup but
+    # Aurora may still be using the other credential in memory.
+    return target, checks["aurora.env"][0] != checks["aurora.env"][1]
 
 
 def refresh(aurora):
@@ -288,7 +290,7 @@ def deploy(args):
         current[name] = config_io(folder, owner, name)
     require(current["services.yaml"] is not None, "Missing Homepage services.yaml")
     if args.rollback:
-        target = restore(args.rollback, current)
+        target, restart_aurora = restore(args.rollback, current)
     else:
         template = (HERE.parents[1] / "server" / COMPOSE).read_bytes()
         require(current[COMPOSE] == template or digest(current[COMPOSE]) == BEFORE,
@@ -308,13 +310,15 @@ def deploy(args):
         after.pop("homepage")
         require(before == after, "The Compose change would affect other services")
     changes = [k for k in current if target[k] != current[k]]
+    if not args.rollback:
+        restart_aurora = "aurora.env" in changes
     print("Files to change:", ", ".join(changes) or "none")
     if not args.apply and not args.rollback:
         print("Dry run complete. No services restarted.")
         return
     if not changes:
         if args.rollback:
-            refresh(True)  # also recover after interruption just before restart
+            refresh(restart_aurora)
         else:
             verify(domain)
         return
@@ -342,7 +346,7 @@ def deploy(args):
             touched.append(name)
             replace(name, current[name], target[name])
         restarting = True
-        refresh("aurora.env" in changes)
+        refresh(restart_aurora)
         if not args.rollback:
             verify(domain)
     except BaseException:
@@ -359,7 +363,7 @@ def deploy(args):
         if failed:
             raise InstallerError("Manual recovery needed for: " + ", ".join(failed))
         if restarting:
-            refresh("aurora.env" in changes)
+            refresh(restart_aurora)
         raise
     print("Rollback complete." if args.rollback else "Homepage and Aurora dashboard checks passed.")
 

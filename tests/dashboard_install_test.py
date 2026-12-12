@@ -153,6 +153,19 @@ class Deploy(unittest.TestCase):
         self.install(False, folder)
         self.assertEqual(self.snapshot(), self.before)
 
+    def test_interrupted_rollback_reloads_credential_even_after_env_files_restored(self):
+        self.install()
+        folder, = self.root.glob("dashboard-backup-*")
+        for file in (self.env, self.aurora):
+            file.write_bytes((folder / file.name).read_bytes())
+        self.events.clear()
+        self.install(False, folder)
+        self.assertEqual(self.snapshot(), self.before)
+        self.assertEqual(self.events, ["aurora", "homepage"])
+        self.events.clear()
+        self.install(False, folder)
+        self.assertEqual(self.events, ["aurora", "homepage"])
+
     def test_probe_failure_restores_everything(self):
         self.unhealthy = True
         with self.assertRaisesRegex(ValueError, "unhealthy"):
