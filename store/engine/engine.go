@@ -54,6 +54,8 @@ type Prober interface {
 // names now, without pulling: a manifest list's index digest for a
 // multi-platform image.
 type Registry interface {
+	// LocalManifest returns an unambiguous native manifest digest or "".
+	LocalManifest(ctx context.Context, id string) string
 	Digest(ctx context.Context, ref string) (string, error)
 }
 

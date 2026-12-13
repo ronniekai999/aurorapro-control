@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/ronniekai999/aurorapro-control/store/internal/manifest"
 )
 
 // DockerSocket is the Docker daemon's own socket, which only root opens.
@@ -29,6 +31,15 @@ var (
 	registryRefRE = regexp.MustCompile(`^[a-z0-9][A-Za-z0-9._/:-]{0,254}$`)
 	sha256RE      = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
+
+// LocalManifest compares by immutable local content on the same daemon as Digest.
+func (r Registry) LocalManifest(ctx context.Context, id string) string {
+	sock := r.Socket
+	if sock == "" {
+		sock = DockerSocket
+	}
+	return manifest.Local(ctx, sock, id)
+}
 
 // Digest is the registry's digest for ref.
 func (r Registry) Digest(ctx context.Context, ref string) (string, error) {
