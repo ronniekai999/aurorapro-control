@@ -387,9 +387,13 @@ details.file[open] > summary { border-radius: 12px 12px 0 0; border-bottom: 1px 
 .card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ---- the Updates tab ---- */
+.update-controls { flex-flow: row wrap; align-items: center; gap: 12px; padding: 16px 20px; }
+.update-controls > .note, .update-controls > details[open] { flex-basis: 100%; min-width: 0; }
+.update-controls > .note { order: 1; }
 .update-list { list-style: none; margin: 0; padding: 0; }
 .update-row {
-  display: grid; grid-template-columns: minmax(110px, 1fr) minmax(160px, 2fr) minmax(140px, 1fr) minmax(0, max-content);
+  /* Keep the same tracks when an action is absent, disabled or expanded. */
+  display: grid; grid-template-columns: minmax(110px, 1fr) minmax(160px, 2fr) minmax(140px, 1fr) 120px;
   align-items: start; gap: 12px 18px; padding: 16px 20px;
 }
 .update-row + .update-row { border-top: 1px solid var(--line); }
@@ -407,6 +411,14 @@ details.file[open] > summary { border-radius: 12px 12px 0 0; border-bottom: 1px 
 .update-targets { display: flex; flex-wrap: wrap; gap: 4px 22px; padding-left: 22px; }
 .update-targets li { min-width: 0; overflow-wrap: anywhere; }
 .update-outcome { grid-template-columns: minmax(110px, 1fr) minmax(0, 2fr) auto; }
+@media (min-width: 741px) {
+  .update-row:not(.update-outcome) > .btn, .update-confirm-single:not([open]) summary { width: 100%; }
+  .update-row:not(.update-outcome) { align-items: center; }
+}
+@media (min-width: 960px) {
+  .update-row:not(.update-outcome) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(260px, 1.5fr) 120px; }
+  .update-dates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 740px) {
   .update-row { grid-template-columns: minmax(0, 1fr); padding: 14px 16px; }
   .update-row > .btn { justify-self: start; }

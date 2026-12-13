@@ -402,6 +402,17 @@ const layoutScript = `window.addEventListener("load", function () {
     var root = document.documentElement;
     if (root.scrollWidth > root.clientWidth + 1) problems.push("the page scrolls sideways: " + root.scrollWidth + " > " + root.clientWidth);
     function name(el) { return el.tagName.toLowerCase() + "." + (typeof el.className === "string" ? el.className : "") + " " + JSON.stringify((el.textContent || "").trim().slice(0, 40)); }
+    var dates = document.querySelectorAll(".update-dates");
+    if (location.pathname === "/updates" && root.clientWidth > 740) {
+      if (dates.length < 2) problems.push("missing mixed update rows");
+      dates.forEach(function (el) {
+        [el, el.previousElementSibling].forEach(function (cell, i) {
+          var first = i ? dates[0].previousElementSibling : dates[0];
+          if (Math.abs(cell.getBoundingClientRect().left - first.getBoundingClientRect().left) > 1)
+            problems.push("misaligned update column: " + name(cell));
+        });
+      });
+    }
     var cards = Array.prototype.slice.call(document.querySelectorAll(".card, .notice"));
     cards.forEach(function (card) {
       var cr = card.getBoundingClientRect();
@@ -494,7 +505,7 @@ func TestADraftsTextStaysInItsBoxes(t *testing.T) {
 			Started: noon.Add(-time.Hour), Ended: noon.Add(-time.Hour + 8*time.Second), By: engine.Who{Via: "page"}}}
 		draftUpdate := bazarrUpdate
 		draftUpdate.Name = strings.Repeat("w", len(long2))
-		eng.updates = engine.Updates{Checked: noon, Entries: []engine.EntryState{draftUpdate},
+		eng.updates = engine.Updates{Checked: noon, Entries: []engine.EntryState{draftUpdate, {Name: "sonarr", Group: engine.GroupMedia, State: engine.StateCurrent}},
 			Runs: []engine.Run{{ID: testUpdateRun, State: engine.RunStopped, Started: noon,
 				Entries: []engine.RunOutcome{{Entry: long2, Outcome: engine.OutcomeSkipped, Reason: "its images changed since the list was shown"}}}}}
 		return eng
