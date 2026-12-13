@@ -212,40 +212,26 @@ def refresh(aurora):
 
 
 def verify(domain):
-    # Docker exec uses the new container's environment. Neither the bearer
-    # nor the reply is in the command line, on the console, or in shell history.
-    run(["docker", "exec", "homepage", "node", "-e", """
-const http = require('node:http');
-const local = path => new Promise((resolve, reject) => {
-  const req = http.get('http://127.0.0.1:3000' + path,
-    {headers: {Host: process.env.HOMEPAGE_ALLOWED_HOSTS}, signal:AbortSignal.timeout(2000)},
-    res => {
-      res.resume();
-      const svg = (res.headers['content-type'] || '').startsWith('image/svg+xml');
-      resolve(res.statusCode === 200 && (!path.endsWith('.svg') || svg));
-    });
-  req.on('error', reject);
-});
-const key = process.env.HOMEPAGE_VAR_AURORA_DASHBOARD_KEY;
-if (!key || process.env.HOMEPAGE_VAR_DOMAIN !== process.argv[1]) process.exit(1);
-const url = 'https://' + process.argv[1] + '/api/service/dashboard';
-(async () => {
-  for (let i=0; i<6; i++) {
-    try {
-      if (!await local('/api/healthcheck')) throw Error();
-      const icons = ['aurora','lumi','store','seerr','tinyauth'];
-      const ok = await Promise.all(icons.map(name => local('/icons/aurorapro/' + name + '.svg')));
-      if (ok.includes(false)) throw Error();
-      const opts = {redirect:'error', signal:AbortSignal.timeout(6000)};
-      if ((await fetch(url, opts)).status !== 401) throw Error();
-      const result = await fetch(url, {...opts,headers: {Authorization:'Bearer '+key}});
-      if (result.ok && Array.isArray((await result.json()).streams)) return;
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 2000));
-  }
-  process.exit(1);
-})();
-""", domain], "Homepage or authenticated Aurora dashboard check")
+    # Allow only known labels. Never print Docker output, credentials or titles.
+    print("Waiting for Homepage (up to 4 minutes), then checking icons and Aurora.", flush=True)
+    try:
+        result = run(["docker", "exec", "homepage", "node", "-e",
+                      (HERE / "verify.cjs").read_text(), domain],
+                     "Running the dashboard probe inside Homepage", timeout=330)
+    except subprocess.TimeoutExpired:
+        raise InstallerError("Dashboard probe timed out inside Homepage") from None
+    stage = result.strip()
+    if stage == b"ok":
+        return
+    errors = {
+        b"environment": "Homepage dashboard key missing or domain mismatch",
+        b"startup": "Homepage health endpoint did not return HTTP 200 within 4 minutes",
+        b"anonymous": "Aurora dashboard unauthenticated request failed (expected HTTP 401)",
+        b"authenticated": "Aurora dashboard authenticated request failed",
+        b"payload": "Aurora dashboard response missing a valid streams list",
+        **{("icon-" + name[:-4]).encode(): f"Homepage could not serve {name} as SVG" for name in ICONS},
+    }
+    raise InstallerError(errors.get(stage, "Unexpected dashboard probe output"))
 
 
 def main():

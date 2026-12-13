@@ -72,7 +72,8 @@ open the authenticated dashboard can see the playing titles.
 
 Homepage uses HTTPS to the normal Aurora hostname through Docker's
 host gateway. The existing service path stays internal. The installer
-checks Homepage health, five local icons and authenticated and unauthenticated
+waits up to four minutes for Homepage health while the container adjusts
+file ownership. It then checks five local icons and authenticated and unauthenticated
 access to the dashboard API from inside Homepage. It does not pull images.
 On failure it tries to restore the prior files and services. Read any
 recovery message before retrying.
