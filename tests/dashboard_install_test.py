@@ -60,6 +60,48 @@ class OwnerIO(unittest.TestCase):
             self.assertEqual(root_file.read_text(), "untouched")
 
 
+class Readiness(unittest.TestCase):
+    def test_only_known_probe_labels_are_displayed(self):
+        for output, reason in [(b"startup", "4 minutes"), (b"icon-store", "store.svg"),
+                               (b"authenticated", "authenticated"), (b"ok\\nSECRET", "Unexpected"),
+                               (b"", "Unexpected")]:
+            with patch.object(app, "run", return_value=output) as run, \
+                    self.assertRaisesRegex(app.InstallerError, reason) as error:
+                app.verify("test.invalid")
+            self.assertNotIn("SECRET", str(error.exception))
+            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 330)
+
+    @unittest.skipUnless(shutil.which("node"), "requires Node.js")
+    def test_real_probe_with_virtual_clock(self):
+        # Exercise the shipped node -e source, without any Docker or network.
+        fake = """
+const mode = process.env.MODE;
+let now = 0;
+global.performance = {now: () => now};
+require('node:timers/promises').setTimeout = async ms => { now += ms; };
+require('node:http').get = (url, opts, callback) => {
+  if (mode === 'timeout' || now < 90000) throw Error('ECONNREFUSED');
+  const svg = mode !== 'icon' || !url.endsWith('/lumi.svg');
+  callback({resume() {}, statusCode: 200, headers: {'content-type': svg ? 'image/svg+xml' : 'text/plain'}});
+  return {on() {}};
+};
+global.fetch = async (url, opts) => {
+  if (!opts.headers) return {status: mode === 'public' ? 200 : 401};
+  if (opts.headers.Authorization !== 'Bearer dummy') throw Error();
+  return {ok: mode !== 'denied', json: async () => mode === 'bad' ? {} : {streams: []}};
+};
+"""
+        code = fake + (app.HERE / "verify.cjs").read_text()
+        for mode, result in [("slow", "ok"), ("timeout", "startup"), ("icon", "icon-lumi"),
+                             ("public", "anonymous"), ("denied", "authenticated"), ("bad", "payload")]:
+            with self.subTest(mode=mode):
+                out = subprocess.check_output(
+                    [shutil.which("node"), "-e", code, "test.invalid"], timeout=10,
+                    env={"HOMEPAGE_VAR_DOMAIN": "test.invalid", "MODE": mode,
+                         "HOMEPAGE_VAR_AURORA_DASHBOARD_KEY": "dummy"})
+                self.assertEqual(out.strip(), result.encode())
+
+
 class Deploy(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -123,6 +165,7 @@ class Deploy(unittest.TestCase):
             self.events.append("probe")
             if self.unhealthy:
                 raise ValueError("unhealthy")
+            return b"ok\n"
         else:
             self.fail("Unexpected subprocess")
 
