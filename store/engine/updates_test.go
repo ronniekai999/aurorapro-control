@@ -39,6 +39,7 @@ type updContainer struct {
 }
 
 type updDocker struct {
+	liveDigest   map[string]string
 	mu           sync.Mutex
 	calls        []string
 	containers   map[string]updContainer   // by name
@@ -197,6 +198,9 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 	}
 	switch {
 	case len(args) > 2 && args[0] == "inspect" && args[1] == "--type":
+		if args[4] == runningManifestFormat {
+			return "/" + last + " " + d.containers[last].id + " " + d.liveDigest[last] + "\n", nil
+		}
 		if d.failInspect[last] {
 			return "permission denied while trying to connect to the Docker daemon", errors.New("exit 1")
 		}
@@ -449,10 +453,13 @@ func (d *updDocker) saw(sub string) bool {
 	return false
 }
 
+func (r *updRegistry) LocalManifest(_ context.Context, id string) string { return r.manifests[id] }
+
 type updRegistry struct {
-	mu      sync.Mutex
-	digests map[string]string
-	asked   []string
+	manifests map[string]string
+	mu        sync.Mutex
+	digests   map[string]string
+	asked     []string
 }
 
 func (r *updRegistry) Digest(_ context.Context, ref string) (string, error) {
@@ -3042,4 +3049,85 @@ func TestImageDatesUseOnlyImmutableIDsAndAllowMissingImages(t *testing.T) {
 		!entries[0].CandidateCreated.IsZero() || !entries[1].RunningCreated.IsZero() {
 		t.Fatalf("dates don't match the images: %+v", entries)
 	}
+}
+
+// Same Linux manifest, two different Caddy indexes (Windows-only change).
+func TestPlatformOnlyChangeWithdrawsOldOfferAndStillFindsNextRelease(t *testing.T) {
+	const ref = "example.com/caddy:latest"
+	const index = "sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7"
+	const manifest = "sha256:fc9cbc100585871d18d4e451cca7021785c90a7006087427ae5ceb3e4efe6424"
+	e, d, reg := updFixture(t)
+	running := d.images[ref]
+	reg.digests[ref] = index
+	d.pulls["example.com/caddy@"+index] = index
+	check := func() EntryState {
+		t.Helper()
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		neverChanged(t, d)
+		return stateOf(t, e, "caddy")
+	}
+	if s := check(); s.State != StateUpdate || s.Candidate != index {
+		t.Fatalf("no metadata: %+v", s)
+	}
+	d.liveDigest = map[string]string{"caddy": manifest}
+	reg.manifests = map[string]string{index: manifest}
+	d.calls = nil
+	for i := 0; i < 3; i++ {
+		s := check()
+		if s.State != StateCurrent || s.Candidate != "" || s.Digest != "" || s.EquivalentIndex != index || s.EquivalentManifest != manifest || d.images[ref] != running || d.images[candidateTag("caddy")] != "" || d.saw("pull --quiet") {
+			t.Fatalf("repeat %d: %+v", i, s)
+		}
+	}
+	reg.digests[ref] = dg("d")
+	d.pulls["example.com/caddy@"+dg("d")] = iid("d")
+	reg.manifests[iid("d")] = dg("e")
+	if s := check(); s.State != StateUpdate || s.Candidate != iid("d") || s.EquivalentIndex != "" {
+		t.Fatalf("new release: %+v", s)
+	}
+}
+
+func TestEquivalentLocalTagDoesNotHideUpstreamRelease(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	d.liveDigest = map[string]string{"sonarr": dg("c"), "sonarr4k": dg("c")}
+	reg.manifests = map[string]string{iid("f"): dg("c"), iid("e"): dg("d")}
+	delete(d.digests, d.images[ref]) // the external pull left the old image dangling
+	d.images[ref] = iid("f")
+	d.digests[iid("f")] = []string{"example.com/sonarr@" + dg("a")}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent {
+		t.Fatalf("equivalent tag: %+v", s)
+	}
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("e") || s.Reason != ReasonNewImage || d.images[ref] != iid("f") {
+		t.Fatalf("moved tag: %+v", s)
+	}
+	neverChanged(t, d)
+}
+
+func TestEquivalentIndexRequiresEveryRunningManifest(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = dg("b")
+	reg.manifests = map[string]string{dg("b"): dg("c")}
+	d.liveDigest = map[string]string{"sonarr": dg("c"), "sonarr4k": dg("c")}
+	for _, tc := range []struct{ other, state string }{{dg("c"), StateCurrent}, {dg("f"), StateUpdate}, {"", StateUpdate}, {dg("c"), StateCurrent}} {
+		d.liveDigest["sonarr4k"] = tc.other
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != tc.state {
+			t.Fatalf("second service %q: %+v", tc.other, s)
+		}
+	}
+	neverChanged(t, d)
 }

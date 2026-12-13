@@ -371,6 +371,15 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   (`apps/<id>`) are the engine's. It asks the registry through the Docker daemon's own
   socket (`GET /distribution/{ref}/json`), and pulls a newer image by its digest under
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.
+  For an unchanged reference with no failed mark, two image IDs can be the same
+  runnable build (Caddy's Windows-only index change on Dec 13). The check asks the
+  daemon for the candidate's manifests by immutable ID. Its one available native
+  image must match the manifest Docker actually used for every service in the entry. Missing or ambiguous
+  metadata retains the ID comparison. An equivalent tag pulled outside the Store
+  still gets a registry check. After candidate cleanup, equivalent_index and
+  equivalent_manifest avoid a repeat download only while the reference, running
+  image, local manifest and registry index still match. Apply and recovery keep
+  their exact ID checks. A deployment needs a fresh check to refresh existing offers.
   It writes `/var/lib/aurora-store/updates.json` (root's 0600; one it can't read stops
   every check until a person fixes or removes it, since it holds the failed-last-time
   marks), and removes only its own candidates: their tag by name, never forced, then,

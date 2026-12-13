@@ -272,6 +272,10 @@ type EntryState struct {
 	Reason   string   `json:"reason,omitempty"`
 	Ref      string   `json:"ref,omitempty"`     // the image reference its compose files name
 	Running  string   `json:"running,omitempty"` // the image id its container runs
+	// Avoid downloading an unchanged index every night after its candidate
+	// tag is removed. Recheck the running manifest before reusing this proof.
+	EquivalentIndex    string `json:"equivalent_index,omitempty"`
+	EquivalentManifest string `json:"equivalent_manifest,omitempty"`
 	// Candidate is the image an update would bring in (tagged
 	// aurora-store/candidate:<name>), and Digest its registry digest ("" for
 	// one a pull outside the Store put on its tag).

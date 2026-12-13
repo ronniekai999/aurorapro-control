@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/internal/manifest"
 )
 
 // Container updates 1.2 against a real Docker daemon and a real compose: the
@@ -333,6 +334,10 @@ func SetRealProber(p Prober) { realProber = p }
 // scratchRegistry asks the scratch daemon for a reference's digest, as
 // system.Registry asks the server's.
 type scratchRegistry struct{ sock string }
+
+func (r scratchRegistry) LocalManifest(ctx context.Context, id string) string {
+	return manifest.Local(ctx, r.sock, id)
+}
 
 func (r scratchRegistry) Digest(ctx context.Context, ref string) (string, error) {
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -1217,6 +1222,22 @@ func TestARealCheckThroughARegistryThenAnUpdate(t *testing.T) {
 		t.Fatalf("foreign candidate %s changed from %s to %s", foreignTag, foreignID, id)
 	}
 	removeForeign()
+	// Change only the registry index, retaining the runnable manifests.
+	// The next real release below must still be offered and applied.
+	run("buildx", "imagetools", "create", "--annotation", "index:org.opencontainers.image.description=metadata-only", "-t", ref, ref)
+	index, err := r.e.Reg.Digest(r.ctx, ref)
+	if err != nil || index == r.img["v1"] {
+		t.Fatalf("expected a distinct index: %s %v", index, err)
+	}
+	if err := r.nightlyCheck(); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, r.e, "sonarr"); s.State != StateCurrent || s.EquivalentIndex != index || s.Candidate != "" {
+		t.Fatalf("index-only change: %+v", s)
+	}
+	r.tagNames(ref, "v1")
+	r.runs("sonarr", "v1")
+	r.runs("sonarr4k", "v1")
 	// A new version reaches the registry alone: buildx's push through the
 	// daemon would also move the local tag (and on the containerd store the
 	// image it named would go), so v2 is pushed under a tag of its own,
