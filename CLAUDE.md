@@ -373,8 +373,8 @@ tracker: ClickUp (AuroraPro › Lumi › Server).
   the engine's own tag, `aurora-store/candidate:<entry>`. It never moves an app's own tag.
   For an unchanged reference with no failed mark, two image IDs can be the same
   runnable build (Caddy's Windows-only index change on Dec 13). The check asks the
-  daemon for local manifests by immutable ID. Only a single available native image
-  on each side with the same manifest digest counts as current. Missing or ambiguous
+  daemon for the candidate's manifests by immutable ID. Its one available native
+  image must match the manifest Docker actually used for every service in the entry. Missing or ambiguous
   metadata retains the ID comparison. An equivalent tag pulled outside the Store
   still gets a registry check. After candidate cleanup, equivalent_index and
   equivalent_manifest avoid a repeat download only while the reference, running

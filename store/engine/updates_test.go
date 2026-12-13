@@ -39,6 +39,7 @@ type updContainer struct {
 }
 
 type updDocker struct {
+	liveDigest   map[string]string
 	mu           sync.Mutex
 	calls        []string
 	containers   map[string]updContainer   // by name
@@ -197,6 +198,9 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 	}
 	switch {
 	case len(args) > 2 && args[0] == "inspect" && args[1] == "--type":
+		if args[4] == runningManifestFormat {
+			return "/" + last + " " + d.containers[last].id + " " + d.liveDigest[last] + "\n", nil
+		}
 		if d.failInspect[last] {
 			return "permission denied while trying to connect to the Docker daemon", errors.New("exit 1")
 		}
@@ -3067,7 +3071,8 @@ func TestPlatformOnlyChangeWithdrawsOldOfferAndStillFindsNextRelease(t *testing.
 	if s := check(); s.State != StateUpdate || s.Candidate != index {
 		t.Fatalf("no metadata: %+v", s)
 	}
-	reg.manifests = map[string]string{running: manifest, index: manifest}
+	d.liveDigest = map[string]string{"caddy": manifest}
+	reg.manifests = map[string]string{index: manifest}
 	d.calls = nil
 	for i := 0; i < 3; i++ {
 		s := check()
@@ -3086,8 +3091,17 @@ func TestPlatformOnlyChangeWithdrawsOldOfferAndStillFindsNextRelease(t *testing.
 func TestEquivalentLocalTagDoesNotHideUpstreamRelease(t *testing.T) {
 	e, d, reg := updFixture(t)
 	ref := "example.com/sonarr:latest"
-	reg.manifests = map[string]string{d.images[ref]: dg("c"), iid("f"): dg("c"), iid("e"): dg("d")}
+	d.liveDigest = map[string]string{"sonarr": dg("c"), "sonarr4k": dg("c")}
+	reg.manifests = map[string]string{iid("f"): dg("c"), iid("e"): dg("d")}
+	delete(d.digests, d.images[ref]) // the external pull left the old image dangling
 	d.images[ref] = iid("f")
+	d.digests[iid("f")] = []string{"example.com/sonarr@" + dg("a")}
+	if err := e.NightlyCheck(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := stateOf(t, e, "sonarr"); s.State != StateCurrent {
+		t.Fatalf("equivalent tag: %+v", s)
+	}
 	reg.digests[ref] = dg("b")
 	d.pulls["example.com/sonarr@"+dg("b")] = iid("e")
 	if err := e.NightlyCheck(context.Background()); err != nil {
@@ -3095,6 +3109,25 @@ func TestEquivalentLocalTagDoesNotHideUpstreamRelease(t *testing.T) {
 	}
 	if s := stateOf(t, e, "sonarr"); s.State != StateUpdate || s.Candidate != iid("e") || s.Reason != ReasonNewImage || d.images[ref] != iid("f") {
 		t.Fatalf("moved tag: %+v", s)
+	}
+	neverChanged(t, d)
+}
+
+func TestEquivalentIndexRequiresEveryRunningManifest(t *testing.T) {
+	e, d, reg := updFixture(t)
+	ref := "example.com/sonarr:latest"
+	reg.digests[ref] = dg("b")
+	d.pulls["example.com/sonarr@"+dg("b")] = dg("b")
+	reg.manifests = map[string]string{dg("b"): dg("c")}
+	d.liveDigest = map[string]string{"sonarr": dg("c"), "sonarr4k": dg("c")}
+	for _, tc := range []struct{ other, state string }{{dg("c"), StateCurrent}, {dg("f"), StateUpdate}, {"", StateUpdate}, {dg("c"), StateCurrent}} {
+		d.liveDigest["sonarr4k"] = tc.other
+		if err := e.NightlyCheck(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if s := stateOf(t, e, "sonarr"); s.State != tc.state {
+			t.Fatalf("second service %q: %+v", tc.other, s)
+		}
 	}
 	neverChanged(t, d)
 }

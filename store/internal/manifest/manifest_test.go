@@ -23,7 +23,7 @@ func image(os, arch string) string {
 func TestCaddyIndexesAndAmbiguity(t *testing.T) {
 	m := image("linux", "amd64")
 	for _, id := range []string{live, next} {
-		body := answer(id, m+`,{"Kind":"attestation","Available":true},{"Kind":"image","Available":false}`)
+		body := answer(id, image("linux", "arm64")+","+m+`,{"Kind":"attestation","Available":true},{"Kind":"image","Available":false}`)
 		if got := selectManifest(strings.NewReader(body), id, "linux", "amd64"); got != shared {
 			t.Fatalf("%s got %s", id, got)
 		}

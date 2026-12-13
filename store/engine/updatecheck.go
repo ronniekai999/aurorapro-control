@@ -1216,7 +1216,7 @@ func (e *Engine) checkEntry(ctx context.Context, ent UpdateEntry, prev EntryStat
 	// A different multi-platform index may change only another OS. Keep
 	// reference migrations and failed-image recovery on their existing paths.
 	if !refMoved && !keepMark && cand != "" && cand != s.Running && s.Failed == "" {
-		if m := e.sharedManifest(ctx, s.Running, cand); m != "" {
+		if m := e.sharedManifest(ctx, ent, s.Running, cand); m != "" {
 			if cand == digest {
 				s.EquivalentIndex, s.EquivalentManifest = digest, m
 			}
@@ -1307,15 +1307,31 @@ func (e *Engine) idle(ctx context.Context, ent UpdateEntry, s, prev EntryState, 
 	return s
 }
 
+// runningManifest checks the manifest Docker actually used for every service.
+// A pair can share an index ID but run different builds. Keep this optional
+// inspect separate so a daemon without descriptors retains the ID comparison.
+func (e *Engine) runningManifest(ctx context.Context, ent UpdateEntry, id string) string {
+	var manifest string
+	for _, svc := range ent.Services {
+		out, err := e.stdout(ctx, "docker", "inspect", "--type", "container", "--format", runningManifestFormat, svc)
+		fields := strings.Fields(out)
+		if err != nil || len(fields) != 3 || fields[0] != "/"+svc || fields[1] != id || !digestRE.MatchString(fields[2]) || (manifest != "" && manifest != fields[2]) {
+			return ""
+		}
+		manifest = fields[2]
+	}
+	return manifest
+}
+
+const runningManifestFormat = `{{.Name}} {{.Image}} {{with .ImageManifestDescriptor}}{{.Digest}}{{end}}`
+
 // sharedManifest proves equality of runnable content, not of index IDs.
 // Unknown metadata never suppresses an update.
-func (e *Engine) sharedManifest(ctx context.Context, a, b string) string {
-	if e.Reg == nil {
-		return ""
-	}
-	m := e.Reg.LocalManifest(ctx, a)
-	if digestRE.MatchString(m) && m == e.Reg.LocalManifest(ctx, b) {
-		return m
+func (e *Engine) sharedManifest(ctx context.Context, ent UpdateEntry, running, candidate string) string {
+	if e.Reg != nil {
+		if m := e.Reg.LocalManifest(ctx, candidate); digestRE.MatchString(m) && m == e.runningManifest(ctx, ent, running) {
+			return m
+		}
 	}
 	return ""
 }
@@ -1326,6 +1342,7 @@ func (e *Engine) sharedManifest(ctx context.Context, a, b string) string {
 // names the image that failed while the candidate is another (rule 2's offer
 // of a fix): the entry's mark stays.
 func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string, refMoved bool, c container, prev EntryState, room *pullRoom, next *EntryState) (id, digest, reason string, keepMark bool, err error) {
+	var equivalentTag string
 	if !refMoved {
 		tagID, ok, err := e.imageID(ctx, ref)
 		if err != nil {
@@ -1333,7 +1350,9 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 		}
 		// A pull outside the Store can advance the tag to an equivalent
 		// index. Keep checking upstream, or this would hide future releases.
-		if ok && tagID != c.ID && (prev.Failed != "" || e.sharedManifest(ctx, c.ID, tagID) == "") {
+		if ok && tagID != c.ID && prev.Failed == "" && e.sharedManifest(ctx, ent, c.ID, tagID) != "" {
+			equivalentTag = tagID
+		} else if ok && tagID != c.ID {
 			// Whether the tag names the image that failed is read before the
 			// candidate tag moves: moved first, it would take the fix offered
 			// last time off and remove it (PR #49's review).
@@ -1392,6 +1411,15 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 			return "", "", "", false, err
 		}
 		found, match := digestMatch(ds, ref, dg)
+		// A pull can leave the running index dangling. Only a proven same-build
+		// tag can supply the missing repository identity in its place.
+		if !found && equivalentTag != "" {
+			ds, err = e.repoDigests(ctx, equivalentTag)
+			if err != nil {
+				return "", "", "", false, err
+			}
+			found, match = digestMatch(ds, ref, dg)
+		}
 		if !found {
 			return "", "", "", false, fixedErr("its image has no registry digest for its repository, so it can't be compared")
 		}
@@ -1403,7 +1431,7 @@ func (e *Engine) findCandidate(ctx context.Context, ent UpdateEntry, ref string,
 	// image. An immutable digest change always goes through normal selection.
 	if !refMoved && prev.State == StateCurrent && prev.Failed == "" && prev.Ref == ref &&
 		prev.Running == c.ID && prev.EquivalentIndex == dg && digestRE.MatchString(prev.EquivalentManifest) &&
-		e.Reg.LocalManifest(ctx, c.ID) == prev.EquivalentManifest {
+		e.runningManifest(ctx, ent, c.ID) == prev.EquivalentManifest {
 		next.EquivalentIndex, next.EquivalentManifest = dg, prev.EquivalentManifest
 		return "", "", "", false, nil
 	}

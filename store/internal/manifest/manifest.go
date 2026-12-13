@@ -58,18 +58,24 @@ func selectManifest(r io.Reader, id, os, arch string) string {
 	if err != nil || len(data) > limit || json.Unmarshal(data, &image) != nil || image.ID != id {
 		return ""
 	}
-	// Multiple local platforms or variants can be selected differently by
-	// Compose and Docker. Only a single, unambiguous native build is evidence.
+	// Ignore other architectures, even if downloaded. Multiple native
+	// variants are ambiguous and must not suppress a release.
 	var found string
 	for _, m := range image.Manifests {
 		if !m.Available || m.Kind != "image" {
 			continue
 		}
-		if found != "" || m.ImageData == nil || !digest.MatchString(m.ID) {
+		if m.ImageData == nil || !digest.MatchString(m.ID) {
 			return ""
 		}
 		p := m.ImageData.Platform
-		if p.OS != os || p.Architecture != arch || p.Variant != "" && !(arch == "arm64" && p.Variant == "v8") {
+		if p.OS == "" || p.Architecture == "" {
+			return ""
+		}
+		if p.OS != os || p.Architecture != arch {
+			continue
+		}
+		if found != "" || p.Variant != "" && !(arch == "arm64" && p.Variant == "v8") {
 			return ""
 		}
 		found = m.ID
