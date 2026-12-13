@@ -18,6 +18,10 @@ jobs:
           sudo apt-get install -y python3-yaml util-linux
           /usr/bin/python3 -B tests/dashboard_render_test.py
           sudo /usr/bin/python3 -B tests/dashboard_install_test.py -v
+      - name: Dashboard stream labels in Chrome
+        run: |
+          google-chrome --headless --dump-dom "file://$PWD/tests/dashboard_streams.html" > "$RUNNER_TEMP/dashboard.html"
+          grep -q '<body data-result="passed">' "$RUNNER_TEMP/dashboard.html"
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15

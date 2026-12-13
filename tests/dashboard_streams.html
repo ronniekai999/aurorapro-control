@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dashboard stream placeholder regression</title>
+<div id="tabs"><div role="tablist"></div></div>
+<ul></ul>
+<script>
+  // Homepage 2.10 Custom API block + dynamic-list markup.
+  function mount(name) {
+    const card = document.createElement("li");
+    card.className = "service";
+    card.dataset.name = name;
+    const counts = ["Movies", "Shows", "Streams"].map(label =>
+      `<div><div class="service-block-value">0</div><div class="service-block-label">${label}</div></div>`
+    ).join("");
+    card.innerHTML = `<div class="service-card"><div class="service-container">${counts}</div>
+      <div class="service-container"><div><div><div>No items found</div></div></div></div></div>`;
+    document.querySelector("ul").append(card);
+    return card.querySelector(".service-container + .service-container div div div");
+  }
+  const idle = mount("Aurora");
+  const other = mount("Newest requests");
+  const title = mount("Aurora");
+  title.after(document.createElement("div"));
+  const loading = mount("AuroraPro");
+  loading.textContent = "Loading...";
+</script>
+<script src="../deploy/dashboard/store-link.js"></script>
+<script type="module">
+  function check(ok) { if (!ok) throw Error("Dashboard assertion failed"); }
+  check(idle.textContent === "No active streams");
+  check(other.textContent === "No items found" && title.textContent === "No items found");
+  check(loading.textContent === "Loading...");
+  loading.firstChild.data = "No items found";
+  await Promise.resolve();
+  check(loading.textContent === "No active streams");
+  const count = idle.closest("li").querySelectorAll(".service-block-value")[2];
+  count.firstChild.data = "1";
+  await Promise.resolve();
+  check(idle.textContent !== "No active streams");
+  idle.parentElement.innerHTML = "<div>Shatter</div><div>12:53</div>";
+  const row = count.closest("li").querySelector(".service-container + .service-container div div");
+  await Promise.resolve();
+  check(row.firstChild.textContent === "Shatter");
+  row.innerHTML = "<div>No items found</div>";
+  count.firstChild.data = "0";
+  await Promise.resolve();
+  check(row.textContent === "No active streams");
+  const remounted = mount("AuroraPro");
+  await Promise.resolve();
+  check(remounted.textContent === "No active streams");
+  check(document.querySelectorAll("#aurora-store-link").length === 1);
+  document.body.dataset.result = "passed";
+</script>
