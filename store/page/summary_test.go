@@ -235,7 +235,7 @@ func TestWhenTheSummaryCantBeRead(t *testing.T) {
 					t.Errorf("the log line %q carries the engine's words", l)
 				}
 			}
-			if len(hs.logs) < 2 || hs.logs[len(hs.logs)-1] != `HEAD "/api/summary" 503 0s` {
+			if len(hs.logs) < 2 || !matchesSummaryLog(hs.logs[len(hs.logs)-1], `HEAD "/api/summary" 503`, "") {
 				t.Errorf("the log: %q", hs.logs)
 			}
 			// Once the engine answers again, and the 30 s are up, the counts.
@@ -252,12 +252,43 @@ func TestWhenTheSummaryCantBeRead(t *testing.T) {
 	}
 }
 
+// The request timer uses real elapsed time even when the cache clock is
+// fixed. Check the exact log format without assuming a sub-millisecond request.
+func matchesSummaryLog(line, prefix, suffix string) bool {
+	rest, ok := strings.CutPrefix(line, prefix+" ")
+	if !ok {
+		return false
+	}
+	elapsed, ok := strings.CutSuffix(rest, suffix)
+	d, err := time.ParseDuration(elapsed)
+	return ok && err == nil && d >= 0 && d%time.Millisecond == 0 && d.String() == elapsed
+}
+
+func TestMatchesSummaryLog(t *testing.T) {
+	const prefix = `GET "/api/summary" 200`
+	const suffix = " (read the engine)"
+	for _, elapsed := range []string{"0s", "1ms", "1.234s"} {
+		if !matchesSummaryLog(prefix+" "+elapsed+suffix, prefix, suffix) {
+			t.Errorf("rejected %q", elapsed)
+		}
+	}
+	for _, line := range []string{
+		prefix + " -1ms" + suffix, prefix + " 1µs" + suffix, prefix + " bad" + suffix,
+		prefix + " 1ms", prefix + " 1ms" + suffix + " extra",
+		`GET "/api/summary?who=someone" 200 1ms` + suffix,
+	} {
+		if matchesSummaryLog(line, prefix, suffix) {
+			t.Errorf("accepted %q", line)
+		}
+	}
+}
+
 // The tile's request is logged by its path, method and status, and that it
 // read the engine.
 func TestTheSummaryIsLoggedByItsPath(t *testing.T) {
 	hs := newHarness(t, summaryEngine())
 	hs.do("GET", "/api/summary?who=someone", "", as("someone-else"))
-	if len(hs.logs) != 1 || hs.logs[0] != `GET "/api/summary" 200 0s (read the engine)` {
+	if len(hs.logs) != 1 || !matchesSummaryLog(hs.logs[0], `GET "/api/summary" 200`, ` (read the engine)`) {
 		t.Fatalf("the log: %q", hs.logs)
 	}
 }
@@ -291,7 +322,7 @@ func TestTheSummaryIsLoggedAtMostOnceAMinute(t *testing.T) {
 	now = noon.Add(31 * time.Second)
 	hs.do("GET", "/api/summary", "")
 	l := logged()
-	if len(l) != 3 || l[2] != `GET "/api/summary" 200 0s (read the engine; 6 more answered from the kept counts since 12:00:05)` {
+	if len(l) != 3 || !matchesSummaryLog(l[2], `GET "/api/summary" 200`, ` (read the engine; 6 more answered from the kept counts since 12:00:05)`) {
 		t.Fatalf("the log: %q", l)
 	}
 	// Answered from the kept counts within a minute of that line: counted
@@ -313,13 +344,13 @@ func TestTheSummaryIsLoggedAtMostOnceAMinute(t *testing.T) {
 	hs.do("GET", "/api/summary", "")
 	l = logged()
 	// (The engine's failure has its own line, before the request's.)
-	if len(l) != 5 || l[3] != `engine: "the engine went away"` || l[4] != `GET "/api/summary" 503 0s (read the engine; 2 more answered from the kept counts since 12:00:41)` {
+	if len(l) != 5 || l[3] != `engine: "the engine went away"` || !matchesSummaryLog(l[4], `GET "/api/summary" 503`, ` (read the engine; 2 more answered from the kept counts since 12:00:41)`) {
 		t.Fatalf("a failure: %q", l)
 	}
 	// A failure answered from the kept failure is logged at once too.
 	now = now.Add(time.Second)
 	hs.do("GET", "/api/summary", "")
-	if l := logged(); len(l) != 6 || l[5] != `GET "/api/summary" 503 0s` {
+	if l := logged(); len(l) != 6 || !matchesSummaryLog(l[5], `GET "/api/summary" 503`, "") {
 		t.Fatalf("a kept failure: %q", logged())
 	}
 	// Only kept counts, a minute on: one line with their count.
