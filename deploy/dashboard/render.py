@@ -45,8 +45,22 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def custom(original, ext, domain):
+def stream_placeholder_safe(data):
+    # Homepage can hide a failed widget entirely. Only customize cards
+    # where no other list could occupy the stream widget's position.
+    expected = shape(yaml.compose(WIDGETS, Loader=yaml.SafeLoader))
+    for _, name, card in cards(yaml.compose(data, Loader=yaml.SafeLoader), {}):
+        if ICONS.get(name.casefold().replace(" ", "")) != "aurora":
+            continue
+        for key, value in card.value:
+            if key.value == "widget" or (key.value == "widgets" and shape(value) != expected):
+                return False
+    return True
+
+
+def custom(original, ext, domain, stream_label=True):
     block = (HERE / ("store-link." + ext)).read_text().replace("__DOMAIN__", domain)
+    block = block.replace("__STREAM_LABEL__", "on" if stream_label else "off")
     managed = BEGIN + "\n" + block + END
     if BEGIN in original or END in original:
         require(original.count(BEGIN) == original.count(END) == 1
@@ -221,7 +235,8 @@ def render(folder, out, domain):
     for ext in ("js", "css"):
         name = "custom." + ext
         path = folder / name
-        files[name] = custom(path.read_text() if path.exists() else "", ext, domain)
+        files[name] = custom(path.read_text() if path.exists() else "", ext, domain,
+                             ext == "js" and stream_placeholder_safe(data))
     for name, text in files.items():
         with (out / name).open("x") as f:
             f.write(text)

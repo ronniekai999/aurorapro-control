@@ -21,6 +21,9 @@
   const other = mount("Newest requests");
   const title = mount("Aurora");
   title.after(document.createElement("div"));
+  const spaced = mount("Aurora Pro");
+  const error = mount("Aurora");
+  error.closest(".service-container").before(document.createElement("aside"));
   const loading = mount("AuroraPro");
   loading.textContent = "Loading...";
 </script>
@@ -29,6 +32,8 @@
   function check(ok) { if (!ok) throw Error("Dashboard assertion failed"); }
   check(idle.textContent === "No active streams");
   check(other.textContent === "No items found" && title.textContent === "No items found");
+  check(spaced.textContent === "No active streams");
+  check(error.textContent === "No items found");
   check(loading.textContent === "Loading...");
   loading.firstChild.data = "No items found";
   await Promise.resolve();

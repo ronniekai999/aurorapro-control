@@ -4,12 +4,12 @@
   // Homepage 2.10 hardcodes the dynamic-list placeholder. Only the empty
   // row has one cell. A real title (even "No items found") has a time cell.
   function syncStreams() {
-    const cards = document.querySelectorAll(
-      '.service:is([data-name="Aurora" i], [data-name="AuroraPro" i]) > .service-card'
-    );
-    for (const card of cards) {
-      const [counts, list] = card.querySelectorAll(":scope > .service-container");
-      if (!list) continue;
+    for (const card of document.querySelectorAll(".service[data-name] > .service-card")) {
+      const name = card.parentElement.dataset.name.replaceAll(" ", "").toLowerCase();
+      if (name !== "aurora" && name !== "aurorapro") continue;
+      const widgets = card.querySelectorAll(":scope > .service-container");
+      const [counts, list] = widgets;
+      if (widgets.length !== 2 || counts.nextElementSibling !== list) continue;
       const labels = Array.from(counts.querySelectorAll(".service-block-label"), el => el.textContent.trim());
       if (labels.join("|") !== "Movies|Shows|Streams") continue;
       const cell = list.querySelector(":scope > div:only-child > div:only-child > div:only-child");
@@ -25,7 +25,7 @@
   }
 
   function sync() {
-    syncStreams();
+    if ("__STREAM_LABEL__" !== "off") syncStreams();
     const tabs = document.querySelector('#tabs [role="tablist"]');
     const link = document.getElementById(id);
     if (!tabs) {

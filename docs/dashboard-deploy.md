@@ -16,7 +16,8 @@ Homepage version changes the tabs markup, the original Store card still works.
 
 This is a local dashboard revision for Homepage v2.10.0. Only the managed
 JavaScript changes. With zero streams the Watching card reads “No active
-streams”. The API still returns an empty array. After applying, reload the
+streams”. Additional widgets on either Aurora card disable this wording
+to avoid relabeling unrelated lists. The API still returns an empty array. After applying, reload the
 browser and check the idle message, a live title and the return to idle.
 On an existing installation the preview should list only `custom.js`.
 If more files appear, inspect the differences before applying.
