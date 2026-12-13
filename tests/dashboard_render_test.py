@@ -139,6 +139,7 @@ class Dashboard(unittest.TestCase):
     def test_existing_widgets(self):
         for old in ["widget:\n          type: other", "widgets:\n          - type: other"]:
             data = self.render_twice(BASE + "- Streaming:\n    - Aurora Pro:\n        " + old + "\n")
+            self.assertFalse(render.stream_placeholder_safe(data))
             widgets = yaml.safe_load(data)[-1]["Streaming"][0]["Aurora Pro"]["widgets"]
             self.assertEqual([w["type"] for w in widgets], ["customapi", "customapi", "other"])
 
@@ -163,6 +164,8 @@ class Dashboard(unittest.TestCase):
             js = (after / "custom.js").read_text()
             self.assertTrue(js.startswith("// keep existing JS\n"))
             self.assertIn("https://store.media.example.org/", js)
+            self.assertIn('if ("on" !== "off") syncStreams();', js)
+            self.assertIn('if ("off" !== "off") syncStreams();', render.custom("", "js", DOMAIN, False))
             self.assertNotIn("DASHBOARD_KEY", js)
             with self.assertRaises(ValueError):
                 render.custom(render.END, "js", DOMAIN)
