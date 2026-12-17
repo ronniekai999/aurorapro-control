@@ -69,7 +69,18 @@ func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.beginCheck(w, false)
+}
+
+func (s *Server) beginCheck(w http.ResponseWriter, proposer bool) {
 	run, started, err := s.Engine.CheckNow()
+	if proposer && err != nil && !errors.Is(err, engine.ErrBusy) {
+		var cooldown *engine.ErrCheckSoon
+		if !errors.As(err, &cooldown) {
+			fail(w, 409, errors.New("check unavailable"))
+			return
+		}
+	}
 	var soon *engine.ErrCheckSoon
 	switch {
 	case errors.Is(err, engine.ErrBusy):

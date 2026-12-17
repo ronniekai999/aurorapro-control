@@ -78,7 +78,7 @@ func TestTheProposersSocketAnswersTheProposerOnly(t *testing.T) {
 // The positive list is written out: a route added to it is a
 // change to this test, never a slip.
 func TestTheProposersRoutes(t *testing.T) {
-	want := []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts", "GET /v1/updates"}
+	want := []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts", "GET /v1/updates", "POST /v1/updates/check", "POST /v1/updates/preview", "POST /v1/updates/apply", "POST /v1/updates/lookup"}
 	if strings.Join(ProposeRoutes, "|") != strings.Join(want, "|") {
 		t.Errorf("ProposeRoutes: %q", ProposeRoutes)
 	}
@@ -132,7 +132,7 @@ func TestProposerUpdatesOnlyExposeCachedFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	w = call(h, "GET", "/v1/updates", nil)
-	const want = `{"checked":"2026-12-07T08:17:00Z","entries":[{"app":"sonarr","state":"update"},{"app":"radarr","state":"unknown"}]}`
+	const want = `{"partial":true,"checked":"2026-12-07T08:17:00Z","entries":[{"app":"sonarr","state":"update"},{"app":"radarr","state":"unknown"}]}`
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != want {
 		t.Fatalf("cached update result: %d %s", w.Code, w.Body)
 	}

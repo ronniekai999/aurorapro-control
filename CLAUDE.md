@@ -14,6 +14,13 @@ Dec 6, Firefox and Chrome run and undone; step 2.1 is in the lumi repo; its foll
 are in ClickUp);
 tracker: ClickUp (AuroraPro › Lumi › Server).
 
+## Lumi 2.2 update boundary
+
+For single updates the current proposer routes and signed owner policy in
+[docs/lumi-updates.md](docs/lumi-updates.md) supersede the original Phase 3
+proposal. The proposer has no signing key. Batch updates and infrastructure
+entries stay outside this interface.
+
 ## Workflow
 
 - Branch from `main`; never commit to it directly. One PR per step or phase.

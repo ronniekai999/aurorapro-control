@@ -18,7 +18,7 @@ import (
 // group's, 0750), for Lumi's mcp-store alone. It answers one caller, the
 // proposer's own system user, and routes on a positive list: the
 // catalog's IDs and the names a draft can't take, what's installed (App IDs
-// only), propose, the drafts list and a summary of the last update check.
+// only), propose, the drafts list and the restricted single-update routes below.
 // Every other route of the main socket,
 // and every other caller (root included: root has the main socket), is
 // refused. Its proposals are recorded as Lumi's.
@@ -35,7 +35,7 @@ const nobodyUID = 65532
 
 // ProposeRoutes are the proposer's socket's routes, and the only ones it
 // answers.
-var ProposeRoutes = []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts", "GET /v1/updates"}
+var ProposeRoutes = []string{"GET /v1/catalog", "GET /v1/installed", "POST /v1/propose", "GET /v1/drafts", "GET /v1/updates", "POST /v1/updates/check", "POST /v1/updates/preview", "POST /v1/updates/apply", "POST /v1/updates/lookup"}
 
 // ProposeCatalog is the proposer's catalog: the catalog's App IDs, the
 // names the stack and its neighbours use (catalog.Taken) and the
@@ -60,8 +60,11 @@ type ProposeUpdate struct {
 }
 
 type ProposeUpdates struct {
-	Checked time.Time       `json:"checked,omitzero"`
-	Entries []ProposeUpdate `json:"entries"`
+	Checking   bool            `json:"checking,omitempty"`
+	Partial    bool            `json:"partial,omitempty"`
+	CheckAgain time.Time       `json:"check_again,omitzero"`
+	Checked    time.Time       `json:"checked,omitzero"`
+	Entries    []ProposeUpdate `json:"entries"`
 }
 
 // ProposeServer answers the proposer's socket for Main's engine.
@@ -79,11 +82,15 @@ type ProposeServer struct {
 func (p *ProposeServer) Handler() http.Handler {
 	mux := http.NewServeMux()
 	handlers := map[string]http.HandlerFunc{
-		"GET /v1/catalog":   p.catalog,
-		"GET /v1/installed": p.installed,
-		"POST /v1/propose":  quiet500(p.propose, "the engine failed on its side, so the draft may or may not be kept (aurora-store drafts, on the server, says)"),
-		"GET /v1/drafts":    quiet500(p.Main.drafts, "the engine couldn't read the drafts"),
-		"GET /v1/updates":   p.updates,
+		"GET /v1/catalog":          p.catalog,
+		"GET /v1/installed":        p.installed,
+		"POST /v1/propose":         quiet500(p.propose, "the engine failed on its side, so the draft may or may not be kept (aurora-store drafts, on the server, says)"),
+		"GET /v1/drafts":           quiet500(p.Main.drafts, "the engine couldn't read the drafts"),
+		"GET /v1/updates":          p.updates,
+		"POST /v1/updates/check":   p.check,
+		"POST /v1/updates/preview": p.preview,
+		"POST /v1/updates/apply":   p.apply,
+		"POST /v1/updates/lookup":  p.lookup,
 	}
 	for _, pat := range ProposeRoutes {
 		mux.HandleFunc(pat, p.guard(handlers[pat]))
@@ -186,15 +193,14 @@ func (p *ProposeServer) propose(w http.ResponseWriter, r *http.Request) {
 	p.Main.proposeAs(catalog.ProposerLumi, w, r) // DecodeDraft reads at most MaxDraftBytes+1
 }
 
-// The proposer sees the cached result. Starting a check or applying an update
-// requires a different caller on the main socket.
+// The proposer sees only the cached states, check times and completeness.
 func (p *ProposeServer) updates(w http.ResponseWriter, _ *http.Request) {
 	u, err := p.Main.Engine.UpdateList()
 	if err != nil {
 		fail(w, 500, errors.New("the update list couldn't be read"))
 		return
 	}
-	out := ProposeUpdates{Checked: u.Checked, Entries: []ProposeUpdate{}}
+	out := ProposeUpdates{Checking: u.Checking, Partial: u.Note != "", CheckAgain: u.CheckAgain, Checked: u.Checked, Entries: []ProposeUpdate{}}
 	for _, entry := range u.Entries {
 		if !catalog.ValidID(entry.Name) {
 			fail(w, 500, errors.New("the update list couldn't be read"))
@@ -258,4 +264,62 @@ func (c *limitConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(c.release)
 	return err
+}
+
+func (p *ProposeServer) check(w http.ResponseWriter, r *http.Request) {
+	if decode(r, &struct{}{}) != nil {
+		fail(w, 400, errors.New("expected an empty object"))
+		return
+	}
+	// Return fixed states. Never forward a diagnostic from the engine.
+	p.Main.beginCheck(w, true)
+}
+
+func (p *ProposeServer) preview(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		App string `json:"app"`
+	}
+	if decode(r, &req) != nil || !catalog.ValidID(req.App) {
+		fail(w, 400, errors.New("invalid app"))
+		return
+	}
+	card, enabled := p.Main.Engine.LumiPreview(req.App)
+	reply(w, 200, map[string]any{"card": card, "enabled": enabled})
+}
+
+func (p *ProposeServer) lookup(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		App string `json:"app"`
+		ID  string `json:"id"`
+	}
+	if decode(r, &req) != nil {
+		fail(w, 400, errors.New("invalid request"))
+		return
+	}
+	id, err := p.Main.Engine.LumiOperation(req.ID, req.App)
+	if err != nil {
+		fail(w, 400, errors.New("lookup unavailable"))
+		return
+	}
+	reply(w, 200, Started{Op: id})
+}
+
+func (p *ProposeServer) apply(w http.ResponseWriter, r *http.Request) {
+	var req engine.LumiRequest
+	if decode(r, &req) != nil {
+		fail(w, 400, errors.New("invalid request"))
+		return
+	}
+	s := p.Main
+	s.start(w, func(started func(string)) error {
+		told := false
+		op, err := s.Engine.LumiUpdate(s.Ctx, req, p.ProposerUID, func(id string) { told = true; started(id) })
+		if op.ID != "" && !told {
+			started(op.ID)
+		}
+		if err != nil {
+			return refusal{"The Store declined this update. Review the latest check and request a new card."}
+		}
+		return nil
+	})
 }
