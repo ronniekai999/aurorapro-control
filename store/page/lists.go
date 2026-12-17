@@ -183,6 +183,8 @@ func newActivityView(op engine.Op, apps map[string]appView, i int) activityView 
 	}
 	// Where it came from, never who: the name stays in the engine's record.
 	switch op.By.Via {
+	case "lumi":
+		av.From = "Lumi"
 	case "page":
 		av.From = "Store page"
 	case "root":

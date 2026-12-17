@@ -40,7 +40,9 @@ Aurora activity widgets, local icons and Store shortcut for Homepage.
   It answers the `aurora-store-propose` system user alone (its own group only), and only
   the catalog's App IDs and the names a draft can't take, what's installed (App IDs only),
   the drafts list, a proposal (recorded as Lumi's) and the cached update list
-  (app ID, state and last check time). Update checks and execution use the main
+  (app ID, state and check timing). Lumi 2.2 can request a throttled scan,
+  preview one eligible entry and submit a signed owner approval. See
+  [the deployment notes](docs/lumi-updates.md). The page and CLI use the main
   socket. `deploy/install.sh` makes
   the user and group and the tmpfiles entry for the socket's folder.
 

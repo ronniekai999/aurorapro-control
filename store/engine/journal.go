@@ -80,9 +80,10 @@ func (e *Engine) Installed() ([]Record, error) { return e.records() }
 // signed in. The name is kept for the record only: nothing is decided on it
 // (the page decides who may use it), and it never goes into a log line.
 type Who struct {
-	Via  string `json:"via"`            // "root" or "page"
-	UID  int    `json:"uid"`            // the caller's uid, from its socket
-	Name string `json:"name,omitempty"` // the page's Tinyauth name; root's ops have none
+	Approval string `json:"approval,omitempty"`
+	Via      string `json:"via"`            // "root" or "page"
+	UID      int    `json:"uid"`            // the caller's uid, from its socket
+	Name     string `json:"name,omitempty"` // the page's Tinyauth name; root's ops have none
 }
 
 // nameRE is what a Tinyauth name may be, for the record: at most 64
@@ -96,6 +97,12 @@ func ValidName(name string) bool { return nameRE.MatchString(name) }
 // Check says what is wrong with a Who; an op is never journaled with one
 // that's wrong.
 func (w Who) Check() error {
+	if w.Via == "lumi" && w.UID > 0 && lumiOwner.MatchString(w.Name) && lumiID.MatchString(w.Approval) {
+		return nil
+	}
+	if w.Approval != "" {
+		return errLumiDenied
+	}
 	switch {
 	case w.Via == "root" && w.UID == 0 && w.Name == "":
 		return nil
@@ -110,6 +117,9 @@ func (w Who) Check() error {
 // from says where an op came from, for its log; never the name, which is
 // in the op's record only.
 func (w Who) from() string {
+	if w.Via == "lumi" {
+		return "from Lumi"
+	}
 	if w.Via == "page" {
 		return "from the Store page"
 	}

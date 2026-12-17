@@ -365,7 +365,7 @@ func listenPropose(sock, proposer string, lookupUser, lookupGroup func(string) (
 		return nil, 0, "", err
 	}
 	_ = note
-	return ln, uid, fmt.Sprintf("proposer's socket %s: %s (uid %d) only, 4 routes", sock, proposer, uid), nil
+	return ln, uid, fmt.Sprintf("proposer's socket %s: %s (uid %d) only, %d routes", sock, proposer, uid, len(api.ProposeRoutes)), nil
 }
 
 // checkProposeDir: the proposer's folder is a folder (not a link), root's
@@ -711,6 +711,8 @@ func activity([]string) error {
 // shown by status only.
 func via(w engine.Who) string {
 	switch w.Via {
+	case "lumi":
+		return "Lumi"
 	case "root":
 		return "command line"
 	case "page":
@@ -894,6 +896,8 @@ func status(args []string) error {
 	}
 	fmt.Printf("%s %s: %s\n", s.Kind, s.App, s.State)
 	switch s.By.Via {
+	case "lumi":
+		fmt.Println("started from Lumi")
 	case "root":
 		fmt.Println("started from the command line")
 	case "page":

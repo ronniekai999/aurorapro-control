@@ -1,0 +1,66 @@
+# Lumi 2.2 single-app updates
+
+Deploy the Store programs first using the existing Store upgrade procedure
+with an idle engine, backups and the existing CLI and authenticated page
+checks. An older Lumi continues to read the cached list. Run the owner DM
+pilot after deploying the matching Lumi changes.
+
+The proposer UID can ask for a fresh scan through POST /v1/updates/check
+with {}. The scan downloads candidates under the Store's own tags. The same
+engine lock and 15-minute manual cooldown cover the page, CLI and Lumi.
+GET /v1/updates includes checking, partial and check_again when applicable.
+POST /v1/updates/preview takes an app ID and returns a fixed card and whether
+approval is configured. The Store generates the text from its saved scan
+and inventory, including grouped services and both exact image IDs.
+
+## Enable execution
+
+The default is off. Install the verifier from Lumi's deployment guide first.
+Use its public verification key and the owner's Discord ID to create
+`/var/lib/aurora-store/lumi-updates.json` as root, mode 0600, in the engine's
+private state directory. Install via a temporary file and atomic rename.
+
+```json
+{"owner":"OWNER_DISCORD_ID","public_key":"VERIFIER_PUBLIC_KEY_64_HEX"}
+```
+
+Only the verifier holds the private seed. This verification key is separate
+from the Discord application's public key. Removing the policy prevents new
+authorizations. Allow accepted operations to finish before rollback.
+
+POST /v1/updates/apply takes an app, approval ID, signed press time and
+Ed25519 signature. The verifier signs the UTF-8 lines below joined by LF
+without a trailing newline, after validating Discord's signature, user,
+DM, original card and affirmative button.
+
+```
+lumi-update-v1
+owner Discord ID
+approval ID
+Discord signature timestamp in Unix seconds
+lowercase hex SHA-256 of the exact message content
+```
+
+Under the update lock the engine regenerates the card, verifies the signature
+and time (60 seconds with 5 seconds of forward skew), limits Lumi to two
+journaled starts per entry per rolling day, and consumes the ID durably
+before preflight. The small lumi-press-ID records survive restarts and failed
+preflights. The engine rechecks live images and applies its existing backup,
+recreate, health and recovery rules. A 202 gives an operation ID. Read
+Store Activity or `aurora-store status OP` for the outcome. If delivery is
+uncertain POST /v1/updates/lookup returns only a matching Lumi operation ID
+for that app and approval. A missing ID can also mean a preflight is pending.
+
+Caddy, Tinyauth and wg-easy are excluded even after a successful CLI update.
+There is no proposer batch, repair or arbitrary Docker route. Keep the
+existing CLI-first recovery procedure for infrastructure. The trusted
+verifier and its keys must stay isolated from the bot and mcp-store.
+
+## Pilot
+
+Check the saved list against `aurora-store updates`. Ask once for a fresh
+scan and verify the check completes and the cooldown holds. Preview an
+eligible low-impact app and cancel. Verify no journal entry appeared.
+Approve a fresh card only during a maintenance window. Compare the operation
+ID, images, Activity origin and final health. Repeated clicks must leave
+one journal record. If a check is incomplete, use the CLI to inspect it.

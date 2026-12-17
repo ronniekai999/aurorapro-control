@@ -965,6 +965,11 @@ work on the server, and the dashboard's Store tile shows the count.
 - Blocked by: 2.1
 
 ### Phase 3: Lumi (proposer socket here, tools in the lumi repo)
+
+Lumi 2.2 implements the single-entry subset with independent verification of
+owner approval. [The current contract](../../docs/lumi-updates.md) supersedes
+the proposed trust model and retry behavior below. Batch updates, infrastructure
+and completion notifications are deferred.
 Verified when: in a DM from the owner, "any updates?" and "check for updates" answer, and
 "update sonarr" and "update everything" each put up a card whose press by the owner ends in
 a DM saying what the engine did; nobody else gets the tools or can press the card.
