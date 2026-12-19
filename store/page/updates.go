@@ -18,6 +18,7 @@ const updatesPath = "/updates"
 type updatesView struct {
 	Groups     []updateGroup
 	Ready      []engine.RunEntry
+	Manual     []string
 	RunLimit   int
 	LastRun    engine.Run
 	Checked    time.Time
@@ -73,15 +74,19 @@ func updatesViewFor(list engine.Updates, now time.Time) *updatesView {
 		switch entry.State {
 		case engine.StateCurrent, engine.StatePinned:
 			item.Tone = "green"
-		case engine.StateUpdate:
-			item.Tone = "teal"
-			if validUpdateEntry(form) && !entry.TooBig {
-				item.Action = "Update"
-				v.Ready = append(v.Ready, form)
+		case engine.StateUpdate, engine.StateFailed:
+			if entry.State == engine.StateUpdate {
+				item.Tone = "teal"
 			}
-		case engine.StateFailed:
-			if validUpdateEntry(form) && !entry.TooBig {
-				item.Action = "Try again"
+			if entry.FirstUpdateRequired {
+				v.Manual = append(v.Manual, entry.Name)
+			} else if validUpdateEntry(form) && !entry.TooBig {
+				if entry.State == engine.StateFailed {
+					item.Action = "Try again"
+				} else {
+					item.Action = "Update"
+					v.Ready = append(v.Ready, form)
+				}
 			}
 		}
 		for i := range v.Groups {

@@ -329,6 +329,10 @@ func sortByOrder(names []string, order map[string]int) {
 // runSkip is why an entry of a run is skipped before its update is asked
 // (fixed words), or "".
 func (e *Engine) runSkip(w RunEntry) string {
+	// Even a one-entry run from root isn't a manual first update.
+	if e.firstUpdateRequired(w.Name) {
+		return string(errFirstUpdate)
+	}
 	if _, ok, err := e.Entry(w.Name); err != nil || !ok {
 		return "it isn't on the Store's update list"
 	}

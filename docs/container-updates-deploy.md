@@ -652,8 +652,9 @@ Update each as it reads `update`, one at a time, with `aurora-store updates appl
 - **An installed draft:** copies its whole settings folder, refused above 2 GiB. A desktop's is copied without its `.cache`.
 - **Caddy, Tinyauth and wg-easy:** their updates are step 9's until one update of each has ended `done`.
 
-**Update all** (`aurora-store updates apply --all`) updates every entry that reads `update`, one after another: the Store's apps, the media apps, monitoring, then Caddy, Tinyauth and wg-easy last. It stops at the first that doesn't end `done` (put back, when it can be). Use it only once each of Caddy, Tinyauth and wg-easy has had a first update by hand (step 9) that ended `done`, or while none of them reads `update`: Update all would run them unattended (implementer's choice; neither the engine nor the page enforces it). How it reads:
-- It lists the entries it will send, names the `failed last time` ones it leaves out, and asks `Update these N?`.
+**Update all** (`aurora-store updates apply --all`) processes eligible entries in order, with Caddy, Tinyauth and wg-easy last. It stops if an update fails after it starts. On the original Phase 1 engine, keep Update all on hold whenever one of those three reads `update` and still needs its first manual success. With the first-update guard deployed, the engine skips each protected entry even on the command line and records the reason in the run. Section 9 still applies to every first attempt and retry. Lumi always excludes all three.
+
+- It lists the entries it will send and names the `failed last time` ones it leaves out. With the guard, the confirmation distinguishes eligible entries from expected skips. The engine checks again when it reaches each entry.
 - Then `run: <run id>`, each entry's journal and log as it runs, and its outcome:
   - `done`;
   - `skipped (<why>)`: refused before anything changed, and the run goes on;

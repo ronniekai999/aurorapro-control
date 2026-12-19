@@ -154,6 +154,54 @@ const errSlowFolder = fixedErr("its settings folder took too long to read before
 // errSettingsUnknown refuses an entry whose copies aren't known.
 const errSettingsUnknown = fixedErr("what to copy before updating it isn't known, so the Store doesn't update it")
 
+const errFirstUpdate = fixedErr("the first successful update must run on its own from the command line as root")
+
+// Match newOp's folder names (including collisions) to avoid opening
+// unrelated records and their potentially large copy lists on every poll.
+var manualFirstEntries = []string{"caddy", "tinyauth", "wg-easy"}
+var manualUpdateIDRE = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}-update-(` + strings.Join(manualFirstEntries, "|") + `)(-[0-9]{1,4})?$`)
+
+// pendingFirstUpdates removes entries only on proof of a successful
+// individual root update in the journal.
+// An unsaved ending counts once recover records it. A later failure doesn't
+// undo a success, and missing or unreadable records prove nothing.
+func (e *Engine) pendingFirstUpdates() map[string]bool {
+	pending := make(map[string]bool)
+	for _, name := range manualFirstEntries {
+		pending[name] = true
+	}
+	dirs, err := os.ReadDir(e.journalDir())
+	if err != nil {
+		return pending
+	}
+	for _, d := range dirs {
+		if !d.IsDir() {
+			continue
+		}
+		m := manualUpdateIDRE.FindStringSubmatch(d.Name())
+		if m == nil || !pending[m[1]] {
+			continue
+		}
+		name := m[1]
+		op, ok, err := e.readOp(d.Name())
+		if err != nil || !ok || op.ID != d.Name() || op.App != name || op.Kind != "update" ||
+			op.State != "done" || op.By != Root || op.Run != "" || op.Error != "" || op.Apply != nil {
+			continue
+		}
+		u := op.Update
+		if u != nil && u.Entry.Name == name && !u.Failed &&
+			u.Running != "" && u.Candidate != "" && u.Running != u.Candidate {
+			delete(pending, name)
+		}
+	}
+	return pending
+}
+
+// Use the name, never the group or flags in the saved scan.
+func (e *Engine) firstUpdateRequired(name string) bool {
+	return slices.Contains(manualFirstEntries, name) && e.pendingFirstUpdates()[name]
+}
+
 // Update applies the candidate the last check downloaded for entry name
 // (rule 4). running and candidate are the image ids the caller showed: the
 // update is refused when either has changed since, so a pull or a reinstall
@@ -187,6 +235,12 @@ func (e *Engine) logRefusal(what string, err error) {
 // updateLocked is Update with the lock held and ready() checked: an Update
 // all run's (runID, its id) or one of its own ("").
 func (e *Engine) updateLocked(ctx context.Context, name, running, candidate string, by Who, runID string, started func(opID string)) (Op, error) {
+	if by.Via == "lumi" && slices.Contains(manualFirstEntries, name) {
+		return Op{}, errLumiDenied // even after the first command-line update
+	}
+	if (runID != "" || by != Root) && e.firstUpdateRequired(name) {
+		return Op{}, errFirstUpdate
+	}
 	run, err := e.updatePrecheck(ctx, name, running, candidate)
 	if err != nil {
 		return Op{}, err

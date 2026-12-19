@@ -879,6 +879,29 @@ func TestTheEngineGetsThePagesCheckBeforeItRecovers(t *testing.T) {
 	}
 }
 
+func TestFirstUpdateConfirmationCountsExpectedSkips(t *testing.T) {
+	entries := []engine.EntryState{
+		{Name: "caddy", State: engine.StateUpdate, FirstUpdateRequired: true},
+		{Name: "wg-easy", State: engine.StateFailed, FirstUpdateRequired: true},
+		{Name: "sonarr", State: engine.StateUpdate},
+	}
+	for _, tc := range []struct {
+		count int
+		want  string
+	}{
+		{2, "Start Update all (0 eligible, 1 expected to be skipped)?"},
+		{3, "Start Update all (1 eligible, 1 expected to be skipped)?"},
+	} {
+		var out strings.Builder
+		req, question := describeUpdateAll(&out, entries[:tc.count])
+		if question != tc.want || len(req.Entries) != tc.count-1 || req.Entries[0].Name != "caddy" ||
+			!strings.Contains(out.String(), "caddy: expected skip") || !strings.Contains(out.String(), "separately as root") ||
+			!strings.Contains(out.String(), "wg-easy") {
+			t.Fatalf("confirmation %q, request %+v, output %q", question, req, out.String())
+		}
+	}
+}
+
 // updates apply --all (container updates 1.4) sends the entries that read
 // update, each with the ids it read from the list, follows the run to its
 // end, and comes back with an error when the run stopped.

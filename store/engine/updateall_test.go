@@ -70,6 +70,7 @@ func outcomes(r Run) string {
 // marked as the run's, and the run is kept in updates.json.
 func TestUpdateAllUpdatesEachEntryInOrder(t *testing.T) {
 	e, d, _ := runFixture(t, "homepage", "beszel-agent", "wg-easy")
+	firstUpdateByRoot(t, e, d, "wg-easy")
 	var started string
 	var ops []string
 	r, err := e.UpdateAll(context.Background(), runList(t, e, "wg-easy", "beszel-agent", "homepage"), Root, RunHooks{
@@ -140,6 +141,8 @@ func TestUpdateAllStopsAtTheFirstFailure(t *testing.T) {
 // with fixed words, and the run goes on.
 func TestUpdateAllSkipsWhatItShouldntUpdateAndGoesOn(t *testing.T) {
 	e, d, p := runFixture(t, "homepage", "beszel-agent", "diun", "wg-easy")
+	firstUpdateByRoot(t, e, d, "wg-easy") // let the run reach its probe
+	before := len(updateOps(t, e))
 	u, err := e.readUpdates()
 	must(t, err)
 	for i := range u.Entries {
@@ -158,7 +161,6 @@ func TestUpdateAllSkipsWhatItShouldntUpdateAndGoesOn(t *testing.T) {
 		}
 		return nil
 	}
-	_ = d
 	r, err := e.UpdateAll(context.Background(), list, Root, RunHooks{})
 	if err != nil || r.State != "done" {
 		t.Fatalf("update all: %v (%+v)", err, r)
@@ -180,7 +182,7 @@ func TestUpdateAllSkipsWhatItShouldntUpdateAndGoesOn(t *testing.T) {
 			t.Errorf("%s's reason: %q", entry, reasons[entry])
 		}
 	}
-	if n := len(updateOps(t, e)); n != 1 {
+	if n := len(updateOps(t, e)) - before; n != 1 {
 		t.Errorf("%d ops journaled, want 1", n)
 	}
 }

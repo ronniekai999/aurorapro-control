@@ -49,13 +49,17 @@ entries stay outside this interface.
   #51 and #54 safety follow-ups), with one backup of the programs (`.bak-u14`) and one
   runbook (`docs/container-updates-deploy.md`, whose section 9, the plumbing entries'
   first updates, hasn't run yet). Step 2.1 (#58, the Updates tab) merged after it and
-  ships with the next deploy of the Store's programs. Caddy's, Tinyauth's and wg-easy's
-  updates are each run by hand from the command line (section 9) until one update of
-  that entry has ended `done` (one that was put back doesn't count): never by the page's
-  Update or Try again (once 2.1 is live), Lumi (Phase 3) or Update all (`aurora-store
-  updates apply --all`, or the page's). Until each of the three has had one, run Update
-  all only while none of them reads `update` (Caddy did on Dec 10). Neither the engine
-  nor the page enforces this (a guard is to follow, in ClickUp). Caddy's and Tinyauth's
+  ships with the next deploy of the Store's programs.
+- Each of Caddy, Tinyauth and wg-easy requires its own successful first update
+  from the server as root (`aurora-store updates apply <name>`, runbook section 9).
+  The engine checks the journal under the operation lock. Only an individual
+  root `update` ending `done` for that entry counts. A rollback, settings change,
+  saved scan or bulk run cannot unlock it. Until then the engine refuses page
+  updates and retries before starting an op and skips the entry in Update all
+  even for root. The Updates tab explains the restriction and leaves the entry
+  out of its bulk form. Lumi always excludes these three.
+  On older builds without the guard, keep those first updates out of Update all
+  and the page by hand. Caddy's and Tinyauth's
   first updates wait for #60's deploy, which fixes Tinyauth's health path: Phase 1's
   engine asks v3's `/api/healthcheck`, which the live v5.2.0 answered 404 at step 0.6's
   probe on Dec 10 (UTC, as every Dec 10 here), so by its code it refuses both before

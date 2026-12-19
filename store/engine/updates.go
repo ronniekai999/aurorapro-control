@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -283,6 +284,9 @@ type EntryState struct {
 	Digest           string    `json:"digest,omitempty"`
 	RunningCreated   time.Time `json:"running_created,omitzero"`
 	CandidateCreated time.Time `json:"candidate_created,omitzero"`
+	// FirstUpdateRequired is derived from the journal in UpdateList only.
+	// The entry still shows the scan's state and candidate for root.
+	FirstUpdateRequired bool `json:"first_update_required,omitempty"`
 	// TooBig marks an entry reading update or failed last time whose whole
 	// settings folder held more than 2 GiB to copy at the check (step 2.1;
 	// Ronnie, Dec 6), so the Updates tab says so and offers no button. The
@@ -384,6 +388,10 @@ func (e *Engine) readUpdates() (Updates, error) {
 
 func (e *Engine) writeUpdates(u Updates) error {
 	u.Checking, u.Started, u.CheckAgain = false, time.Time{}, time.Time{}
+	u.Entries = slices.Clone(u.Entries)
+	for i := range u.Entries {
+		u.Entries[i].FirstUpdateRequired = false
+	}
 	b, err := json.MarshalIndent(u, "", "  ")
 	if err != nil {
 		return err
@@ -400,6 +408,13 @@ func (e *Engine) UpdateList() (Updates, error) {
 	u, err := e.readUpdates()
 	if err != nil {
 		return u, err
+	}
+	// Only the journal can lift a first-update restriction. If it can't
+	// be read, still show the scan with all three entries protected.
+	pending := e.pendingFirstUpdates()
+	for i := range u.Entries {
+		s := &u.Entries[i]
+		s.FirstUpdateRequired = pending[s.Name]
 	}
 	for i, r := range u.Runs {
 		if ended, ok := e.endedRun(r.ID); ok && r.State == RunRunning {

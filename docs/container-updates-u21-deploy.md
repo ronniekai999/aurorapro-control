@@ -8,7 +8,7 @@ Nothing else changes: step 0.0 checks that #58 and #60 are the only merges since
 
 After it, Phase 1's runbook (`docs/container-updates-deploy.md`) section 9 runs: Caddy's first update now, and Tinyauth's and wg-easy's once each first reads `update` (section 5 below).
 
-**Caddy's, Tinyauth's and wg-easy's updates are each run by hand from the command line (section 9) until one update of that entry has ended `done` (one that was put back doesn't count):** never by that entry's Update or Try again on the new tab, by Lumi (once Phase 3 gives it an update card), or by Update all. Until each of the three has had one, use Update all (the tab's, or `aurora-store updates apply --all`) only while none of the three reads `update`. Update all would run their first updates unattended, without section 9's second session. Neither the engine nor the page enforces this yet (a guard is to follow); the rule does.
+**First updates of Caddy, Tinyauth and wg-easy.** Run section 9 separately for each service from the command line as root until an individual update ends `done`. A rollback leaves that service protected. Earlier builds require you to keep protected entries out of page updates and Update all by hand. Once the first-update guard is deployed, the engine enforces this rule, including for retries and root's Update all. Lumi always excludes these services.
 
 **How to run it:**
 - **As root, in bash, inside `tmux` or `screen`, with Python 3 available** (`store_idle` and step 1 use it). A dropped SSH session in the middle of a step would leave it half done.
@@ -311,15 +311,14 @@ It prints:
 Then, in a browser, on the Store page (after Tinyauth's login):
 - **The Updates tab** is in the top bar. It lists the four groups with each entry's state and its reason, and the last check's time with "Nightly".
 - **No dates yet:** each image an entry runs or has waiting reads "Date unavailable" ("—" where there's no image, such as an entry with no candidate), and no "too big" mark shows, until this engine writes them: at its first check (the nightly one, or a Check now), or for one entry at its apply-settings. Phase 1's engine wrote none. Section 6 checks them the morning after.
-- **Caddy** reads `update` with an Update button. **Don't press it**: its first update is section 5, by hand. The same holds for Tinyauth and wg-easy if they read `update`, and for Update all while any of the three does.
+- **Caddy, Tinyauth and wg-easy.** Check each entry against its own update history. On a guarded build, an entry awaiting its first manual success that reads `update` or `failed last time` shows a command-line explanation in place of Update or Try again. Check that the page leaves it out of Update all. On older builds, leave those buttons alone and hold bulk updates while a protected entry reads `update`.
 - **Activity** lists the old ops, Bazarr's and Prowlarr's updates named as updates.
 - **Don't press Check now** until Caddy's first update is done (section 6 says when).
 
 ## 5. Phase 1's section 9
 
 Run `docs/container-updates-deploy.md` section 9 as written, each entry on its own, from the command line, with its second root SSH session and step 0.6's block before and after. First run Phase 1's steps 0.2 to 0.6 once more (their Dec 8 outputs weren't sent back): they change nothing, and their holds apply. Also run the `docs/nosuid-mounts.md` check and look at Homepage's tile and Uptime Kuma, which Phase 1's steps 6 and 7 asked for and weren't sent back either. After each update below, two minutes on, run the `docs/nosuid-mounts.md` check again: the update made new containers. Step 0.6's block now asks `/api/healthz` and must print `tinyauth: 200`.
-- **9.1 Caddy: now.** It read `update` on Dec 10.
-- **9.2 Tinyauth and 9.3 wg-easy: when each first reads `update`.** Neither has a candidate yet: `aurora-store updates apply tinyauth` would only answer that it reads `current`, so there's nothing to apply. Look each morning (`aurora-store updates | awk '$1 == "tinyauth" || $1 == "wg-easy"'`) and run its section then. Until each has had one that ended `done`, the rule at the top holds; one put back is run by hand again.
+- **9.1 Caddy, 9.2 Tinyauth and 9.3 wg-easy.** Verify the current list and each service's journal before scheduling anything. A historical candidate or a `current` image does not establish a successful update. Wait for a genuine candidate and follow that service's section with recovery access in place.
 - **9.4 the monitoring entries:** as Phase 1's step 8 says, when each reads `update`.
 
 ## 6. The page's own buttons, live

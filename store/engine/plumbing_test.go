@@ -710,6 +710,9 @@ func TestApplySettingsTakesPlumbingNow(t *testing.T) {
 	if err != nil || op.State != "done" || len(op.Warnings) != 0 {
 		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
 	}
+	if !stateOf(t, e, "wg-easy").FirstUpdateRequired {
+		t.Error("applying settings counted as wg-easy's first image update")
+	}
 }
 
 // Rule 4.1 for plumbing, before anything is journaled: Caddy isn't updated

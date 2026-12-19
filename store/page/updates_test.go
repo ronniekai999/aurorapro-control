@@ -103,6 +103,67 @@ func TestUpdatesPageShowsGroupsDatesAndOnlyEligibleActions(t *testing.T) {
 	}
 }
 
+func TestUpdatesPageFollowsEachFirstUpdateGuard(t *testing.T) {
+	caddy := bazarrUpdate
+	caddy.Name, caddy.Group, caddy.FirstUpdateRequired = "caddy", engine.GroupPlumbing, true
+	auth, vpn := caddy, caddy
+	auth.Name, auth.State, auth.Reason = "tinyauth", engine.StateFailed, ""
+	vpn.Name = "wg-easy"
+	eng := &fakeEngine{updates: engine.Updates{Checked: noon, Entries: []engine.EntryState{caddy, auth, vpn}}}
+	h := newHarness(t, eng)
+	page := text(h.do("GET", updatesPath, "", as(allowed)))
+	mustHave(t, "guarded list", page, "Update all skips caddy, tinyauth, wg-easy.", `aria-describedby="manual-updates" disabled>Update all`,
+		"Before you can update caddy here", "Before you can update tinyauth here", "Before you can update wg-easy here",
+		"Run it separately as root on the server’s command line.", "A newer image for its tag", "failed last time",
+		"18 Nov 2026", "27 Nov 2026", `action="/updates/check"`)
+	mustNotHave(t, "guarded list", page, `action="/updates/apply`, "Try again", ">Update<", `name="entry"`)
+
+	// Later checks can offer an update and a retry for two entries while
+	// the third still needs its own first successful command-line update.
+	caddy.FirstUpdateRequired, auth.FirstUpdateRequired = false, false
+	eng.updates.Entries = []engine.EntryState{bazarrUpdate, caddy, auth, vpn}
+	page = text(h.do("GET", updatesPath, "", as(allowed)))
+	mustHave(t, "mixed list", page, `aria-describedby="manual-updates">Update all (2)`, `id="manual-updates">Update all skips wg-easy.`,
+		`>Update<span class="sr-only"> caddy</span>`, `>Try again<span class="sr-only"> tinyauth</span>`,
+		"Before you can update wg-easy here")
+	mustNotHave(t, "mixed list", page, "Before you can update caddy here", "Before you can update tinyauth here",
+		`name="entry" value="wg-easy"`, "<li>wg-easy</li>")
+	_, after, ok := strings.Cut(page, `action="/updates/apply-all"`)
+	if !ok {
+		t.Fatal("missing Update all form")
+	}
+	bulk, _, _ := strings.Cut(after, "</form>")
+	mustHave(t, "Update all form", bulk, `name="entry" value="bazarr"`, `name="entry" value="caddy"`)
+	mustNotHave(t, "Update all form", bulk, "tinyauth", "wg-easy")
+
+	// A first update isn't due just because there's no success on record.
+	vpn.State, vpn.Reason, vpn.Candidate = engine.StateCurrent, "", ""
+	eng.updates.Entries = []engine.EntryState{vpn}
+	page = text(h.do("GET", updatesPath, "", as(allowed)))
+	mustHave(t, "no candidate", page, "wg-easy", ">current<")
+	mustNotHave(t, "no candidate", page, "manual-updates", "first update", `action="/updates/apply`)
+}
+
+// A stale form can name an entry the engine now guards. Both a refused
+// single update and a skipped run entry show the engine's fixed reason.
+func TestFirstUpdateReasonOnStaleForms(t *testing.T) {
+	const reason = "the first successful update must run on its own from the command line as root"
+	eng := &fakeEngine{stepErr: &api.Error{Status: http.StatusBadRequest, Reason: api.ReasonRefused, Message: reason}}
+	h := newHarness(t, eng)
+	form := url.Values{"token": {Token(testKey, allowed, noon)}, "entry": {"caddy"}, "running": {oldImage}, "candidate": {newImage}}
+	w := h.do("POST", "/updates/apply", form.Encode(), as(allowed), "Origin: "+origin)
+	if w.Code != http.StatusBadRequest {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	mustHave(t, "refused update", text(w), sentence(reason), "Reload the Updates tab", "Back to Updates")
+
+	eng.updates.Runs = []engine.Run{{ID: testUpdateRun, State: engine.RunDone, Started: noon,
+		Entries: []engine.RunOutcome{{Entry: "caddy", Outcome: engine.OutcomeSkipped, Reason: reason}}}}
+	w = h.do("GET", updatesPath+"/runs/"+testUpdateRun, "", as(allowed))
+	mustHave(t, "skipped update", text(w), "caddy", "skipped", sentence(reason))
+	mustNotHave(t, "skipped update", text(w), "Steps and log")
+}
+
 func TestUpdateFormsCarryTheShownImagesAndSignedInName(t *testing.T) {
 	eng := &fakeEngine{opID: opUpdateBazarr, updateID: testUpdateRun}
 	h := newHarness(t, eng)

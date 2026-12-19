@@ -863,6 +863,11 @@ func (e *Engine) OpByID(id string) (Op, bool, error) {
 		return op, true, nil
 	}
 	e.umu.Unlock()
+	return e.readOp(id)
+}
+
+// readOp reads only what's on disk, never an unsaved ending.
+func (e *Engine) readOp(id string) (Op, bool, error) {
 	b, err := os.ReadFile(filepath.Join(e.opDir(id), "op.json"))
 	if os.IsNotExist(err) {
 		return Op{}, false, nil
