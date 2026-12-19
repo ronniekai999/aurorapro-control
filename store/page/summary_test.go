@@ -9,10 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ronniekai999/aurorapro-control/store/api"
 	"github.com/ronniekai999/aurorapro-control/store/catalog"
+	"github.com/ronniekai999/aurorapro-control/store/engine"
 )
 
 // summaryEngine has two catalog apps, one of them installed.
@@ -23,8 +25,8 @@ func summaryEngine() *fakeEngine {
 }
 
 // The dashboard tile's GET /api/summary is the one request the page answers
-// without an allowed name: two counts and nothing else, with every header
-// the page's other answers carry.
+// without an allowed name. Before the first check it has just the installed
+// and catalog counts, with every header the page's other answers carry.
 func TestTheSummaryIsTheOneRequestWithoutAName(t *testing.T) {
 	for name, headers := range map[string][]string{
 		"no name":                  nil,
@@ -53,10 +55,7 @@ func TestTheSummaryIsTheOneRequestWithoutAName(t *testing.T) {
 					t.Errorf("%s: %q", k, v)
 				}
 			}
-			// The engine was asked for the counts only.
-			if hs.eng.askedFor("Activity", "Groups", "Op", "Review", "Install", "Remove") || hs.eng.times("Catalog") != 1 || hs.eng.times("Installed") != 1 {
-				t.Errorf("the engine was asked %v", hs.eng.asked)
-			}
+			checkSummaryReads(t, hs.eng, 1)
 		})
 	}
 
@@ -79,6 +78,133 @@ func TestTheSummaryIsTheOneRequestWithoutAName(t *testing.T) {
 	}
 }
 
+// Every refresh reads each list once. In particular neither GET nor HEAD
+// may start a check or ask the engine to apply anything.
+func checkSummaryReads(t *testing.T, eng *fakeEngine, n int) {
+	t.Helper()
+	if eng.count() != 3*n || eng.times("Catalog") != n || eng.times("Installed") != n || eng.times("Updates") != n {
+		t.Fatalf("wanted %d reads of each list, engine was asked %v", n, eng.asked)
+	}
+}
+
+func TestSummaryCountsOnlySavedUpdates(t *testing.T) {
+	// A pair counts once, even if the settings are too big for Update all.
+	pair := bazarrUpdate
+	pair.Name, pair.Group, pair.Services, pair.TooBig = "sonarr", engine.GroupMedia, []string{"sonarr", "sonarr4k"}, true
+	mixed := engine.Updates{
+		Checked: noon.Add(-time.Hour), Asked: "schedule",
+		Entries: []engine.EntryState{
+			bazarrUpdate, pair,
+			{Name: "diun", State: engine.StatePinned},
+			{Name: "caddy", State: engine.StateSettings},
+			{Name: "prowlarr", State: engine.StateFailed, Candidate: newImage},
+			{Name: "radarr", State: engine.StateCurrent},
+			{Name: "plex", State: engine.StateUnreadable},
+		},
+		Runs: []engine.Run{{ID: testUpdateRun}},
+	}
+	for _, tc := range []struct {
+		name string
+		list engine.Updates
+		want string
+	}{
+		{"first check running", engine.Updates{Checking: true, Started: noon}, `{"installed":1,"catalog":2}`},
+		{"no completed check", engine.Updates{Note: "check skipped", Entries: mixed.Entries}, `{"installed":1,"catalog":2}`},
+		{"empty completed check", engine.Updates{Checked: noon}, `{"installed":1,"catalog":2,"updates":0}`},
+		{"nothing new", engine.Updates{Checked: noon, Entries: mixed.Entries[2:]}, `{"installed":1,"catalog":2,"updates":0}`},
+		{"mixed states", mixed, `{"installed":1,"catalog":2,"updates":2}`},
+		{"new check running", engine.Updates{Checked: mixed.Checked, Entries: mixed.Entries, Checking: true, Started: noon}, `{"installed":1,"catalog":2,"updates":2}`},
+		{"previous check kept", engine.Updates{Checked: mixed.Checked, Entries: mixed.Entries, Note: "last check was cut short"}, `{"installed":1,"catalog":2,"updates":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eng := summaryEngine()
+			eng.updates = tc.list
+			hs := newHarness(t, eng)
+			head := hs.do("HEAD", "/api/summary", "")
+			get := hs.do("GET", "/api/summary?check=1", "")
+			if head.Code != 200 || head.Body.Len() != 0 || get.Code != 200 || get.Body.String() != tc.want {
+				t.Fatalf("HEAD: %d %q, GET: %d %q, want %s", head.Code, head.Body.String(), get.Code, get.Body.String(), tc.want)
+			}
+			checkSummaryReads(t, eng, 1)
+			if len(hs.logs) != 1 || !matchesSummaryLog(hs.logs[0], `HEAD "/api/summary" 200`, " (read the engine)") {
+				t.Fatalf("the log: %q", hs.logs)
+			}
+		})
+	}
+}
+
+// Only the saved update list fails. Even an incomplete read that happened
+// to return some data alongside the error cannot supply a count.
+type summaryUpdateFailure struct {
+	*fakeEngine
+	errUpdates error
+	late       bool
+}
+
+func (e *summaryUpdateFailure) Updates(ctx context.Context) (engine.Updates, error) {
+	list, _ := e.fakeEngine.Updates(ctx)
+	if e.late {
+		<-ctx.Done()
+	}
+	return list, e.errUpdates
+}
+
+// Even if the client returns a list without an error just as its deadline
+// expires, the tile keeps the other counts and omits the late result.
+func TestSummaryBoundsTheSavedUpdatesRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		eng := &summaryUpdateFailure{fakeEngine: summaryEngine(), late: true}
+		eng.updates = engine.Updates{Checked: noon, Entries: []engine.EntryState{bazarrUpdate}}
+		hs := newPageHarness(t, eng)
+		start := time.Now()
+		w := hs.do("GET", "/api/summary", "")
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Errorf("waited %s for the saved list", elapsed)
+		}
+		if w.Code != 200 || w.Body.String() != `{"installed":1,"catalog":2}` {
+			t.Fatalf("late reply: %d %s", w.Code, w.Body.String())
+		}
+		checkSummaryReads(t, eng.fakeEngine, 1)
+	})
+}
+
+func TestSummaryKeepsTheOtherCountsWhenUpdatesFail(t *testing.T) {
+	for name, err := range map[string]error{
+		"engine refused": &api.Error{Status: 500, Message: "SECRET_WORDS from updates.json"},
+		"timeout":        context.DeadlineExceeded,
+	} {
+		t.Run(name, func(t *testing.T) {
+			eng := &summaryUpdateFailure{fakeEngine: summaryEngine()}
+			eng.updates = engine.Updates{Checked: noon, Entries: []engine.EntryState{bazarrUpdate}}
+			hs := newPageHarness(t, eng)
+			now := noon
+			hs.p.Now = func() time.Time { return now }
+			check := func(want string, reads int) {
+				t.Helper()
+				w := hs.do("GET", "/api/summary", "")
+				if w.Code != 200 || w.Body.String() != want {
+					t.Fatalf("got %d %s, want %s", w.Code, w.Body.String(), want)
+				}
+				checkSummaryReads(t, eng.fakeEngine, reads)
+			}
+			const complete = `{"installed":1,"catalog":2,"updates":1}`
+			const partial = `{"installed":1,"catalog":2}`
+			check(complete, 1)
+			now = now.Add(30 * time.Second)
+			eng.errUpdates = err
+			check(partial, 2)
+			eng.errUpdates = nil
+			now = now.Add(29 * time.Second)
+			check(partial, 2)
+			now = now.Add(time.Second)
+			check(complete, 3)
+			if strings.Contains(strings.Join(hs.logs, "\n"), "SECRET_WORDS") {
+				t.Fatalf("the log carries the engine's words: %q", hs.logs)
+			}
+		})
+	}
+}
+
 // Any other method on that path, and any other path, however close, passes
 // every check as before: without an allowed name it's refused, and the
 // engine isn't asked.
@@ -90,6 +216,7 @@ func TestOnlyTheSummaryIsAnsweredWithoutAName(t *testing.T) {
 		{"GET", "/api/./summary"}, {"GET", "/api/summary/.."}, {"GET", "/API/SUMMARY"}, {"GET", "/api/Summary"}, {"GET", "/api/%73ummary"},
 		{"GET", "/api/summary%2F"}, {"GET", "/api/summaryx"}, {"GET", "/api"}, {"GET", "/api/"}, {"GET", "/"}, {"GET", "/installed"},
 		{"GET", "/activity"}, {"GET", "/apps/bazarr"}, {"GET", "/static/style.css"}, {"HEAD", "/installed"},
+		{"GET", "/updates"}, {"HEAD", "/updates"}, {"POST", "/updates/check"}, {"GET", "/v1/updates"},
 	} {
 		for name, headers := range map[string][]string{
 			"no name":        nil,
@@ -121,6 +248,12 @@ func TestOnlyTheSummaryIsAnsweredWithoutAName(t *testing.T) {
 // the engine is asked at most about twice a minute.
 func TestTheSummaryIsKeptThirtySeconds(t *testing.T) {
 	eng := summaryEngine()
+	eng.updateReads = []engine.Updates{
+		{Checked: noon, Entries: []engine.EntryState{bazarrUpdate}},
+		{Checked: noon.Add(30 * time.Second)},
+		{},
+	}
+	eng.updates = engine.Updates{Checked: noon.Add(time.Hour), Entries: []engine.EntryState{bazarrUpdate}}
 	hs := newHarness(t, eng)
 	var mu sync.Mutex
 	now := noon
@@ -137,31 +270,31 @@ func TestTheSummaryIsKeptThirtySeconds(t *testing.T) {
 			t.Fatalf("%d", w.Code)
 		}
 	}
-	if asks() != 1 || eng.times("Installed") != 1 {
-		t.Fatalf("50 requests asked the engine %d times", asks())
-	}
+	checkSummaryReads(t, eng, 1)
 	at(29 * time.Second)
 	hs.do("GET", "/api/summary", "")
 	if asks() != 1 {
 		t.Fatalf("after 29 s: asked %d times", asks())
 	}
-	// What's installed changes: the tile sees it once the 30 s are up.
+	// The installed and update counts change together once the 30 s are up.
 	eng.mu.Lock()
 	eng.recs = nil
 	eng.mu.Unlock()
-	if w := hs.do("GET", "/api/summary", ""); w.Body.String() != `{"installed":1,"catalog":2}` {
+	if w := hs.do("GET", "/api/summary", ""); w.Body.String() != `{"installed":1,"catalog":2,"updates":1}` {
 		t.Fatalf("within the 30 s: %s", w.Body.String())
 	}
+	checkSummaryReads(t, eng, 1)
 	at(30 * time.Second)
-	if w := hs.do("GET", "/api/summary", ""); w.Body.String() != `{"installed":0,"catalog":2}` || asks() != 2 {
-		t.Fatalf("after 30 s: %s, asked %d times", w.Body.String(), asks())
+	if w := hs.do("GET", "/api/summary", ""); w.Body.String() != `{"installed":0,"catalog":2,"updates":0}` {
+		t.Fatalf("after 30 s: %s", w.Body.String())
 	}
+	checkSummaryReads(t, eng, 2)
 	// A clock that goes back doesn't keep the counts for ever.
 	at(-time.Hour)
-	hs.do("GET", "/api/summary", "")
-	if asks() != 3 {
-		t.Fatalf("after the clock went back: asked %d times", asks())
+	if w := hs.do("GET", "/api/summary", ""); w.Body.String() != `{"installed":0,"catalog":2}` {
+		t.Fatalf("after the clock went back: %s", w.Body.String())
 	}
+	checkSummaryReads(t, eng, 3)
 
 	// Requests that come while the engine is being asked wait for its
 	// answer, and don't ask again.
@@ -171,12 +304,12 @@ func TestTheSummaryIsKeptThirtySeconds(t *testing.T) {
 	eng.block = block
 	eng.mu.Unlock()
 	var wg sync.WaitGroup
-	codes := make(chan int, 20)
+	replies := make(chan *httptest.ResponseRecorder, 20)
 	for i := 0; i < 20; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			codes <- hs.do("GET", "/api/summary", "").Code
+			replies <- hs.do("GET", "/api/summary", "")
 		}()
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -186,15 +319,13 @@ func TestTheSummaryIsKeptThirtySeconds(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // the others reach the wait
 	close(block)
 	wg.Wait()
-	close(codes)
-	for c := range codes {
-		if c != 200 {
-			t.Errorf("a request that waited: %d", c)
+	close(replies)
+	for w := range replies {
+		if w.Code != 200 || w.Body.String() != `{"installed":0,"catalog":2,"updates":1}` {
+			t.Errorf("a request that waited: %d %s", w.Code, w.Body.String())
 		}
 	}
-	if asks() != 4 {
-		t.Fatalf("20 requests at once asked the engine %d times", asks()-3)
-	}
+	checkSummaryReads(t, eng, 4)
 }
 
 // When the engine refuses (the page switched off included) or doesn't
@@ -375,17 +506,19 @@ func TestTheSummaryIsLoggedAtMostOnceAMinute(t *testing.T) {
 func TestAVisitorWhoLeavesDoesntCutTheCountsShort(t *testing.T) {
 	eng := summaryEngine()
 	eng.ctxAware = true
+	eng.updates = engine.Updates{Checked: noon, Entries: []engine.EntryState{bazarrUpdate}}
 	hs := newHarness(t, eng)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // gone before the engine answers
 	w := httptest.NewRecorder()
 	hs.h.ServeHTTP(w, httptest.NewRequest("GET", "/api/summary", nil).WithContext(ctx))
-	if w.Code != 200 || w.Body.String() != `{"installed":1,"catalog":2}` {
+	if w.Code != 200 || w.Body.String() != `{"installed":1,"catalog":2,"updates":1}` {
 		t.Fatalf("the visitor who left: %d %s", w.Code, w.Body.String())
 	}
-	if w := hs.do("GET", "/api/summary", ""); w.Code != 200 || eng.times("Catalog") != 1 {
-		t.Fatalf("the next visitor: %d, the engine asked %d times", w.Code, eng.times("Catalog"))
+	if next := hs.do("GET", "/api/summary", ""); next.Code != 200 || next.Body.String() != w.Body.String() {
+		t.Fatalf("the next visitor: %d %s", next.Code, next.Body.String())
 	}
+	checkSummaryReads(t, eng, 1)
 }
 
 // panicOnce is an engine whose first catalog read panics.

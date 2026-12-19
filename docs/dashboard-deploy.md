@@ -19,8 +19,24 @@ JavaScript changes. With zero streams the Watching card reads “No active
 streams”. Additional widgets on either Aurora card disable this wording
 to avoid relabeling unrelated lists. The API still returns an empty array. After applying, reload the
 browser and check the idle message, a live title and the return to idle.
-On an existing installation the preview should list only `custom.js`.
+For the standalone 2.10.1 patch the preview should list only `custom.js`.
 If more files appear, inspect the differences before applying.
+
+## Store update count (Control step 2.2)
+
+The Store installer and dashboard renderer now generate **Installed**, **Catalog**
+and **Updates** on the Store card. The dashboard preview can also list
+`services.yaml` when upgrading a standard two-count Store card. Custom mappings
+and unmarked shortcuts stay outside the dashboard renderer's count migration.
+The Store installer owns the whole block between its tile markers.
+
+Use a Store page version with the matching summary before enabling the new
+mapping. Compare the card after the 30-second cache refresh with the number of
+entries marked **update** in the same saved scan. Count a paired app once and
+include entries that require a manual update. Exclude **failed last time**.
+The public response omits `updates` if no scan is saved or the read fails.
+A saved scan with no updates returns zero. Verify this on desktop and mobile.
+Viewing the tile never starts a scan.
 
 ## Before applying
 

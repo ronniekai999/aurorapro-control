@@ -1,7 +1,7 @@
 package page
 
-// The dashboard's Store tile reads GET /api/summary: two counts, the apps
-// installed and the apps in the catalog, and nothing else. It is the one
+// The dashboard's Store tile reads GET /api/summary: counts of installed
+// apps, catalog apps and, when available, updates. It is the one
 // request the page answers without an allowed name (Caddy's route serves it
 // without Tinyauth too): the counts are public by choice. Exactly GET (and
 // HEAD, the same answer without its body: Go's mux serves a GET route's
@@ -35,14 +35,19 @@ const summaryTTL = 30 * time.Second
 // visitor's leaving cuts short (it's kept for the others).
 const summaryTimeout = 15 * time.Second
 
+// A slow read of the saved list should hold up the other counts only briefly.
+const summaryUpdatesTimeout = time.Second
+
 // summaryDown is the answer while the engine refuses or isn't answering:
 // fixed, never the engine's words.
 const summaryDown = `{"error":"the Store's counts aren't available"}`
 
-// summary is the tile's answer: exactly two counts.
+// summary holds only public counts. A nil Updates omits the field, so a
+// checked list with no updates can still report zero.
 type summary struct {
-	Installed int `json:"installed"`
-	Catalog   int `json:"catalog"`
+	Installed int  `json:"installed"`
+	Catalog   int  `json:"catalog"`
+	Updates   *int `json:"updates,omitempty"`
 }
 
 // summaryRequest says whether r is the tile's: GET or HEAD of exactly
@@ -112,8 +117,8 @@ func (p *Page) counts(ctx context.Context) (body []byte, ok, read bool) {
 	}
 }
 
-// readCounts asks the engine for the catalog and what's installed, on its
-// own bound: the visitor that happens to ask first can't cut it short.
+// readCounts asks the engine for the counts on its own deadline. The
+// visitor that happens to ask first can't cut it short.
 func (p *Page) readCounts(ctx context.Context) []byte {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), summaryTimeout)
 	defer cancel()
@@ -127,7 +132,17 @@ func (p *Page) readCounts(ctx context.Context) []byte {
 		p.logEngine(err)
 		return nil
 	}
-	b, err := json.Marshal(summary{Installed: len(recs), Catalog: len(cat)})
+	counts := summary{Installed: len(recs), Catalog: len(cat)}
+
+	// A check in progress or a note about a skipped check can accompany
+	// the last saved list. Only its count belongs in the public answer.
+	updateCtx, stop := context.WithTimeout(ctx, summaryUpdatesTimeout)
+	defer stop()
+	if list, err := p.Engine.Updates(updateCtx); err == nil && updateCtx.Err() == nil && !list.Checked.IsZero() {
+		n := list.UpdateCount()
+		counts.Updates = &n
+	}
+	b, err := json.Marshal(counts)
 	if err != nil {
 		return nil
 	}

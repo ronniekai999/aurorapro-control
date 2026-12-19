@@ -957,8 +957,9 @@ work on the server, and the dashboard's Store tile shows the count.
     /v1/updates`, which reads `updates.json` without waiting on the op lock; when that
     answer doesn't come, `updates` is left out and the other two still answer. Kept 30 s, as
     today.
-  - install.sh's tile lines for the Store card show it as a third field (`dash_file` and
-    `stack` don't change).
+  - The installer and dashboard renderer show Updates as the third field on the
+    Store card. A saved zero is distinct from a missing or unavailable scan.
+    Neither `dash_file` nor `stack` changes.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `store/page/summary.go`, `deploy/install.sh`, `CLAUDE.md`
 - Test seams: `summary_test.go`, `dash_test.go`, and `bash -n deploy/install.sh` (CLAUDE.md).
@@ -1234,7 +1235,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 1.3 plumbing and monitoring | merged (#54, Dec 8); deployed Dec 8 |
 | 1.4 update all | merged (#55, Dec 8); deployed Dec 8 |
 | 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); ships with the next deploy of the Store's programs |
-| 2.2 tile count | planned |
+| 2.2 tile count | Implemented locally. Live page and tile verification remains in 4.2. |
 | 3.1 proposer routes | planned |
 | 3.2 Lumi's tools and card | planned (Lumi has a read-only `store.updates`, reading the cached list, since Lumi #80, offered only with `experience.admin_assist` on; whether the server's `lumi.yaml` turns it on isn't recorded) |
 | Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0 (the engine unit's start and the archive's commit): Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come, Caddy's and Tinyauth's after Tinyauth's health path fix (#60) is deployed. The Updates tab's and Lumi's deploys planned |
