@@ -87,6 +87,9 @@ func (e *Engine) lumiCard(name string) (string, EntryState, error) {
 		}
 	}
 	note := "Service will pause during replacement. The Store checks health and attempts rollback if startup fails."
+	if name == "autokuma" {
+		note += " If AutoKuma deletes monitors, rollback cannot restore their monitor history."
+	}
 	if name == "plex" {
 		note += " Plex may self-update on startup. Rollback cannot undo that."
 	}
