@@ -909,3 +909,53 @@ func TestStopStaleRunsPreservesInvalidRecords(t *testing.T) {
 		}
 	}
 }
+
+func TestStopStaleRunsRejectsUnsupportedEntries(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	run, err := e.UpdateAll(t.Context(), runList(t, e, "homepage"), Root, RunHooks{})
+	must(t, err)
+	u, err := e.readUpdates()
+	must(t, err)
+	good := run.Entries[0]
+	next := RunOutcome{Entry: "sonarr", Outcome: OutcomeNotReached}
+	run.State, run.Ended = RunRunning, time.Time{}
+	for _, tc := range []struct {
+		name    string
+		entries []RunOutcome
+	}{
+		{"empty", nil},
+		{"duplicate", []RunOutcome{good, good}},
+		{"invalid name", []RunOutcome{good, {Entry: "../sonarr", Outcome: OutcomeNotReached}}},
+		{"unknown outcome", []RunOutcome{good, {Entry: "sonarr", Outcome: "unknown"}}},
+		{"unsupported success", []RunOutcome{good, {Entry: "sonarr", Outcome: OutcomeDone}}},
+		{"missing journal op", []RunOutcome{good, {Entry: "sonarr", Outcome: OutcomeDone, Op: "missing"}}},
+		{"borrowed operation", []RunOutcome{good, {Entry: "sonarr", Outcome: OutcomeDone, Op: good.Op}}},
+		{"wrong reference", []RunOutcome{{Entry: good.Entry, Outcome: OutcomeDone, Op: good.Op + "-1"}}},
+		{"skipped update", []RunOutcome{{Entry: good.Entry, Outcome: OutcomeSkipped}}},
+		{"unlisted operation", []RunOutcome{next}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run.Entries = tc.entries
+			u.Runs = []Run{run}
+			must(t, e.writeUpdates(u))
+			before, err := os.ReadFile(e.updatesPath())
+			must(t, err)
+			if err := e.stopStaleRuns(); err == nil {
+				t.Fatal("accepted invalid stale entries")
+			}
+			after, err := os.ReadFile(e.updatesPath())
+			must(t, err)
+			if string(after) != string(before) {
+				t.Fatal("rewrote the update list")
+			}
+		})
+	}
+	run.Entries = []RunOutcome{good, next}
+	u.Runs = []Run{run}
+	must(t, e.writeUpdates(u))
+	must(t, e.stopStaleRuns())
+	got, ok, err := e.RunByID(run.ID)
+	if err != nil || !ok || got.State != RunStopped || outcomes(got) != "homepage:done+op sonarr:not reached" {
+		t.Fatalf("valid stale run: %v %+v", err, got)
+	}
+}

@@ -458,6 +458,70 @@ func (e *Engine) endedRun(id string) (Run, bool) {
 	return r, ok
 }
 
+// reconcileStaleEntries checks both directions. The journal can be ahead
+// of the list if a crash interrupted a save, but a saved operation ID must
+// identify that entry's only update in this run.
+func (r *Run) reconcileStaleEntries(ops []*Op) error {
+	if len(r.Entries) == 0 || len(r.Entries) > MaxRunEntries {
+		return errors.New("invalid Update all entry count")
+	}
+	byApp := make(map[string]*Op)
+	for _, op := range ops {
+		if op.Run != r.ID {
+			continue
+		}
+		if op.Kind != "update" || byApp[op.App] != nil || (op.Update != nil && op.Update.Entry.Name != op.App) {
+			return errors.New("inconsistent Update all journal operations")
+		}
+		byApp[op.App] = op
+	}
+	seen := make(map[string]bool)
+	for i := range r.Entries {
+		o := &r.Entries[i]
+		if !catalog.ValidID(o.Entry) || seen[o.Entry] {
+			return errors.New("invalid or duplicate Update all entry")
+		}
+		seen[o.Entry] = true
+		op := byApp[o.Entry]
+		if o.Op != "" && (op == nil || op.ID != o.Op) {
+			return errors.New("Update all operation does not match its journal entry")
+		}
+		switch o.Outcome {
+		case OutcomeSkipped:
+			if op != nil {
+				return errors.New("skipped Update all entry has an operation")
+			}
+		case OutcomeNotReached:
+			// An operation may already have started or even ended.
+		case OutcomeDone, OutcomePutBack, OutcomeNotPutBack, OutcomeLeft:
+			if op == nil || o.Op == "" {
+				return errors.New("Update all outcome has no matching operation")
+			}
+		default:
+			return errors.New("unknown Update all outcome")
+		}
+		if op == nil {
+			continue
+		}
+		delete(byApp, o.Entry)
+		o.Op = op.ID
+		switch op.State {
+		case "done":
+			o.Outcome = OutcomeDone
+		case "rolled_back":
+			o.Outcome = OutcomePutBack
+		case "rollback_failed", "abandoned":
+			o.Outcome = OutcomeNotPutBack
+		default:
+			o.Outcome = OutcomeLeft
+		}
+	}
+	if len(byApp) != 0 {
+		return errors.New("Update all journal operation has no entry in the run")
+	}
+	return nil
+}
+
 // stopStaleRuns marks every run still running stopped (called by recover,
 // with the lock held: a run holds it from its start to its end, so one
 // recover finds running was cut short by a crash). Each entry with an op of
@@ -487,6 +551,14 @@ func (e *Engine) stopStaleRuns() error {
 	}
 	for i := range u.Runs {
 		r := &u.Runs[i]
+		if r.State == RunRunning {
+			if err := r.reconcileStaleEntries(ops); err != nil {
+				return fmt.Errorf("update all %s: %w, leaving the list unchanged", r.ID, err)
+			}
+		}
+	}
+	for i := range u.Runs {
+		r := &u.Runs[i]
 		if r.State != RunRunning {
 			continue
 		}
@@ -495,19 +567,6 @@ func (e *Engine) stopStaleRuns() error {
 			*r = last
 			e.logf("", "→ update all %s: its end recorded", r.ID)
 			continue
-		}
-		for j := range r.Entries {
-			o := &r.Entries[j]
-			for _, op := range ops {
-				if op.Kind == "update" && op.Run == r.ID && op.App == o.Entry {
-					o.Op = op.ID
-					o.Outcome = map[string]string{"done": OutcomeDone, "rolled_back": OutcomePutBack,
-						"rollback_failed": OutcomeNotPutBack, "abandoned": OutcomeNotPutBack}[op.State]
-					if o.Outcome == "" {
-						o.Outcome = OutcomeLeft
-					}
-				}
-			}
 		}
 		r.State, r.Ended = RunStopped, e.Now().UTC()
 		e.logf("", "→ update all %s was cut short (the engine stopped or went down during it): marked stopped", r.ID)

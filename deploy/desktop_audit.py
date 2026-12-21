@@ -30,10 +30,12 @@ def check_mounts(lines, host=False, devices=None):
     if not rows or not devices:
         raise ValueError("missing mount data")
     for r in rows:
-        if host and any(r[4].startswith(path + "/") and r[2] != devices[path]
-                        for path in ("/data", "/srv/appdata")):
-            raise ValueError("nested filesystem needs a separate mount review")
         on_appdata = r[2] == devices["/srv/appdata"] and (r[3] + "/").startswith("/srv/appdata/")
+        # The root filesystem shares appdata's device. A bind from another
+        # directory on it would escape the source-based flag check below.
+        if host and ((r[4].startswith("/srv/appdata/") and not on_appdata)
+                     or (r[4].startswith("/data/") and r[2] != devices["/data"])):
+            raise ValueError("unexpected nested mount needs a separate review")
         if r[2] == devices["/data"] or on_appdata:
             if not {"nosuid", "nodev"} <= set(r[5].split(",")):
                 raise ValueError("unsafe mount")

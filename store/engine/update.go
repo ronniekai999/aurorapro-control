@@ -40,6 +40,10 @@ const (
 	phaseCopying    = "copying"
 	phaseRecreating = "recreating"
 	phaseProbing    = "probing"
+
+	// The first-update check also reads these completed steps.
+	stepNewContainers = "made the new containers"
+	stepNewAnswers    = "the new version answers"
 )
 
 // UpdateRun is an update op's record (Op.Update): what it set out to do and
@@ -189,15 +193,42 @@ func (e *Engine) pendingFirstUpdates() map[string]bool {
 			continue
 		}
 		u := op.Update
-		if u != nil && u.Entry.Name == name && !u.Failed && u.Phase == phaseProbing &&
+		if u != nil && u.Entry.Name == name && op.completedFirstUpdate() &&
 			!op.Started.IsZero() && !op.Ended.IsZero() && !op.Ended.Before(op.Started) &&
 			slices.Equal(u.Entry.Services, []string{name}) && len(u.Containers) == 1 && u.Containers[name] != "" &&
-			len(op.Undo) == 1 && op.checkRecovery() == nil &&
+			op.checkRecovery() == nil &&
 			imageDigestRE.MatchString(u.Running) && imageDigestRE.MatchString(u.Candidate) && u.Running != u.Candidate {
 			delete(pending, name)
 		}
 	}
 	return pending
+}
+
+// phaseProbing is saved before the probes run. Only the successful steps
+// at the end of an update prove that the new version passed its checks.
+// A put-back, even one that succeeded, cannot supply that proof.
+func (op *Op) completedFirstUpdate() bool {
+	u := op.Update
+	if u.Phase != phaseProbing || u.Failed || u.Reason != "" || u.NewRan || u.UncopiedLeftStopped ||
+		u.Restored != nil || len(u.SetAside) != 0 || len(op.Left) != 0 || op.PuttingBack ||
+		len(op.Undo) != 1 || op.Undo[0].Done {
+		return false
+	}
+	want := []string{stepNewContainers, stepNewAnswers}
+	if op.App == probeCaddy || op.App == probeTinyauth {
+		want = append(want, stepGuardPassed)
+	}
+	if len(op.Steps) < len(want) {
+		return false
+	}
+	previous := op.Started
+	for i, step := range op.Steps[len(op.Steps)-len(want):] {
+		if step.Name != want[i] || step.At.Before(previous) || step.At.After(op.Ended) {
+			return false
+		}
+		previous = step.At
+	}
+	return true
 }
 
 // Use the name, never the group or flags in the saved scan.
@@ -620,7 +651,7 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 			return fixedErr(svc + "'s new container wasn't made from the update's image (its reference moved meanwhile)")
 		}
 	}
-	if err := e.step(op, "made the new containers"); err != nil {
+	if err := e.step(op, stepNewContainers); err != nil {
 		return err
 	}
 	// 4.8: wait for the probe.
@@ -636,7 +667,7 @@ func (e *Engine) update(ctx context.Context, op *Op) error {
 			return fmt.Errorf("%s: %v", svc, err)
 		}
 	}
-	if err := e.step(op, "the new version answers"); err != nil {
+	if err := e.step(op, stepNewAnswers); err != nil {
 		return err
 	}
 	// Caddy and Tinyauth: the guard checks, and Tinyauth's page check.

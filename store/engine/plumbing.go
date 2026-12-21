@@ -33,6 +33,8 @@ const (
 	probeCaddy    = "caddy"
 	probeTinyauth = "tinyauth"
 	probeFront    = "front"
+
+	stepGuardPassed = "the Store page's host still asks for Tinyauth's login"
 )
 
 // guardedAddr is an address the guard checks ask through Caddy, as a browser
@@ -208,7 +210,7 @@ func (e *Engine) plumbingAfter(ctx context.Context, op *Op) error {
 		err = e.judgeGate(ctx, op)
 	}
 	if err == nil {
-		return e.step(op, "the Store page's host still asks for Tinyauth's login")
+		return e.step(op, stepGuardPassed)
 	}
 	if e.stopping() {
 		return errStopping

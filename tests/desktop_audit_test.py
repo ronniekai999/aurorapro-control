@@ -30,6 +30,12 @@ class AuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.check_mounts(self.host + [row], host=True)
 
+    def test_same_device_bind_from_outside_appdata(self):
+        for flags in ("rw", "rw,nodev,nosuid"):
+            row = f"4 3 8:1 /srv/appdata-old /srv/appdata/firefox {flags} - ext4 /dev/a rw"
+            with self.assertRaises(ValueError):
+                audit.check_mounts(self.host + [row], host=True)
+
     def test_incomplete_snapshot(self):
         for rows in ([], self.host[:-1], self.host * 2, self.host + ["bad"]):
             with self.assertRaises(ValueError):

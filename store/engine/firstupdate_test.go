@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,13 @@ func TestFirstUpdateNeedsACompletedIndividualRootOp(t *testing.T) {
 		{"no ending", func(o *Op) { o.Ended = time.Time{} }},
 		{"backwards", func(o *Op) { o.Ended = o.Started.Add(-time.Second) }},
 		{"early phase", func(o *Op) { o.Update.Phase = phaseRecreating }},
+		{"no steps", func(o *Op) { o.Steps = nil }},
+		{"missing probe", func(o *Op) { o.Steps = slices.Delete(o.Steps, len(o.Steps)-2, len(o.Steps)-1) }},
+		{"missing guard", func(o *Op) { o.Steps = o.Steps[:len(o.Steps)-1] }},
+		{"guard after end", func(o *Op) { o.Steps[len(o.Steps)-1].At = o.Ended.Add(time.Second) }},
+		{"completed put-back", func(o *Op) { o.Undo[0].Done = true }},
+		{"pending put-back", func(o *Op) { o.Left = []string{"put_back"} }},
+		{"guard refusal", func(o *Op) { o.Update.Reason = "guard refused" }},
 		{"missing services", func(o *Op) { o.Update.Entry.Services = nil }},
 		{"other service", func(o *Op) { o.Update.Entry.Services = []string{"tinyauth"} }},
 		{"missing container", func(o *Op) { o.Update.Containers = nil }},
@@ -163,12 +171,35 @@ func TestFirstUpdateNeedsACompletedIndividualRootOp(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			op, update := good, *good.Update
 			op.Update = &update
+			op.Steps, op.Undo = slices.Clone(good.Steps), slices.Clone(good.Undo)
 			tc.edit(&op)
 			record, err := json.Marshal(op)
 			must(t, err)
 			must(t, writeAtomic(filepath.Join(e.opDir(good.ID), "op.json"), record, 0o600))
 			if !stateOf(t, e, "caddy").FirstUpdateRequired {
 				t.Fatal("this journal record let Caddy through")
+			}
+		})
+	}
+}
+
+func TestFirstUpdateRequiresFinalChecksAndNoRestore(t *testing.T) {
+	for _, name := range []string{"tinyauth", "wg-easy"} {
+		t.Run(name, func(t *testing.T) {
+			e, d, _, _ := plumbingFixture(t, name)
+			firstUpdateByRoot(t, e, d, name)
+			op := updateOps(t, e)[0]
+			last := op.Steps
+			op.Steps = last[:len(last)-1] // guard for Tinyauth, probe for wg-easy
+			must(t, e.save(op))
+			if !e.firstUpdateRequired(name) {
+				t.Fatal("accepted missing final check")
+			}
+			op.Steps = last
+			op.Update.Restored = map[string]RestoredContainer{name: {ID: op.Update.Containers[name], Finished: op.Update.Stopped[name]}}
+			must(t, e.save(op))
+			if !e.firstUpdateRequired(name) {
+				t.Fatal("accepted an update that restored the previous version's settings")
 			}
 		})
 	}
