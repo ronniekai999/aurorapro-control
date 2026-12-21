@@ -462,3 +462,21 @@ func TestRecoveryKeepsInterruptedTinyauthSettingsClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryAbandonSupersededInitialTinyauth(t *testing.T) {
+	for _, kind := range []string{"apply_settings", "update"} {
+		e, _, _, g := plumbingFixture(t, "tinyauth")
+		op, err := e.newOp(kind, "tinyauth", catalog.Settings{}, Root)
+		must(t, err)
+		later, err := e.newOp(kind, "tinyauth", catalog.Settings{}, Root)
+		must(t, err)
+		must(t, e.finish(later))
+		if errs := e.RecoverAtStart(t.Context()); len(errs) != 1 || !g.isSuspended() {
+			t.Fatalf("%s missing superseded hold: %v", kind, errs)
+		}
+		must(t, e.Abandon(op.ID, "reviewed initial save"))
+		if g.isSuspended() {
+			t.Fatalf("%s still suspended after abandon", kind)
+		}
+	}
+}

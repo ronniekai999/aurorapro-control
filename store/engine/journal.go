@@ -728,7 +728,7 @@ func (e *Engine) recoverLocked(ctx context.Context, o RecoverOpts, atStart bool)
 			continue
 		}
 		if newest[op.App] != op.ID {
-			if e.Gate != nil && op.App == probeTinyauth && (op.Kind == "update" || op.Kind == "apply_settings") {
+			if e.Gate != nil && op.changesTinyauth() {
 				e.Gate.Suspend()
 			}
 			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
@@ -795,7 +795,7 @@ func (e *Engine) recoveryOps() ([]*Op, error) {
 		}
 		// A later update or settings apply could resume the gate while
 		// an earlier Tinyauth operation is still awaiting recovery.
-		if op.App == probeTinyauth && (op.Kind == "update" || op.Kind == "apply_settings") {
+		if op.changesTinyauth() {
 			if pendingAuth != "" {
 				return nil, fmt.Errorf("two unfinished Tinyauth operations: %s and %s", pendingAuth, op.ID)
 			}
@@ -888,7 +888,7 @@ func (e *Engine) Abandon(id, note string) error {
 	if e.unsaved != nil && e.unsaved.ID == id {
 		e.clearUnsaved()
 	}
-	if op.App == probeTinyauth && (op.Update != nil || op.Apply != nil) && e.Gate != nil {
+	if op.changesTinyauth() && e.Gate != nil {
 		// Discard any result left by the interrupted operation. The next
 		// gate check will inspect the container the operator leaves in place.
 		e.Gate.Suspend()
@@ -987,6 +987,11 @@ func (e *Engine) readOp(id string) (Op, bool, error) {
 		return Op{}, false, errors.New("the journal has no recognized operation state")
 	}
 	return op, true, nil
+}
+
+// Classify even an initial save consistently when placing and releasing a hold.
+func (op *Op) changesTinyauth() bool {
+	return op.App == probeTinyauth && (op.Kind == "update" || op.Kind == "apply_settings")
 }
 
 // checkRecovery distinguishes a crash before the first action from an
