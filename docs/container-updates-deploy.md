@@ -1,5 +1,7 @@
 # Container updates, Phase 1 on the server: the Store's engine and page (steps 1.2 to 1.4)
 
+> **Historical procedure.** Use [current release checks](rollout-checks.md) for new builds. Do not replay these installation, cleanup or rollback commands against a later release.
+
 **Run Dec 8, 2026** (installed 22:46 Indianapolis, Dec 9 03:46 UTC, from 28389f0; both from the engine unit's last start and the archive's commit, neither program's hash read): Bazarr and Prowlarr updated `done`, and the first nightly check ran at 03:17 Indianapolis on Dec 9. Desktop drafts 3.2's copies were removed Dec 10. Section 9, the plumbing entries' first updates, hasn't run yet; nor has rule 7's first removal (step 13, at Dec 16's nightly check). Steps 0.2 to 0.6 run again before section 8's or 9's next update, with the `docs/nosuid-mounts.md` check and a look at Homepage's tile and Uptime Kuma: their outputs from Dec 8 weren't sent back. This is container updates' step 4.1 (`plans/pending/container-updates.md`, Phase 4), written Dec 8, 2026. It deploys steps 1.2, 1.2b, 1.2c, 1.3 and 1.4 in one go (1.1 went earlier with desktop drafts 3.2), then runs the first updates: Bazarr, one media app, and later each plumbing entry's updates from the command line (section 9) until one of each has ended `done`.
 
 Use green `main` after the final merges of #51 and #54. #55 brought in earlier versions of both steps. The final #51 protects the operator's recovery commands, and the final #54 protects Caddy during put-back. Step 0.0 checks that the source contains both follow-ups.
@@ -904,7 +906,7 @@ docker image ls aurora-store/candidate --format '{{.Tag}} {{.Size}}'
 ```
 It prints `checked <date> <time> (asked by the schedule)`: 03:17 in Indianapolis, in the server's own time zone. The engine schedules it itself; there is no systemd timer. Then the list's first entry, or a `note:` line saying a check was skipped (send it), then the candidates.
 
-A week after each update, rule 7 (after the nightly check) removes its rollback tag and copies: `docker image ls aurora-store/rollback --format '{{.Tag}}'` no longer lists it.
+After the retention period, check whether scheduled cleanup actually removed the rollback tag and copies. For a completed cleanup, `docker image ls aurora-store/rollback --format '{{.Tag}}'` no longer lists it.
 
 ## Afterwards
 
@@ -913,20 +915,7 @@ Send me what steps 0 to 7 and 13 printed. Then I record the deploy:
 - Clearing the Workflow line that holds Phase 1 for the #51 and #54 safety follow-ups.
 - The plan's Progress, and ClickUp's 4.1.
 - The first updates, and anything steps 0.3 to 0.6 held.
-- The removals below, once you've run them.
-
-Once this deploy is done (Bazarr and one media app updated, and the nightly check run), the copies desktop drafts 3.2's deploy kept can go. Its programs' half stays only until the next deploy of the Store's programs, which this is. Lumi's half was due at the next Lumi deploy (PR #79, Dec 7), so it may already be gone. (Dec 10: the block below removed the programs' copies, `lumi:before-dd32` and five `lumi-*` entries, then the folder; what each `lumi-*` entry was is from desktop drafts 3.2's runbook, not read.) Each half separately, never the whole folder at once:
-```
-rm /usr/local/sbin/aurora-store.bak-dd32 /usr/local/sbin/aurora-store-page.bak-dd32 && rm -r /root/dd32-backup/src.before && rm /root/dd32-backup/programs.sha256 /root/dd32-backup/install.sh.before && echo "dd32's programs' copies removed"
-if docker image inspect lumi:before-dd32 >/dev/null 2>&1; then docker rmi lumi:before-dd32; else echo "no lumi:before-dd32"; fi
-ls -d /root/dd32-backup/lumi-* 2>/dev/null | wc -l
-```
-- The first line prints `dd32's programs' copies removed`. An error naming a file means it was gone already: send it.
-- The second removes `lumi:before-dd32`, or says it's gone.
-- The third counts Lumi's dd32 copies still in the folder. Above `0`: remove them with `rm -r /root/dd32-backup/lumi-*`.
-- Then `rmdir /root/dd32-backup`. If it says the folder isn't empty, send me `ls -A /root/dd32-backup` (names only).
-
-This deploy's copies stay until the next deploy of the Store's programs: `*.bak-u14`, and in `/root/u14-backup` the sha256s, `src.before`, `install.sh.before` and `updates.json.before`. Until then, the rollback below is the way back.
+- The verified backup record. The desktop 3.2 backup was retired on Dec 10. Do not repeat its cleanup.
 
 ## Rollback
 

@@ -16,6 +16,7 @@ jobs:
       - name: Dashboard rendering and rollback on Linux
         run: |
           sudo apt-get install -y python3-yaml util-linux
+          /usr/bin/python3 -IB -m unittest discover -s tests -p desktop_audit_test.py
           /usr/bin/python3 -B tests/dashboard_render_test.py
           sudo /usr/bin/python3 -B tests/dashboard_install_test.py -v
       - name: Dashboard stream labels in Chrome
