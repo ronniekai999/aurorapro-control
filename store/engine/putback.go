@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -144,6 +145,11 @@ func (e *Engine) putBack(ctx context.Context, op *Op) (err error) {
 	if gate := e.tinyauthGate(ent); gate != nil {
 		gate.Suspend()
 		defer func() { e.gateAfterPutBack(ctx, op, gate, err) }()
+	}
+	if e.recovering && run.CopiesComplete {
+		if err := e.verifyRestoreFolders(ctx, run); err != nil {
+			return err
+		}
 	}
 	if err := e.halfMade(ctx, op, ent, putBackNext); err != nil {
 		return err
@@ -301,6 +307,45 @@ func (e *Engine) stands(ctx context.Context, op *Op, svc string, c liveContainer
 	return was && c.ID == r.ID && !c.Running && c.Finished == r.Finished, nil
 }
 
+// Verify the whole set before settling a pair or clearing restore marks.
+// A valid backup alone doesn't tell us where it belongs on the host.
+func (e *Engine) verifyRestoreFolders(ctx context.Context, run *UpdateRun) error {
+	for _, svc := range run.Entry.Services {
+		c, ok, err := e.live(ctx, svc)
+		if err != nil {
+			return err
+		}
+		if err := e.verifyRestoreFolder(ctx, run, svc, c, ok); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) verifyRestoreFolder(ctx context.Context, run *UpdateRun, svc string, c liveContainer, present bool) error {
+	var folder string
+	if present {
+		// Inspect the exact container whose state we just verified.
+		var err error
+		folder, err = e.settingsFolder(ctx, run.Entry, c.ID)
+		if err != nil {
+			return err
+		}
+	} else {
+		// A crash between removal and Compose can leave no mount to
+		// inspect. Only accept the stack's standard service directory.
+		st, err := e.stack()
+		if err != nil {
+			return err
+		}
+		folder = filepath.Join(st.AppData, svc)
+	}
+	if run.Folders[svc] != folder {
+		return fixedErr(svc + "'s settings folder doesn't match the update journal, so its backup can't be restored safely")
+	}
+	return nil
+}
+
 // restoreCopies is rule 5.1 once copies_complete is recorded: stop each
 // container whose restore isn't skipped, restore its copies, and check each
 // is still stopped with the FinishedAt it stopped with. One found started is
@@ -353,6 +398,9 @@ func (e *Engine) restoreCopies(ctx context.Context, op *Op, p *pass, force map[s
 				// Its stop didn't take (or it was started at once): nothing
 				// is written under a running app.
 				return fixedErr("its containers couldn't be stopped to restore its databases")
+			}
+			if err := e.verifyRestoreFolder(ctx, run, svc, c, ok); err != nil {
+				return err
 			}
 			stopped[svc], there[svc] = c, ok
 		}

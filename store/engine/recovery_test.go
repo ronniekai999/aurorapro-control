@@ -259,3 +259,103 @@ func TestRecoveryAcceptsEmptyLegacyBackup(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryRejectsDamagedTinyauthProbeBeforeOpeningGate(t *testing.T) {
+	e, d, _, g := plumbingFixture(t, "tinyauth")
+	op, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
+	must(t, err)
+	entry, _, err := e.Entry(op.App)
+	must(t, err)
+	op.Update = &UpdateRun{Entry: entry}
+	op.State = "rollback_failed"
+	op.Update.Entry.Probes[op.App] = probeRunning
+	must(t, e.save(op))
+	calls := len(d.calls)
+	if errs := e.RecoverAtStart(t.Context()); len(errs) != 1 || !g.journalUnreadable || len(d.calls) != calls {
+		t.Fatalf("a damaged probe bypassed Tinyauth recovery: %v", errs)
+	}
+	op.Update.Entry.Probes[op.App] = UpdateProbe{Kind: probeTinyauth, Path: tinyauthHealth}
+	must(t, e.save(op))
+	if errs := e.RecoverAtStart(t.Context()); len(errs) != 1 || g.journalUnreadable || !g.isSuspended() {
+		t.Fatalf("repaired journal lost the pending Tinyauth hold: %v", errs)
+	}
+}
+
+func TestRecoveryVerifiesEachSettingsFolderBeforeRestore(t *testing.T) {
+	for _, scenario := range []string{"swapped folders", "changed mount", "no containers", "forced restore"} {
+		t.Run(scenario, func(t *testing.T) {
+			e, d, _, root, _ := copyFixture(t)
+			migrate(t, root, d)
+			e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+			op, err := updateOf(t, e, "sonarr")
+			if !errors.Is(err, errCrash) || !op.Update.CopiesComplete {
+				t.Fatalf("expected a crash after the complete backup: %v", err)
+			}
+			e.crash = nil
+			folders := op.Update.Folders
+			if scenario == "changed mount" {
+				d.mounts["sonarr4k"] = d.mounts["sonarr"]
+			} else {
+				folders["sonarr"], folders["sonarr4k"] = folders["sonarr4k"], folders["sonarr"]
+			}
+			if scenario == "no containers" {
+				delete(d.containers, "sonarr")
+				delete(d.containers, "sonarr4k")
+			}
+			if scenario == "forced restore" {
+				op.Update.Restored = map[string]RestoredContainer{"sonarr": {}, "sonarr4k": {}}
+			}
+			must(t, e.save(&op))
+			var errs []error
+			if scenario == "forced restore" {
+				errs = e.RecoverRestoreAgain(t.Context(), op.ID)
+			} else {
+				errs = e.RecoverAtStart(t.Context())
+			}
+			if len(errs) != 1 || !strings.Contains(errs[0].Error(), "settings folder") {
+				t.Fatalf("didn't refuse a mismatched restore: %v", errs)
+			}
+			stored, _, err := e.OpByID(op.ID)
+			must(t, err)
+			if stored.State == "rolled_back" || len(stored.Update.SetAside) != 0 || len(stored.Update.Restored) != len(op.Update.Restored) {
+				t.Fatalf("mismatched restore changed the operation: %+v", stored.Update)
+			}
+			for _, svc := range op.Update.Entry.Services {
+				if read(t, filepath.Join(root, svc, "sonarr.db")) != "v2 "+svc {
+					t.Fatalf("%s's database changed", svc)
+				}
+				if scenario != "no containers" && !d.container(svc).running {
+					t.Fatalf("%s was stopped before its restore target was verified", svc)
+				}
+			}
+		})
+	}
+}
+
+func TestRecoveryRejectsOrphanedAndLinkedJournalEntries(t *testing.T) {
+	for _, scenario := range []string{"orphaned backup", "linked folder", "linked record"} {
+		t.Run(scenario, func(t *testing.T) {
+			e, d, _, g := plumbingFixture(t, "tinyauth")
+			dir := e.opDir("interrupted")
+			must(t, os.MkdirAll(dir, 0o700))
+			if errs := e.RecoverAtStart(t.Context()); len(errs) != 0 {
+				t.Fatalf("empty operation folder: %v", errs)
+			}
+			switch scenario {
+			case "orphaned backup":
+				must(t, os.MkdirAll(filepath.Join(dir, "copies"), 0o700))
+				must(t, os.WriteFile(filepath.Join(dir, "copies", "active.db"), []byte("backup"), 0o600))
+			case "linked folder":
+				must(t, os.Symlink(dir, e.opDir("alias")))
+			case "linked record":
+				file := filepath.Join(t.TempDir(), "original")
+				must(t, os.WriteFile(file, []byte(`{"id":"interrupted","app":"tinyauth","kind":"update","state":"done"}`), 0o600))
+				must(t, os.Symlink(file, filepath.Join(dir, "op.json")))
+			}
+			calls := len(d.calls)
+			if errs := e.RecoverAtStart(t.Context()); len(errs) != 1 || !g.journalUnreadable || len(d.calls) != calls || e.ready() == nil {
+				t.Fatalf("inconsistent journal accepted: %v", errs)
+			}
+		})
+	}
+}

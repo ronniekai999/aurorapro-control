@@ -654,7 +654,7 @@ func (e *Engine) RecoverRestoreAgain(ctx context.Context, id string) []error {
 
 // markRestoreAgain clears an update op's restored record (called with mu
 // held), so its put-back's next pass restores every container.
-func (e *Engine) markRestoreAgain(id string, ops []*Op, newest map[string]string) error {
+func (e *Engine) markRestoreAgain(ctx context.Context, id string, ops []*Op, newest map[string]string) error {
 	for _, op := range ops {
 		if op.ID != id {
 			continue
@@ -668,6 +668,9 @@ func (e *Engine) markRestoreAgain(id string, ops []*Op, newest map[string]string
 			return fmt.Errorf("a newer operation for %s came after %s, so its copies won't be restored", op.App, id)
 		case len(op.Undo) != 1 || op.Undo[0].Kind != "put_back" || op.Undo[0].Done:
 			return fmt.Errorf("operation %s has no pending put-back", id)
+		}
+		if err := e.verifyRestoreFolders(ctx, op.Update); err != nil {
+			return err
 		}
 		op.Update.Restored = nil
 		if err := e.save(op); err != nil {
@@ -715,7 +718,7 @@ func (e *Engine) recoverLocked(ctx context.Context, o RecoverOpts, atStart bool)
 	// and checking the whole journal. OpByID can share an unsaved update
 	// with concurrent readers and adds a display-only warning.
 	if o.RestoreAgain != "" {
-		if err := e.markRestoreAgain(o.RestoreAgain, ops, newest); err != nil {
+		if err := e.markRestoreAgain(ctx, o.RestoreAgain, ops, newest); err != nil {
 			return []error{err}
 		}
 	}
@@ -808,6 +811,9 @@ func (e *Engine) ops() ([]*Op, error) {
 	}
 	var out []*Op
 	for _, d := range dirs {
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("journal %s: unexpected symbolic link", d.Name())
+		}
 		if !d.IsDir() {
 			continue
 		}
@@ -816,7 +822,14 @@ func (e *Engine) ops() ([]*Op, error) {
 			return nil, fmt.Errorf("journal %s: %w", d.Name(), err)
 		}
 		if !ok {
-			continue // an op folder whose record was never written has nothing to undo
+			entries, err := os.ReadDir(e.opDir(d.Name()))
+			if err != nil {
+				return nil, err
+			}
+			if len(entries) != 0 {
+				return nil, fmt.Errorf("journal %s: non-empty operation folder is missing op.json", d.Name())
+			}
+			continue // a crash between making the folder and recording the op
 		}
 		out = append(out, &op)
 	}
@@ -912,10 +925,29 @@ func (e *Engine) OpByID(id string) (Op, bool, error) {
 
 // readOp reads only what's on disk, never an unsaved ending.
 func (e *Engine) readOp(id string) (Op, bool, error) {
-	b, err := os.ReadFile(filepath.Join(e.opDir(id), "op.json"))
+	dir := e.opDir(id)
+	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
 		return Op{}, false, nil
 	}
+	if err != nil {
+		return Op{}, false, err
+	}
+	if !info.IsDir() {
+		return Op{}, false, errors.New("the operation folder isn't a plain directory")
+	}
+	file := filepath.Join(dir, "op.json")
+	info, err = os.Lstat(file)
+	if os.IsNotExist(err) {
+		return Op{}, false, nil
+	}
+	if err != nil {
+		return Op{}, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return Op{}, false, errors.New("the operation record isn't a plain file")
+	}
+	b, err := os.ReadFile(file)
 	if err != nil {
 		return Op{}, false, err
 	}
@@ -1009,6 +1041,18 @@ func (ent UpdateEntry) validRecoveryServices() bool {
 	for _, svc := range ent.Services {
 		if !catalogTagRE.MatchString(svc) || seen[svc] || ent.Probes[svc].Kind == "" {
 			return false
+		}
+		// These probes select the gate and the guarded recovery steps.
+		// A damaged record must never turn them into ordinary services.
+		switch svc {
+		case "tinyauth", "caddy":
+			if len(ent.Services) != 1 || ent.Probes[svc].Kind != svc {
+				return false
+			}
+		case "wg-easy":
+			if len(ent.Services) != 1 || ent.Probes[svc].Kind != probeFront {
+				return false
+			}
 		}
 		seen[svc] = true
 	}
