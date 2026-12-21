@@ -30,6 +30,9 @@ def check_mounts(lines, host=False, devices=None):
     if not rows or not devices:
         raise ValueError("missing mount data")
     for r in rows:
+        if host and any(r[4].startswith(path + "/") and r[2] != devices[path]
+                        for path in ("/data", "/srv/appdata")):
+            raise ValueError("nested filesystem needs a separate mount review")
         on_appdata = r[2] == devices["/srv/appdata"] and (r[3] + "/").startswith("/srv/appdata/")
         if r[2] == devices["/data"] or on_appdata:
             if not {"nosuid", "nodev"} <= set(r[5].split(",")):

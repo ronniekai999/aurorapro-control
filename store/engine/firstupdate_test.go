@@ -149,6 +149,15 @@ func TestFirstUpdateNeedsACompletedIndividualRootOp(t *testing.T) {
 		{"another entry", func(o *Op) { o.Update.Entry.Name = "wg-easy" }},
 		{"failed candidate", func(o *Op) { o.Update.Failed = true }},
 		{"same image", func(o *Op) { o.Update.Candidate = o.Update.Running }},
+		{"no ending", func(o *Op) { o.Ended = time.Time{} }},
+		{"backwards", func(o *Op) { o.Ended = o.Started.Add(-time.Second) }},
+		{"early phase", func(o *Op) { o.Update.Phase = phaseRecreating }},
+		{"missing services", func(o *Op) { o.Update.Entry.Services = nil }},
+		{"other service", func(o *Op) { o.Update.Entry.Services = []string{"tinyauth"} }},
+		{"missing container", func(o *Op) { o.Update.Containers = nil }},
+		{"bad running image", func(o *Op) { o.Update.Running = "old" }},
+		{"bad candidate", func(o *Op) { o.Update.Candidate = "new" }},
+		{"missing undo", func(o *Op) { o.Undo = nil }},
 		{"missing image", func(o *Op) { o.Update.Candidate = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

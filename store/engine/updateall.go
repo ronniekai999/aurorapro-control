@@ -466,13 +466,16 @@ func (e *Engine) endedRun(id string) (Run, bool) {
 func (e *Engine) stopStaleRuns() error {
 	u, err := e.readUpdates()
 	if err != nil {
-		// No run to mark in a list that can't be read: the next check says
-		// so (it stops on such a list until a person fixes it).
-		e.logf("", "! the update list couldn't be read, so no Update all run was looked at (%v)", err)
-		return nil
+		return fmt.Errorf("couldn't read the update list: %w", err)
 	}
 	stale := false
+	seen := make(map[string]bool)
 	for _, r := range u.Runs {
+		if !IsRunID(r.ID) || seen[r.ID] || r.Kind != runKind ||
+			(r.State != RunRunning && r.State != RunDone && r.State != RunStopped) {
+			return errors.New("invalid Update all record, leaving the list unchanged")
+		}
+		seen[r.ID] = true
 		stale = stale || r.State == RunRunning
 	}
 	if !stale {
@@ -496,7 +499,7 @@ func (e *Engine) stopStaleRuns() error {
 		for j := range r.Entries {
 			o := &r.Entries[j]
 			for _, op := range ops {
-				if op.Run == r.ID && op.App == o.Entry {
+				if op.Kind == "update" && op.Run == r.ID && op.App == o.Entry {
 					o.Op = op.ID
 					o.Outcome = map[string]string{"done": OutcomeDone, "rolled_back": OutcomePutBack,
 						"rollback_failed": OutcomeNotPutBack, "abandoned": OutcomeNotPutBack}[op.State]

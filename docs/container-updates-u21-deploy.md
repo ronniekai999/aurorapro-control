@@ -61,6 +61,7 @@ Define this check in the root Bash session (the same as Phase 1's runbook step 0
 store_idle() {
   python3 - /var/lib/aurora-store "${1:-}" <<'PYTHON'
 import json
+import re
 import stat
 import sys
 from pathlib import Path
@@ -70,12 +71,19 @@ before_deploy = sys.argv[2] == "before-deploy"
 try:
     ops = []
     for folder in (root / "journal").iterdir():
+        if folder.is_symlink():
+            raise ValueError()
         if not stat.S_ISDIR(folder.lstat().st_mode):
             continue
-        try:
-            ops.append(json.loads((folder / "op.json").read_text()))
-        except FileNotFoundError:
-            continue  # An op with no saved record has nothing to undo.
+        record = folder / "op.json"
+        if record.is_symlink():
+            raise ValueError()
+        if not record.exists() and not any(folder.iterdir()):
+            continue
+        op = json.loads(record.read_text())
+        if op["id"] != folder.name or not op["app"] or not op["kind"]:
+            raise ValueError()
+        ops.append(op)
     try:
         updates = json.loads((root / "updates.json").read_text())
     except FileNotFoundError:
@@ -84,8 +92,10 @@ try:
            for op in ops):
         raise ValueError()
     runs = updates.get("runs", [])
-    if not isinstance(runs, list) or any(
-            run["state"] not in {"running", "done", "stopped"} for run in runs):
+    if not isinstance(runs, list) or len({r["id"] for r in runs}) != len(runs) or any(
+            not re.fullmatch(r"[0-9]{8}T[0-9]{15}-update_all(-[0-9]{1,4})?", run["id"])
+            or run["kind"] != "update_all"
+            or run["state"] not in {"running", "done", "stopped"} for run in runs):
         raise ValueError()
     opened = sum(op["state"] in {"running", "rollback_failed"} for op in ops)
     updated = sum(op["kind"] in {"update", "apply_settings"} for op in ops)

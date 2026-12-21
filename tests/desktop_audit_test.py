@@ -24,6 +24,12 @@ class AuditTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audit.check_mounts([row.replace(missing, "")], devices=devices)
 
+    def test_unrecognized_nested_filesystem(self):
+        for path in ("/data", "/srv/appdata"):
+            row = f"4 2 8:3 / {path}/nested rw - ext4 /dev/c rw"
+            with self.assertRaises(ValueError):
+                audit.check_mounts(self.host + [row], host=True)
+
     def test_incomplete_snapshot(self):
         for rows in ([], self.host[:-1], self.host * 2, self.host + ["bad"]):
             with self.assertRaises(ValueError):

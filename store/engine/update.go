@@ -189,8 +189,11 @@ func (e *Engine) pendingFirstUpdates() map[string]bool {
 			continue
 		}
 		u := op.Update
-		if u != nil && u.Entry.Name == name && !u.Failed &&
-			u.Running != "" && u.Candidate != "" && u.Running != u.Candidate {
+		if u != nil && u.Entry.Name == name && !u.Failed && u.Phase == phaseProbing &&
+			!op.Started.IsZero() && !op.Ended.IsZero() && !op.Ended.Before(op.Started) &&
+			slices.Equal(u.Entry.Services, []string{name}) && len(u.Containers) == 1 && u.Containers[name] != "" &&
+			len(op.Undo) == 1 && op.checkRecovery() == nil &&
+			imageDigestRE.MatchString(u.Running) && imageDigestRE.MatchString(u.Candidate) && u.Running != u.Candidate {
 			delete(pending, name)
 		}
 	}

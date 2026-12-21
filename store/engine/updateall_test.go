@@ -699,16 +699,12 @@ func TestEveryRunWhoseEndCantBeRecordedReadsEnded(t *testing.T) {
 	}
 }
 
-// A list recover can't read holds no run to mark: recover says nothing of
-// it (before 1.4 recover never read the list).
-func TestStopStaleRunsLeavesAListItCantRead(t *testing.T) {
+// The caller must know recovery could not examine interrupted runs.
+func TestRecoverReportsUnreadableUpdateList(t *testing.T) {
 	e, _, _ := runFixture(t, "homepage")
-	must(t, os.WriteFile(filepath.Join(e.StateDir, updatesFile), []byte("{not json"), 0o600))
-	e.mu.Lock()
-	err := e.stopStaleRuns()
-	e.mu.Unlock()
-	if err != nil {
-		t.Errorf("%v", err)
+	must(t, os.WriteFile(e.updatesPath(), []byte("{not json"), 0o600))
+	if errs := e.Recover(t.Context()); len(errs) == 0 {
+		t.Fatal("recovery silently skipped the update list")
 	}
 }
 
@@ -890,5 +886,26 @@ func TestANightlyCheckWaitingForTheLockEnds(t *testing.T) {
 				t.Error("it waited out its poll")
 			}
 		})
+	}
+}
+
+func TestStopStaleRunsPreservesInvalidRecords(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	good := `{"id":"20261208T031700000000000-update_all","kind":"update_all","state":"running"}`
+	for _, raw := range []string{
+		"{", `{"runs":[{"kind":"update_all","state":"running"}]}`,
+		`{"runs":[` + good + `,` + good + `]}`,
+		`{"runs":[` + strings.Replace(good, "running", "unknown", 1) + `]}`,
+		`{"runs":[` + strings.Replace(good, "20261208", "nonsense", 1) + `]}`,
+	} {
+		must(t, os.WriteFile(e.updatesPath(), []byte(raw), 0600))
+		if err := e.stopStaleRuns(); err == nil {
+			t.Fatalf("accepted %q", raw)
+		}
+		got, err := os.ReadFile(e.updatesPath())
+		must(t, err)
+		if string(got) != raw {
+			t.Fatal("changed invalid record")
+		}
 	}
 }
