@@ -962,7 +962,7 @@ func (e *Engine) readOp(id string) (Op, bool, error) {
 		return Op{}, false, err
 	}
 	if !info.Mode().IsRegular() {
-		return Op{}, false, errors.New("the operation record isn't a plain file")
+		return Op{}, false, fmt.Errorf("the operation record %s isn't a plain file", file)
 	}
 	b, err := os.ReadFile(file)
 	if err != nil {
