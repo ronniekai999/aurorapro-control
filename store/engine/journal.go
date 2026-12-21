@@ -728,10 +728,8 @@ func (e *Engine) recoverLocked(ctx context.Context, o RecoverOpts, atStart bool)
 			continue
 		}
 		if newest[op.App] != op.ID {
-			if op.Update != nil {
-				if gate := e.tinyauthGate(op.Update.Entry); gate != nil {
-					gate.Suspend()
-				}
+			if e.Gate != nil && op.App == probeTinyauth && (op.Kind == "update" || op.Kind == "apply_settings") {
+				e.Gate.Suspend()
 			}
 			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
 			continue
@@ -998,6 +996,8 @@ func (op *Op) checkRecovery() error {
 	oneUndo := func(kind string) bool {
 		return len(op.Undo) == 1 && op.Undo[0].Kind == kind && op.Undo[0].App == op.App
 	}
+	initial := op.State == "running" && len(op.Steps) == 0 && op.Ended.IsZero() &&
+		op.Error == "" && len(op.Left) == 0 && len(op.Warnings) == 0 && !op.PuttingBack && len(op.Undo) == 0
 	switch op.Kind {
 	case "update":
 		if op.Apply != nil || (len(op.Undo) != 0 && (!oneUndo("put_back") || op.Update == nil)) {
@@ -1005,8 +1005,7 @@ func (op *Op) checkRecovery() error {
 		}
 		// Only the initial save can lack both the update and its undo.
 		// A failed rollback, in particular, always had a put-back.
-		if op.Update == nil && (op.State != "running" || len(op.Steps) != 0 || !op.Ended.IsZero() ||
-			op.Error != "" || len(op.Left) != 0 || len(op.Warnings) != 0 || op.PuttingBack) {
+		if op.Update == nil && !initial {
 			return errors.New("the update is missing its recovery record")
 		}
 		if op.State == "rollback_failed" && !oneUndo("put_back") {
@@ -1048,7 +1047,7 @@ func (op *Op) checkRecovery() error {
 			}
 		}
 	case "apply_settings":
-		if op.Update != nil || (op.Apply == nil && len(op.Undo) != 0) ||
+		if op.Update != nil || (op.Apply == nil && !initial) ||
 			(op.Apply != nil && (op.Apply.Entry.Name != op.App || !op.Apply.Entry.validRecoveryServices() || !oneUndo("settings_up"))) {
 			return errors.New("inconsistent settings recovery record")
 		}

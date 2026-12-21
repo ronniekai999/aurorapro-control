@@ -437,3 +437,28 @@ func TestRecoveryChecksProtectedProbeEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryKeepsInterruptedTinyauthSettingsClosed(t *testing.T) {
+	for _, superseded := range []bool{false, true} {
+		e, d, _, g := plumbingFixture(t, "tinyauth")
+		op, err := e.newOp("apply_settings", "tinyauth", catalog.Settings{}, Root)
+		must(t, err)
+		if superseded {
+			entry, ok, err := e.Entry("tinyauth")
+			if !ok || err != nil {
+				t.Fatal("missing Tinyauth fixture")
+			}
+			op.Apply = &ApplyRun{Entry: entry, Running: iid("a"), Made: "example.com/tinyauth:latest"}
+			op.Undo = []Undo{{Kind: "settings_up", App: op.App}}
+			later, err := e.newOp("apply_settings", "tinyauth", catalog.Settings{}, Root)
+			must(t, err)
+			must(t, e.finish(later))
+		}
+		must(t, e.step(op, "made tinyauth's containers with their new settings"))
+		calls := len(d.calls)
+		errs := e.RecoverAtStart(t.Context())
+		if len(errs) != 1 || len(d.calls) != calls || (superseded && !g.isSuspended()) || (!superseded && !g.journalUnreadable) {
+			t.Fatalf("superseded=%v, incomplete settings allowed through: %v", superseded, errs)
+		}
+	}
+}
