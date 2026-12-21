@@ -503,7 +503,7 @@ say "the dashboard's Store tile"
 # >>> store_tile: the Store's card on the dashboard (Homepage's services.yaml),
 # in the "Run the server" group, between marker lines, the way the stack
 # command adds its cards, and found as stack finds the file. Its widget reads
-# the page's two counts at https://store.<domain>/api/summary, which Caddy and
+# the page's counts at https://store.<domain>/api/summary, which Caddy and
 # the page answer without a login. store_tile changes nothing unless the card
 # is missing or out of date. The file is read, backed up, written and put back
 # the way the stack command's cards are (dash_file, below: the file's folder
@@ -526,8 +526,9 @@ tile_card() {
   printf '%s\n' "$i$TILE_BEGIN" "$i- Store:" "$i    icon: ${tile_icon:-mdi-storefront}" "$i    href: https://store.$d" \
     "$i    description: Install apps from the catalog" "$i    widget:" "$i      type: customapi" \
     "$i      url: https://store.$d/api/summary" "$i      refreshInterval: 30000" "$i      mappings:" \
-    "$i        - field: installed" "$i          label: Installed" "$i        - field: catalog" \
-    "$i          label: Catalog" "$i$TILE_END"
+    "$i        - field: installed" "$i          label: Installed" \
+    "$i        - field: catalog" "$i          label: Catalog" \
+    "$i        - field: updates" "$i          label: Updates" "$i$TILE_END"
 }
 # >>> dash_file: Homepage's services.yaml, read and written as its folder's
 # owner. The same block, byte for byte, is in deploy/install.sh (the Store's

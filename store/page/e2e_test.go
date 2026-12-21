@@ -348,6 +348,36 @@ func TestTheEngineRechecksTinyauthBeforeThePagesInstall(t *testing.T) {
 	}
 }
 
+// The public tile reads the engine's saved list without changing it. A bad
+// file drops just the update count until the next successful refresh.
+func TestSummaryReadsTheSavedListThroughTheEngine(t *testing.T) {
+	x := newE2E(t)
+	if err := os.MkdirAll(x.eng.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(x.eng.StateDir, "updates.json")
+	now := noon
+	x.p.Now = func() time.Time { return now }
+	for _, tc := range []struct{ saved, field string }{
+		{`{"checked":"2026-11-27T00:00:00Z","entries":[{"name":"caddy","state":"update"},{"name":"plex","state":"failed last time"}]}`, `,"updates":1`},
+		{`{"entries":[`, ""},
+		{`{"checked":"2026-11-28T00:00:00Z","entries":[{"name":"caddy","state":"current"}]}`, `,"updates":0`},
+	} {
+		if err := os.WriteFile(path, []byte(tc.saved), 0600); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(31 * time.Second)
+		w := x.do("GET", "/api/summary", "")
+		want := fmt.Sprintf(`{"installed":0,"catalog":%d%s}`, len(catalog.Apps), tc.field)
+		if w.Code != 200 || w.Body.String() != want {
+			t.Fatalf("got %d %s, want %s", w.Code, w.Body.String(), want)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != tc.saved {
+			t.Fatalf("saved list changed: %v", err)
+		}
+	}
+}
+
 // The tile's counts and the Installed and Activity tabs, through the real
 // engine: what an install from the page shows, and that no list shows who
 // started it (the engine records the name; only aurora-store status shows

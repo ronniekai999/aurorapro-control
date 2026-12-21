@@ -933,7 +933,7 @@ work on the server, and the dashboard's Store tile shows the count.
 #### Step 2.1: the Updates tab (Size: M)
 - Acceptance criteria:
   - A tab listing the four groups: each entry's state and its reason, both images' dates, an
-    Update button per entry in `update` or `failed last time` (labelled "Try again"), Update
+    Update button for eligible entries in `update` or `failed last time` (labelled "Try again"), Update
     all, Check now (greyed while a check runs and for the wait a 429 gives, which counts from
     the last check that got past its first reads), and the last
     check's time and whether it was the nightly one. Checks aren't in Activity; update ops
@@ -957,8 +957,9 @@ work on the server, and the dashboard's Store tile shows the count.
     /v1/updates`, which reads `updates.json` without waiting on the op lock; when that
     answer doesn't come, `updates` is left out and the other two still answer. Kept 30 s, as
     today.
-  - install.sh's tile lines for the Store card show it as a third field (`dash_file` and
-    `stack` don't change).
+  - The installer and dashboard renderer show Updates as the third field on the
+    Store card. A saved zero is distinct from a missing or unavailable scan.
+    Neither `dash_file` nor `stack` changes.
 - Verification command: `go vet ./... && go test -count=1 ./...`
 - Files likely touched: `store/page/summary.go`, `deploy/install.sh`, `CLAUDE.md`
 - Test seams: `summary_test.go`, `dash_test.go`, and `bash -n deploy/install.sh` (CLAUDE.md).
@@ -968,8 +969,13 @@ work on the server, and the dashboard's Store tile shows the count.
 
 Lumi 2.2 implements the single-entry subset with independent verification of
 owner approval. [The current contract](../../docs/lumi-updates.md) supersedes
-the proposed trust model and retry behavior below. Batch updates, infrastructure
-and completion notifications are deferred.
+the original scope, trust model and retry behavior in steps 3.1–3.2 below.
+Lumi always excludes infrastructure, even after a successful manual update.
+Batch updates and completion notifications remain deferred.
+
+**Historical proposal only.** The following verification scenario and steps
+record the original design. Use the linked contract for current acceptance.
+
 Verified when: in a DM from the owner, "any updates?" and "check for updates" answer, and
 "update sonarr" and "update everything" each put up a card whose press by the owner ends in
 a DM saying what the engine did; nobody else gets the tools or can press the card.
@@ -1072,8 +1078,21 @@ first real update is a Store app (Bazarr), then one media app. Each plumbing ent
 updates are run from the server's command line (`aurora-store updates apply`), with a root
 SSH session kept open as the way back in (for wg-easy, one that doesn't run through the
 VPN), until one update of that entry has ended `done` (one that was put back doesn't
-count); only then may the page, Lumi or Update all update it. Neither the engine nor the page
-enforces this yet: an engine guard is to follow (ClickUp), before Phase 3 gives Lumi updates. The runbook also says what a
+count). The main socket identifies root from peer credentials. Under the operation lock,
+the engine requires an individual root `update` recorded as `done` for that entry in the
+journal before the page can update it or try again. The same check applies to every
+Update all run, even one from root with a single entry. A guarded entry is skipped with
+a fixed reason and no update op. Other entries can proceed. A successful settings
+change, scan, bulk operation or update of another entry never grants permission.
+A missing record leaves the entry protected. Existing journal safety checks still apply.
+
+`GET /v1/updates` derives `first_update_required` from the journal. For guarded candidates
+the page explains the manual step in place of Update or Try again and excludes the
+entry from its bulk selection and count. A stale form still faces the engine check.
+The CLI can always attempt the individual update subject to normal preflight.
+Lumi cannot update infrastructure even after success (see the current Phase 3 contract).
+
+The runbook also says what a
 compose upgrade does (rule 3: the dry-run guard refuses until its lines are added, and every
 entry may read `settings changed`), how to bring a `split` pair level, how to free an entry
 that reads `settings changed` while its tag has also moved (neither an update nor
@@ -1128,7 +1147,8 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | What can be updated | Store apps, media apps (Homepage and Seerr included), monitoring, plumbing (Ronnie, Dec 5) | Everything that pulls from a registry, but Lumi and pinned images |
 | How updates are found | A nightly check and Check now (Ronnie, Dec 5), by registry digest, downloading under the engine's own name | A check must never move a tag something else may start |
 | A failed update | The old image and its databases back (Ronnie, Dec 5) | Most apps upgrade their database at start; the old image may refuse it |
-| Lumi's reach | Everything the page can, plumbing included (Ronnie, Dec 5, told a bad plumbing image can lock everyone out) | His call |
+| Lumi's reach | The original Phase 3 proposal is superseded by the [signed single-app contract](../../docs/lumi-updates.md). Infrastructure stays excluded. | A successful manual update can enable the page and Update all only. |
+| First infrastructure updates | Require a journaled individual root success per service before page updates, retries or bulk updates (Ronnie, Dec 10). | An operator verifies each route back into the server before unattended updates are possible. |
 | Who uses it in Lumi | The owner alone, in a DM, pressing the card (Ronnie, Dec 5) | As Lumi's Store tools are today |
 | Update all on a failure | Stop at the first failure, after putting it back (Ronnie, Dec 5) | One bad night can't spread |
 | Update all's order | Store apps, media, monitoring, then Caddy, Tinyauth, wg-easy last (implementer's choice) | The ways in go last, after everything else has gone well |
@@ -1215,7 +1235,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 1.3 plumbing and monitoring | merged (#54, Dec 8); deployed Dec 8 |
 | 1.4 update all | merged (#55, Dec 8); deployed Dec 8 |
 | 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); ships with the next deploy of the Store's programs |
-| 2.2 tile count | planned |
+| 2.2 tile count | Implemented locally. Live page and tile verification remains in 4.2. |
 | 3.1 proposer routes | planned |
 | 3.2 Lumi's tools and card | planned (Lumi has a read-only `store.updates`, reading the cached list, since Lumi #80, offered only with `experience.admin_assist` on; whether the server's `lumi.yaml` turns it on isn't recorded) |
 | Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0 (the engine unit's start and the archive's commit): Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come, Caddy's and Tinyauth's after Tinyauth's health path fix (#60) is deployed. The Updates tab's and Lumi's deploys planned |

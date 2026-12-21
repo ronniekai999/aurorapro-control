@@ -603,9 +603,7 @@ func TestAnUnresolvedTinyauthPutBackKeepsThePageClosedAfterRestart(t *testing.T)
 	e, _, _, g := plumbingFixture(t, "tinyauth")
 	op, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
 	must(t, err)
-	entry, _, err := e.Entry("tinyauth")
-	must(t, err)
-	op.Update = &UpdateRun{Entry: entry}
+	pendingUpdateRecord(t, e, op)
 	op.State = "rollback_failed"
 	must(t, e.save(op))
 	corrupt, err := e.newOp("update", "homepage", catalog.Settings{}, Root)
@@ -709,6 +707,9 @@ func TestApplySettingsTakesPlumbingNow(t *testing.T) {
 	op, err := e.ApplySettings(context.Background(), "wg-easy", Root, nil)
 	if err != nil || op.State != "done" || len(op.Warnings) != 0 {
 		t.Fatalf("apply-settings: %v (%s %q)", err, op.State, op.Warnings)
+	}
+	if !stateOf(t, e, "wg-easy").FirstUpdateRequired {
+		t.Error("applying settings counted as wg-easy's first image update")
 	}
 }
 

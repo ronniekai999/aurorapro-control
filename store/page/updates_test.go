@@ -103,6 +103,67 @@ func TestUpdatesPageShowsGroupsDatesAndOnlyEligibleActions(t *testing.T) {
 	}
 }
 
+func TestUpdatesPageFollowsEachFirstUpdateGuard(t *testing.T) {
+	caddy := bazarrUpdate
+	caddy.Name, caddy.Group, caddy.FirstUpdateRequired = "caddy", engine.GroupPlumbing, true
+	auth, vpn := caddy, caddy
+	auth.Name, auth.State, auth.Reason = "tinyauth", engine.StateFailed, ""
+	vpn.Name = "wg-easy"
+	eng := &fakeEngine{updates: engine.Updates{Checked: noon, Entries: []engine.EntryState{caddy, auth, vpn}}}
+	h := newHarness(t, eng)
+	page := text(h.do("GET", updatesPath, "", as(allowed)))
+	mustHave(t, "guarded list", page, "Update all skips caddy, tinyauth, wg-easy.", `aria-describedby="manual-updates" disabled>Update all`,
+		"Before you can update caddy here", "Before you can update tinyauth here", "Before you can update wg-easy here",
+		"Run it separately as root on the server’s command line.", "A newer image for its tag", "failed last time",
+		"18 Nov 2026", "27 Nov 2026", `action="/updates/check"`)
+	mustNotHave(t, "guarded list", page, `action="/updates/apply`, "Try again", ">Update<", `name="entry"`)
+
+	// Later checks can offer an update and a retry for two entries while
+	// the third still needs its own first successful command-line update.
+	caddy.FirstUpdateRequired, auth.FirstUpdateRequired = false, false
+	eng.updates.Entries = []engine.EntryState{bazarrUpdate, caddy, auth, vpn}
+	page = text(h.do("GET", updatesPath, "", as(allowed)))
+	mustHave(t, "mixed list", page, `aria-describedby="manual-updates">Update all (2)`, `id="manual-updates">Update all skips wg-easy.`,
+		`>Update<span class="sr-only"> caddy</span>`, `>Try again<span class="sr-only"> tinyauth</span>`,
+		"Before you can update wg-easy here")
+	mustNotHave(t, "mixed list", page, "Before you can update caddy here", "Before you can update tinyauth here",
+		`name="entry" value="wg-easy"`, "<li>wg-easy</li>")
+	_, after, ok := strings.Cut(page, `action="/updates/apply-all"`)
+	if !ok {
+		t.Fatal("missing Update all form")
+	}
+	bulk, _, _ := strings.Cut(after, "</form>")
+	mustHave(t, "Update all form", bulk, `name="entry" value="bazarr"`, `name="entry" value="caddy"`)
+	mustNotHave(t, "Update all form", bulk, "tinyauth", "wg-easy")
+
+	// A first update isn't due just because there's no success on record.
+	vpn.State, vpn.Reason, vpn.Candidate = engine.StateCurrent, "", ""
+	eng.updates.Entries = []engine.EntryState{vpn}
+	page = text(h.do("GET", updatesPath, "", as(allowed)))
+	mustHave(t, "no candidate", page, "wg-easy", ">current<")
+	mustNotHave(t, "no candidate", page, "manual-updates", "first update", `action="/updates/apply`)
+}
+
+// A stale form can name an entry the engine now guards. Both a refused
+// single update and a skipped run entry show the engine's fixed reason.
+func TestFirstUpdateReasonOnStaleForms(t *testing.T) {
+	const reason = "the first successful update must run on its own from the command line as root"
+	eng := &fakeEngine{stepErr: &api.Error{Status: http.StatusBadRequest, Reason: api.ReasonRefused, Message: reason}}
+	h := newHarness(t, eng)
+	form := url.Values{"token": {Token(testKey, allowed, noon)}, "entry": {"caddy"}, "running": {oldImage}, "candidate": {newImage}}
+	w := h.do("POST", "/updates/apply", form.Encode(), as(allowed), "Origin: "+origin)
+	if w.Code != http.StatusBadRequest {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	mustHave(t, "refused update", text(w), sentence(reason), "Reload the Updates tab", "Back to Updates")
+
+	eng.updates.Runs = []engine.Run{{ID: testUpdateRun, State: engine.RunDone, Started: noon,
+		Entries: []engine.RunOutcome{{Entry: "caddy", Outcome: engine.OutcomeSkipped, Reason: reason}}}}
+	w = h.do("GET", updatesPath+"/runs/"+testUpdateRun, "", as(allowed))
+	mustHave(t, "skipped update", text(w), "caddy", "skipped", sentence(reason))
+	mustNotHave(t, "skipped update", text(w), "Steps and log")
+}
+
 func TestUpdateFormsCarryTheShownImagesAndSignedInName(t *testing.T) {
 	eng := &fakeEngine{opID: opUpdateBazarr, updateID: testUpdateRun}
 	h := newHarness(t, eng)
@@ -355,6 +416,63 @@ func TestAMalformedUpdateFormNeverReachesTheEngine(t *testing.T) {
 		w := newHarness(t, eng).do("POST", tc.path, tc.form.Encode(), as(allowed), "Origin: "+origin)
 		if w.Code != http.StatusBadRequest || eng.times("ApplyUpdate")+eng.times("ApplyAll") != 0 {
 			t.Errorf("%s: %d, the engine asked %d times", name, w.Code, eng.times("ApplyUpdate")+eng.times("ApplyAll"))
+		}
+	}
+}
+
+func TestUpdateRoutesKeepDiagnosticDetailsPrivate(t *testing.T) {
+	const secret = "PRIVATE_FILE_NAME"
+	form := url.Values{"token": {Token(testKey, allowed, noon)}, "entry": {"bazarr"}, "running": {oldImage}, "candidate": {newImage}}.Encode()
+	run := "/updates/runs/" + testUpdateRun
+	for _, tc := range []struct {
+		method, path string
+		err          error
+		code         int
+		want         string
+	}{
+		{"GET", updatesPath, fmt.Errorf("dial %s", secret), 503, "Updates are unavailable"},
+		{"GET", run, &api.Error{Status: 500, Message: secret}, 503, "Updates are unavailable"},
+		{"GET", run + "/status", fmt.Errorf("read %s", secret), 503, "status is unavailable"},
+		{"GET", "/updates/check/status", fmt.Errorf("read %s", secret), 503, "status is unavailable"},
+		{"POST", "/updates/check", &api.Error{Status: 409, Message: secret}, 409, "The update check couldn't start"},
+		{"POST", "/updates/apply", &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: secret}, 503, "switched off"},
+		{"POST", "/updates/apply-all", &api.Error{Status: 400, Message: secret}, 400, "Update all didn't start"},
+		{"POST", "/updates/apply-all", fmt.Errorf("timeout %s", secret), 503, "Update all may have started"},
+	} {
+		eng := &fakeEngine{stepErr: tc.err, err: tc.err, updates: engine.Updates{Runs: []engine.Run{{ID: testUpdateRun}}}}
+		h := newHarness(t, eng)
+		w := h.do(tc.method, tc.path, form, as(allowed), "Origin: "+origin)
+		if w.Code != tc.code || !strings.Contains(text(w), tc.want) || strings.Contains(text(w)+strings.Join(h.logs, " "), secret) {
+			t.Errorf("%s: %d %s %q", tc.path, w.Code, text(w), h.logs)
+		}
+	}
+}
+
+func TestUpdateRoutesRejectWrongIdentifiersAndPartialForms(t *testing.T) {
+	form := url.Values{"token": {Token(testKey, allowed, noon)}, "entry": {"bazarr"}, "running": {oldImage}, "candidate": {newImage}}.Encode()
+	eng := &fakeEngine{opID: opUpdateSonarr, updateID: testUpdateRun}
+	h := newHarness(t, eng)
+	for _, path := range []string{"/updates/apply", "/updates/apply-all", "/updates/check"} {
+		w := h.do("POST", path, form+"&entry=%zz", as(allowed), "Origin: "+origin)
+		if w.Code != 403 || len(eng.sentNow()) != 0 {
+			t.Fatalf("malformed form triggered %s: %d", path, w.Code)
+		}
+	}
+	for _, id := range []string{opUpdateSonarr, strings.Replace(opUpdateBazarr, "-update-", "-remove-", 1)} {
+		eng.opID = id
+		w := h.do("POST", "/updates/apply", form, as(allowed), "Origin: "+origin)
+		if w.Code != 503 || w.Header().Get("Location") != "" || !strings.Contains(text(w), "may have started") {
+			t.Errorf("redirected to unrelated operation %q: %d", id, w.Code)
+		}
+	}
+	if link := updateOpLink("bazarr", opUpdateBazarr+"-2"); link != "/apps/bazarr/ops/"+opUpdateBazarr+"-2" {
+		t.Errorf("collision suffix lost: %q", link)
+	}
+	for _, suffix := range []string{"", "/status"} {
+		eng.runReads = []engine.Run{{ID: testUpdateRun + "-2", State: engine.RunRunning}}
+		w := h.do("GET", "/updates/runs/"+testUpdateRun+suffix, "", as(allowed))
+		if w.Code != 503 || strings.Contains(text(w), testUpdateRun+"-2") {
+			t.Errorf("displayed a different run: %d %s", w.Code, text(w))
 		}
 	}
 }

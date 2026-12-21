@@ -1085,10 +1085,10 @@ func newOpView(st api.OpStatus, a *appView, domain string, z zone) *opView {
 		switch {
 		case !v.BringsUp:
 			v.PutBackListTitle = "Put back, last change first"
-		case st.State == "interrupted" || st.State == "rollback_failed":
-			v.PutBackListTitle = "Recover brings it up with what its compose files name"
 		case v.PutBackDone:
-			v.PutBackListTitle = "Brought up with what its compose files name"
+			v.PutBackListTitle = "Recovery finished its attempt. Check the log for the result."
+		case st.State == "interrupted" || st.State == "rollback_failed":
+			v.PutBackListTitle = "Recovery will try to start the app with its Compose settings"
 		default:
 			v.PutBackListTitle = "Not brought up: nothing more runs on it"
 		}
@@ -1223,6 +1223,12 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 			v.Lede += " Read what's below: it didn't all go as planned."
 		}
 	case "rollback_failed":
+		if !update {
+			v.Tone, v.Eyebrow, v.Headline = "bad", "Needs you on the server", "The settings change needs recovery"
+			v.Lede = "Check the operation on the server before running recovery. The app may still be stopped."
+			v.Commands = server
+			return
+		}
 		v.Tone, v.Eyebrow, v.Headline = "bad", "Needs you on the server", "Putting the update back didn't finish"
 		// What to run is in what wasn't put back yet (Left), not in what
 		// failed (the update's own cause) (PR #51's review, round 3).
@@ -1240,6 +1246,7 @@ func entryOpView(v *opView, st api.OpStatus, a *appView, server []string) {
 		v.Lede = "The engine stopped while this " + verb(st.Kind) + " ran (a restart?), and nothing is working on it now. Nothing new starts until it's dealt with. Look at it, then run recover, on the server:"
 		v.Commands = server
 	case "abandoned":
+		v.Left = nil // previous recovery instructions no longer apply
 		v.Tone, v.Eyebrow, v.Headline = "warn", "Set aside", "This was set aside on the server"
 		v.Lede = "It didn't end cleanly, and it was looked at and set aside on the server; nothing more runs on it."
 	default:

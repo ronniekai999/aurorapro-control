@@ -56,6 +56,7 @@ func card(i, domain string) string {
 		"    description: Install apps from the catalog", "    widget:", "      type: customapi",
 		"      url: https://store." + domain + "/api/summary", "      refreshInterval: 30000", "      mappings:",
 		"        - field: installed", "          label: Installed", "        - field: catalog", "          label: Catalog",
+		"        - field: updates", "          label: Updates",
 		"# aurora-store:tile end"}
 	for n := range lines {
 		lines[n] = i + lines[n]
@@ -81,6 +82,54 @@ const dashboard = `# AuroraPro dashboard
     - Emby:
         icon: emby.png
 `
+
+// The previous managed card with the dashboard's local icon.
+const oldStoreCard = `        # aurora-store:tile begin
+        - Store:
+            icon: /icons/aurorapro/store.svg
+            href: https://store.example.org
+            description: Install apps from the catalog
+            widget:
+              type: customapi
+              url: https://store.example.org/api/summary
+              refreshInterval: 30000
+              mappings:
+                - field: installed
+                  label: Installed
+                - field: catalog
+                  label: Catalog
+        # aurora-store:tile end
+`
+
+func TestStoreTileUpgradesTwoCountsOnce(t *testing.T) {
+	const group = "    - Run the server:\n"
+	before := strings.Replace(dashboard, group, group+oldStoreCard, 1)
+	updated := strings.Replace(card("        ", "example.org"), "mdi-storefront", "/icons/aurorapro/store.svg", 1)
+	want := strings.Replace(before, oldStoreCard, updated, 1)
+	dir := t.TempDir()
+	orig := filepath.Join(dir, "services.yaml")
+	if err := os.WriteFile(orig, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the transformation independently of the Linux-only file writer.
+	for _, name := range []string{"upgrade", "reinstall"} {
+		next := filepath.Join(dir, name)
+		out, err := tileShell(t, `tile_domain=example.org
+tile_change "$1" "$2"
+[[ -z "$dash_state" && "$tile_was" == "brought up to date in" ]]`, orig, next)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, out)
+		}
+		got, err := os.ReadFile(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s:\n%s\nwant:\n%s", name, got, want)
+		}
+		orig = next
+	}
+}
 
 func backupsIn(t *testing.T, dir string) []string {
 	t.Helper()
@@ -192,6 +241,7 @@ func TestInstallsTileInOtherLayouts(t *testing.T) {
 // What store_tile leaves alone, and what it puts back.
 func TestInstallsTileLeavesAloneOrPutsBack(t *testing.T) {
 	added := strings.Replace(dashboard, "    - Run the server:\n", "    - Run the server:\n"+card("        ", "example.org"), 1)
+	previous := strings.Replace(added, card("        ", "example.org"), oldStoreCard, 1)
 	for name, c := range map[string]struct {
 		file  string // "": no file
 		extra string
@@ -205,6 +255,7 @@ func TestInstallsTileLeavesAloneOrPutsBack(t *testing.T) {
 		"an end before its begin":      {"    # aurora-store:tile end\n" + strings.Replace(added, "        # aurora-store:tile end\n", "", 1), "", "0", "out of order"},
 		"a begin with no end":          {strings.Replace(added, "        # aurora-store:tile end\n", "", 1), "", "0", "unpaired"},
 		"a write that fails halfway":   {dashboard, `dash_write() { head -c 20 "$1" > "$2"; return 1; }`, "0", "it was put back as it was"},
+		"a failed two-count upgrade":   {previous, `dash_write() { head -c 20 "$1" > "$2"; return 1; }`, "0", "it was put back as it was"},
 		"a write that comes out wrong": {dashboard, `dash_write() { cat "$1" > "$2"; echo extra >> "$2"; }`, "0", "it was put back as it was"},
 	} {
 		t.Run(name, func(t *testing.T) {

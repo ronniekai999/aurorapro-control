@@ -57,6 +57,19 @@ func TestTheProposersSocketAnswersTheProposerOnly(t *testing.T) {
 			}
 		}
 	}
+	// Neither missing peer credentials nor an errored read returning the
+	// expected UID authenticates a request.
+	for _, peer := range []func(*http.Request) (int, error){
+		nil, func(*http.Request) (int, error) { return proposerUID, errors.New("no credentials") },
+	} {
+		p := (&ProposeServer{Main: &Server{}, ProposerUID: proposerUID, Peer: peer}).Handler()
+		for _, pat := range ProposeRoutes {
+			method, path, _ := strings.Cut(pat, " ")
+			if w := call(p, method, path, nil); w.Code != 403 {
+				t.Errorf("unidentified peer %s: %d", pat, w.Code)
+			}
+		}
+	}
 	uid.Store(proposerUID)
 	for _, pat := range []string{"GET /v1/catalog", "GET /v1/installed", "GET /v1/drafts", "GET /v1/updates"} {
 		method, path, _ := strings.Cut(pat, " ")
@@ -458,5 +471,148 @@ func TestTheProposersHEADs(t *testing.T) {
 		if code, _ := head(path); code != 403 {
 			t.Errorf("HEAD %s: %d", path, code)
 		}
+	}
+}
+
+// The proposer uses the same lock and manual scan window as the main socket.
+func TestProposerCheckSharesLockAndCooldown(t *testing.T) {
+	release := make(chan struct{})
+	_, _, srv, uid := setupRun(t, slowProbe{}, blockRun{release})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	h := (&ProposeServer{Main: srv, ProposerUID: proposerUID, Peer: func(*http.Request) (int, error) { return proposerUID, nil }}).Handler()
+	const path = "/v1/updates/check"
+	if w := call(h, "POST", path, CheckRequest{User: "page"}); w.Code != 400 {
+		t.Fatalf("proposer supplied a user: %d", w.Code)
+	}
+	var started CheckStarted
+	if w := call(h, "POST", path, struct{}{}); w.Code != 202 || json.Unmarshal(w.Body.Bytes(), &started) != nil || !started.Checking || started.Started.IsZero() {
+		t.Fatalf("scan: %d %s", w.Code, w.Body)
+	}
+	if w := call(srv.Handler(), "POST", path, nil); w.Code != 409 {
+		t.Fatalf("CLI while scanning: %d", w.Code)
+	}
+	if w := call(h, "POST", path, struct{}{}); w.Code != 409 {
+		t.Fatalf("proposer while scanning: %d", w.Code)
+	}
+	unblock()
+	srv.Wait()
+	var list ProposeUpdates
+	if w := call(h, "GET", "/v1/updates", nil); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &list) != nil || list.Checking || list.CheckAgain.Sub(started.Started) != 15*time.Minute {
+		t.Fatalf("scan window: %d %s", w.Code, w.Body)
+	}
+	uid.Store(pageUID)
+	for _, w := range []*httptest.ResponseRecorder{
+		call(h, "POST", path, struct{}{}),
+		call(srv.Handler(), "POST", path, CheckRequest{User: "page"}),
+	} {
+		if w.Code != 429 || w.Header().Get("Retry-After") == "" {
+			t.Errorf("cooldown: %d %s", w.Code, w.Body)
+		}
+	}
+}
+
+func TestProposerUpdateBodiesAndLookup(t *testing.T) {
+	h, e, _ := proposeHandler(t)
+	post := func(route string, body any, code int) string {
+		t.Helper()
+		w := call(h, "POST", "/v1/updates/"+route, body)
+		if w.Code != code {
+			t.Fatalf("%s: %d %s", route, w.Code, w.Body)
+		}
+		return strings.TrimSpace(w.Body.String())
+	}
+	const id = "aaaaaaaaaaaa"
+	app := map[string]string{"app": "sonarr"}
+	lookup := map[string]string{"app": "sonarr", "id": id}
+	for _, route := range []string{"preview", "apply", "lookup"} {
+		post(route, map[string]string{"app": "sonarr", "id": id, "candidate": "caller-selected"}, 400)
+	}
+	post("apply", ApplyRequest{Name: "sonarr", Running: "old", Candidate: "new"}, 400)
+	post("preview", map[string]string{"app": "../sonarr"}, 400)
+	post("lookup", map[string]string{"app": "sonarr", "id": "../bad"}, 400)
+
+	running, candidate := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	list := `{"checked":"2026-12-07T08:17:00Z","entries":[{"name":"sonarr","state":"update","running":"` + running + `","candidate":"` + candidate + `","reason":"internal","ref":"private.example/sonarr"}]}`
+	if err := mkdirAll(e.StateDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(filepath.Join(e.StateDir, "updates.json"), []byte(list)); err != nil {
+		t.Fatal(err)
+	}
+	var preview map[string]json.RawMessage
+	body := post("preview", app, 200)
+	if err := json.Unmarshal([]byte(body), &preview); err != nil || len(preview) != 2 || string(preview["enabled"]) != "false" ||
+		!strings.Contains(string(preview["card"]), "sonarr, sonarr4k") || !strings.Contains(body, running) || !strings.Contains(body, candidate) ||
+		strings.Contains(body, "internal") || strings.Contains(body, "private.example") {
+		t.Fatalf("disabled preview: %s", body)
+	}
+	var refused apiError
+	body = post("apply", engine.LumiRequest{App: "sonarr", ID: id, Pressed: time.Now().Unix()}, 400)
+	if err := json.Unmarshal([]byte(body), &refused); err != nil || refused.Reason != ReasonRefused || strings.Contains(body, e.StateDir) {
+		t.Fatalf("disabled apply: %s", body)
+	}
+	if got := post("lookup", lookup, 200); got != `{"op":""}` {
+		t.Fatalf("unexpected operation: %s", got)
+	}
+
+	// Only an operation ID crosses the socket, even if the journal has more.
+	const op = "20261207T081700000000000-update-sonarr"
+	dir := filepath.Join(e.StateDir, "journal", op)
+	if err := mkdirAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	record := `{"id":"` + op + `","kind":"update","app":"sonarr","state":"rolled_back","error":"internal","by":{"via":"lumi","approval":"` + id + `","uid":991,"name":"123456789012345678"}}`
+	if err := writeFile(filepath.Join(dir, "op.json"), []byte(record)); err != nil {
+		t.Fatal(err)
+	}
+	if got := post("lookup", lookup, 200); got != `{"op":"`+op+`"}` {
+		t.Fatalf("lookup: %s", got)
+	}
+	post("lookup", map[string]string{"app": "radarr", "id": id}, 400)
+	if err := writeFile(filepath.Join(dir, "op.json"), []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	if got := post("lookup", lookup, 400); strings.Contains(got, op) || strings.Contains(got, e.StateDir) {
+		t.Fatalf("journal detail in lookup refusal: %s", got)
+	}
+}
+
+func TestProposerUpdateRequiresOneBoundedObject(t *testing.T) {
+	h, _, _ := proposeHandler(t)
+	post := func(route, body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/updates/"+route, strings.NewReader(body)))
+		return w
+	}
+	const limit = 64 << 10
+	for route, object := range map[string]string{
+		"check":   `{}`,
+		"preview": `{"app":"sonarr"}`,
+		"lookup":  `{"app":"sonarr","id":"aaaaaaaaaaaa"}`,
+		"apply":   `{"app":"sonarr","id":"aaaaaaaaaaaa","pressed":1,"signature":"00"}`,
+	} {
+		for name, body := range map[string]string{
+			"null": "null", "array": "[]", "unknown field": `{"image":"ignored"}`,
+			"second object": object + "\n{}", "trailing junk": object + "x",
+			"oversize": object + strings.Repeat(" ", limit-len(object)+1),
+		} {
+			w := post(route, body)
+			var refusal apiError
+			if w.Code != 400 || json.Unmarshal(w.Body.Bytes(), &refusal) != nil || refusal.Error == "" || refusal.Reason != "" {
+				t.Errorf("%s %s reached the engine: %d %s", route, name, w.Code, w.Body)
+			}
+		}
+	}
+	for _, body := range []string{
+		`{"app":"sonarr","app":"radarr"}`, `{"app":"sonarr","App":"radarr"}`, `{"APP":"sonarr"}`,
+	} {
+		if w := post("preview", body); w.Code != 400 {
+			t.Errorf("ambiguous preview accepted: %s", body)
+		}
+	}
+	const preview = " \n" + `{"app":"sonarr"}`
+	if w := post("preview", preview+strings.Repeat(" ", limit-len(preview))); w.Code != 200 {
+		t.Fatalf("single object at limit: %d %s", w.Code, w.Body)
 	}
 }

@@ -160,10 +160,10 @@ func (e *Engine) stopping() bool {
 // since the op then puts itself back.
 func (e *Engine) untilStopping(ctx context.Context) (context.Context, context.CancelFunc) {
 	c, cancel := context.WithCancel(ctx)
-	if e.Stopping != nil {
+	if stop := e.Stopping; stop != nil {
 		go func() {
 			select {
-			case <-e.Stopping:
+			case <-stop:
 				cancel()
 			case <-c.Done():
 			}

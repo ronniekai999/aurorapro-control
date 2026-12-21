@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from textwrap import indent
 
 import yaml
 
@@ -64,6 +65,38 @@ class Dashboard(unittest.TestCase):
         for widget in card["widgets"]:
             self.assertEqual(widget["refreshInterval"], 15000)
             self.assertEqual(widget["url"], render.ENDPOINT)
+
+    def test_store_counts(self):
+        data = self.render_twice(BASE)
+        store = yaml.safe_load(data)[0]["Apps"][1]["Run the server"][0]["Store"]
+        self.assertEqual(store["widget"], {
+            "type": "customapi", "url": f"https://store.{DOMAIN}/api/summary",
+            "refreshInterval": 30000,
+            "mappings": [{"field": name.lower(), "label": name}
+                         for name in ("Installed", "Catalog", "Updates")],
+        })
+
+    def test_upgrade_only_the_managed_two_count_widget(self):
+        current = self.render_twice(BASE)
+        old = current.replace("                - field: updates\n                  label: Updates\n", "")
+        self.assertNotEqual(current, old)
+        for icon in ("/icons/aurorapro/store.svg", "mdi-storefront", "'mdi-storefront'",
+                     '"/icons/aurorapro/store.svg"', "custom.svg"):
+            with self.subTest(icon=icon):
+                prior = old.replace("/icons/aurorapro/store.svg", icon)
+                self.assertEqual(self.render_twice(prior), current)
+        no_icon = old.replace("            icon: /icons/aurorapro/store.svg\n", "")
+        self.assertEqual(self.render_twice(no_icon), current)
+        # A flat server group can end with the managed card and no final newline.
+        flat = "- Watch:\n    - Plex:\n        icon: plex.png\n- Run the server:\n"
+        card = indent(render.store_tile(DOMAIN).rstrip(), "    ")
+        prior = card.replace("            - field: updates\n              label: Updates\n", "")
+        self.assertNotEqual(prior, card)
+        self.assertTrue(self.render_twice(flat + prior).endswith(card))
+        for custom in (old.replace("label: Catalog", "label: Library"),
+                       old.replace("# aurora-store:tile", "# my tile"),
+                       old.replace("refreshInterval: 30000", "refreshInterval: 60000")):
+            self.assertEqual(self.render_twice(custom), custom)
 
     def test_homepage_280_layout(self):
         # Names, nesting and duplicates from the live server. No real settings.

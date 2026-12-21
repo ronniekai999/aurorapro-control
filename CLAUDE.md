@@ -49,13 +49,17 @@ entries stay outside this interface.
   #51 and #54 safety follow-ups), with one backup of the programs (`.bak-u14`) and one
   runbook (`docs/container-updates-deploy.md`, whose section 9, the plumbing entries'
   first updates, hasn't run yet). Step 2.1 (#58, the Updates tab) merged after it and
-  ships with the next deploy of the Store's programs. Caddy's, Tinyauth's and wg-easy's
-  updates are each run by hand from the command line (section 9) until one update of
-  that entry has ended `done` (one that was put back doesn't count): never by the page's
-  Update or Try again (once 2.1 is live), Lumi (Phase 3) or Update all (`aurora-store
-  updates apply --all`, or the page's). Until each of the three has had one, run Update
-  all only while none of them reads `update` (Caddy did on Dec 10). Neither the engine
-  nor the page enforces this (a guard is to follow, in ClickUp). Caddy's and Tinyauth's
+  ships with the next deploy of the Store's programs.
+- Each of Caddy, Tinyauth and wg-easy requires its own successful first update
+  from the server as root (`aurora-store updates apply <name>`, runbook section 9).
+  The engine checks the journal under the operation lock. Only an individual
+  root `update` ending `done` for that entry counts. A rollback, settings change,
+  saved scan or bulk run cannot unlock it. Until then the engine refuses page
+  updates and retries before starting an op and skips the entry in Update all
+  even for root. The Updates tab explains the restriction and leaves the entry
+  out of its bulk form. Lumi always excludes these three.
+  On older builds without the guard, keep those first updates out of Update all
+  and the page by hand. Caddy's and Tinyauth's
   first updates wait for #60's deploy, which fixes Tinyauth's health path: Phase 1's
   engine asks v3's `/api/healthcheck`, which the live v5.2.0 answered 404 at step 0.6's
   probe on Dec 10 (UTC, as every Dec 10 here), so by its code it refuses both before
@@ -180,7 +184,7 @@ entries stay outside this interface.
   drafts, step 1.2), to root only, for the command line; the page never offers them. Lumi
   proposes and lists drafts over the proposer's socket, below.) Only
   Ronnie's Tinyauth name may use the page (Tinyauth must have local users only: an OAuth
-  or LDAP login can carry the same name), but for the dashboard tile's two counts (below),
+  or LDAP login can carry the same name), but for the dashboard tile's public counts (below),
   and it listens only on a socket that Caddy alone can open.
 - The engine's socket is root:aurora-store 0660 (root's alone if the group is missing),
   and the group has the page's user only. The engine reads each caller's uid with
@@ -257,10 +261,16 @@ entries stay outside this interface.
   (no other case, escape or slash; a query is ignored, though the route lets none
   through), and `HEAD` the same (Go's mux
   serves a GET route's HEAD, so the page answers it identically, without the body).
-  It answers the dashboard tile `{"installed":N,"catalog":N}` and nothing else (public
-  by Ronnie's choice), served before the name check by no route of the mux; the counts
-  (or a failure, a fixed 503 body, never the engine's words) are kept 30 s, one engine
-  read at a time. Every other method and path keeps every check. Its route
+  The public tile gets only numeric counts, for example
+  `{"installed":4,"catalog":6,"updates":0}`. The page reads the saved list with
+  `GET /v1/updates` and counts entries in state `update`, including entries that
+  cannot be updated from the page. A saved check with no updates gives zero.
+  Before the first check or if the optional read fails or times out (one second),
+  the page omits `updates` and returns the installed and catalog counts. A new
+  check in progress leaves the previous saved count available. No check starts
+  from the tile. Concurrent requests share one refresh every 30 seconds, including
+  partial results and fixed 503 responses if either required count fails.
+  Every other method and path keeps every check. Its route
   (`deploy/store.caddy`) lets exactly `GET` of that path past Tinyauth, after dropping
   the browser's `Remote-*` and `Connection` and with every cookie dropped; HEAD and
   every other method go to Tinyauth. The matcher also needs the request-target exactly

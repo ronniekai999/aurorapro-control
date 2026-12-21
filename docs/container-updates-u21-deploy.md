@@ -1,14 +1,16 @@
 # Container updates on the server: Tinyauth's health path and the Updates tab (u21)
 
+> **Historical procedure.** Use [current release checks](rollout-checks.md) for new builds. Do not replay these installation, cleanup or rollback commands against a later release.
+
 **Not run yet.** Written Dec 10, 2026 (Ronnie's call that day: a small deploy of `main`, not waiting for step 2.2's tile). It deploys the Store's engine and page from `main` once this runbook's PR (#60) has merged (at #60's merge, or at #59's, the docs-only record, if that lands after it), which carries:
 - **Tinyauth's health path** (`/api/healthz`, Tinyauth's from v4 on). Phase 1's engine asks v3's `/api/healthcheck`, which the live v5.2.0 answers `404`, so Caddy's and Tinyauth's first updates (Phase 1's runbook, section 9) are refused until this is live.
 - **Step 2.1, the Updates tab** (#58): the list on the Store page, Check now, Update, Update all and a run's page.
 
 Nothing else changes: step 0.0 checks that #58 and #60 are the only merges since the live engine's (`28389f0`, #56's merge) that change a program, and that `install.sh`, the units, the page's route and tile, `stack` and the proposer's user are as at desktop drafts 3.2's deploy (`235fa19`), as they were for Phase 1's. Lumi is unchanged. Step 2.2's tile count ships later, with its own deploy.
 
-After it, Phase 1's runbook (`docs/container-updates-deploy.md`) section 9 runs: Caddy's first update now, and Tinyauth's and wg-easy's once each first reads `update` (section 5 below).
+Before scheduling any infrastructure work, check current candidates and each service's history separately.
 
-**Caddy's, Tinyauth's and wg-easy's updates are each run by hand from the command line (section 9) until one update of that entry has ended `done` (one that was put back doesn't count):** never by that entry's Update or Try again on the new tab, by Lumi (once Phase 3 gives it an update card), or by Update all. Until each of the three has had one, use Update all (the tab's, or `aurora-store updates apply --all`) only while none of the three reads `update`. Update all would run their first updates unattended, without section 9's second session. Neither the engine nor the page enforces this yet (a guard is to follow); the rule does.
+**First updates of Caddy, Tinyauth and wg-easy.** Run section 9 separately for each service from the command line as root until an individual update ends `done`. A rollback leaves that service protected. Earlier builds require you to keep protected entries out of page updates and Update all by hand. Once the first-update guard is deployed, the engine enforces this rule, including for retries and root's Update all. Lumi always excludes these services.
 
 **How to run it:**
 - **As root, in bash, inside `tmux` or `screen`, with Python 3 available** (`store_idle` and step 1 use it). A dropped SSH session in the middle of a step would leave it half done.
@@ -59,6 +61,7 @@ Define this check in the root Bash session (the same as Phase 1's runbook step 0
 store_idle() {
   python3 - /var/lib/aurora-store "${1:-}" <<'PYTHON'
 import json
+import re
 import stat
 import sys
 from pathlib import Path
@@ -68,12 +71,19 @@ before_deploy = sys.argv[2] == "before-deploy"
 try:
     ops = []
     for folder in (root / "journal").iterdir():
+        if folder.is_symlink():
+            raise ValueError()
         if not stat.S_ISDIR(folder.lstat().st_mode):
             continue
-        try:
-            ops.append(json.loads((folder / "op.json").read_text()))
-        except FileNotFoundError:
-            continue  # An op with no saved record has nothing to undo.
+        record = folder / "op.json"
+        if record.is_symlink():
+            raise ValueError()
+        if not record.exists() and not any(folder.iterdir()):
+            continue
+        op = json.loads(record.read_text())
+        if op["id"] != folder.name or not op["app"] or not op["kind"]:
+            raise ValueError()
+        ops.append(op)
     try:
         updates = json.loads((root / "updates.json").read_text())
     except FileNotFoundError:
@@ -82,8 +92,10 @@ try:
            for op in ops):
         raise ValueError()
     runs = updates.get("runs", [])
-    if not isinstance(runs, list) or any(
-            run["state"] not in {"running", "done", "stopped"} for run in runs):
+    if not isinstance(runs, list) or len({r["id"] for r in runs}) != len(runs) or any(
+            not re.fullmatch(r"[0-9]{8}T[0-9]{15}-update_all(-[0-9]{1,4})?", run["id"])
+            or run["kind"] != "update_all"
+            or run["state"] not in {"running", "done", "stopped"} for run in runs):
         raise ValueError()
     opened = sum(op["state"] in {"running", "rollback_failed"} for op in ops)
     updated = sum(op["kind"] in {"update", "apply_settings"} for op in ops)
@@ -144,7 +156,7 @@ Put the archive at `/root/aurorapro-control-src-u21.tar.gz`. The block asks for 
 set -eu -o pipefail
 archive=/root/aurorapro-control-src-u21.tar.gz
 cd /opt/mediastack/store
-rm -rf src.new
+[ ! -e src.new ] && [ ! -L src.new ] || { echo "STOP: inspect existing staging first"; exit 1; }
 read -r -p 'Enter the published 64-character SHA-256: ' expected
 [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo 'FAIL: not a SHA-256' >&2; exit 1; }
 read -r -p 'Enter the published 40-character commit: ' commit
@@ -176,7 +188,7 @@ printf '%s\n' "$commit" > src.new/.u21-verified
 )
 ```
 
-It prints `OK`, `aurorapro-control`, `the archive is of <the commit>`, `1` and `1` or more (the fix and the Updates tab are in the source), `deploy files and stack same` and `install.sh baseline matches its source`. A line that starts `FAIL`, or a block that ends before the last line: stop and send it. Only a run that gets to the end marks the source as checked (`src.new/.u21-verified`, written last); steps 2 and 3 refuse a source without that mark, and every run of this block starts by removing `src.new`.
+It prints `OK`, `aurorapro-control`, `the archive is of <the commit>`, `1` and `1` or more (the fix and the Updates tab are in the source), `deploy files and stack same` and `install.sh baseline matches its source`. A line that starts `FAIL`, or a block that ends before the last line: stop and send it. Only a run that gets to the end marks the source as checked (`src.new/.u21-verified`, written last); steps 2 and 3 refuse a source without that mark, and an existing `src.new` stops the procedure for inspection.
 
 ## 2. Back up
 
@@ -309,17 +321,16 @@ It prints:
 - **Two 16-character hashes:** the new engine's and page's, for the deploy's record.
 
 Then, in a browser, on the Store page (after Tinyauth's login):
-- **The Updates tab** is in the top bar. It lists the four groups with each entry's state and its reason, and the last check's time with "Nightly".
-- **No dates yet:** each image an entry runs or has waiting reads "Date unavailable" ("—" where there's no image, such as an entry with no candidate), and no "too big" mark shows, until this engine writes them: at its first check (the nightly one, or a Check now), or for one entry at its apply-settings. Phase 1's engine wrote none. Section 6 checks them the morning after.
-- **Caddy** reads `update` with an Update button. **Don't press it**: its first update is section 5, by hand. The same holds for Tinyauth and wg-easy if they read `update`, and for Update all while any of the three does.
+- **The Updates tab** is in the top bar. It lists the four groups with each entry's state and its reason, and the time and origin of the last saved check. Only scheduled checks show Nightly.
+- **If the previous scan lacked image dates:** each image an entry runs or has waiting reads "Date unavailable" ("—" where there's no image, such as an entry with no candidate), and no "too big" mark shows, until this engine writes them: at its first check (the nightly one, or a Check now), or for one entry at its apply-settings. Phase 1's engine wrote none. Section 6 checks them the morning after.
+- **Caddy, Tinyauth and wg-easy.** Check each entry against its own update history. On a guarded build, an entry awaiting its first manual success that reads `update` or `failed last time` shows a command-line explanation in place of Update or Try again. Check that the page leaves it out of Update all. On older builds, leave those buttons alone and hold bulk updates while a protected entry reads `update`.
 - **Activity** lists the old ops, Bazarr's and Prowlarr's updates named as updates.
 - **Don't press Check now** until Caddy's first update is done (section 6 says when).
 
 ## 5. Phase 1's section 9
 
 Run `docs/container-updates-deploy.md` section 9 as written, each entry on its own, from the command line, with its second root SSH session and step 0.6's block before and after. First run Phase 1's steps 0.2 to 0.6 once more (their Dec 8 outputs weren't sent back): they change nothing, and their holds apply. Also run the `docs/nosuid-mounts.md` check and look at Homepage's tile and Uptime Kuma, which Phase 1's steps 6 and 7 asked for and weren't sent back either. After each update below, two minutes on, run the `docs/nosuid-mounts.md` check again: the update made new containers. Step 0.6's block now asks `/api/healthz` and must print `tinyauth: 200`.
-- **9.1 Caddy: now.** It read `update` on Dec 10.
-- **9.2 Tinyauth and 9.3 wg-easy: when each first reads `update`.** Neither has a candidate yet: `aurora-store updates apply tinyauth` would only answer that it reads `current`, so there's nothing to apply. Look each morning (`aurora-store updates | awk '$1 == "tinyauth" || $1 == "wg-easy"'`) and run its section then. Until each has had one that ended `done`, the rule at the top holds; one put back is run by hand again.
+- **9.1 Caddy, 9.2 Tinyauth and 9.3 wg-easy.** Verify the current list and each service's journal before scheduling anything. A historical candidate or a `current` image does not establish a successful update. Wait for a genuine candidate and follow that service's section with recovery access in place.
 - **9.4 the monitoring entries:** as Phase 1's step 8 says, when each reads `update`.
 
 ## 6. The page's own buttons, live
@@ -336,14 +347,7 @@ Send me what each showed (a screenshot without the browser's tab titles is fine)
 
 Send me what steps 0 to 4 printed. I record the deploy in CLAUDE.md's `server/` bullet (the date, the commit, its copies), the plan's Progress, and ClickUp, and section 6 as it comes.
 
-Once this deploy is accepted (step 4's tab read as above, and a nightly check run on its engine, with section 6's dates), Phase 1's copies of desktop drafts 3.2's programs can go. They're the way back only to the engine before Phase 1's, which this deploy's own copies replace:
-```
-rm -f /usr/local/sbin/aurora-store.bak-u14 /usr/local/sbin/aurora-store-page.bak-u14
-rm -rf /root/u14-backup
-ls /usr/local/sbin/*.bak-u14 /root/u14-backup 2>/dev/null | wc -l
-```
-
-It prints `0`: both copies and the folder are gone.
+Keep all backups until a separate retention decision. Use the [current checks](rollout-checks.md) for staging, Activity and scheduled verification.
 
 This deploy's copies stay until the next deploy of the Store's programs: `*.bak-u21`, and in `/root/u21-backup` the sha256s, `src.before`, `install.sh.before` and `updates.json.before`. Until then, the rollback below is the way back.
 

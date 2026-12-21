@@ -199,6 +199,75 @@ func TestTheApplyRoutePassesItsImagesToTheEngine(t *testing.T) {
 	}
 }
 
+// A page can send the POST directly or from an old tab. Even a signed-in
+// user named "root" is a page caller. Only the socket peer grants CLI access.
+func TestFirstUpdateChecksTheSocketPeer(t *testing.T) {
+	c, e, srv, uid := setupAs(t, nil)
+	srv.Gate.Probe = func(context.Context) error { return nil }
+	ctx := t.Context()
+	const reason = "the first successful update must run on its own from the command line as root"
+	a, b := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	list := engine.Updates{Entries: []engine.EntryState{
+		{Name: "caddy", State: engine.StateUpdate, Running: a, Candidate: b},
+		{Name: "wg-easy", State: engine.StateFailed, Running: a, Candidate: b},
+	}}
+	data, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(e.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.StateDir, "updates.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	uid.Store(pageUID)
+	var got engine.Updates
+	if err := c.Do(ctx, "GET", "/v1/updates", nil, &got); err != nil || len(got.Entries) != 2 {
+		t.Fatalf("read the saved list: %+v, %v", got, err)
+	}
+	for _, st := range got.Entries {
+		if !st.FirstUpdateRequired {
+			t.Fatalf("page was offered a first update: %+v", st)
+		}
+		req := ApplyRequest{Name: st.Name, Running: a, Candidate: b, User: "root"}
+		var ae *Error
+		err := c.Do(ctx, "POST", "/v1/updates/apply", req, nil)
+		if !errors.As(err, &ae) || ae.Status != 400 || ae.Reason != ReasonRefused || ae.Message != reason {
+			t.Fatalf("page %s: %+v, %v", st.Name, ae, err)
+		}
+	}
+	// The CLI gets past this guard to normal preflight. The fake has no container.
+	uid.Store(0)
+	var ae *Error
+	err = c.Do(ctx, "POST", "/v1/updates/apply", ApplyRequest{Name: "caddy", Running: a, Candidate: b}, nil)
+	if !errors.As(err, &ae) || ae.Status != 400 || !strings.Contains(ae.Message, "its container couldn't be read") {
+		t.Fatalf("individual CLI update: %v", err)
+	}
+	for _, peer := range []int64{0, pageUID} {
+		uid.Store(peer)
+		req := UpdateAllRequest{Entries: []engine.RunEntry{{Name: "caddy", Running: a, Candidate: b}}}
+		if peer != 0 {
+			req.User = "root"
+		}
+		var start RunStarted
+		if err := c.Do(ctx, "POST", "/v1/update-all", req, &start); err != nil {
+			t.Fatal(err)
+		}
+		srv.Wait()
+		var run engine.Run
+		if err := c.Do(ctx, "GET", "/v1/ops/"+start.Run, nil, &run); err != nil || len(run.Entries) != 1 {
+			t.Fatalf("bulk result: %+v, %v", run, err)
+		}
+		if o := run.Entries[0]; o.Outcome != engine.OutcomeSkipped || o.Op != "" || o.Reason != reason {
+			t.Fatalf("peer %d bulk: %+v", peer, o)
+		}
+	}
+	if ops, err := e.Activity(10); err != nil || len(ops) != 0 {
+		t.Fatalf("unexpected operation: %+v, %v", ops, err)
+	}
+}
+
 // Apply-settings through the API (step 1.2b): root's alone (the page and
 // Lumi never offer it), its body checked, the entry's name passed to the
 // engine, and 409 while an op holds the engine's lock.
@@ -760,5 +829,39 @@ func TestAJournaledUpdateWhoseStartWasntToldIsAnsweredWithItsID(t *testing.T) {
 	journaled(page, engine.Op{ID: "x"}, errors.New("put back"), true, started)
 	if err := journaled(page, engine.Op{}, errors.New("not on the list"), false, started); len(told) != 0 || !errors.As(err, &rf) {
 		t.Errorf("told %v, refusal %v", told, err)
+	}
+}
+
+func TestJournalReadFailuresStayOnServer(t *testing.T) {
+	c, e, srv, uid := setupAs(t, nil)
+	srv.Gate.Probe = func(context.Context) error { return nil }
+	const id = "20261207T010203456789123-update-homepage"
+	dir := filepath.Join(e.StateDir, "journal", id, "op.json")
+	// A directory instead of the file produces a diagnostic containing
+	// the full path. Only the operator should receive it.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+		req          any
+		code         int
+	}{
+		{"GET", "/v1/ops/" + id, nil, 500},
+		{"GET", "/v1/drafts", nil, 500},
+		{"POST", "/v1/remove", Request{App: "bazarr", User: "page-tester"}, 400},
+		{"GET", "/v1/activity", nil, 500},
+		{"POST", "/v1/updates/check", CheckRequest{User: "page-tester"}, 409},
+		{"POST", "/v1/updates/apply", ApplyRequest{Name: "homepage", User: "page-tester"}, 400},
+		{"POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "homepage"}}, User: "page-tester"}, 400},
+	} {
+		for _, peer := range []int64{0, pageUID} {
+			uid.Store(peer)
+			err := c.Do(t.Context(), tc.method, tc.path, tc.req, nil)
+			var ae *Error
+			if !errors.As(err, &ae) || ae.Status != tc.code || strings.Contains(ae.Message, e.StateDir) != (peer == 0) {
+				t.Errorf("%s peer %d: %v", tc.path, peer, err)
+			}
+		}
 	}
 }

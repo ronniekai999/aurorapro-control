@@ -267,6 +267,13 @@ func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who, with ...fun
 		}
 		op.ID = fmt.Sprintf("%s-%d", base, i)
 	}
+	// Sync the new directory entries too. Syncing op.json and its
+	// immediate directory alone cannot make the new journal path durable.
+	for _, dir := range []string{e.journalDir(), e.StateDir, filepath.Dir(e.StateDir)} {
+		if err := syncDir(dir); err != nil {
+			return nil, err
+		}
+	}
 	return op, e.save(op)
 }
 
@@ -353,7 +360,7 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 	}
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
-	if update && firstFailure {
+	if update && op.Update != nil && firstFailure {
 		// Preserve the first cause and any failed-candidate mark for recover.
 		// With nothing to copy, the put-back may save nothing before its
 		// probe. This save is best effort so a failure cannot stop the undo.
@@ -588,7 +595,7 @@ func (e *Engine) leftDatabase(op *Op) {
 func (e *Engine) Recover(ctx context.Context) []error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx, nil, false)
+	return e.recoverLocked(ctx, RecoverOpts{}, false)
 }
 
 // RecoverAtStart is Recover as the engine runs it once at start, before it
@@ -603,7 +610,7 @@ func (e *Engine) Recover(ctx context.Context) []error {
 func (e *Engine) RecoverAtStart(ctx context.Context) []error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx, nil, true)
+	return e.recoverLocked(ctx, RecoverOpts{}, true)
 }
 
 // RecoverNow is Recover for a request: it doesn't wait behind a running op.
@@ -634,12 +641,7 @@ func (e *Engine) RecoverWith(ctx context.Context, o RecoverOpts) []error {
 	if o.Started != nil {
 		o.Started()
 	}
-	if o.RestoreAgain != "" {
-		if err := e.markRestoreAgain(o.RestoreAgain); err != nil {
-			return []error{err}
-		}
-	}
-	return e.recoverLocked(ctx, o.Op, false)
+	return e.recoverLocked(ctx, o, false)
 }
 
 // RecoverRestoreAgain is aurora-store recover --restore-again <op>: the
@@ -652,29 +654,45 @@ func (e *Engine) RecoverRestoreAgain(ctx context.Context, id string) []error {
 
 // markRestoreAgain clears an update op's restored record (called with mu
 // held), so its put-back's next pass restores every container.
-func (e *Engine) markRestoreAgain(id string) error {
-	op, ok, err := e.OpByID(id)
-	switch {
-	case err != nil:
-		return err
-	case !ok:
-		return fmt.Errorf("no operation %s", clipID(id))
-	case op.Update == nil || !op.Update.CopiesComplete:
-		return fmt.Errorf("operation %s is no update with copies to restore", op.ID)
-	case op.State != "running" && op.State != "rollback_failed":
-		return fmt.Errorf("operation %s ended (%s); there's nothing to put back", op.ID, op.State)
+func (e *Engine) markRestoreAgain(ctx context.Context, id string, ops []*Op, newest map[string]string) error {
+	for _, op := range ops {
+		if op.ID != id {
+			continue
+		}
+		switch {
+		case op.Kind != "update" || op.Update == nil || !op.Update.CopiesComplete:
+			return fmt.Errorf("operation %s is no update with copies to restore", op.ID)
+		case op.State != "running" && op.State != "rollback_failed":
+			return fmt.Errorf("operation %s ended (%s); there's nothing to put back", op.ID, op.State)
+		case newest[op.App] != id:
+			return fmt.Errorf("a newer operation for %s came after %s, so its copies won't be restored", op.App, id)
+		case len(op.Undo) != 1 || op.Undo[0].Kind != "put_back" || op.Undo[0].Done:
+			return fmt.Errorf("operation %s has no pending put-back", id)
+		}
+		if err := e.verifyRestoreFolders(ctx, op.Update); err != nil {
+			return err
+		}
+		op.Update.Restored = nil
+		if err := e.save(op); err != nil {
+			return err
+		}
+		e.logf(op.ID, "→ asked to restore its copies again")
+		return nil
 	}
-	op.Update.Restored = nil
-	if err := e.save(&op); err != nil {
-		return err
-	}
-	e.logf(op.ID, "→ asked to restore its copies again")
-	return nil
+	return fmt.Errorf("no operation %s", clipID(id))
 }
 
-func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool), atStart bool) []error {
+func (e *Engine) recoverLocked(ctx context.Context, o RecoverOpts, atStart bool) []error {
+	hook := o.Op
 	e.recovering = true
-	defer func() { e.recovering = false }()
+	defer func() {
+		e.recovering = false
+		// A failed save can leave a later Tinyauth op unexamined,
+		// including at startup when the gate has no previous hold.
+		if e.unsaved != nil && e.Gate != nil {
+			e.Gate.SetJournalReadable(false)
+		}
+	}()
 	// First, the ending this engine couldn't save: the engine knows how that
 	// op ended, so it records it rather than putting it back.
 	if e.unsaved != nil {
@@ -685,19 +703,24 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 	}
 	// An op the journal still shows as running after a restart is put back:
 	// the engine can't tell whether it ended well, so it takes the safe side.
-	ops, err := e.ops()
+	ops, err := e.recoveryOps()
 	if err != nil {
 		if e.Gate != nil {
 			e.Gate.SetJournalReadable(false)
 		}
 		return []error{err}
 	}
-	if e.Gate != nil {
-		defer e.Gate.SetJournalReadable(true)
-	}
 	newest := map[string]string{}
 	for _, op := range ops {
 		newest[op.App] = op.ID // ops are oldest first
+	}
+	// Only edit the fresh disk record after saving any in-memory ending
+	// and checking the whole journal. OpByID can share an unsaved update
+	// with concurrent readers and adds a display-only warning.
+	if o.RestoreAgain != "" {
+		if err := e.markRestoreAgain(ctx, o.RestoreAgain, ops, newest); err != nil {
+			return []error{err}
+		}
 	}
 	var errs []error
 	for _, op := range ops {
@@ -705,10 +728,8 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 			continue
 		}
 		if newest[op.App] != op.ID {
-			if op.Update != nil {
-				if gate := e.tinyauthGate(op.Update.Entry); gate != nil {
-					gate.Suspend()
-				}
+			if e.Gate != nil && op.changesTinyauth() {
+				e.Gate.Suspend()
 			}
 			errs = append(errs, fmt.Errorf("operation %s didn't end cleanly, but a newer one for %s came after it, so it isn't replayed; look at it (aurora-store status %s), then set it aside: aurora-store abandon %s", op.ID, op.App, op.ID, op.ID))
 			continue
@@ -740,6 +761,16 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 		if err != nil && (op.State != "rolled_back" || e.unsavedIs(op.ID)) {
 			errs = append(errs, err)
 		}
+		if e.unsavedIs(op.ID) {
+			// There is only one slot for an ending the journal couldn't
+			// save. Preserve it and leave later ops and runs for the retry.
+			return errs
+		}
+	}
+	if e.Gate != nil {
+		// A rejected restore request or a failed journal save above may
+		// have left a pending Tinyauth operation unexamined.
+		e.Gate.SetJournalReadable(true)
 	}
 	// An Update all run a crash or a stop cut short (step 1.4): stopped,
 	// each entry's outcome read from its op as it's left now.
@@ -747,6 +778,43 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 		errs = append(errs, fmt.Errorf("an Update all run cut short couldn't be marked stopped: %v", err))
 	}
 	return errs
+}
+
+// recoveryOps checks the private backup trees before any operation is
+// replayed or --restore-again clears a restore record. Do this once per
+// recovery, not on every status poll while an update is running.
+func (e *Engine) recoveryOps() ([]*Op, error) {
+	ops, err := e.ops()
+	if err != nil {
+		return nil, err
+	}
+	var pendingAuth string
+	for _, op := range ops {
+		if op.State != "running" && op.State != "rollback_failed" {
+			continue
+		}
+		// A later update or settings apply could resume the gate while
+		// an earlier Tinyauth operation is still awaiting recovery.
+		if op.changesTinyauth() {
+			if pendingAuth != "" {
+				return nil, fmt.Errorf("two unfinished Tinyauth operations: %s and %s", pendingAuth, op.ID)
+			}
+			pendingAuth = op.ID
+		}
+		if op.Kind == "update" && op.Update == nil {
+			// Even if the steps are gone too, a backup cannot belong to
+			// the initial save, which precedes any change to the service.
+			if _, err := os.Lstat(filepath.Join(e.opDir(op.ID), "copies")); !os.IsNotExist(err) {
+				return nil, fmt.Errorf("journal %s: can't rule out backups for a missing update record", op.ID)
+			}
+		}
+		if op.Update != nil && op.Update.CopiesComplete {
+			if err := e.checkBackup(op); err != nil {
+				return nil, fmt.Errorf("journal %s: %w", op.ID, err)
+			}
+		}
+	}
+	return ops, nil
 }
 
 // ops reads every journaled op, oldest first.
@@ -760,19 +828,25 @@ func (e *Engine) ops() ([]*Op, error) {
 	}
 	var out []*Op
 	for _, d := range dirs {
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("journal %s: unexpected symbolic link", d.Name())
+		}
 		if !d.IsDir() {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(e.journalDir(), d.Name(), "op.json"))
-		if os.IsNotExist(err) {
-			continue // an op folder whose record was never written has nothing to undo
-		}
+		op, ok, err := e.readOp(d.Name())
 		if err != nil {
 			return nil, fmt.Errorf("journal %s: %w", d.Name(), err)
 		}
-		var op Op
-		if err := json.Unmarshal(b, &op); err != nil {
-			return nil, fmt.Errorf("journal %s: %v", d.Name(), err)
+		if !ok {
+			entries, err := os.ReadDir(e.opDir(d.Name()))
+			if err != nil {
+				return nil, err
+			}
+			if len(entries) != 0 {
+				return nil, fmt.Errorf("journal %s: non-empty operation folder is missing op.json", d.Name())
+			}
+			continue // a crash between making the folder and recording the op
 		}
 		out = append(out, &op)
 	}
@@ -814,7 +888,7 @@ func (e *Engine) Abandon(id, note string) error {
 	if e.unsaved != nil && e.unsaved.ID == id {
 		e.clearUnsaved()
 	}
-	if op.App == probeTinyauth && (op.Update != nil || op.Apply != nil) && e.Gate != nil {
+	if op.changesTinyauth() && e.Gate != nil {
 		// Discard any result left by the interrupted operation. The next
 		// gate check will inspect the container the operator leaves in place.
 		e.Gate.Suspend()
@@ -863,15 +937,220 @@ func (e *Engine) OpByID(id string) (Op, bool, error) {
 		return op, true, nil
 	}
 	e.umu.Unlock()
-	b, err := os.ReadFile(filepath.Join(e.opDir(id), "op.json"))
+	return e.readOp(id)
+}
+
+// readOp reads only what's on disk, never an unsaved ending.
+func (e *Engine) readOp(id string) (Op, bool, error) {
+	dir := e.opDir(id)
+	info, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
 		return Op{}, false, nil
 	}
 	if err != nil {
 		return Op{}, false, err
 	}
+	if !info.IsDir() {
+		return Op{}, false, errors.New("the operation folder isn't a plain directory")
+	}
+	file := filepath.Join(dir, "op.json")
+	info, err = os.Lstat(file)
+	if os.IsNotExist(err) {
+		return Op{}, false, nil
+	}
+	if err != nil {
+		return Op{}, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return Op{}, false, fmt.Errorf("the operation record %s isn't a plain file", file)
+	}
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return Op{}, false, err
+	}
 	var op Op
-	return op, true, json.Unmarshal(b, &op)
+	if err := json.Unmarshal(b, &op); err != nil {
+		return Op{}, false, err
+	}
+	// Recovery writes to the recorded ID. Never let a misplaced or
+	// incomplete record redirect a save or silently count as finished.
+	if op.ID != id || op.App == "" || op.Kind == "" {
+		return Op{}, false, errors.New("the operation's identity is missing or doesn't match its journal folder")
+	}
+	switch op.State {
+	case "running", "rollback_failed":
+		if err := op.checkRecovery(); err != nil {
+			return Op{}, false, err
+		}
+	case "rolled_back", "done", "abandoned":
+	default:
+		return Op{}, false, errors.New("the journal has no recognized operation state")
+	}
+	return op, true, nil
+}
+
+// Classify even an initial save consistently when placing and releasing a hold.
+func (op *Op) changesTinyauth() bool {
+	return op.App == probeTinyauth && (op.Kind == "update" || op.Kind == "apply_settings")
+}
+
+// checkRecovery distinguishes a crash before the first action from an
+// incomplete record that would otherwise skip recovery or act on another app.
+// Older records can lack optional project and caller information.
+func (op *Op) checkRecovery() error {
+	oneUndo := func(kind string) bool {
+		return len(op.Undo) == 1 && op.Undo[0].Kind == kind && op.Undo[0].App == op.App
+	}
+	initial := op.State == "running" && len(op.Steps) == 0 && op.Ended.IsZero() &&
+		op.Error == "" && len(op.Left) == 0 && len(op.Warnings) == 0 && !op.PuttingBack && len(op.Undo) == 0
+	switch op.Kind {
+	case "update":
+		if op.Apply != nil || (len(op.Undo) != 0 && (!oneUndo("put_back") || op.Update == nil)) {
+			return errors.New("inconsistent update recovery record")
+		}
+		// Only the initial save can lack both the update and its undo.
+		// A failed rollback, in particular, always had a put-back.
+		if op.Update == nil && !initial {
+			return errors.New("the update is missing its recovery record")
+		}
+		if op.State == "rollback_failed" && !oneUndo("put_back") {
+			return errors.New("the failed update is missing its put-back")
+		}
+		if u := op.Update; u != nil {
+			if u.Entry.Name != op.App {
+				return errors.New("the update entry doesn't match the operation")
+			}
+			if !u.Entry.validRecoveryServices() || !u.validRecoveryTargets() {
+				return errors.New("inconsistent update services in the journal")
+			}
+			if oneUndo("put_back") && !u.validRecoveryImages(op.ID) {
+				return errors.New("inconsistent update image IDs, references or rollback tags")
+			}
+			// A restore saves all services together. A partial record
+			// would let restoreCopies skip a service that never finished.
+			if u.Restored != nil {
+				if !u.CopiesComplete || len(u.Restored) != len(u.Entry.Services) {
+					return errors.New("incomplete restore record")
+				}
+				for _, svc := range u.Entry.Services {
+					if _, ok := u.Restored[svc]; !ok {
+						return errors.New("incomplete restore record")
+					}
+				}
+			}
+			if (u.Phase == phaseRecreating || u.Phase == phaseProbing) && !u.Entry.Copies.empty() && !u.CopiesComplete {
+				return errors.New("the update advanced without a complete backup")
+			}
+			switch u.Phase {
+			case "":
+			case phaseTagged, phaseStopping, phaseCopying, phaseRecreating, phaseProbing:
+				if !oneUndo("put_back") {
+					return errors.New("the update is missing its put-back")
+				}
+			default:
+				return errors.New("unknown update phase")
+			}
+		}
+	case "apply_settings":
+		if op.Update != nil || (op.Apply == nil && !initial) ||
+			(op.Apply != nil && (op.Apply.Entry.Name != op.App || !op.Apply.Entry.validRecoveryServices() || !oneUndo("settings_up"))) {
+			return errors.New("inconsistent settings recovery record")
+		}
+	case "install", "remove", "tilekey":
+		if op.Update != nil || op.Apply != nil {
+			return errors.New("unexpected update or settings record")
+		}
+	default:
+		return errors.New("unknown operation kind")
+	}
+	return nil
+}
+
+// Check the inputs to retagBack before recovery stops a service or
+// restores any files. A reference change can have a second saved tag.
+func (u *UpdateRun) validRecoveryImages(id string) bool {
+	if u.Rollback != rollbackTag(u.Entry.Name, id) ||
+		!digestRE.MatchString(u.Running) || !digestRE.MatchString(u.Candidate) || u.Running == u.Candidate {
+		return false
+	}
+	for _, ref := range []string{u.Ref, u.Made} {
+		if !validRef(ref) || pinned(ref) || idLike(ref) {
+			return false
+		}
+	}
+	if u.RefNamed {
+		return u.Ref != u.Made && u.RefTag == u.Rollback+"-ref"
+	}
+	return u.RefTag == ""
+}
+
+// Check the snapshot against its own service records. The installed list
+// may have changed since this operation started.
+func (ent UpdateEntry) validRecoveryServices() bool {
+	if len(ent.Services) == 0 || len(ent.Services) != len(ent.Probes) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, svc := range ent.Services {
+		if !catalogTagRE.MatchString(svc) || seen[svc] || ent.Probes[svc].Kind == "" {
+			return false
+		}
+		// These probes select the gate and the guarded recovery steps.
+		// A damaged record must never turn them into ordinary services.
+		p := ent.Probes[svc]
+		switch svc {
+		case probeTinyauth:
+			// Both versions use the fixed host address, never a published
+			// port. Earlier journals kept the v3 health path.
+			if len(ent.Services) != 1 || p.Kind != probeTinyauth || p.Port != 0 ||
+				(p.Path != tinyauthHealth && p.Path != "/api/healthcheck") {
+				return false
+			}
+		case probeCaddy:
+			if len(ent.Services) != 1 || p != (UpdateProbe{Kind: probeCaddy}) {
+				return false
+			}
+		case "wg-easy":
+			if len(ent.Services) != 1 || p != (UpdateProbe{Kind: probeFront, Port: 51821}) {
+				return false
+			}
+		}
+		seen[svc] = true
+	}
+	return seen[ent.Name]
+}
+
+func (u *UpdateRun) validRecoveryTargets() bool {
+	// A legacy record can omit container IDs. A stop interrupted while
+	// inspecting the containers can have only some FinishedAt values.
+	if u.Containers != nil && !u.hasUncopiedStopTargets() {
+		return false
+	}
+	if u.Stopped != nil && u.Phase != phaseStopping && len(u.Stopped) != len(u.Entry.Services) {
+		return false
+	}
+	for svc := range u.Stopped {
+		if _, ok := u.Entry.Probes[svc]; !ok {
+			return false
+		}
+	}
+	if u.CopiesComplete && u.Phase != phaseCopying && u.Phase != phaseRecreating && u.Phase != phaseProbing {
+		return false
+	}
+	if u.Folders != nil || u.CopiesComplete {
+		if len(u.Folders) != len(u.Entry.Services) || u.Entry.Copies.empty() {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, svc := range u.Entry.Services {
+			dir := u.Folders[svc]
+			if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" || seen[dir] {
+				return false
+			}
+			seen[dir] = true
+		}
+	}
+	return true
 }
 
 // writeAtomic writes a file through a temporary file in the same folder.

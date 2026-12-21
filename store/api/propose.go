@@ -1,7 +1,10 @@
 package api
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"sort"
@@ -266,8 +269,37 @@ func (c *limitConn) Close() error {
 	return err
 }
 
+// The proposer sends one object. Read one byte past the limit so even a
+// complete object followed by an oversized tail cannot start a check or apply.
+// Each handler supplies its exact required fields. Consume each name once,
+// avoiding the standard struct decoder's case folding and last-value wins.
+func decodeProposerUpdate(r *http.Request, fields map[string]any) bool {
+	const limit = 64 << 10
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil || len(body) > limit || !json.Valid(body) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return false
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		name, ok := tok.(string)
+		if err != nil || !ok || fields[name] == nil {
+			return false
+		}
+		var raw json.RawMessage
+		if dec.Decode(&raw) != nil || bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, fields[name]) != nil {
+			return false
+		}
+		delete(fields, name)
+	}
+	return len(fields) == 0
+}
+
 func (p *ProposeServer) check(w http.ResponseWriter, r *http.Request) {
-	if decode(r, &struct{}{}) != nil {
+	if !decodeProposerUpdate(r, nil) {
 		fail(w, 400, errors.New("expected an empty object"))
 		return
 	}
@@ -276,27 +308,22 @@ func (p *ProposeServer) check(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *ProposeServer) preview(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		App string `json:"app"`
-	}
-	if decode(r, &req) != nil || !catalog.ValidID(req.App) {
+	var app string
+	if !decodeProposerUpdate(r, map[string]any{"app": &app}) || !catalog.ValidID(app) {
 		fail(w, 400, errors.New("invalid app"))
 		return
 	}
-	card, enabled := p.Main.Engine.LumiPreview(req.App)
+	card, enabled := p.Main.Engine.LumiPreview(app)
 	reply(w, 200, map[string]any{"card": card, "enabled": enabled})
 }
 
 func (p *ProposeServer) lookup(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		App string `json:"app"`
-		ID  string `json:"id"`
-	}
-	if decode(r, &req) != nil {
+	var app, approval string
+	if !decodeProposerUpdate(r, map[string]any{"app": &app, "id": &approval}) {
 		fail(w, 400, errors.New("invalid request"))
 		return
 	}
-	id, err := p.Main.Engine.LumiOperation(req.ID, req.App)
+	id, err := p.Main.Engine.LumiOperation(approval, app)
 	if err != nil {
 		fail(w, 400, errors.New("lookup unavailable"))
 		return
@@ -306,7 +333,9 @@ func (p *ProposeServer) lookup(w http.ResponseWriter, r *http.Request) {
 
 func (p *ProposeServer) apply(w http.ResponseWriter, r *http.Request) {
 	var req engine.LumiRequest
-	if decode(r, &req) != nil {
+	if !decodeProposerUpdate(r, map[string]any{
+		"app": &req.App, "id": &req.ID, "pressed": &req.Pressed, "signature": &req.Signature,
+	}) {
 		fail(w, 400, errors.New("invalid request"))
 		return
 	}

@@ -70,6 +70,7 @@ func outcomes(r Run) string {
 // marked as the run's, and the run is kept in updates.json.
 func TestUpdateAllUpdatesEachEntryInOrder(t *testing.T) {
 	e, d, _ := runFixture(t, "homepage", "beszel-agent", "wg-easy")
+	firstUpdateByRoot(t, e, d, "wg-easy")
 	var started string
 	var ops []string
 	r, err := e.UpdateAll(context.Background(), runList(t, e, "wg-easy", "beszel-agent", "homepage"), Root, RunHooks{
@@ -140,6 +141,8 @@ func TestUpdateAllStopsAtTheFirstFailure(t *testing.T) {
 // with fixed words, and the run goes on.
 func TestUpdateAllSkipsWhatItShouldntUpdateAndGoesOn(t *testing.T) {
 	e, d, p := runFixture(t, "homepage", "beszel-agent", "diun", "wg-easy")
+	firstUpdateByRoot(t, e, d, "wg-easy") // let the run reach its probe
+	before := len(updateOps(t, e))
 	u, err := e.readUpdates()
 	must(t, err)
 	for i := range u.Entries {
@@ -158,7 +161,6 @@ func TestUpdateAllSkipsWhatItShouldntUpdateAndGoesOn(t *testing.T) {
 		}
 		return nil
 	}
-	_ = d
 	r, err := e.UpdateAll(context.Background(), list, Root, RunHooks{})
 	if err != nil || r.State != "done" {
 		t.Fatalf("update all: %v (%+v)", err, r)
@@ -180,7 +182,7 @@ func TestUpdateAllSkipsWhatItShouldntUpdateAndGoesOn(t *testing.T) {
 			t.Errorf("%s's reason: %q", entry, reasons[entry])
 		}
 	}
-	if n := len(updateOps(t, e)); n != 1 {
+	if n := len(updateOps(t, e)) - before; n != 1 {
 		t.Errorf("%d ops journaled, want 1", n)
 	}
 }
@@ -494,6 +496,9 @@ func TestStopStaleRunsReadsEachOpsEnding(t *testing.T) {
 		}
 		i++
 		op := &Op{ID: fmt.Sprintf("20261208T03170%d000000000-update-%s", i, app), Kind: "update", App: app, State: st, Run: run, Started: e.Now().UTC()}
+		if st == "rollback_failed" {
+			pendingUpdateRecord(t, e, op)
+		}
 		must(t, os.MkdirAll(e.opDir(op.ID), 0o700))
 		must(t, e.save(op))
 	}
@@ -697,16 +702,12 @@ func TestEveryRunWhoseEndCantBeRecordedReadsEnded(t *testing.T) {
 	}
 }
 
-// A list recover can't read holds no run to mark: recover says nothing of
-// it (before 1.4 recover never read the list).
-func TestStopStaleRunsLeavesAListItCantRead(t *testing.T) {
+// The caller must know recovery could not examine interrupted runs.
+func TestRecoverReportsUnreadableUpdateList(t *testing.T) {
 	e, _, _ := runFixture(t, "homepage")
-	must(t, os.WriteFile(filepath.Join(e.StateDir, updatesFile), []byte("{not json"), 0o600))
-	e.mu.Lock()
-	err := e.stopStaleRuns()
-	e.mu.Unlock()
-	if err != nil {
-		t.Errorf("%v", err)
+	must(t, os.WriteFile(e.updatesPath(), []byte("{not json"), 0o600))
+	if errs := e.Recover(t.Context()); len(errs) == 0 {
+		t.Fatal("recovery silently skipped the update list")
 	}
 }
 
@@ -888,5 +889,76 @@ func TestANightlyCheckWaitingForTheLockEnds(t *testing.T) {
 				t.Error("it waited out its poll")
 			}
 		})
+	}
+}
+
+func TestStopStaleRunsPreservesInvalidRecords(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	good := `{"id":"20261208T031700000000000-update_all","kind":"update_all","state":"running"}`
+	for _, raw := range []string{
+		"{", `{"runs":[{"kind":"update_all","state":"running"}]}`,
+		`{"runs":[` + good + `,` + good + `]}`,
+		`{"runs":[` + strings.Replace(good, "running", "unknown", 1) + `]}`,
+		`{"runs":[` + strings.Replace(good, "20261208", "nonsense", 1) + `]}`,
+	} {
+		must(t, os.WriteFile(e.updatesPath(), []byte(raw), 0600))
+		if err := e.stopStaleRuns(); err == nil {
+			t.Fatalf("accepted %q", raw)
+		}
+		got, err := os.ReadFile(e.updatesPath())
+		must(t, err)
+		if string(got) != raw {
+			t.Fatal("changed invalid record")
+		}
+	}
+}
+
+func TestStopStaleRunsRejectsUnsupportedEntries(t *testing.T) {
+	e, _, _ := runFixture(t, "homepage")
+	run, err := e.UpdateAll(t.Context(), runList(t, e, "homepage"), Root, RunHooks{})
+	must(t, err)
+	u, err := e.readUpdates()
+	must(t, err)
+	good := run.Entries[0]
+	next := RunOutcome{Entry: "sonarr", Outcome: OutcomeNotReached}
+	run.State, run.Ended = RunRunning, time.Time{}
+	for _, tc := range []struct {
+		name    string
+		entries []RunOutcome
+	}{
+		{"empty", nil},
+		{"duplicate", []RunOutcome{good, good}},
+		{"invalid name", []RunOutcome{good, {Entry: "../sonarr", Outcome: OutcomeNotReached}}},
+		{"unknown outcome", []RunOutcome{good, {Entry: "sonarr", Outcome: "unknown"}}},
+		{"unsupported success", []RunOutcome{good, {Entry: "sonarr", Outcome: OutcomeDone}}},
+		{"missing journal op", []RunOutcome{good, {Entry: "sonarr", Outcome: OutcomeDone, Op: "missing"}}},
+		{"borrowed operation", []RunOutcome{good, {Entry: "sonarr", Outcome: OutcomeDone, Op: good.Op}}},
+		{"wrong reference", []RunOutcome{{Entry: good.Entry, Outcome: OutcomeDone, Op: good.Op + "-1"}}},
+		{"skipped update", []RunOutcome{{Entry: good.Entry, Outcome: OutcomeSkipped}}},
+		{"unlisted operation", []RunOutcome{next}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run.Entries = tc.entries
+			u.Runs = []Run{run}
+			must(t, e.writeUpdates(u))
+			before, err := os.ReadFile(e.updatesPath())
+			must(t, err)
+			if err := e.stopStaleRuns(); err == nil {
+				t.Fatal("accepted invalid stale entries")
+			}
+			after, err := os.ReadFile(e.updatesPath())
+			must(t, err)
+			if string(after) != string(before) {
+				t.Fatal("rewrote the update list")
+			}
+		})
+	}
+	run.Entries = []RunOutcome{good, next}
+	u.Runs = []Run{run}
+	must(t, e.writeUpdates(u))
+	must(t, e.stopStaleRuns())
+	got, ok, err := e.RunByID(run.ID)
+	if err != nil || !ok || got.State != RunStopped || outcomes(got) != "homepage:done+op sonarr:not reached" {
+		t.Fatalf("valid stale run: %v %+v", err, got)
 	}
 }

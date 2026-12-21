@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -1001,6 +1002,41 @@ func applyCmd(name string, yes bool) error {
 // runPoll is how often apply --all reads its run again.
 var runPoll = time.Second
 
+// describeUpdateAll keeps protected entries in the request so the engine
+// can recheck them under lock and record each skip in the run.
+func describeUpdateAll(out io.Writer, entries []engine.EntryState) (api.UpdateAllRequest, string) {
+	var req api.UpdateAllRequest
+	var failed []string
+	skips := 0
+	for _, st := range entries {
+		switch st.State {
+		case engine.StateUpdate:
+			req.Entries = append(req.Entries, engine.RunEntry{Name: st.Name, Running: st.Running, Candidate: st.Candidate})
+			reason := st.Reason
+			if st.FirstUpdateRequired {
+				skips++
+				reason = "expected skip (first update must succeed separately as root)"
+			}
+			fmt.Fprintf(out, "  %s: %s, from %s to %s\n", st.Name, reason, short(st.Running), short(st.Candidate))
+		case engine.StateFailed:
+			failed = append(failed, st.Name)
+		}
+	}
+	if len(failed) > 0 {
+		fmt.Fprintf(out, "Left out of Update all after a failed attempt (%s). Retry individually with aurora-store updates apply <name> as root.\n", strings.Join(failed, ", "))
+	}
+	n := len(req.Entries)
+	if n == 0 {
+		fmt.Fprintln(out, "Nothing on the list reads update. Nothing was changed.")
+		return req, ""
+	}
+	fmt.Fprintln(out, "Eligible apps update in turn (Caddy, Tinyauth and wg-easy last). The Store copies databases first and tries to restore them if the app doesn't answer. A failed update stops the run. Earlier updates stay in place.")
+	if skips > 0 {
+		return req, fmt.Sprintf("Start Update all (%d eligible, %d expected to be skipped)?", n-skips, skips)
+	}
+	return req, fmt.Sprintf("Update these %d?", n)
+}
+
 // applyAllCmd is Update all (step 1.4): it sends every entry that reads
 // update, with the image ids it read from the list at that moment (the
 // engine skips one whose ids changed since), and follows the run to its end,
@@ -1011,26 +1047,11 @@ func applyAllCmd(yes bool) error {
 	if err := client().Do(ctx, "GET", "/v1/updates", nil, &u); err != nil {
 		return err
 	}
-	var req api.UpdateAllRequest
-	var failed []string
-	for _, st := range u.Entries {
-		switch st.State {
-		case engine.StateUpdate:
-			req.Entries = append(req.Entries, engine.RunEntry{Name: st.Name, Running: st.Running, Candidate: st.Candidate})
-			fmt.Printf("  %s: %s, from %s to %s\n", st.Name, st.Reason, short(st.Running), short(st.Candidate))
-		case engine.StateFailed:
-			failed = append(failed, st.Name)
-		}
-	}
-	if len(failed) > 0 {
-		fmt.Printf("Not in Update all (it failed last time; aurora-store updates apply <name> tries it again): %s\n", strings.Join(failed, ", "))
-	}
+	req, question := describeUpdateAll(os.Stdout, u.Entries)
 	if len(req.Entries) == 0 {
-		fmt.Println("Nothing on the list reads update; nothing was changed.")
 		return nil
 	}
-	fmt.Println("Each is updated in turn (Caddy, Tinyauth and wg-easy last), its databases copied first and put back if it doesn't answer. The first that fails is put back and the run stops there; the ones before it stay updated.")
-	if !yes && !confirm(fmt.Sprintf("Update these %d?", len(req.Entries))) {
+	if !yes && !confirm(question) {
 		return errors.New("nothing was changed")
 	}
 	var started api.RunStarted

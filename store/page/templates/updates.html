@@ -24,8 +24,8 @@
 {{if $list.Note}}<p class="note" role="status">{{$list.Note}}</p>{{end}}
 {{if and $list.Ready (not $list.Busy) (le (len $list.Ready) $list.RunLimit)}}
 <details class="update-confirm">
-<summary class="btn btn-primary">Update all ({{len $list.Ready}})</summary>
-<p class="note">The Store updates these apps one at a time and stops the run if an update fails after it starts. Apps marked Failed last time can be retried individually.</p>
+<summary class="btn btn-primary"{{if $list.Manual}} aria-describedby="manual-updates"{{end}}>Update all ({{len $list.Ready}})</summary>
+<p class="note">The Store updates these apps one at a time and stops the run if an update fails after it starts. Update all skips apps marked Failed last time.</p>
 <ul class="update-targets">
 {{range $list.Ready}}<li>{{.Name}}</li>{{end}}
 </ul>
@@ -40,9 +40,10 @@
 </form>
 </details>
 {{else}}
-<div><button type="button" class="btn btn-primary" disabled>Update all</button></div>
+<div><button type="button" class="btn btn-primary"{{if $list.Manual}} aria-describedby="manual-updates"{{end}} disabled>Update all</button></div>
 {{if gt (len $list.Ready) $list.RunLimit}}<p class="note">Update all takes up to {{$list.RunLimit}} apps at a time. Update some individually first.</p>{{end}}
 {{end}}
+{{if $list.Manual}}<p class="note" id="manual-updates">Update all skips {{range $i, $name := $list.Manual}}{{if $i}}, {{end}}{{$name}}{{end}}. Each needs a successful first update from the server’s command line.</p>{{end}}
 </section>
 
 {{range $list.Groups}}
@@ -60,7 +61,10 @@
 <span class="chip chip-{{.Tone}}">{{.State}}</span>
 {{if .Reason}}<p class="note">{{sentence .Reason}}</p>{{end}}
 {{if .Version}}<p class="note">This app manages its own version ({{.Version}}).</p>{{end}}
-{{if and .TooBig (or (eq .State "update") (eq .State "failed last time"))}}<p class="note">Too big to update: its settings folder holds more than 2 GiB to copy, so the Store doesn’t update it.</p>{{end}}
+{{if or (eq .State "update") (eq .State "failed last time")}}
+{{if .FirstUpdateRequired}}<p class="note">Before you can update {{.Name}} here, one update must succeed. Run it separately as root on the server’s command line.</p>{{end}}
+{{if .TooBig}}<p class="note">Too big to update: its settings folder holds more than 2 GiB to copy, so the Store doesn’t update it.</p>{{end}}
+{{end}}
 </div>
 <dl class="update-dates">
 <div><dt>Running image</dt><dd>{{if .RunningCreated.IsZero}}{{if .Running}}Date unavailable{{else}}—{{end}}{{else}}<time datetime="{{$.Zone.DayISO .RunningCreated}}">{{$.Zone.Day .RunningCreated}}</time>{{end}}</dd></div>

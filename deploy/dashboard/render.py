@@ -95,6 +95,11 @@ def cards(seq, groups, path=()):
                 yield path, key.value, value
 
 
+UPDATE_MAPPING = """        - field: updates
+          label: Updates
+"""
+
+
 def store_tile(domain):
     # Kept in sync with deploy/install.sh by dashboard_render_test.py.
     return f"""# aurora-store:tile begin
@@ -111,8 +116,30 @@ def store_tile(domain):
           label: Installed
         - field: catalog
           label: Catalog
-# aurora-store:tile end
+{UPDATE_MAPPING}# aurora-store:tile end
 """
+
+
+def add_store_mapping(source, domain, card, edits):
+    # Match only a managed two-count card. The renderer replaces or adds
+    # the icon in this same pass, so compare the rest independently.
+    pos = card.start_mark
+    if not card.value or pos.column < 4:
+        return
+    pad = " " * (pos.column - 4)
+    legacy = indent(store_tile(domain).replace(UPDATE_MAPPING, ""), pad)
+    header, body = legacy.split(pad + "    icon: " + ICON.format("store") + "\n")
+    start = pos.index - pos.column
+    if start < len(header) or source[start - len(header):start] != header:
+        return
+    if card.value[0][0].value == "icon":
+        newline = source.find("\n", start)
+        if newline < 0:
+            return
+        start = newline + 1
+    if source.startswith(body, start) or source[start:start + len(body)] == body.rstrip("\n"):
+        at = start + body.index(pad + "# aurora-store:tile end")
+        edits.append((at, at, indent(UPDATE_MAPPING, pad)))
 
 
 def services(source, domain):
@@ -157,6 +184,8 @@ def services(source, domain):
             edits.append((old.start_mark.index, old.end_mark.index, space + ICON.format(icon)))
         else:
             add += "icon: " + ICON.format(icon) + "\n"
+        if icon == "store":
+            add_store_mapping(source, domain, card, edits)
         if icon == "aurora":
             if "href" not in fields:
                 add += "href: https://" + domain + "\n"

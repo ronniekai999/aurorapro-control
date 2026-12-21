@@ -1,5 +1,7 @@
 # Desktop drafts deploy (3.2): the Store's engine and page, then Lumi
 
+> **Historical procedure.** Use [current release checks](rollout-checks.md) for new builds. Do not replay these installation, cleanup or rollback commands against a later release.
+
 **Run Dec 6 and 7, 2026** (Firefox run twice and undone; Chrome run and undone on Dec 7; recorded in CLAUDE.md and `plans/archive/desktop-drafts.md`'s execution record). This is desktop drafts' step 3.2, written at step 3.1. Changed in the record PR before Chrome's run on Dec 7, which used them: step 7.5's profile path (current Firefox keeps its profile in `.config/mozilla`, not `.mozilla`; step 8's lines follow it), what its count leads to (the folder-mode check, marked there), and "Afterwards", which now says when each half of this deploy's copies goes. Changed after Chrome's run: the Rollback's opening (when R2 and R3 may run alone, and the note on its `install.sh` copies). On Dec 10, once its copies were removed (after container updates' Phase 1 deploy), "Afterwards" gained that note and the Rollback heading a line saying it can't run.
 
 **What changes:**
@@ -389,99 +391,8 @@ Send me what steps 0 to 9 printed. Then I record the deploy in CLAUDE.md:
 - the deploy itself, the new backup, and that container updates 1.1 is live with its nightly check;
 - the drafts from step 0 that keep their old route;
 - dropping its "no deploy of the Store's programs until desktop drafts 3.2" line;
-- the removals below, once you've run them.
+- the verified backup record for this deployment.
 
-Once Firefox is accepted, two sets of copies can go, and this deploy's stay:
-- **#38's copies:** this deploy's copies replace them as the way back:
-  ```
-  rm /usr/local/sbin/aurora-store.bak-s34l /usr/local/sbin/aurora-store-page.bak-s34l && rm -r /root/s34l-backup
-  ```
-- **Lumi's 2.7 deploy copies,** if they're still there: Lumi's README says they go at the next Lumi deploy, and whether Dec 5's removed them isn't recorded. This prints what it found:
-  ```
-  if docker image inspect lumi:before-d27 >/dev/null 2>&1; then docker rmi lumi:before-d27; else echo "no lumi:before-d27"; fi
-  [ -d /root/d27-backup ] && rm -rf /root/d27-backup && echo "d27-backup removed" || echo "no /root/d27-backup"
-  ```
-- **This deploy's copies** stay, each half until its own next deploy: the programs' (`*.bak-dd32`, and in `/root/dd32-backup` the sha256s, `src.before` and `install.sh.before`) until the next deploy of the Store's programs, and Lumi's (`lumi:before-dd32` and `/root/dd32-backup/lumi-*`) until the next deploy of Lumi. Until then, the rollback below is the way back. (Removed Dec 10, both halves and the folder, after container updates' Phase 1 deploy had updated Bazarr and Prowlarr and run its first nightly check; Lumi's half was still there then; Lumi was at #81 when checked, and whether a Lumi deploy ran before the removal isn't recorded. This rollback can't run now.)
+## Retired recovery instructions
 
-## Rollback
-
-**It can't run since Dec 10**, when its copies were removed: don't run it. Its program copies and Lumi's image are gone: R3 would first stop the live engine and page (putting back any op under way and cutting a running check short), then print `NOT put back` and start them again, and R2 would discard waiting desktop drafts for nothing. Container updates' Phase 1 rollback (`docs/container-updates-deploy.md`, "Rollback") is the way back now.
-
-Use it if a step above says to, or later to go back while the copies remain. Before leaning on it, check `/root/dd32-backup/install.sh.before` and `lumi-install.sh.before`: they were taken with a plain `cp -p` and never compared with what they copied. Compare each by sha256 with what it should be a copy of (first `src.before/deploy/install.sh`, and Lumi's `install.sh` at #76's merge), printing match or differ only. It puts back what was live before this deploy: Lumi at #76's merge and #38's programs. So run R1 only while no later Lumi deploy has run (#78 is live, or step 5 stopped part-way), and R2 and R3 only while no later deploy of the Store's programs has run; after one, roll that one back instead. Once a later Lumi deploy has run, R1 doesn't (and can't once Lumi's half, `lumi:before-dd32` and `/root/dd32-backup/lumi-*`, is gone), and R2 and R3 may run alone: #38's engine then refuses the desktop drafts that Lumi proposes (their new fields) and takes the rest. Run its steps in order:
-1. **Lumi first.** An older engine refuses a desktop draft's new fields, so Lumi goes back before the engine.
-2. **Then any op left unfinished, and the waiting desktop drafts.** An op the engine puts back can leave a draft waiting again, so the ops come first. An older engine would read a kept desktop draft without its new fields, and install it without its shared memory, without the origin check and frame rule on its route, and with the generic draft review.
-3. **Then the programs.**
-
-**R1. Lumi:**
-```
-if cd /opt/mediastack/lumi && [ -d /root/dd32-backup/lumi-src.before ] && rm -rf src && cp -a /root/dd32-backup/lumi-src.before src; then
-  echo "Lumi's source put back"
-  cp -p /root/dd32-backup/lumi-install.sh.before install.sh
-  for f in lumi.yaml compose.yaml .env; do cmp -s "$f" "/root/dd32-backup/lumi-$f.before" && echo "$f unchanged" || echo "$f differs"; done
-  bash install.sh --no-model
-  docker cp mcp-store:/usr/local/bin/mcp-store - | grep -ac "the Store gives only LinuxServer's desktop apps"
-else echo "Lumi's source NOT put back: nothing else ran"; fi
-```
-- It prints `Lumi's source put back` first. `NOT put back` means nothing else ran: send me what it printed.
-- The loop prints `lumi.yaml unchanged` and `compose.yaml unchanged`: install.sh leaves `lumi.yaml` alone and writes `compose.yaml` from the source, the same file in both releases. `.env` may print either: install.sh deletes and re-adds three of its lines (`STORE_PROPOSE_UID`, `STORE_PROPOSE_GID` and `COMPOSE_PROFILES`) at every run, so a difference there can be its own. R1 copies none of them back (install.sh writes `compose.yaml` again from the old source): tell me the name of any that differs, never its contents.
-- install.sh rebuilds the old image from the old source and starts it, with mcp-store, the bot and the rest.
-- The last line prints `0`.
-
-If that build fails, put back the image that was live, and recreate Lumi's containers as install.sh would (Ollama left alone, so it keeps its model). This leaves the `lumi-gate` step 5 installed in `/usr/local/sbin`, which #78 didn't change:
-```
-cd /opt/mediastack/lumi && docker tag lumi:before-dd32 lumi:local && docker compose up -d --force-recreate lumi mcp-seerr mcp-ops $(docker compose config --services | grep -E '^mcp-(accounts|github|merge|review|arr|sab|store)$')
-```
-
-A Store card for a desktop that's up then can't be pressed into a draft: the old mcp-store binds it differently and leaves it as it is.
-
-**R2. Any op left unfinished, then the waiting desktop drafts,** with this deploy's engine still live. First check that no op is running or waiting to be put back:
-```
-grep -lE '"state": "(running|rollback_failed)"' /var/lib/aurora-store/journal/*/op.json 2>/dev/null | wc -l
-```
-- `0`: go on.
-- Anything else: run `aurora-store recover` first, because an older engine can't finish or put back an op a newer one started, then check again.
-- Still above `0`: stop, and send me the count.
-
-Then list the waiting desktop drafts:
-```
-aurora-store drafts | awk '$3 == "waiting" {print $1}' | while read -r id; do
-  grep -q '"desktop": true' "/var/lib/aurora-store/drafts/$id.json" && echo "$id"
-done
-```
-It prints the waiting desktop drafts' ids, or nothing. Discard each with `aurora-store discard <id> -y`.
-
-An installed desktop draft stays. An older engine can undo it from its record, and its route file stays as written, with its origin check and frame rule. Its panel then shows the generic draft review, without the desktop lines. A waiting draft that isn't a desktop stays waiting: an older engine installs it without the origin check and frame rule, as before this deploy.
-
-**R3. The programs.** Run R2's op check once more: it prints `0` (else stop, and send me the count). Then:
-```
-systemctl stop aurora-store-page.socket aurora-store-page aurora-store
-for f in aurora-store aurora-store-page; do
-  cp -p /usr/local/sbin/$f.bak-dd32 /usr/local/sbin/$f.new && mv -f /usr/local/sbin/$f.new /usr/local/sbin/$f
-  cmp -s /usr/local/sbin/$f /usr/local/sbin/$f.bak-dd32 && echo "$f put back" || echo "$f NOT put back"
-done
-cd /opt/mediastack/store && [ -d /root/dd32-backup/src.before ] && rm -rf src && cp -a /root/dd32-backup/src.before src && cp -p /root/dd32-backup/install.sh.before install.sh && echo "the Store's source put back" || echo "the Store's source NOT put back"
-systemctl reset-failed aurora-store aurora-store-page.service aurora-store-page.socket 2>/dev/null
-systemctl start aurora-store
-SECONDS=0; while [ "$SECONDS" -lt 60 ] && ! aurora-store list >/dev/null 2>&1; do sleep 1; done
-systemctl start aurora-store-page.socket aurora-store-page.service
-systemctl is-active aurora-store aurora-store-page.socket aurora-store-page.service
-sha256sum -c /root/dd32-backup/programs.sha256
-grep -ac 'X-Frame-Options' /usr/local/sbin/aurora-store
-curl -q -s -o /dev/null -m 10 -w '%{http_code}\n' --unix-socket /var/lib/aurora-store-page/sock/page.sock http://store.aurorapro.app/
-```
-
-It prints:
-- `aurora-store put back` and `aurora-store-page put back`;
-- `the Store's source put back`;
-- `active` three times;
-- `OK` for both programs;
-- `0`;
-- `403`: the page answers, and refuses a request with no name.
-
-**What stays behind the older engine:**
-- **Installed drafts' routes** keep the origin check and frame rule (their files stay as written).
-- **Ops this deploy's engine wrote** are in the format the old engine writes (the journal didn't change), and drafts' new fields are ignored by it (R2 has discarded the waiting desktop ones).
-- **The update check's state:** its `aurora-store/candidate:*` images and `/var/lib/aurora-store/updates.json`. The older engine neither reads nor removes them, and has no check. To remove them:
-  - each candidate as step 9 does;
-  - then `rm -f /var/lib/aurora-store/updates.json`;
-  - then `rmdir /var/lib/aurora-store/updates 2>/dev/null`, the check's scratch folder, which is empty between checks.
+The 3.2 backups were removed on Dec 10. The former d27 and dd32 rollback and cleanup commands are retired. Preserve the browser profiles. Use the release-specific backup and [desktop follow-up checks](rollout-checks.md#desktop-follow-up).

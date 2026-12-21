@@ -208,6 +208,7 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 			fail(w, 403, errors.New("only root can do that (aurora-store, on the server)"))
 			return
 		default:
+			w = pageResponse{ResponseWriter: w, stateDir: s.Engine.StateDir}
 			if err := s.Gate.Err(); err != nil {
 				reply(w, 503, apiError{Error: err.Error(), Reason: ReasonPageOff})
 				return
@@ -295,7 +296,20 @@ func draftFail(w http.ResponseWriter, err error) bool {
 
 func (e *Error) Error() string { return e.Message }
 
+// Some actions (including draft review and removal) read the journal
+// indirectly. Keep operator filesystem diagnostics off every page route,
+// including refusals returned by the shared operation starter.
+type pageResponse struct {
+	http.ResponseWriter
+	stateDir string
+}
+
 func reply(w http.ResponseWriter, code int, v any) {
+	if page, ok := w.(pageResponse); ok && page.stateDir != "" {
+		if failure, ok := v.(apiError); ok && strings.Contains(failure.Error, filepath.Clean(page.stateDir)) {
+			v = apiError{Error: "the Store couldn't access its saved state", Reason: failure.Reason}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
@@ -680,6 +694,14 @@ func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine
 	return true
 }
 
+// A journal read failure can include server paths and file contents.
+func journalFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if uid, ok := r.Context().Value(callerKey{}).(int); !ok || uid != 0 {
+		err = errors.New("the operation journal couldn't be read")
+	}
+	fail(w, 500, err)
+}
+
 func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 	if id := r.PathValue("id"); engine.IsRunID(id) {
 		// An Update all run (step 1.4): its record, from the update list.
@@ -701,7 +723,7 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		fail(w, 500, err)
+		journalFailure(w, r, err)
 		return
 	}
 	if !ok {
@@ -910,7 +932,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		fail(w, 500, err)
+		journalFailure(w, r, err)
 		return
 	}
 	if ops == nil {
