@@ -1990,7 +1990,7 @@ func TestARealCaddyPutBackNeverStartsAnImageFromAMovedTag(t *testing.T) {
 	must(t, err)
 	op.Update = &UpdateRun{
 		Entry: ent, Ref: r.ref, Made: old.Made, Running: old.Image, Candidate: r.img["v2"],
-		Phase: phaseProbing, CaddyProject: old.Project,
+		Phase: phaseProbing, CaddyProject: old.Project, Rollback: rollbackTag(svc, op.ID),
 	}
 	op.Undo = []Undo{{Kind: "put_back", App: svc}}
 	must(t, r.e.save(op))

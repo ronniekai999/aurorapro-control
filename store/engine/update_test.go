@@ -1899,6 +1899,7 @@ func TestAnUncopiedUpdateRecordsOnlyAConfirmedStop(t *testing.T) {
 	op, err := e.newOp("update", "sonarr", catalog.Settings{}, Root)
 	must(t, err)
 	op.Update = &UpdateRun{Entry: entry, Running: d.container("sonarr").id, NewRan: true,
+		Ref: d.container("sonarr").image, Made: d.container("sonarr").image, Candidate: iid("e"), Rollback: rollbackTag(op.App, op.ID),
 		Containers: map[string]string{"sonarr": d.container("sonarr").inspectID("sonarr"), "sonarr4k": d.container("sonarr4k").inspectID("sonarr4k")}}
 	op.Undo = []Undo{{Kind: "put_back", App: "sonarr"}}
 	d.failStop = map[string]bool{"sonarr": true}

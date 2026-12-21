@@ -603,9 +603,7 @@ func TestAnUnresolvedTinyauthPutBackKeepsThePageClosedAfterRestart(t *testing.T)
 	e, _, _, g := plumbingFixture(t, "tinyauth")
 	op, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
 	must(t, err)
-	entry, _, err := e.Entry("tinyauth")
-	must(t, err)
-	op.Update = &UpdateRun{Entry: entry}
+	pendingUpdateRecord(t, e, op)
 	op.State = "rollback_failed"
 	must(t, e.save(op))
 	corrupt, err := e.newOp("update", "homepage", catalog.Settings{}, Root)

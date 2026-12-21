@@ -496,6 +496,9 @@ func TestStopStaleRunsReadsEachOpsEnding(t *testing.T) {
 		}
 		i++
 		op := &Op{ID: fmt.Sprintf("20261208T03170%d000000000-update-%s", i, app), Kind: "update", App: app, State: st, Run: run, Started: e.Now().UTC()}
+		if st == "rollback_failed" {
+			pendingUpdateRecord(t, e, op)
+		}
 		must(t, os.MkdirAll(e.opDir(op.ID), 0o700))
 		must(t, e.save(op))
 	}

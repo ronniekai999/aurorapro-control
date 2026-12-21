@@ -360,7 +360,7 @@ func (e *Engine) rollback(ctx context.Context, op *Op, cause error) error {
 	}
 	e.logf(op.ID, "✗ %s", cause)
 	e.logf(op.ID, "→ putting things back")
-	if update && firstFailure {
+	if update && op.Update != nil && firstFailure {
 		// Preserve the first cause and any failed-candidate mark for recover.
 		// With nothing to copy, the put-back may save nothing before its
 		// probe. This save is best effort so a failure cannot stop the undo.
@@ -790,8 +790,27 @@ func (e *Engine) recoveryOps() ([]*Op, error) {
 	if err != nil {
 		return nil, err
 	}
+	var pendingAuth string
 	for _, op := range ops {
-		if (op.State == "running" || op.State == "rollback_failed") && op.Update != nil && op.Update.CopiesComplete {
+		if op.State != "running" && op.State != "rollback_failed" {
+			continue
+		}
+		// A later update or settings apply could resume the gate while
+		// an earlier Tinyauth operation is still awaiting recovery.
+		if op.App == probeTinyauth && (op.Kind == "update" || op.Kind == "apply_settings") {
+			if pendingAuth != "" {
+				return nil, fmt.Errorf("two unfinished Tinyauth operations: %s and %s", pendingAuth, op.ID)
+			}
+			pendingAuth = op.ID
+		}
+		if op.Kind == "update" && op.Update == nil {
+			// Even if the steps are gone too, a backup cannot belong to
+			// the initial save, which precedes any change to the service.
+			if _, err := os.Lstat(filepath.Join(e.opDir(op.ID), "copies")); !os.IsNotExist(err) {
+				return nil, fmt.Errorf("journal %s: can't rule out backups for a missing update record", op.ID)
+			}
+		}
+		if op.Update != nil && op.Update.CopiesComplete {
 			if err := e.checkBackup(op); err != nil {
 				return nil, fmt.Errorf("journal %s: %w", op.ID, err)
 			}
@@ -984,12 +1003,24 @@ func (op *Op) checkRecovery() error {
 		if op.Apply != nil || (len(op.Undo) != 0 && (!oneUndo("put_back") || op.Update == nil)) {
 			return errors.New("inconsistent update recovery record")
 		}
+		// Only the initial save can lack both the update and its undo.
+		// A failed rollback, in particular, always had a put-back.
+		if op.Update == nil && (op.State != "running" || len(op.Steps) != 0 || !op.Ended.IsZero() ||
+			op.Error != "" || len(op.Left) != 0 || len(op.Warnings) != 0 || op.PuttingBack) {
+			return errors.New("the update is missing its recovery record")
+		}
+		if op.State == "rollback_failed" && !oneUndo("put_back") {
+			return errors.New("the failed update is missing its put-back")
+		}
 		if u := op.Update; u != nil {
 			if u.Entry.Name != op.App {
 				return errors.New("the update entry doesn't match the operation")
 			}
 			if !u.Entry.validRecoveryServices() || !u.validRecoveryTargets() {
 				return errors.New("inconsistent update services in the journal")
+			}
+			if oneUndo("put_back") && !u.validRecoveryImages(op.ID) {
+				return errors.New("inconsistent update image IDs, references or rollback tags")
 			}
 			// A restore saves all services together. A partial record
 			// would let restoreCopies skip a service that never finished.
@@ -1031,6 +1062,24 @@ func (op *Op) checkRecovery() error {
 	return nil
 }
 
+// Check the inputs to retagBack before recovery stops a service or
+// restores any files. A reference change can have a second saved tag.
+func (u *UpdateRun) validRecoveryImages(id string) bool {
+	if u.Rollback != rollbackTag(u.Entry.Name, id) ||
+		!digestRE.MatchString(u.Running) || !digestRE.MatchString(u.Candidate) || u.Running == u.Candidate {
+		return false
+	}
+	for _, ref := range []string{u.Ref, u.Made} {
+		if !validRef(ref) || pinned(ref) || idLike(ref) {
+			return false
+		}
+	}
+	if u.RefNamed {
+		return u.Ref != u.Made && u.RefTag == u.Rollback+"-ref"
+	}
+	return u.RefTag == ""
+}
+
 // Check the snapshot against its own service records. The installed list
 // may have changed since this operation started.
 func (ent UpdateEntry) validRecoveryServices() bool {
@@ -1044,13 +1093,21 @@ func (ent UpdateEntry) validRecoveryServices() bool {
 		}
 		// These probes select the gate and the guarded recovery steps.
 		// A damaged record must never turn them into ordinary services.
+		p := ent.Probes[svc]
 		switch svc {
-		case "tinyauth", "caddy":
-			if len(ent.Services) != 1 || ent.Probes[svc].Kind != svc {
+		case probeTinyauth:
+			// Both versions use the fixed host address, never a published
+			// port. Earlier journals kept the v3 health path.
+			if len(ent.Services) != 1 || p.Kind != probeTinyauth || p.Port != 0 ||
+				(p.Path != tinyauthHealth && p.Path != "/api/healthcheck") {
+				return false
+			}
+		case probeCaddy:
+			if len(ent.Services) != 1 || p != (UpdateProbe{Kind: probeCaddy}) {
 				return false
 			}
 		case "wg-easy":
-			if len(ent.Services) != 1 || ent.Probes[svc].Kind != probeFront {
+			if len(ent.Services) != 1 || p != (UpdateProbe{Kind: probeFront, Port: 51821}) {
 				return false
 			}
 		}

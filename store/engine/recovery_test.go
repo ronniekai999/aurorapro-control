@@ -126,10 +126,21 @@ func TestRecoveryHoldsUncertainRestore(t *testing.T) {
 	e.crash = nil
 	calls := len(d.calls)
 	for name, edit := range map[string]func(*Op){
-		"unknown phase":   func(o *Op) { o.Update.Phase = "unknown" },
-		"missing undo":    func(o *Op) { o.Undo = nil },
-		"missing backup":  func(o *Op) { o.Update.CopiesComplete = false },
-		"partial restore": func(o *Op) { o.Update.Restored = map[string]RestoredContainer{"sonarr": {}} },
+		"unknown phase":         func(o *Op) { o.Update.Phase = "unknown" },
+		"only backup remains":   func(o *Op) { o.Update, o.Undo, o.Steps = nil, nil, nil },
+		"lost update and undo":  func(o *Op) { o.Update, o.Undo = nil, nil },
+		"lost rollback tag":     func(o *Op) { o.Update.Rollback = "" },
+		"other rollback tag":    func(o *Op) { o.Update.Rollback += "-2" },
+		"missing reference":     func(o *Op) { o.Update.Ref = "" },
+		"pinned reference":      func(o *Op) { o.Update.Made += "@" + iid("b") },
+		"invalid reference":     func(o *Op) { o.Update.Ref = "-a" },
+		"lost previous tag":     func(o *Op) { o.Update.RefNamed = true; o.Update.Ref = "example.org/other:latest" },
+		"invalid running image": func(o *Op) { o.Update.Running = "old" },
+		"invalid candidate":     func(o *Op) { o.Update.Candidate = "candidate" },
+		"same image":            func(o *Op) { o.Update.Candidate = o.Update.Running },
+		"missing undo":          func(o *Op) { o.Undo = nil },
+		"missing backup":        func(o *Op) { o.Update.CopiesComplete = false },
+		"partial restore":       func(o *Op) { o.Update.Restored = map[string]RestoredContainer{"sonarr": {}} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			bad, u := op, *op.Update
@@ -162,9 +173,7 @@ func TestRecoveryHoldsGateUntilLaterTinyauthOpIsExamined(t *testing.T) {
 	must(t, err)
 	next, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
 	must(t, err)
-	entry, _, err := e.Entry(next.App)
-	must(t, err)
-	next.Update = &UpdateRun{Entry: entry}
+	pendingUpdateRecord(t, e, next)
 	next.State = "rollback_failed"
 	must(t, e.save(next))
 	e.failSave = func(*Op) error { return errors.New("full disk") }
@@ -264,9 +273,7 @@ func TestRecoveryRejectsDamagedTinyauthProbeBeforeOpeningGate(t *testing.T) {
 	e, d, _, g := plumbingFixture(t, "tinyauth")
 	op, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
 	must(t, err)
-	entry, _, err := e.Entry(op.App)
-	must(t, err)
-	op.Update = &UpdateRun{Entry: entry}
+	pendingUpdateRecord(t, e, op)
 	op.State = "rollback_failed"
 	op.Update.Entry.Probes[op.App] = probeRunning
 	must(t, e.save(op))
@@ -357,5 +364,76 @@ func TestRecoveryRejectsOrphanedAndLinkedJournalEntries(t *testing.T) {
 				t.Fatalf("inconsistent journal accepted: %v", errs)
 			}
 		})
+	}
+}
+
+// pendingUpdateRecord supplies the image and undo fields recorded before
+// the first tag change in tests that construct a journal directly.
+func pendingUpdateRecord(t *testing.T, e *Engine, op *Op) {
+	t.Helper()
+	entry, ok, err := e.Entry(op.App)
+	if err != nil || !ok {
+		t.Fatalf("fixture entry %s: %v", op.App, err)
+	}
+	ref := "example.com/" + op.App + ":latest"
+	op.Update = &UpdateRun{
+		Entry: entry, Ref: ref, Made: ref, Running: iid("a"), Candidate: iid("b"),
+		Phase: phaseTagged, Rollback: rollbackTag(op.App, op.ID),
+	}
+	op.Undo = []Undo{{Kind: "put_back", App: op.App}}
+}
+
+func TestRecoveryRejectsIncompleteAndOverlappingTinyauthOperations(t *testing.T) {
+	e, d, _, g := plumbingFixture(t, "tinyauth")
+	op, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
+	must(t, err)
+	calls := len(d.calls)
+	check := func() {
+		t.Helper()
+		if errs := e.RecoverAtStart(t.Context()); len(errs) != 1 || !g.journalUnreadable || len(d.calls) != calls {
+			t.Fatalf("unsafe Tinyauth journal allowed recovery: %v", errs)
+		}
+	}
+	op.State = "rollback_failed"
+	must(t, e.save(op))
+	check()
+	pendingUpdateRecord(t, e, op)
+	op.Update.Phase, op.Undo = "", nil
+	must(t, e.save(op))
+	check()
+	pendingUpdateRecord(t, e, op)
+	must(t, e.save(op))
+	next, err := e.newOp("apply_settings", "tinyauth", catalog.Settings{}, Root)
+	must(t, err)
+	next.Apply = &ApplyRun{Entry: op.Update.Entry, Running: op.Update.Running, Made: op.Update.Made}
+	next.Undo = []Undo{{Kind: "settings_up", App: next.App}}
+	must(t, e.save(next))
+	check()
+	if got, _, err := e.OpByID(next.ID); err != nil || got.State != "running" {
+		t.Fatalf("overlapping settings operation changed: %v (%s)", err, got.State)
+	}
+}
+
+func TestRecoveryChecksProtectedProbeEndpoints(t *testing.T) {
+	e, _, _ := updFixture(t)
+	for _, tc := range []struct {
+		name  string
+		probe UpdateProbe
+		valid bool
+	}{
+		{"tinyauth", UpdateProbe{Kind: probeTinyauth, Path: "/api/healthcheck"}, true},
+		{"tinyauth", UpdateProbe{Kind: probeTinyauth, Path: tinyauthHealth}, true},
+		{"tinyauth", UpdateProbe{Kind: probeTinyauth, Path: "/"}, false},
+		{"tinyauth", UpdateProbe{Kind: probeTinyauth, Port: 9999, Path: tinyauthHealth}, false},
+		{"wg-easy", UpdateProbe{Kind: probeFront, Port: 51821}, true},
+		{"wg-easy", UpdateProbe{Kind: probeFront}, false},
+		{"wg-easy", UpdateProbe{Kind: probeFront, Port: 51820}, false},
+	} {
+		entry, _, err := e.Entry(tc.name)
+		must(t, err)
+		entry.Probes[tc.name] = tc.probe
+		if entry.validRecoveryServices() != tc.valid {
+			t.Errorf("%s probe %+v: expected valid=%v", tc.name, tc.probe, tc.valid)
+		}
 	}
 }
