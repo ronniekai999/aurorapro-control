@@ -682,7 +682,14 @@ func (e *Engine) markRestoreAgain(id string, ops []*Op, newest map[string]string
 func (e *Engine) recoverLocked(ctx context.Context, o RecoverOpts, atStart bool) []error {
 	hook := o.Op
 	e.recovering = true
-	defer func() { e.recovering = false }()
+	defer func() {
+		e.recovering = false
+		// A failed save can leave a later Tinyauth op unexamined,
+		// including at startup when the gate has no previous hold.
+		if e.unsaved != nil && e.Gate != nil {
+			e.Gate.SetJournalReadable(false)
+		}
+	}()
 	// First, the ending this engine couldn't save: the engine knows how that
 	// op ended, so it records it rather than putting it back.
 	if e.unsaved != nil {
@@ -693,7 +700,7 @@ func (e *Engine) recoverLocked(ctx context.Context, o RecoverOpts, atStart bool)
 	}
 	// An op the journal still shows as running after a restart is put back:
 	// the engine can't tell whether it ended well, so it takes the safe side.
-	ops, err := e.ops()
+	ops, err := e.recoveryOps()
 	if err != nil {
 		if e.Gate != nil {
 			e.Gate.SetJournalReadable(false)
@@ -770,6 +777,24 @@ func (e *Engine) recoverLocked(ctx context.Context, o RecoverOpts, atStart bool)
 		errs = append(errs, fmt.Errorf("an Update all run cut short couldn't be marked stopped: %v", err))
 	}
 	return errs
+}
+
+// recoveryOps checks the private backup trees before any operation is
+// replayed or --restore-again clears a restore record. Do this once per
+// recovery, not on every status poll while an update is running.
+func (e *Engine) recoveryOps() ([]*Op, error) {
+	ops, err := e.ops()
+	if err != nil {
+		return nil, err
+	}
+	for _, op := range ops {
+		if (op.State == "running" || op.State == "rollback_failed") && op.Update != nil && op.Update.CopiesComplete {
+			if err := e.checkBackup(op); err != nil {
+				return nil, fmt.Errorf("journal %s: %w", op.ID, err)
+			}
+		}
+	}
+	return ops, nil
 }
 
 // ops reads every journaled op, oldest first.
@@ -931,6 +956,9 @@ func (op *Op) checkRecovery() error {
 			if u.Entry.Name != op.App {
 				return errors.New("the update entry doesn't match the operation")
 			}
+			if !u.Entry.validRecoveryServices() || !u.validRecoveryTargets() {
+				return errors.New("inconsistent update services in the journal")
+			}
 			// A restore saves all services together. A partial record
 			// would let restoreCopies skip a service that never finished.
 			if u.Restored != nil {
@@ -949,8 +977,8 @@ func (op *Op) checkRecovery() error {
 			switch u.Phase {
 			case "":
 			case phaseTagged, phaseStopping, phaseCopying, phaseRecreating, phaseProbing:
-				if !oneUndo("put_back") || len(u.Entry.Services) == 0 {
-					return errors.New("the update is missing its put-back or services")
+				if !oneUndo("put_back") {
+					return errors.New("the update is missing its put-back")
 				}
 			default:
 				return errors.New("unknown update phase")
@@ -958,7 +986,7 @@ func (op *Op) checkRecovery() error {
 		}
 	case "apply_settings":
 		if op.Update != nil || (op.Apply == nil && len(op.Undo) != 0) ||
-			(op.Apply != nil && (op.Apply.Entry.Name != op.App || len(op.Apply.Entry.Services) == 0 || !oneUndo("settings_up"))) {
+			(op.Apply != nil && (op.Apply.Entry.Name != op.App || !op.Apply.Entry.validRecoveryServices() || !oneUndo("settings_up"))) {
 			return errors.New("inconsistent settings recovery record")
 		}
 	case "install", "remove", "tilekey":
@@ -969,6 +997,55 @@ func (op *Op) checkRecovery() error {
 		return errors.New("unknown operation kind")
 	}
 	return nil
+}
+
+// Check the snapshot against its own service records. The installed list
+// may have changed since this operation started.
+func (ent UpdateEntry) validRecoveryServices() bool {
+	if len(ent.Services) == 0 || len(ent.Services) != len(ent.Probes) {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, svc := range ent.Services {
+		if !catalogTagRE.MatchString(svc) || seen[svc] || ent.Probes[svc].Kind == "" {
+			return false
+		}
+		seen[svc] = true
+	}
+	return seen[ent.Name]
+}
+
+func (u *UpdateRun) validRecoveryTargets() bool {
+	// A legacy record can omit container IDs. A stop interrupted while
+	// inspecting the containers can have only some FinishedAt values.
+	if u.Containers != nil && !u.hasUncopiedStopTargets() {
+		return false
+	}
+	if u.Stopped != nil && u.Phase != phaseStopping && len(u.Stopped) != len(u.Entry.Services) {
+		return false
+	}
+	for svc := range u.Stopped {
+		if _, ok := u.Entry.Probes[svc]; !ok {
+			return false
+		}
+	}
+	if u.CopiesComplete && u.Phase != phaseCopying && u.Phase != phaseRecreating && u.Phase != phaseProbing {
+		return false
+	}
+	if u.Folders != nil || u.CopiesComplete {
+		if len(u.Folders) != len(u.Entry.Services) || u.Entry.Copies.empty() {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, svc := range u.Entry.Services {
+			dir := u.Folders[svc]
+			if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" || seen[dir] {
+				return false
+			}
+			seen[dir] = true
+		}
+	}
+	return true
 }
 
 // writeAtomic writes a file through a temporary file in the same folder.

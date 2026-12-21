@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,5 +153,109 @@ func TestRecoveryHoldsUncertainRestore(t *testing.T) {
 	must(t, err)
 	if len(got.Update.Restored) != 2 {
 		t.Fatal("superseded operation lost its restore record")
+	}
+}
+
+func TestRecoveryHoldsGateUntilLaterTinyauthOpIsExamined(t *testing.T) {
+	e, _, _, g := plumbingFixture(t, "tinyauth")
+	first, err := e.newOp("apply_settings", "homepage", catalog.Settings{}, Root)
+	must(t, err)
+	next, err := e.newOp("update", "tinyauth", catalog.Settings{}, Root)
+	must(t, err)
+	entry, _, err := e.Entry(next.App)
+	must(t, err)
+	next.Update = &UpdateRun{Entry: entry}
+	next.State = "rollback_failed"
+	must(t, e.save(next))
+	e.failSave = func(*Op) error { return errors.New("full disk") }
+	if errs := e.RecoverAtStart(t.Context()); len(errs) != 1 || !e.unsavedIs(first.ID) || !g.journalUnreadable {
+		t.Fatalf("startup left the gate open before checking Tinyauth: %v", errs)
+	}
+	e.failSave = nil
+	if errs := e.RecoverAtStart(t.Context()); len(errs) != 1 || g.journalUnreadable || !g.isSuspended() {
+		t.Fatalf("a complete pass should keep only the Tinyauth hold: %v", errs)
+	}
+}
+
+func TestRecoveryValidatesBothServicesAndTheirBackupsBeforeActing(t *testing.T) {
+	e, d, _, root, old := copyFixture(t)
+	migrate(t, root, d)
+	e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+	op, err := updateOf(t, e, "sonarr")
+	if !errors.Is(err, errCrash) || !op.Update.CopiesComplete {
+		t.Fatalf("expected a crash after the complete backup: %v", err)
+	}
+	e.crash = nil
+	record := filepath.Join(e.opDir(op.ID), "op.json")
+	original := read(t, record)
+	calls := len(d.calls)
+	db := filepath.Join(root, "sonarr4k", "sonarr.db")
+	for name, edit := range map[string]func(*UpdateRun){
+		"lost service":      func(u *UpdateRun) { u.Entry.Services = u.Entry.Services[:1] },
+		"duplicate service": func(u *UpdateRun) { u.Entry.Services[1] = "sonarr" },
+		"lost stop":         func(u *UpdateRun) { delete(u.Stopped, "sonarr4k") },
+		"lost container":    func(u *UpdateRun) { delete(u.Containers, "sonarr4k") },
+		"lost probe":        func(u *UpdateRun) { delete(u.Entry.Probes, "sonarr4k") },
+		"lost folder":       func(u *UpdateRun) { delete(u.Folders, "sonarr4k") },
+		"lost database": func(u *UpdateRun) {
+			u.Copies = slices.DeleteFunc(u.Copies, func(c CopiedFile) bool {
+				return c.Service == "sonarr4k" && c.Rel == "sonarr.db"
+			})
+		},
+		"duplicate file": func(u *UpdateRun) { u.Copies = append(u.Copies, u.Copies[0]) },
+		"wrong checksum": func(u *UpdateRun) { u.Copies[0].SHA256 = strings.Repeat("0", 64) },
+		"missing copy":   func(u *UpdateRun) { u.Copies[0].Rel = "missing.db" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var bad Op
+			must(t, json.Unmarshal([]byte(original), &bad))
+			edit(bad.Update)
+			must(t, e.save(&bad))
+			before := read(t, record)
+			for _, recover := range []func() []error{
+				func() []error { return e.RecoverAtStart(t.Context()) },
+				func() []error { return e.RecoverRestoreAgain(t.Context(), op.ID) },
+			} {
+				if errs := recover(); len(errs) != 1 || len(d.calls) != calls || read(t, record) != before || read(t, db) != "v2 sonarr4k" {
+					t.Fatalf("unsafe recovery: %v", errs)
+				}
+			}
+		})
+	}
+	must(t, os.WriteFile(record, []byte(original), 0o600))
+	if errs := e.RecoverNow(t.Context()); len(errs) != 0 {
+		t.Fatalf("after repair: %v", errs)
+	}
+	for _, svc := range op.Update.Entry.Services {
+		if d.container(svc).id != old || read(t, filepath.Join(root, svc, "sonarr.db")) != "v1 "+svc {
+			t.Fatalf("%s wasn't restored after repair", svc)
+		}
+	}
+}
+
+func TestRecoveryAcceptsEmptyLegacyBackup(t *testing.T) {
+	e, d, _, root, old := copyFixture(t)
+	for _, svc := range []string{"sonarr", "sonarr4k"} {
+		for _, file := range []string{"config.xml", "logs.db", "sonarr.db", "sonarr.db-wal"} {
+			must(t, os.Remove(filepath.Join(root, svc, file)))
+		}
+	}
+	migrate(t, root, d)
+	e.crash = func(step string) bool { return step == "phase "+phaseProbing }
+	op, err := updateOf(t, e, "sonarr")
+	if !errors.Is(err, errCrash) || !op.Update.CopiesComplete || len(op.Update.Copies) != 0 {
+		t.Fatalf("expected a complete empty backup: %v", err)
+	}
+	e.crash = nil
+	op.Update.Containers = nil
+	op.Update.Stopped = nil
+	must(t, e.save(&op))
+	if errs := e.RecoverNow(t.Context()); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	for _, svc := range op.Update.Entry.Services {
+		if _, err := os.Stat(filepath.Join(root, svc, "sonarr.db")); !os.IsNotExist(err) || d.container(svc).id != old {
+			t.Fatalf("%s didn't recover to its initial empty state: %v", svc, err)
+		}
 	}
 }

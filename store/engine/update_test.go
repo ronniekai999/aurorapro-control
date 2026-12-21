@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -1952,15 +1953,19 @@ func TestAnUncopiedUpdateCannotConfirmAnEmptyServiceList(t *testing.T) {
 	e, d, _ := updFixture(t)
 	op, err := e.newOp("update", "sonarr", catalog.Settings{}, Root)
 	must(t, err)
-	op.Update = &UpdateRun{Entry: UpdateEntry{Copies: CopyRow{Files: []string{"sonarr.db"}}}, NewRan: true}
+	op.Update = &UpdateRun{Entry: UpdateEntry{Name: "sonarr", Copies: CopyRow{Files: []string{"sonarr.db"}}}, NewRan: true}
 	op.Undo = []Undo{{Kind: "put_back", App: "sonarr"}}
 	if err := e.rollback(context.Background(), op, errors.New("update stopped before copying")); err == nil ||
 		!strings.Contains(err.Error(), "couldn't be verified from the update journal") {
 		t.Fatalf("rollback: %v", err)
 	}
-	stored, ok, err := e.OpByID(op.ID)
-	if err != nil || !ok || stored.Update.UncopiedLeftStopped || !d.container("sonarr").running {
-		t.Fatalf("rollback changed its status or stopped the container: %+v, %v", stored, err)
+	if _, _, err := e.OpByID(op.ID); err == nil {
+		t.Fatal("an empty service list was accepted for recovery")
+	}
+	var stored Op
+	must(t, json.Unmarshal([]byte(read(t, filepath.Join(e.opDir(op.ID), "op.json"))), &stored))
+	if stored.Update == nil || stored.Update.UncopiedLeftStopped || !d.container("sonarr").running {
+		t.Fatalf("rollback changed its status or stopped the container: %+v", stored)
 	}
 }
 
