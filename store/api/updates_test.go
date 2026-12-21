@@ -848,6 +848,8 @@ func TestJournalReadFailuresStayOnServer(t *testing.T) {
 		code         int
 	}{
 		{"GET", "/v1/ops/" + id, nil, 500},
+		{"GET", "/v1/drafts", nil, 500},
+		{"POST", "/v1/remove", Request{App: "bazarr", User: "page-tester"}, 400},
 		{"GET", "/v1/activity", nil, 500},
 		{"POST", "/v1/updates/check", CheckRequest{User: "page-tester"}, 409},
 		{"POST", "/v1/updates/apply", ApplyRequest{Name: "homepage", User: "page-tester"}, 400},

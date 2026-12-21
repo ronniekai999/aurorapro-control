@@ -208,6 +208,7 @@ func (s *Server) guard(rt route) http.HandlerFunc {
 			fail(w, 403, errors.New("only root can do that (aurora-store, on the server)"))
 			return
 		default:
+			w = pageResponse{ResponseWriter: w, stateDir: s.Engine.StateDir}
 			if err := s.Gate.Err(); err != nil {
 				reply(w, 503, apiError{Error: err.Error(), Reason: ReasonPageOff})
 				return
@@ -295,7 +296,20 @@ func draftFail(w http.ResponseWriter, err error) bool {
 
 func (e *Error) Error() string { return e.Message }
 
+// Some actions (including draft review and removal) read the journal
+// indirectly. Keep operator filesystem diagnostics off every page route,
+// including refusals returned by the shared operation starter.
+type pageResponse struct {
+	http.ResponseWriter
+	stateDir string
+}
+
 func reply(w http.ResponseWriter, code int, v any) {
+	if page, ok := w.(pageResponse); ok && page.stateDir != "" {
+		if failure, ok := v.(apiError); ok && strings.Contains(failure.Error, filepath.Clean(page.stateDir)) {
+			v = apiError{Error: "the Store couldn't access its saved state", Reason: failure.Reason}
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
