@@ -183,7 +183,7 @@ func TestAnUpdatesOrApplySettingsOpPage(t *testing.T) {
 			[]string{"Settings applied", "plex runs with its compose settings"}, []string{"Read what's below"}},
 		// Recover brings it up (settings_up): nothing is put back.
 		"apply-settings interrupted, its settings_up to run": {broughtUp, "/apps/plex/ops/" + opApplyPlex,
-			[]string{"Recover brings it up with what its compose files name", "Start the app with its Compose settings", "aurora-store recover"}, []string{"then put back", "Put back, last change first", "settings up"}},
+			[]string{"Recovery will try to start the app with its Compose settings", "Start the app with its Compose settings", "aurora-store recover"}, []string{"then put back", "Put back, last change first", "settings up"}},
 		// A put-back after a refusal (the guard's, Caddy's validate) made
 		// nothing again and restored nothing (PR #51's review).
 		"an update put back by the guard": {guarded, "/apps/sonarr/ops/" + opUpdateSonarr,
@@ -485,10 +485,10 @@ func TestTheBringUpPanelSaysRecoverOnlyWhileRecoverRunsIt(t *testing.T) {
 		wants []string
 		never []string
 	}{
-		"interrupted":                        {false, []string{"Recover brings it up with what its compose files name"}, nil},
-		"rollback_failed":                    {false, []string{"Recover brings it up with what its compose files name"}, nil},
-		"abandoned":                          {false, []string{"Not brought up: nothing more runs on it"}, []string{"Recover brings it up"}},
-		"abandoned, after it was brought up": {true, []string{"Brought up with what its compose files name"}, []string{"Recover brings it up", "Not brought up"}},
+		"interrupted":                        {false, []string{"Recovery will try to start the app with its Compose settings"}, nil},
+		"rollback_failed":                    {false, []string{"Recovery will try to start the app with its Compose settings"}, nil},
+		"abandoned":                          {false, []string{"Not brought up: nothing more runs on it"}, []string{"Recovery will try"}},
+		"abandoned, after it was brought up": {true, []string{"Recovery finished its attempt. Check the log for the result."}, []string{"Recovery will try", "Not brought up"}},
 	} {
 		t.Run(state, func(t *testing.T) {
 			st := entryOp(opApplyPlex, "apply_settings", "plex", strings.TrimSuffix(state, ", after it was brought up"), "apply plex's settings")
@@ -498,4 +498,12 @@ func TestTheBringUpPanelSaysRecoverOnlyWhileRecoverRunsIt(t *testing.T) {
 			mustNotHave(t, state, page, append(c.never, "Put back, last change first", "then put back")...)
 		})
 	}
+}
+
+func TestAbandonedUpdateDoesNotOfferPreviousRecoveryCommands(t *testing.T) {
+	st := entryOp(opUpdateSonarr, "update", "sonarr", "abandoned", "update sonarr")
+	st.Left = []string{"aurora-store recover tries again"}
+	page := text(newHarness(t, entryEngine(st)).do("GET", "/apps/sonarr/ops/"+opUpdateSonarr, "", as(allowed)))
+	mustHave(t, "abandoned", page, "Set aside")
+	mustNotHave(t, "abandoned", page, "Not put back yet", "aurora-store recover")
 }

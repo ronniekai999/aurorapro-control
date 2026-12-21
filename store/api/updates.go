@@ -59,7 +59,8 @@ type CheckRequest struct {
 func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
 	// Root's command line sends no name; anyone else, or a request with no
 	// caller at all, goes through who() and the page's gate (fail closed).
-	if uid, ok := r.Context().Value(callerKey{}).(int); !ok || uid != 0 {
+	uid, ok := r.Context().Value(callerKey{}).(int)
+	if !ok || uid != 0 {
 		var req CheckRequest
 		if err := decode(r, &req); err != nil {
 			fail(w, 400, errors.New("bad request: a check names who asked"))
@@ -69,12 +70,12 @@ func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.beginCheck(w, false)
+	s.beginCheck(w, !ok || uid != 0)
 }
 
-func (s *Server) beginCheck(w http.ResponseWriter, proposer bool) {
+func (s *Server) beginCheck(w http.ResponseWriter, hideDetails bool) {
 	run, started, err := s.Engine.CheckNow()
-	if proposer && err != nil && !errors.Is(err, engine.ErrBusy) {
+	if hideDetails && err != nil && !errors.Is(err, engine.ErrBusy) {
 		var cooldown *engine.ErrCheckSoon
 		if !errors.As(err, &cooldown) {
 			fail(w, 409, errors.New("check unavailable"))

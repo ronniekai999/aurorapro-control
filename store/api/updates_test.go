@@ -831,3 +831,35 @@ func TestAJournaledUpdateWhoseStartWasntToldIsAnsweredWithItsID(t *testing.T) {
 		t.Errorf("told %v, refusal %v", told, err)
 	}
 }
+
+func TestJournalReadFailuresStayOnServer(t *testing.T) {
+	c, e, srv, uid := setupAs(t, nil)
+	srv.Gate.Probe = func(context.Context) error { return nil }
+	const id = "20261207T010203456789123-update-homepage"
+	dir := filepath.Join(e.StateDir, "journal", id, "op.json")
+	// A directory instead of the file produces a diagnostic containing
+	// the full path. Only the operator should receive it.
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+		req          any
+		code         int
+	}{
+		{"GET", "/v1/ops/" + id, nil, 500},
+		{"GET", "/v1/activity", nil, 500},
+		{"POST", "/v1/updates/check", CheckRequest{User: "page-tester"}, 409},
+		{"POST", "/v1/updates/apply", ApplyRequest{Name: "homepage", User: "page-tester"}, 400},
+		{"POST", "/v1/update-all", UpdateAllRequest{Entries: []engine.RunEntry{{Name: "homepage"}}, User: "page-tester"}, 400},
+	} {
+		for _, peer := range []int64{0, pageUID} {
+			uid.Store(peer)
+			err := c.Do(t.Context(), tc.method, tc.path, tc.req, nil)
+			var ae *Error
+			if !errors.As(err, &ae) || ae.Status != tc.code || strings.Contains(ae.Message, e.StateDir) != (peer == 0) {
+				t.Errorf("%s peer %d: %v", tc.path, peer, err)
+			}
+		}
+	}
+}

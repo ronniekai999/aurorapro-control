@@ -267,6 +267,13 @@ func (e *Engine) newOp(kind, app string, s catalog.Settings, by Who, with ...fun
 		}
 		op.ID = fmt.Sprintf("%s-%d", base, i)
 	}
+	// Sync the new directory entries too. Syncing op.json and its
+	// immediate directory alone cannot make the new journal path durable.
+	for _, dir := range []string{e.journalDir(), e.StateDir, filepath.Dir(e.StateDir)} {
+		if err := syncDir(dir); err != nil {
+			return nil, err
+		}
+	}
 	return op, e.save(op)
 }
 
@@ -588,7 +595,7 @@ func (e *Engine) leftDatabase(op *Op) {
 func (e *Engine) Recover(ctx context.Context) []error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx, nil, false)
+	return e.recoverLocked(ctx, RecoverOpts{}, false)
 }
 
 // RecoverAtStart is Recover as the engine runs it once at start, before it
@@ -603,7 +610,7 @@ func (e *Engine) Recover(ctx context.Context) []error {
 func (e *Engine) RecoverAtStart(ctx context.Context) []error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.recoverLocked(ctx, nil, true)
+	return e.recoverLocked(ctx, RecoverOpts{}, true)
 }
 
 // RecoverNow is Recover for a request: it doesn't wait behind a running op.
@@ -634,12 +641,7 @@ func (e *Engine) RecoverWith(ctx context.Context, o RecoverOpts) []error {
 	if o.Started != nil {
 		o.Started()
 	}
-	if o.RestoreAgain != "" {
-		if err := e.markRestoreAgain(o.RestoreAgain); err != nil {
-			return []error{err}
-		}
-	}
-	return e.recoverLocked(ctx, o.Op, false)
+	return e.recoverLocked(ctx, o, false)
 }
 
 // RecoverRestoreAgain is aurora-store recover --restore-again <op>: the
@@ -652,27 +654,33 @@ func (e *Engine) RecoverRestoreAgain(ctx context.Context, id string) []error {
 
 // markRestoreAgain clears an update op's restored record (called with mu
 // held), so its put-back's next pass restores every container.
-func (e *Engine) markRestoreAgain(id string) error {
-	op, ok, err := e.OpByID(id)
-	switch {
-	case err != nil:
-		return err
-	case !ok:
-		return fmt.Errorf("no operation %s", clipID(id))
-	case op.Update == nil || !op.Update.CopiesComplete:
-		return fmt.Errorf("operation %s is no update with copies to restore", op.ID)
-	case op.State != "running" && op.State != "rollback_failed":
-		return fmt.Errorf("operation %s ended (%s); there's nothing to put back", op.ID, op.State)
+func (e *Engine) markRestoreAgain(id string, ops []*Op, newest map[string]string) error {
+	for _, op := range ops {
+		if op.ID != id {
+			continue
+		}
+		switch {
+		case op.Kind != "update" || op.Update == nil || !op.Update.CopiesComplete:
+			return fmt.Errorf("operation %s is no update with copies to restore", op.ID)
+		case op.State != "running" && op.State != "rollback_failed":
+			return fmt.Errorf("operation %s ended (%s); there's nothing to put back", op.ID, op.State)
+		case newest[op.App] != id:
+			return fmt.Errorf("a newer operation for %s came after %s, so its copies won't be restored", op.App, id)
+		case len(op.Undo) != 1 || op.Undo[0].Kind != "put_back" || op.Undo[0].Done:
+			return fmt.Errorf("operation %s has no pending put-back", id)
+		}
+		op.Update.Restored = nil
+		if err := e.save(op); err != nil {
+			return err
+		}
+		e.logf(op.ID, "→ asked to restore its copies again")
+		return nil
 	}
-	op.Update.Restored = nil
-	if err := e.save(&op); err != nil {
-		return err
-	}
-	e.logf(op.ID, "→ asked to restore its copies again")
-	return nil
+	return fmt.Errorf("no operation %s", clipID(id))
 }
 
-func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool), atStart bool) []error {
+func (e *Engine) recoverLocked(ctx context.Context, o RecoverOpts, atStart bool) []error {
+	hook := o.Op
 	e.recovering = true
 	defer func() { e.recovering = false }()
 	// First, the ending this engine couldn't save: the engine knows how that
@@ -692,12 +700,17 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 		}
 		return []error{err}
 	}
-	if e.Gate != nil {
-		defer e.Gate.SetJournalReadable(true)
-	}
 	newest := map[string]string{}
 	for _, op := range ops {
 		newest[op.App] = op.ID // ops are oldest first
+	}
+	// Only edit the fresh disk record after saving any in-memory ending
+	// and checking the whole journal. OpByID can share an unsaved update
+	// with concurrent readers and adds a display-only warning.
+	if o.RestoreAgain != "" {
+		if err := e.markRestoreAgain(o.RestoreAgain, ops, newest); err != nil {
+			return []error{err}
+		}
 	}
 	var errs []error
 	for _, op := range ops {
@@ -740,6 +753,16 @@ func (e *Engine) recoverLocked(ctx context.Context, hook func(id string, on bool
 		if err != nil && (op.State != "rolled_back" || e.unsavedIs(op.ID)) {
 			errs = append(errs, err)
 		}
+		if e.unsavedIs(op.ID) {
+			// There is only one slot for an ending the journal couldn't
+			// save. Preserve it and leave later ops and runs for the retry.
+			return errs
+		}
+	}
+	if e.Gate != nil {
+		// A rejected restore request or a failed journal save above may
+		// have left a pending Tinyauth operation unexamined.
+		e.Gate.SetJournalReadable(true)
 	}
 	// An Update all run a crash or a stop cut short (step 1.4): stopped,
 	// each entry's outcome read from its op as it's left now.
@@ -763,16 +786,12 @@ func (e *Engine) ops() ([]*Op, error) {
 		if !d.IsDir() {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(e.journalDir(), d.Name(), "op.json"))
-		if os.IsNotExist(err) {
-			continue // an op folder whose record was never written has nothing to undo
-		}
+		op, ok, err := e.readOp(d.Name())
 		if err != nil {
 			return nil, fmt.Errorf("journal %s: %w", d.Name(), err)
 		}
-		var op Op
-		if err := json.Unmarshal(b, &op); err != nil {
-			return nil, fmt.Errorf("journal %s: %v", d.Name(), err)
+		if !ok {
+			continue // an op folder whose record was never written has nothing to undo
 		}
 		out = append(out, &op)
 	}
@@ -876,7 +895,80 @@ func (e *Engine) readOp(id string) (Op, bool, error) {
 		return Op{}, false, err
 	}
 	var op Op
-	return op, true, json.Unmarshal(b, &op)
+	if err := json.Unmarshal(b, &op); err != nil {
+		return Op{}, false, err
+	}
+	// Recovery writes to the recorded ID. Never let a misplaced or
+	// incomplete record redirect a save or silently count as finished.
+	if op.ID != id || op.App == "" || op.Kind == "" {
+		return Op{}, false, errors.New("the operation's identity is missing or doesn't match its journal folder")
+	}
+	switch op.State {
+	case "running", "rollback_failed":
+		if err := op.checkRecovery(); err != nil {
+			return Op{}, false, err
+		}
+	case "rolled_back", "done", "abandoned":
+	default:
+		return Op{}, false, errors.New("the journal has no recognized operation state")
+	}
+	return op, true, nil
+}
+
+// checkRecovery distinguishes a crash before the first action from an
+// incomplete record that would otherwise skip recovery or act on another app.
+// Older records can lack optional project and caller information.
+func (op *Op) checkRecovery() error {
+	oneUndo := func(kind string) bool {
+		return len(op.Undo) == 1 && op.Undo[0].Kind == kind && op.Undo[0].App == op.App
+	}
+	switch op.Kind {
+	case "update":
+		if op.Apply != nil || (len(op.Undo) != 0 && (!oneUndo("put_back") || op.Update == nil)) {
+			return errors.New("inconsistent update recovery record")
+		}
+		if u := op.Update; u != nil {
+			if u.Entry.Name != op.App {
+				return errors.New("the update entry doesn't match the operation")
+			}
+			// A restore saves all services together. A partial record
+			// would let restoreCopies skip a service that never finished.
+			if u.Restored != nil {
+				if !u.CopiesComplete || len(u.Restored) != len(u.Entry.Services) {
+					return errors.New("incomplete restore record")
+				}
+				for _, svc := range u.Entry.Services {
+					if _, ok := u.Restored[svc]; !ok {
+						return errors.New("incomplete restore record")
+					}
+				}
+			}
+			if (u.Phase == phaseRecreating || u.Phase == phaseProbing) && !u.Entry.Copies.empty() && !u.CopiesComplete {
+				return errors.New("the update advanced without a complete backup")
+			}
+			switch u.Phase {
+			case "":
+			case phaseTagged, phaseStopping, phaseCopying, phaseRecreating, phaseProbing:
+				if !oneUndo("put_back") || len(u.Entry.Services) == 0 {
+					return errors.New("the update is missing its put-back or services")
+				}
+			default:
+				return errors.New("unknown update phase")
+			}
+		}
+	case "apply_settings":
+		if op.Update != nil || (op.Apply == nil && len(op.Undo) != 0) ||
+			(op.Apply != nil && (op.Apply.Entry.Name != op.App || len(op.Apply.Entry.Services) == 0 || !oneUndo("settings_up"))) {
+			return errors.New("inconsistent settings recovery record")
+		}
+	case "install", "remove", "tilekey":
+		if op.Update != nil || op.Apply != nil {
+			return errors.New("unexpected update or settings record")
+		}
+	default:
+		return errors.New("unknown operation kind")
+	}
+	return nil
 }
 
 // writeAtomic writes a file through a temporary file in the same folder.

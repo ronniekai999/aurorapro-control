@@ -302,6 +302,11 @@ func (p *Page) formCheck(w http.ResponseWriter, r *http.Request, name string) st
 		return "fetch-site"
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	// PostFormValue discards parsing errors and caches partial results.
+	// An incomplete Update all request must never submit a partial list.
+	if strings.HasPrefix(r.URL.Path, "/updates/") && r.ParseForm() != nil {
+		return "invalid-update"
+	}
 	tok := r.Header.Get("X-Store-Token")
 	if tok == "" {
 		tok = r.PostFormValue("token")
@@ -647,6 +652,8 @@ func (p *Page) refuse(w http.ResponseWriter, why, name string) {
 	case "origin", "fetch-site":
 		v = refusal{Title: "That form didn't come from the Store",
 			Message: "The Store page only takes forms sent from its own pages. Nothing was changed.", Back: true}
+	case "invalid-update":
+		v = refusal{Title: "Invalid update request", Message: "Reload the Updates tab and choose the apps again.", Back: true}
 	case "token":
 		v = refusal{Title: "That form is out of date",
 			Message: "Its token is missing, or more than a day old. Nothing was changed: go back to the Store, reload the page and try again.", Back: true}

@@ -419,3 +419,60 @@ func TestAMalformedUpdateFormNeverReachesTheEngine(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateRoutesKeepDiagnosticDetailsPrivate(t *testing.T) {
+	const secret = "PRIVATE_FILE_NAME"
+	form := url.Values{"token": {Token(testKey, allowed, noon)}, "entry": {"bazarr"}, "running": {oldImage}, "candidate": {newImage}}.Encode()
+	run := "/updates/runs/" + testUpdateRun
+	for _, tc := range []struct {
+		method, path string
+		err          error
+		code         int
+		want         string
+	}{
+		{"GET", updatesPath, fmt.Errorf("dial %s", secret), 503, "Updates are unavailable"},
+		{"GET", run, &api.Error{Status: 500, Message: secret}, 503, "Updates are unavailable"},
+		{"GET", run + "/status", fmt.Errorf("read %s", secret), 503, "status is unavailable"},
+		{"GET", "/updates/check/status", fmt.Errorf("read %s", secret), 503, "status is unavailable"},
+		{"POST", "/updates/check", &api.Error{Status: 409, Message: secret}, 409, "The update check couldn't start"},
+		{"POST", "/updates/apply", &api.Error{Status: 503, Reason: api.ReasonPageOff, Message: secret}, 503, "switched off"},
+		{"POST", "/updates/apply-all", &api.Error{Status: 400, Message: secret}, 400, "Update all didn't start"},
+		{"POST", "/updates/apply-all", fmt.Errorf("timeout %s", secret), 503, "Update all may have started"},
+	} {
+		eng := &fakeEngine{stepErr: tc.err, err: tc.err, updates: engine.Updates{Runs: []engine.Run{{ID: testUpdateRun}}}}
+		h := newHarness(t, eng)
+		w := h.do(tc.method, tc.path, form, as(allowed), "Origin: "+origin)
+		if w.Code != tc.code || !strings.Contains(text(w), tc.want) || strings.Contains(text(w)+strings.Join(h.logs, " "), secret) {
+			t.Errorf("%s: %d %s %q", tc.path, w.Code, text(w), h.logs)
+		}
+	}
+}
+
+func TestUpdateRoutesRejectWrongIdentifiersAndPartialForms(t *testing.T) {
+	form := url.Values{"token": {Token(testKey, allowed, noon)}, "entry": {"bazarr"}, "running": {oldImage}, "candidate": {newImage}}.Encode()
+	eng := &fakeEngine{opID: opUpdateSonarr, updateID: testUpdateRun}
+	h := newHarness(t, eng)
+	for _, path := range []string{"/updates/apply", "/updates/apply-all", "/updates/check"} {
+		w := h.do("POST", path, form+"&entry=%zz", as(allowed), "Origin: "+origin)
+		if w.Code != 403 || len(eng.sentNow()) != 0 {
+			t.Fatalf("malformed form triggered %s: %d", path, w.Code)
+		}
+	}
+	for _, id := range []string{opUpdateSonarr, strings.Replace(opUpdateBazarr, "-update-", "-remove-", 1)} {
+		eng.opID = id
+		w := h.do("POST", "/updates/apply", form, as(allowed), "Origin: "+origin)
+		if w.Code != 503 || w.Header().Get("Location") != "" || !strings.Contains(text(w), "may have started") {
+			t.Errorf("redirected to unrelated operation %q: %d", id, w.Code)
+		}
+	}
+	if link := updateOpLink("bazarr", opUpdateBazarr+"-2"); link != "/apps/bazarr/ops/"+opUpdateBazarr+"-2" {
+		t.Errorf("collision suffix lost: %q", link)
+	}
+	for _, suffix := range []string{"", "/status"} {
+		eng.runReads = []engine.Run{{ID: testUpdateRun + "-2", State: engine.RunRunning}}
+		w := h.do("GET", "/updates/runs/"+testUpdateRun+suffix, "", as(allowed))
+		if w.Code != 503 || strings.Contains(text(w), testUpdateRun+"-2") {
+			t.Errorf("displayed a different run: %d %s", w.Code, text(w))
+		}
+	}
+}

@@ -680,6 +680,14 @@ func (s *Server) pageMayChange(w http.ResponseWriter, r *http.Request, by engine
 	return true
 }
 
+// A journal read failure can include server paths and file contents.
+func journalFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if uid, ok := r.Context().Value(callerKey{}).(int); !ok || uid != 0 {
+		err = errors.New("the operation journal couldn't be read")
+	}
+	fail(w, 500, err)
+}
+
 func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 	if id := r.PathValue("id"); engine.IsRunID(id) {
 		// An Update all run (step 1.4): its record, from the update list.
@@ -701,7 +709,7 @@ func (s *Server) op(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		fail(w, 500, err)
+		journalFailure(w, r, err)
 		return
 	}
 	if !ok {
@@ -910,7 +918,7 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if err != nil {
-		fail(w, 500, err)
+		journalFailure(w, r, err)
 		return
 	}
 	if ops == nil {
