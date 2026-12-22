@@ -8,6 +8,7 @@ code is in the lumi repo, and here it brought
 `store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
 `plans/pending/container-updates.md` (planned Dec 5; Phase 1 deployed Dec 8, 22:46 Indianapolis;
+the Store's programs through #68 are live since Dec 21;
 Phase 3's tools are in the lumi repo);
 LinuxServer's desktop apps as drafts: `plans/archive/desktop-drafts.md` (done: deployed
 Dec 6, Firefox and Chrome run and undone; step 2.1 is in the lumi repo; its follow-ups
@@ -47,9 +48,12 @@ entries stay outside this interface.
   Indianapolis (Dec 9, 03:46 UTC; the engine unit's last start), from `main` at #56's
   merge (the archive's commit; 28389f0, after the final
   #51 and #54 safety follow-ups), with one backup of the programs (`.bak-u14`) and one
-  runbook (`docs/container-updates-deploy.md`, whose section 9, the plumbing entries'
-  first updates, hasn't run yet). Step 2.1 (#58, the Updates tab) merged after it and
-  ships with the next deploy of the Store's programs.
+  runbook (`docs/container-updates-deploy.md`, whose section 9 is the plumbing entries'
+  first updates). Steps 2.1 (#58, the Updates tab), 2.2 (#68, the tile's count) and 3.1
+  (#67, the proposer's update routes), with #60 and the fixes between, are live:
+  2.2 since #68's deploy (Dec 21; the `server/` section has the record), the rest by then
+  at the latest. Phase 4's checks by hand on the server (ClickUp's 4.2, the Updates tab
+  and the card in a browser, and 4.3, Lumi's approvals) aren't recorded yet.
 - Each of Caddy, Tinyauth and wg-easy requires its own successful first update
   from the server as root (`aurora-store updates apply <name>`, runbook section 9).
   The engine checks the journal under the operation lock. Only an individual
@@ -58,16 +62,17 @@ entries stay outside this interface.
   updates and retries before starting an op and skips the entry in Update all
   even for root. The Updates tab explains the restriction and leaves the entry
   out of its bulk form. Lumi always excludes these three.
-  On older builds without the guard, keep those first updates out of Update all
-  and the page by hand. Caddy's and Tinyauth's
-  first updates wait for #60's deploy, which fixes Tinyauth's health path: Phase 1's
-  engine asks v3's `/api/healthcheck`, which the live v5.2.0 answered 404 at step 0.6's
-  probe on Dec 10 (UTC, as every Dec 10 here), so by its code it refuses both before
-  anything changes. Hold Caddy's and Tinyauth's apply-settings until then too (the
-  runbook's section 11.1): Tinyauth's has no probe first and would keep the Store page
-  closed through its 10-minute wait, and Caddy's guard checks stop at that 404, so
-  nothing would check that its sites still ask for Tinyauth's login. Tinyauth and
-  wg-easy have no candidate yet.
+  The guard is live since #68's deploy (Dec 21). On a build without it (after a rollback
+  to #67's, say), keep those first updates out of Update all and the page by hand.
+  Which of the three still need theirs isn't recorded: `control-68.sh verify` names them
+  on the server, and so does the Updates tab for one with a candidate.
+  Tinyauth's health path is fixed on the live engine too (#60: `/api/healthz`). An engine
+  from before #60 (Phase 1's and older) asks v3's `/api/healthcheck`, which v5.2.0
+  answered 404 on Dec 10 (UTC, as every Dec 10 here): after a rollback to one, hold
+  Caddy's and Tinyauth's updates (it refuses both before anything changes) and their
+  apply-settings (the runbook's section 11.1): Tinyauth's has no probe first and would
+  keep the Store page closed through its 10-minute wait, and Caddy's guard checks stop at
+  that 404, so nothing would check that its sites still ask for Tinyauth's login.
 - The repo's test scripts (`tests/*.sh`) run in CI or a throwaway container, never on
   the live server: `stack-store.sh` reaches the live engine there (its fake
   `aurora-store` is removed mid-test), and `stack-cards.sh` waits on a hidden Plex
@@ -205,10 +210,11 @@ entries stay outside this interface.
   all (on its own lifetime and bound;
   only a check that found local users only lets it run): an OAuth or LDAP setting, a
   config file, or no answer from Docker means 503 `page_off` for the page. Each op
-  records who started it (`engine.Who`): root, or the page with the Tinyauth name it
-  passed (1 to 64 letters, digits and `._@-`, refused otherwise), for the record only.
+  records who started it (`engine.Who`): root, the page with the Tinyauth name it
+  passed (1 to 64 letters, digits and `._@-`, refused otherwise), or, from container
+  updates 3.1, Lumi with its owner's Discord id and the approval's id, for the record only.
   No log line carries that name, and no page shows it (the Activity tab says only "Store
-  page" or "Command line"); `aurora-store status <op>` on the server is the one place
+  page", "Command line" or "Lumi"); `aurora-store status <op>` on the server is the one place
   it's shown. The name a Discard passes is kept in the draft's file alone
   (`discarded_by`, root's 0600), shown nowhere: no listing, page or log line has it.
 - The proposer's socket (Store drafts, step 1.5; D3), for Lumi's mcp-store:
@@ -219,11 +225,17 @@ entries stay outside this interface.
   it only when the `aurora-store-propose` user and group are there (install.sh makes
   them: a system user in its own group alone, and nobody else in that group) and the
   folder is tmpfiles' own (not a link, root's and that group's, 0750). It answers that
-  user's uid alone, never root (which has the main socket) or 65532, and five routes on
-  a positive list: the catalog (its App IDs and the names a draft can't take, none of
-  its text), what's installed (App IDs only), propose (recorded as Lumi's) and the
-  drafts list, plus the cached update list (app ID, state and time of the last
-  check only). Update checks and execution use the main socket. Every other route of the main socket,
+  user's uid alone, never root (which has the main socket) or 65532, and nine routes on
+  a positive list (`ProposeRoutes`): the catalog (its App IDs and the names a draft can't
+  take, none of its text), what's installed (App IDs only), propose (recorded as Lumi's)
+  and the drafts list; the cached update list (app IDs and states, the last check's
+  time, when another may be asked for, and whether one is running or was partial); and,
+  from container updates 3.1 (`docs/lumi-updates.md`), a check, a preview, an apply of one
+  entry, which needs the owner's signed approval and root's
+  policy file (`/var/lib/aurora-store/lumi-updates.json`; without it every apply is
+  refused, and whether the server has one isn't recorded), and a lookup of an approval's
+  op. No batch, and no preview
+  or apply of Caddy, Tinyauth or wg-easy. Every other route of the main socket,
   and any other path or method, is refused there (`OPTIONS *` too). A HEAD of its four GET routes is answered as the GET,
   without the body. It has read and write timeouts and takes at most 4 connections at once
   (each connection's caller is still read with `SO_PEERCRED` through that cap; a failed
@@ -351,7 +363,8 @@ entries stay outside this interface.
 - Container updates (`plans/pending/container-updates.md`), from step 1.1: the update
   check (nightly at 03:17 in Indianapolis, or `aurora-store updates check` or, from
   step 2.1, the Updates tab's Check now, over `POST /v1/updates/check`, at most every
-  15 minutes) changes no container. It holds the
+  15 minutes, or, from 3.1, Lumi's over the proposer's socket) changes no container. It
+  holds the
   engine's one-op lock while it runs, so an install, review, remove, discard, tile key,
   recover or abandon asked meanwhile answers busy (with nothing in Activity: a check isn't
   an op), and it doesn't
@@ -446,7 +459,8 @@ entries stay outside this interface.
   Updates tab).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
   by root (`aurora-store updates apply <name>`) or, from step 2.1, the page's Updates tab,
-  over `POST /v1/updates/apply`, with the running image and candidate ids the caller read
+  over `POST /v1/updates/apply` (or, from 3.1, Lumi's signed approval over the proposer's
+  socket: `docs/lumi-updates.md`), with the running image and candidate ids the caller read
   from the update list. Caddy, Tinyauth, wg-easy
   and the monitoring entries update from step 1.3, with the probes below. Rule 4.1's
   checks (no container name or image reference Docker could read as the start of an id,
@@ -652,8 +666,8 @@ entries stay outside this interface.
   back on its own (`Op.Run` names its run). A run isn't journaled: its record (`{id,
   kind, state: running|done|stopped, started, ended, entries: [{entry, op, outcome,
   reason}]}`) is in `updates.json`'s `runs`, kept a week after it ends as its ops'
-  copies are, and `GET /v1/ops/{run id}` answers it on the main socket (not yet the
-  proposer's: Lumi starts no run before step 3.1). Its list is refused, nothing recorded,
+  copies are, and `GET /v1/ops/{run id}` answers it on the main socket (not the
+  proposer's: Lumi starts no run). Its list is refused, nothing recorded,
   unless each name has an App ID's shape (`catalog.ValidID`, as every entry's name has:
   a test pins it) and there are at most 64, so what its record keeps of the caller's
   text is bounded (a name off the list is recorded `skipped`). It holds the engine's one-op lock from
@@ -747,7 +761,7 @@ entries stay outside this interface.
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed; no draft an older engine installed was
   still installed at desktop drafts 3.2's deploy (Dec 6) or since, and every draft the
-  live engine (container updates' Phase 1's, Dec 8, as 3.2's before it) installs gets the
+  live engine (#68's, Dec 21, as those since 3.2's before it) installs gets the
   check and the frame rule. Chrome's
   logged-in desktop page answered `SAMEORIGIN` with no `Content-Security-Policy` (Dec 7;
   Firefox's wasn't looked at).
@@ -827,7 +841,8 @@ entries stay outside this interface.
   Bazarr (the Store app, 22:49) and Prowlarr (the media app, 22:58) updated from the
   command line, both `done`, and its first nightly check ran on its own at 03:17
   Indianapolis on Dec 9; the plumbing entries' first updates (the runbook's section 9)
-  haven't run yet. The deploy's outputs (steps 0 to 7) weren't sent back: what's known
+  hadn't run when this was written (Dec 10). The deploy's
+  outputs (steps 0 to 7) weren't sent back: what's known
   was read back on the server on Dec 10 (the archive's commit, the engine's start, the
   activity, the list's header, Caddy reading `update`, the candidates and rollback tags,
   `/root/u14-backup`'s six entries and the `.bak-u14` copies, and that the page has no
@@ -842,7 +857,30 @@ entries stay outside this interface.
   they run again before section 8's or 9's next update, with the `docs/nosuid-mounts.md`
   check and a look at Homepage's tile and Uptime Kuma. Lumi was at its master #81
   (c90de56) when Ronnie checked it on the server; this deploy doesn't change Lumi, and
-  when it reached #81 isn't recorded here. The live
+  when it reached #81 isn't recorded here. Dec 21, between 21:04 and 21:21 Indianapolis
+  (Dec 22, 02:04 to 02:21 UTC; inferred from when the script was sent and when Ronnie
+  answered): #68's deploy, from `main` at its merge (49d52c0), over an
+  engine no older than #67's, with a script made for it (`control-68.sh`, not in
+  this repo): the engine and page. install.sh also adds the Updates field to the Store's
+  card, but only warns when it has to leave that file alone, and the script doesn't check
+  that, so whether the
+  card has it isn't recorded. The programs carry
+  every program change since Phase 1's deploy (#58, #60, #64, #65, #67, #68); when the
+  earlier ones first reached the server isn't recorded here, nor are the dashboard's own
+  deploys (#61, #63, #66 and #68's part of it, by `deploy/dashboard/install.sh`).
+  Ronnie sent back the script's last line alone (`ALL GOOD. PR 68 is
+  live.`), which it prints only when none of its checks fails: the programs are #68's
+  (by their sha256, or by words only they have), the three units are active, and the running
+  engine and page are those programs, nothing is open, the engine reported no recovery
+  problem at its start
+  (if its log for that start was found; the script only notes it when it wasn't), the page
+  refuses a
+  request with no login and Caddy asks for one, the tile's public count is the saved
+  list's, the proposer reads the list, `mcp-store check` passes (if that container
+  runs), and Tinyauth answers. Its other lines (the count, which plumbing entries still
+  need their first update, any note), the card in Homepage and the Updates tab in a
+  browser aren't recorded. `stack`, the units and the page's route are the same in #67's
+  and #68's source. The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
   the stack's README and `docker-compose.override.yml` stay on the server only.
 - `server/caddy-apps/` holds the live route files that aren't the Store's: `plex.caddy`
@@ -981,10 +1019,26 @@ entries stay outside this interface.
     rollback can't run now. Container updates' Phase 1 deploy (Dec 8) copied desktop
     drafts 3.2's programs to `.bak-u14`, with their sha256s, the source, `install.sh` and
     `updates.json` it replaced in `/root/u14-backup` (six entries on Dec 10; what each is,
-    is the runbook's): those are the one rollback to desktop
-    drafts 3.2's engine and page (`docs/container-updates-deploy.md`, "Rollback"), kept
-    until the next deploy of the Store's programs, which takes its own first. That
-    engine can't put an update back or finish an apply-settings: run no rollback while
+    is the runbook's): those were the one rollback to desktop
+    drafts 3.2's engine and page (`docs/container-updates-deploy.md`, "Rollback"), and
+    whether they're still on the server isn't recorded, nor what the deploys between it
+    and #68's kept. The current rollback is #68's (Dec 21): `bash control-68.sh rollback`,
+    as root from where the script was saved, puts back the programs, units and Store
+    source it replaced from `/root/control-68/backup`. Keep the script and all of
+    `/root/control-68` until the next deploy of the Store's programs, which takes its own
+    backup first, then
+    remove them together: the backup has a copy of the page's settings, with the
+    forms' key (never print it).
+    It refuses while an op is open, an Update all run is running, the journal can't be
+    read, or the live programs aren't the ones it installed. It
+    leaves `stack`, the route and the tile as they are. Behind it, #67's engine lacks the
+    first-update guard (keep Caddy, Tinyauth and wg-easy out of Update all and the page's
+    Update and Try again), #68's checks of the journal, backups and restore folders
+    before a recovery and its refusal of a `--restore-again` under a newer op (so leave
+    any update that can wait), its extra Store page holds around unfinished Tinyauth ops,
+    and its hiding of server paths in the page's errors; and the card's Updates field, if
+    it has one, has no number. Desktop drafts
+    3.2's engine can't put an update back or finish an apply-settings: run no rollback while
     an `update` op is running or `rollback_failed`, an `apply_settings` op is running,
     or an Update all run is open (check with the runbook's `store_idle`, defined in its
     step 0.1: `aurora-store activity` can't show a run, which has no line there). Behind

@@ -1116,7 +1116,7 @@ engine can't put one back), then roll back as CLAUDE.md says.
 ## CLAUDE.md, as the steps change it
 
 Each step's PR updates the invariants it changes: what the page may ask and its routes (2.1);
-the proposer's positive list, now ten routes, and what it can change (3.1); `Who` (`lumi`);
+the proposer's positive list (nine routes as built: `docs/lumi-updates.md`), and what it can change (3.1); `Who` (`lumi`);
 the tile's counts (2.2); Activity; "On the server the engine writes only" (it now also pulls
 and tags images, stops and recreates the listed containers in their projects, restores
 database files with their owners and modes in the listed apps' settings folders, makes and
@@ -1178,7 +1178,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | An entry's op page before the Updates tab | Found from the op itself (its kind and entry), not the engine's update list (implementer's choice, Dec 8) | `GET /v1/updates` is root's until step 2.1, so the page can't read the list |
 | Update all's outcomes beyond the four | `not put back` for an update that ended `rollback_failed`, `left for recover` for one the engine stopped during (its next start puts it back), beside `done`, `put back`, `skipped` and `not reached` (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Neither is put back yet, and each needs its own next step |
 | An update whose end the journal couldn't record, in a run | The run stops there, the entry `done` with that reason, and recover records the end rather than putting it back; each entry also starts only when `ready()` lets a lone Update start (implementer's choice, Dec 8, from PR #55's review; for Ronnie's sign-off: it changes 1.4's criteria) | Going on would start updates with the journal broken, and a second unrecorded end would replace the first, so recover would put a finished update back |
-| A run on the proposer's socket | `GET /v1/ops/{run id}` answers on the main socket from 1.4, on the proposer's from step 3.1, when Lumi can start a run (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Lumi has no run to read before then, and the proposer's socket gains no route without a use |
+| A run on the proposer's socket | `GET /v1/ops/{run id}` answers on the main socket from 1.4, on the proposer's only once Lumi can start a run, which 3.1 as built can't (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Lumi has no run to read before then, and the proposer's socket gains no route without a use |
 | The page's `opIDRE` and a run's id | `opIDRE` never takes a run's id: an app's op page answers one 404. Step 2.1's run view has its own route, `/updates/runs/<run id>` (implementer's choice, Dec 8 and 9; for Ronnie's sign-off: it changes 1.4's criteria) | A run has no app, and no page shows one before the Updates tab |
 | The nightly check during a run | Skipped, and once the run ends the list's note says the night's check was skipped (implementer's choice, Dec 8) | The run holds the lock; the next night's check reads what the run left |
 | Update all from the command line | Sends only the entries reading `update`, and names the `failed last time` ones it leaves out (implementer's choice, Dec 8; for Ronnie's sign-off: 1.4's criteria say the command line passes the list it reads, `failed last time` listed as skipped) | The engine would skip the rest anyway; the run's record lists what it was asked |
@@ -1208,8 +1208,10 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
   `/api/healthz` (Tinyauth's from v4 on, per its v3 to v4 guide); `/api/healthcheck`,
   which Tinyauth's API reference still listed on Dec 10, answered 404 on the live v5.2.0
   in Phase 1's step 0.6 probe before section 9.1, holding Caddy's and Tinyauth's first
-  updates until the fix's deploy (`docs/container-updates-u21-deploy.md`).
-- Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
+  updates until the fix's deploy (#60; live since #68's deploy, Dec 21, at the latest).
+- Step 2.2: the card's field label is `Updates` (#68). How Homepage's `customapi` shows a
+  third number is still to be looked at in a browser (ClickUp's 4.2, the live checks of
+  the Updates tab and the card).
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
 - Step 1.3, how Caddy's validate tells a refused config from compose's own errors:
   answered by Ronnie, Dec 8 (the decision log's row).
@@ -1234,8 +1236,8 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 1.2c the deployed page names the new ops | merged (#51, Dec 8); deployed Dec 8 |
 | 1.3 plumbing and monitoring | merged (#54, Dec 8); deployed Dec 8 |
 | 1.4 update all | merged (#55, Dec 8); deployed Dec 8 |
-| 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); ships with the next deploy of the Store's programs |
-| 2.2 tile count | Implemented locally. Live page and tile verification remains in 4.2. |
-| 3.1 proposer routes | planned |
-| 3.2 Lumi's tools and card | planned (Lumi has a read-only `store.updates`, reading the cached list, since Lumi #80, offered only with `experience.admin_assist` on; whether the server's `lumi.yaml` turns it on isn't recorded) |
-| Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0 (the engine unit's start and the archive's commit): Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come, Caddy's and Tinyauth's after Tinyauth's health path fix (#60) is deployed. The Updates tab's and Lumi's deploys planned |
+| 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); live (#68's deploy, Dec 21, at the latest) |
+| 2.2 tile count | merged (#68, Dec 21); deployed Dec 21, the public count matching the saved list. The card in a browser remains in ClickUp's 4.2. |
+| 3.1 proposer routes | merged (#67, Dec 17) as `docs/lumi-updates.md` has them; live (#68's deploy, Dec 21, at the latest) |
+| 3.2 Lumi's tools and card | merged (Lumi #97, Dec 17); its approvals on the server remain in ClickUp's 4.3 (before it, Lumi had a read-only `store.updates`, reading the cached list, since Lumi #80, offered only with `experience.admin_assist` on; whether the server's `lumi.yaml` turns it on isn't recorded) |
+| Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0 (the engine unit's start and the archive's commit): Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) not recorded yet. #68's merge (49d52c0) deployed Dec 21, between 21:04 and 21:21 Indianapolis (inferred), with every change to the Store's programs since Phase 1 (CLAUDE.md's `server/` section). ClickUp's 4.2 (the Updates tab and card, live) and 4.3 (Lumi's approvals, live) to come |
