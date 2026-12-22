@@ -236,14 +236,16 @@ entries stay outside this interface.
   refused, and whether the server has one isn't recorded), and a lookup of an approval's
   op. No batch, and no preview
   or apply of Caddy, Tinyauth or wg-easy. Whatever the proposer sends, an apply without a
-  genuine, fresh, unused approval, and a check asked too soon or while an op isn't
-  finished, is refused before the engine's one-op lock is taken (and checked again under
-  it): held in a loop, that lock would answer root and the page "busy". Lumi's checks also
-  wait 15 minutes after one of its own that failed at its first reads (a person's needn't).
+  genuine, fresh, unused approval, or with one that can't start (an op not finished, the
+  day's two), and a check asked too soon, are refused before the engine's one-op lock is
+  taken (and everything is checked again under it): held in a loop, that lock would answer
+  root and the page "busy". Lumi's checks also wait 15 minutes from the end of its own
+  last one, even one that failed at its first reads (a person's needn't).
   The policy file counts only as a plain file of root's, not a link, with no permission for
   group or others and at most 4 KiB. A genuine approval refused before anything changed is
-  in the engine's log once, with the reason, never with the owner's id or the approval's;
-  a request without one isn't logged. Every other route of the main socket,
+  in the engine's log once (twice if it was busy first), with the reason, never with the
+  owner's id or the approval's; one the engine can't tell from a forged one (the list or
+  the policy changed since its card), or used already, isn't logged. Every other route of the main socket,
   and any other path or method, is refused there (`OPTIONS *` too). A HEAD of its four GET routes is answered as the GET,
   without the body. It has read and write timeouts and takes at most 4 connections at once
   (each connection's caller is still read with `SO_PEERCRED` through that cap; a failed

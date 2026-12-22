@@ -743,6 +743,22 @@ func TestLumiApprovalIsCheckedAgainUnderTheLock(t *testing.T) {
 			},
 			func() error { return e.writeUpdates(u) },
 		},
+		"its day's two started": {
+			func() error {
+				for i := range 2 {
+					op, err := e.newOp("update", "homepage", catalog.Settings{}, Who{Via: "lumi", UID: 991, Name: lumiTestOwner, Approval: fmt.Sprintf("%012x", i)})
+					if err != nil {
+						return err
+					}
+					op.State = "done"
+					if err := e.save(op); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+			func() error { return os.RemoveAll(e.journalDir()) },
+		},
 		"its minute over": {
 			func() error { e.Now = func() time.Time { return now.Add(2 * time.Minute) }; return nil },
 			func() error { e.Now = func() time.Time { return now }; return nil },
@@ -772,4 +788,194 @@ func TestLumiApprovalIsCheckedAgainUnderTheLock(t *testing.T) {
 		})
 	}
 	neverChanged(t, d)
+}
+
+// A genuine approval that can't start anything is refused before the lock too:
+// unspent, it could be sent again and again for its minute, just when root
+// needs recover.
+func TestLumiRefusedApprovalNeverTakesTheLock(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
+	locked := func() error {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_, err := e.LumiUpdate(t.Context(), req, 991, nil)
+		return err
+	}
+	op, err := e.newOp("remove", "bazarr", catalog.Settings{}, Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.State = "rollback_failed"
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+	if err := locked(); err == nil || errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "wasn't finished") {
+		t.Errorf("beside an op not put back: %v", err)
+	}
+	op.State = "abandoned"
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		op, err := e.newOp("update", "homepage", catalog.Settings{}, Who{Via: "lumi", UID: 991, Name: lumiTestOwner, Approval: fmt.Sprintf("%012x", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		op.State = "done"
+		if err := e.save(op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := locked(); !errors.Is(err, errLumiLimit) {
+		t.Errorf("past the day's two: %v", err)
+	}
+	neverChanged(t, d)
+}
+
+// Which refusals of a genuine approval are logged, and with which reason.
+func TestLumiRefusalLogReasons(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	var lines []string
+	e.Log = func(op, line string) {
+		if op == "" {
+			lines = append(lines, line)
+		}
+	}
+	send := func(req LumiRequest) error { _, err := e.LumiUpdate(t.Context(), req, 991, nil); return err }
+	want := func(what string, reasons ...string) {
+		t.Helper()
+		ok := len(lines) == len(reasons)
+		for i := range reasons {
+			ok = ok && strings.Contains(lines[i], reasons[i])
+		}
+		if !ok {
+			t.Errorf("%s: %q, want %q", what, lines, reasons)
+		}
+		lines = nil
+	}
+	now := e.Now().Unix()
+
+	late := sign(card, lumiTestOwner, "aaaaaaaaaaa1", now-61)
+	if err := send(late); !errors.Is(err, errLumiDenied) || !errors.Is(send(late), errLumiDenied) {
+		t.Errorf("late: %v", err)
+	}
+	want("late, twice", "within the last minute")
+
+	e.checks.mu.Lock()
+	n := e.startCheck(e.Now())
+	e.checks.mu.Unlock()
+	if err := send(sign(card, lumiTestOwner, "aaaaaaaaaaa2", now)); !errors.Is(err, errLumiDenied) {
+		t.Errorf("during a check: %v", err)
+	}
+	e.endCheck(n)
+	want("during a check", "check was under way")
+
+	// Busy first doesn't use up the line for a later reason.
+	req := sign(card, lumiTestOwner, "aaaaaaaaaaa3", now)
+	e.mu.Lock()
+	for range 2 {
+		if err := send(req); !errors.Is(err, ErrBusy) {
+			t.Errorf("busy: %v", err)
+		}
+	}
+	e.mu.Unlock()
+	want("busy, twice", ErrBusy.Error())
+	op, err := e.newOp("remove", "bazarr", catalog.Settings{}, Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.State = "running"
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(req); !errors.Is(err, ErrBusy) {
+		t.Errorf("beside an op under way: %v", err)
+	}
+	op.State = "rollback_failed"
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+	if err := send(req); err == nil {
+		t.Error("started beside an op not put back")
+	}
+	want("busy before, then not", "wasn't finished")
+	op.State = "abandoned"
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+	neverChanged(t, d)
+
+	// Delivered twice at once: the one that ran isn't called refused.
+	req = sign(card, lumiTestOwner, "aaaaaaaaaaa4", now)
+	e.lumiChecked = func() {
+		e.lumiChecked = nil
+		if err := send(req); err != nil {
+			t.Errorf("the other delivery: %v", err)
+		}
+	}
+	if err := send(req); !errors.Is(err, errLumiDenied) {
+		t.Errorf("the second delivery: %v", err)
+	}
+	want("delivered twice")
+}
+
+// An update that was journaled and put back has its op's own log, and isn't
+// also called refused before anything changed.
+func TestLumiPutBackIsNotLoggedAsRefused(t *testing.T) {
+	e, d, p, old := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	var lines []string
+	e.Log = func(op, line string) {
+		if op == "" {
+			lines = append(lines, line)
+		}
+	}
+	p.answer = func(_, _ string) error {
+		if d.container("homepage").id != old {
+			return errors.New("new version didn't answer")
+		}
+		return nil
+	}
+	op, err := e.LumiUpdate(t.Context(), sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix()), 991, nil)
+	if err == nil || op.State != "rolled_back" {
+		t.Fatalf("%s %v", op.State, err)
+	}
+	if strings.Contains(strings.Join(lines, "\n"), "refused") {
+		t.Errorf("%q", lines)
+	}
+}
+
+// Lumi's 15 minutes start when its check ends: one slower than that can't be
+// followed by another at once. A person's still count from the start.
+func TestLumiCheckWaitsFromTheEndOfItsLast(t *testing.T) {
+	e, _, _, _ := updateFixture(t)
+	at := e.Now()
+	e.Now = func() time.Time { return at }
+	run, _, err := e.LumiCheck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.checkUnlocked = func() { // the check's lock is gone, its marks aren't
+		at = at.Add(checkNowEvery + time.Minute)
+		if _, _, err := e.LumiCheck(); !errors.Is(err, ErrBusy) {
+			t.Errorf("as it ends: %v", err)
+		}
+	}
+	run(t.Context())
+	e.checkUnlocked = nil
+	var soon *ErrCheckSoon
+	if _, _, err := e.LumiCheck(); !errors.As(err, &soon) || soon.Wait != checkNowEvery {
+		t.Errorf("right after a slow one: %v", err)
+	}
+	run, _, err = e.CheckNow()
+	if err != nil {
+		t.Fatalf("a person's: %v", err)
+	}
+	run(t.Context())
 }

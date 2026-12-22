@@ -196,6 +196,13 @@ func (e *Engine) clearUnsaved() {
 // errCrash is the test seam's "the process died here".
 var errCrash = errors.New("simulated crash")
 
+// unfinishedOp is ready's refusal for an op not finished or put back.
+type unfinishedOp struct{ *Op }
+
+func (u *unfinishedOp) Error() string {
+	return fmt.Sprintf("operation %s (%s %s) wasn't finished or put back fully; see aurora-store status %s, then run aurora-store recover to put it back (or, once you've looked, aurora-store abandon %s)", u.ID, u.Kind, u.App, u.ID, u.ID)
+}
+
 // ready says whether a new op may start: the journal must hold no op that
 // wasn't finished or put back fully. Called with mu held.
 func (e *Engine) ready() error { return e.unfinished() }
@@ -219,7 +226,7 @@ func (e *Engine) unfinished() error {
 	for _, op := range ops {
 		switch op.State {
 		case "running", "rollback_failed":
-			return fmt.Errorf("operation %s (%s %s) wasn't finished or put back fully; see aurora-store status %s, then run aurora-store recover to put it back (or, once you've looked, aurora-store abandon %s)", op.ID, op.Kind, op.App, op.ID, op.ID)
+			return &unfinishedOp{op}
 		}
 	}
 	return nil

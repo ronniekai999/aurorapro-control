@@ -39,7 +39,11 @@ var (
 	lumiOwner     = regexp.MustCompile("^[1-9][0-9]{16,19}$")
 	lumiImage     = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
 	errLumiDenied = errors.New("update approval unavailable or expired")
-	errLumiLimit  = fmt.Errorf("Lumi already started two updates of it in the last 24 hours: %w", errLumiDenied)
+	// Each of these is errLumiDenied to the caller; its words are the log's.
+	errLumiUsed  = fmt.Errorf("the approval was used already: %w", errLumiDenied)
+	errLumiTime  = fmt.Errorf("the press wasn't within the last minute: %w", errLumiDenied)
+	errLumiCheck = fmt.Errorf("an update check was under way: %w", errLumiDenied)
+	errLumiLimit = fmt.Errorf("Lumi already started two updates of it in the last 24 hours: %w", errLumiDenied)
 )
 
 // Removing this root-managed file disables approval immediately. It lives
@@ -90,12 +94,12 @@ func imageDate(t time.Time) string {
 }
 
 // Render the exact content the verifier must have received from Discord.
-// No registry, compose or diagnostic text enters the approval.
-func (e *Engine) lumiCard(name string) (string, EntryState, error) {
-	var st EntryState
+// No registry, compose or diagnostic text enters the approval. checking says
+// a check is under way, when nothing may be offered or approved.
+func (e *Engine) lumiCard(name string) (card string, st EntryState, checking bool, err error) {
 	u, err := e.UpdateList()
-	if err != nil || u.Checking || u.Checked.IsZero() || u.Note != "" {
-		return "", st, errLumiDenied
+	if err != nil || u.Checked.IsZero() || u.Note != "" {
+		return "", st, false, errLumiDenied
 	}
 	for _, entry := range u.Entries {
 		if entry.Name == name {
@@ -104,15 +108,15 @@ func (e *Engine) lumiCard(name string) (string, EntryState, error) {
 		}
 	}
 	if !catalog.ValidID(name) || st.State != StateUpdate || st.TooBig || !lumiImage.MatchString(st.Running) || !lumiImage.MatchString(st.Candidate) || st.Running == st.Candidate {
-		return "", st, errLumiDenied
+		return "", st, false, errLumiDenied
 	}
 	ent, ok, err := e.Entry(name)
 	if err != nil || !ok || ent.Group == GroupPlumbing || ent.Settings == SettingsUnknown || len(ent.Services) == 0 {
-		return "", st, errLumiDenied
+		return "", st, false, errLumiDenied
 	}
 	for _, svc := range ent.Services {
 		if !catalog.ValidID(svc) {
-			return "", st, errLumiDenied
+			return "", st, false, errLumiDenied
 		}
 	}
 	note := "Service will pause during replacement. The Store checks health and attempts rollback if startup fails."
@@ -128,13 +132,13 @@ func (e *Engine) lumiCard(name string) (string, EntryState, error) {
 	if name == "sabnzbd" {
 		note += " Check active downloads before approving."
 	}
-	card := fmt.Sprintf("**Update %s**\nContainers: %s\nChecked %s\nRunning (%s)\n%s\nCandidate (%s)\n%s\n%s\nApproval expires in 10 minutes.", name, strings.Join(ent.Services, ", "), imageDate(u.Checked), imageDate(st.RunningCreated), st.Running, imageDate(st.CandidateCreated), st.Candidate, note)
-	return card, st, nil
+	card = fmt.Sprintf("**Update %s**\nContainers: %s\nChecked %s\nRunning (%s)\n%s\nCandidate (%s)\n%s\n%s\nApproval expires in 10 minutes.", name, strings.Join(ent.Services, ", "), imageDate(u.Checked), imageDate(st.RunningCreated), st.Running, imageDate(st.CandidateCreated), st.Candidate, note)
+	return card, st, u.Checking, nil
 }
 
 func (e *Engine) LumiPreview(name string) (string, bool) {
-	card, _, err := e.lumiCard(name)
-	if err != nil {
+	card, _, checking, err := e.lumiCard(name)
+	if err != nil || checking {
 		return "", false
 	}
 	_, _, err = e.lumiPolicy()
@@ -166,49 +170,99 @@ func (e *Engine) lumiMarker(id string) string {
 
 // lumiApproval checks that req is the owner's own fresh, unused approval of
 // exactly the update the saved list offers, and returns who approved it and
-// that entry. It changes nothing and takes no engine lock.
-func (e *Engine) lumiApproval(req LumiRequest) (string, EntryState, error) {
-	var st EntryState
+// that entry. genuine says the owner did sign it for that update, whether or
+// not it still counts. It changes nothing and takes no engine lock.
+func (e *Engine) lumiApproval(req LumiRequest) (owner string, st EntryState, genuine bool, err error) {
 	sig, err := hex.DecodeString(req.Signature)
 	if err != nil || len(sig) != ed25519.SignatureSize {
-		return "", st, errLumiDenied
-	}
-	if now := e.Now().Unix(); req.Pressed > now+5 || req.Pressed < now-60 {
-		return "", st, errLumiDenied
+		return "", st, false, errLumiDenied
 	}
 	if _, err := os.Lstat(e.lumiMarker(req.ID)); !errors.Is(err, fs.ErrNotExist) {
-		return "", st, errLumiDenied // used already, or can't tell
+		return "", st, false, errLumiUsed // or can't tell
 	}
 	policy, key, err := e.lumiPolicy()
 	if err != nil {
-		return "", st, err
+		return "", st, false, err
 	}
-	card, st, err := e.lumiCard(req.App)
+	card, st, checking, err := e.lumiCard(req.App)
 	if err != nil {
-		return "", st, err
+		return "", st, false, err
 	}
 	msg := fmt.Sprintf("lumi-update-v1\n%s\n%s\n%d\n%x", policy.Owner, req.ID, req.Pressed, sha256.Sum256([]byte(card)))
 	if !ed25519.Verify(key, []byte(msg), sig) {
-		return "", st, errLumiDenied
+		return "", st, false, errLumiDenied
 	}
-	return policy.Owner, st, nil
+	if now := e.Now().Unix(); req.Pressed > now+5 || req.Pressed < now-60 {
+		return "", st, true, errLumiTime
+	}
+	if checking {
+		return "", st, true, errLumiCheck
+	}
+	return policy.Owner, st, true, nil
+}
+
+// lumiStarts refuses an approval the journal has already, or an app Lumi has
+// started two updates of in the last day.
+func (e *Engine) lumiStarts(req LumiRequest) error {
+	ops, err := e.ops()
+	if err != nil {
+		return err
+	}
+	count := 0
+	now := e.Now()
+	for _, op := range ops {
+		if op.By.Via != "lumi" {
+			continue
+		}
+		if op.By.Approval == req.ID {
+			return errLumiUsed
+		}
+		if op.App == req.App && op.Started.After(now.Add(-24*time.Hour)) {
+			count++
+		}
+	}
+	if count >= 2 {
+		return errLumiLimit
+	}
+	return nil
+}
+
+// lumiUnfinished is ready()'s answer before the lock is taken. An op under
+// way reads as busy, as the lock would have said.
+func (e *Engine) lumiUnfinished() error {
+	err := e.unfinished()
+	var op *unfinishedOp
+	if errors.As(err, &op) && op.State == "running" {
+		return ErrBusy
+	}
+	return err
 }
 
 // LumiUpdate runs an approved update with the same lock and preflight as the
 // CLI. An interrupted delivery can be reconciled by approval ID without
 // issuing another write.
 //
-// The approval is checked before the lock and again under it. The first
-// check keeps the lock from requests without one: every root and page
-// operation answers "busy" while it's held, so junk sent in a loop would keep
-// them out. The second is the one that counts, since the list, the policy or
-// the approval may have changed in between.
+// What refuses it is looked at before the lock and again under it. The first
+// look keeps the lock from requests that won't start anything: every root and
+// page operation answers "busy" while it's held, so those sent in a loop would
+// keep them out. The second is the one that counts, since anything may have changed
+// in between.
 func (e *Engine) LumiUpdate(ctx context.Context, req LumiRequest, uid int, started func(string)) (Op, error) {
 	if !lumiID.MatchString(req.ID) || !catalog.ValidID(req.App) || uid <= 0 {
 		return Op{}, errLumiDenied
 	}
-	if _, _, err := e.lumiApproval(req); err != nil {
-		return Op{}, err // not logged: anyone on the socket can send these
+	_, _, genuine, err := e.lumiApproval(req)
+	if err == nil {
+		err = e.lumiUnfinished()
+	}
+	if err == nil {
+		err = e.lumiStarts(req)
+	}
+	if err != nil {
+		if genuine { // anyone on the socket can send the others
+			e.logLumiRefusal(req, err)
+		}
+		return Op{}, err
 	}
 	if e.lumiChecked != nil {
 		e.lumiChecked()
@@ -226,11 +280,19 @@ func (e *Engine) LumiUpdate(ctx context.Context, req LumiRequest, uid int, start
 }
 
 // logLumiRefusal writes why an update the owner approved was refused, as
-// logRefusal does for root's and the page's: once per approval, so one sent
-// again doesn't fill the log, and only for an approval that passed
-// lumiApproval. Never who approved it, nor the approval's id.
+// logRefusal does for root's and the page's: once per approval (and once more
+// if it was busy first), so one sent again doesn't fill the log. Not one used
+// already, whose update ran or was refused before. Never who approved it, nor
+// the approval's id.
 func (e *Engine) logLumiRefusal(req LumiRequest, err error) {
-	if _, dup := e.lumiLogged.LoadOrStore(req.ID, true); !dup {
+	if errors.Is(err, errLumiUsed) {
+		return
+	}
+	key := req.ID
+	if errors.Is(err, ErrBusy) {
+		key += " busy"
+	}
+	if _, dup := e.lumiLogged.LoadOrStore(key, true); !dup {
 		e.logRefusal("update "+clipID(req.App)+", approved through Lumi", err)
 	}
 }
@@ -239,29 +301,12 @@ func (e *Engine) lumiUpdateLocked(ctx context.Context, req LumiRequest, uid int,
 	if err := e.ready(); err != nil {
 		return Op{}, err
 	}
-	owner, st, err := e.lumiApproval(req)
+	owner, st, _, err := e.lumiApproval(req)
 	if err != nil {
 		return Op{}, err
 	}
-	ops, err := e.ops()
-	if err != nil {
+	if err := e.lumiStarts(req); err != nil {
 		return Op{}, err
-	}
-	count := 0
-	now := e.Now()
-	for _, op := range ops {
-		if op.By.Via != "lumi" {
-			continue
-		}
-		if op.By.Approval == req.ID {
-			return Op{}, errLumiDenied
-		}
-		if op.App == req.App && op.Started.After(now.Add(-24*time.Hour)) {
-			count++
-		}
-	}
-	if count >= 2 {
-		return Op{}, errLumiLimit
 	}
 	// A refusal during preflight must consume the receipt too, even across
 	// restarts. Only an authenticated click can allocate a marker.
@@ -278,32 +323,41 @@ func (e *Engine) lumiUpdateLocked(ctx context.Context, req LumiRequest, uid int,
 // LumiCheck is CheckNow for the proposer. What refuses it (a check under way,
 // the 15 minutes, an op not finished) is looked at before the engine's lock,
 // for LumiUpdate's reason, and CheckNow decides again under it. It also waits
-// 15 minutes after a check of its own that failed at its first reads, which a
-// person's needn't: started one after another, those would hold the lock too.
+// 15 minutes after a check of its own ends, however long it took and even if
+// it failed at its first reads, which a person's needn't: started one after
+// another, those would hold the lock too.
 func (e *Engine) LumiCheck() (func(ctx context.Context), time.Time, error) {
 	now := e.Now()
-	e.checks.mu.Lock()
-	checking, last := !e.checks.started.IsZero(), e.checks.asked
-	if e.checks.lumi.After(last) {
-		last = e.checks.lumi
+	c := &e.checks
+	c.mu.Lock()
+	checking, last := !c.started.IsZero() || c.lumiRuns, c.asked
+	if c.lumi.After(last) {
+		last = c.lumi
 	}
-	e.checks.mu.Unlock()
+	c.mu.Unlock()
 	if checking {
 		return nil, time.Time{}, ErrBusy
 	}
 	if !last.IsZero() && now.Sub(last) < checkNowEvery {
 		return nil, time.Time{}, &ErrCheckSoon{Wait: checkNowEvery - now.Sub(last)}
 	}
-	if err := e.unfinished(); err != nil {
+	if err := e.lumiUnfinished(); err != nil {
 		return nil, time.Time{}, err
 	}
 	run, started, err := e.CheckNow()
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	// The lock is held until run ends, so no other check starts first.
-	e.checks.mu.Lock()
-	e.checks.lumi = started
-	e.checks.mu.Unlock()
-	return run, started, nil
+	// The lock is held until run ends, so no other check starts before this.
+	c.mu.Lock()
+	c.lumiRuns = true
+	c.mu.Unlock()
+	return func(ctx context.Context) {
+		defer func() {
+			c.mu.Lock()
+			c.lumi, c.lumiRuns = e.Now(), false
+			c.mu.Unlock()
+		}()
+		run(ctx)
+	}, started, nil
 }

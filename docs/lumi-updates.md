@@ -8,8 +8,9 @@ pilot after deploying the matching Lumi changes.
 The proposer UID can ask for a fresh scan through POST /v1/updates/check
 with {}. The scan downloads candidates under the Store's own tags. The same
 engine lock and 15-minute manual cooldown cover the page, CLI and Lumi. Lumi
-also waits 15 minutes after a check of its own that failed before it asked a
-registry anything, which costs the page and the CLI no wait.
+also waits 15 minutes from the end of its own last check, even one that failed
+before it asked a registry anything. That costs the page and the CLI no wait,
+and check_again below gives the shared cooldown only.
 GET /v1/updates includes checking, partial and check_again when applicable.
 POST /v1/updates/preview takes an app ID and returns a fixed card and whether
 approval is configured. The Store generates the text from its saved scan
@@ -49,21 +50,23 @@ lowercase hex SHA-256 of the exact message content
 ```
 
 The engine regenerates the card, verifies the signature and time (60 seconds
-with 5 seconds of forward skew) and refuses a used ID before it takes the
-update lock, so requests without an approval can't keep the page or the CLI
-out. It checks all of that again under the lock, limits Lumi to two
-journaled starts per entry per rolling day, and consumes the ID durably
-before preflight. The small lumi-press-ID records survive restarts and failed
-preflights. The engine rechecks live images and applies its existing backup,
-recreate, health and recovery rules. A 202 gives an operation ID. Read
+with 5 seconds of forward skew), refuses a used ID and any update while an
+operation isn't finished, and limits Lumi to two journaled starts per entry
+per rolling day. It does this before it takes the update lock, so requests
+that won't start an update can't keep the page or the CLI out, and again under
+it. Then it consumes the ID durably before preflight. The small lumi-press-ID
+records survive restarts and failed preflights. The engine rechecks live
+images and applies its existing backup, recreate, health and recovery rules. A 202 gives an operation ID. Read
 Store Activity or `aurora-store status OP` for the outcome. If delivery is
 uncertain POST /v1/updates/lookup returns only a matching Lumi operation ID
 for that app and approval. A missing ID can also mean a preflight is pending.
 
-An approval the engine then refuses before anything changes is in its log
-once, as "approved through Lumi" with the reason, never with who approved it
-or the approval's ID (`journalctl -u aurora-store`). A request without a valid
-approval isn't logged.
+A genuine approval refused before anything changes is in the engine's log once,
+as "approved through Lumi" with the reason, never with who approved it or the
+approval's ID (`journalctl -u aurora-store`). Genuine means signed for the
+update the Store's list offers now: when the list or the policy has changed
+since the card was made, the engine can't tell the press from a forged one and
+logs nothing. A used approval sent again isn't logged either.
 
 Caddy, Tinyauth and wg-easy are excluded even after a successful CLI update.
 There is no proposer batch, repair or arbitrary Docker route. Keep the
