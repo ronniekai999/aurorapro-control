@@ -138,8 +138,8 @@ jobs:
           grep -q -- '--- PASS: TestADraftsTextStaysInItsBoxes' /tmp/browser-test.log || { echo "TestADraftsTextStaysInItsBoxes didn't run and pass"; exit 1; }
   real-docker:
     # Container updates against real Docker (store/engine/realupdate_test.go,
-    # and 1.1's TestOldCandidatesGoOnARealDaemon), on Docker 29.10.1, the
-    # server's (Dec 6): Docker's static binaries, checked against their
+    # and 1.1's TestOldCandidatesGoOnARealDaemon), on Docker 29.10.2, the
+    # server's (Dec 22): Docker's static binaries, checked against their
     # published sha256, put in place of the runner's own (its image brought
     # 28.0.4 on Dec 7) under the runner's systemd units, and switched to the
     # containerd image store, as the server's is; compose 5.8.1 (the
@@ -162,14 +162,14 @@ jobs:
           sudo rm -rf /usr/local/go
           sudo tar -C /usr/local -xzf /tmp/go.tgz
           /usr/local/go/bin/go version
-      - name: Docker 29.10.1, the server's, on the containerd image store
+      - name: Docker 29.10.2, the server's, on the containerd image store
         run: |
           set -eu
           # Docker's static release (dockerd, the docker CLI, containerd,
           # runc, docker-init, docker-proxy), checked against the sha256
-          # Docker publishes beside it (docker-29.10.1.tgz.sha256).
-          curl -fsSL -o /tmp/docker.tgz https://download.docker.com/linux/static/stable/x86_64/docker-29.10.1.tgz
-          echo "061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962  /tmp/docker.tgz" | sha256sum -c -
+          # Docker publishes beside it (docker-29.10.2.tgz.sha256).
+          curl -fsSL -o /tmp/docker.tgz https://download.docker.com/linux/static/stable/x86_64/docker-29.10.2.tgz
+          echo "6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9  /tmp/docker.tgz" | sha256sum -c -
           mkdir /tmp/docker-29
           tar -C /tmp/docker-29 --strip-components=1 -xzf /tmp/docker.tgz
           ls -l /tmp/docker-29
@@ -205,9 +205,9 @@ jobs:
           sudo systemctl daemon-reload
           sudo systemctl start containerd.service docker.service
           docker version
-          [ "$(docker version --format '{{.Client.Version}}')" = 29.10.1 ] || { echo "the docker CLI isn't 29.10.1"; exit 1; }
-          [ "$(sudo docker version --format '{{.Client.Version}}')" = 29.10.1 ] || { echo "root's docker CLI isn't 29.10.1"; exit 1; }
-          [ "$(docker version --format '{{.Server.Version}}')" = 29.10.1 ] || { echo "the daemon isn't Docker 29.10.1"; exit 1; }
+          [ "$(docker version --format '{{.Client.Version}}')" = 29.10.2 ] || { echo "the docker CLI isn't 29.10.2"; exit 1; }
+          [ "$(sudo docker version --format '{{.Client.Version}}')" = 29.10.2 ] || { echo "root's docker CLI isn't 29.10.2"; exit 1; }
+          [ "$(docker version --format '{{.Server.Version}}')" = 29.10.2 ] || { echo "the daemon isn't Docker 29.10.2"; exit 1; }
           # Its containerd and runc are the release's own, not the runner's.
           docker version --format '{{range .Server.Components}}{{.Name}} {{.Version}}{{"\n"}}{{end}}' > /tmp/components
           ctr_v="$(/tmp/docker-29/containerd --version | awk '{print $3}')"

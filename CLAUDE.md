@@ -549,7 +549,7 @@ entries stay outside this interface.
   lock: never run them while a Store op runs or one is `rollback_failed`, or an Update
   all run is open (`store_idle`, container updates' runbook step 0.1). CI's
   `real-docker` job runs the
-  scenarios against real Docker: the server's 29.10.1 (Docker's static binaries, by
+  scenarios against real Docker: the server's 29.10.2 (Docker's static binaries, by
   their published sha256, in place of the runner's own under its systemd units, the
   job checking the daemon's version and its containerd's and runc's) on the
   containerd image store, compose 5.8.1, disposable registry:2 containers, the scratch
