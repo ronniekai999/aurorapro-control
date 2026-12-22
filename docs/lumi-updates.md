@@ -7,7 +7,10 @@ pilot after deploying the matching Lumi changes.
 
 The proposer UID can ask for a fresh scan through POST /v1/updates/check
 with {}. The scan downloads candidates under the Store's own tags. The same
-engine lock and 15-minute manual cooldown cover the page, CLI and Lumi.
+engine lock and 15-minute manual cooldown cover the page, CLI and Lumi. Lumi
+also waits 15 minutes from the end of its own last check, even one that failed
+before it asked a registry anything. That costs the page and the CLI no wait,
+and check_again below gives the shared cooldown only.
 GET /v1/updates includes checking, partial and check_again when applicable.
 POST /v1/updates/preview takes an app ID and returns a fixed card and whether
 approval is configured. The Store generates the text from its saved scan
@@ -19,6 +22,11 @@ The default is off. Install the verifier from Lumi's deployment guide first.
 Use its public verification key and the owner's Discord ID to create
 `/var/lib/aurora-store/lumi-updates.json` as root, mode 0600, in the engine's
 private state directory. Install via a temporary file and atomic rename.
+The engine accepts it only as a plain file of root's (not a link), with no
+permission for group or others, and at most 4 KiB. Otherwise approvals stay
+off, as if it weren't there. Check it with
+`stat -c '%U %a %F' /var/lib/aurora-store/lumi-updates.json`, which should say
+`root 600 regular file`.
 
 ```json
 {"owner":"OWNER_DISCORD_ID","public_key":"VERIFIER_PUBLIC_KEY_64_HEX"}
@@ -41,15 +49,26 @@ Discord signature timestamp in Unix seconds
 lowercase hex SHA-256 of the exact message content
 ```
 
-Under the update lock the engine regenerates the card, verifies the signature
-and time (60 seconds with 5 seconds of forward skew), limits Lumi to two
-journaled starts per entry per rolling day, and consumes the ID durably
-before preflight. The small lumi-press-ID records survive restarts and failed
-preflights. The engine rechecks live images and applies its existing backup,
-recreate, health and recovery rules. A 202 gives an operation ID. Read
+The engine regenerates the card, verifies the signature and time (60 seconds
+with 5 seconds of forward skew), refuses a used ID and any update while an
+operation isn't finished, and limits Lumi to two journaled starts per entry
+per rolling day. It does this before it takes the update lock, so requests
+that won't start an update can't keep the page or the CLI out, and again under
+it. Then it consumes the ID durably before preflight. The small lumi-press-ID
+records survive restarts and failed preflights. The engine rechecks live
+images and applies its existing backup, recreate, health and recovery rules. A 202 gives an operation ID. Read
 Store Activity or `aurora-store status OP` for the outcome. If delivery is
 uncertain POST /v1/updates/lookup returns only a matching Lumi operation ID
 for that app and approval. A missing ID can also mean a preflight is pending.
+
+A genuine approval refused before anything changes is in the engine's log once,
+or twice if the engine was busy first, as "approved through Lumi" with the
+reason, never with who approved it or the approval's ID (`journalctl -u
+aurora-store`). A "running" line beside an update that ran means the same
+approval was delivered twice at once. Genuine means signed for the
+update the Store's list offers now: when the list or the policy has changed
+since the card was made, the engine can't tell the press from a forged one and
+logs nothing. A used approval sent again isn't logged either.
 
 Caddy, Tinyauth and wg-easy are excluded even after a successful CLI update.
 There is no proposer batch, repair or arbitrary Docker route. Keep the

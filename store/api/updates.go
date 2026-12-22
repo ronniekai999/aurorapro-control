@@ -70,11 +70,14 @@ func (s *Server) checkUpdates(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.beginCheck(w, !ok || uid != 0)
+	s.beginCheck(w, !ok || uid != 0, s.Engine.CheckNow)
 }
 
-func (s *Server) beginCheck(w http.ResponseWriter, hideDetails bool) {
-	run, started, err := s.Engine.CheckNow()
+// beginCheck runs the check that start begins (CheckNow, or the proposer's
+// LumiCheck). hideDetails answers a refusal in fixed words, for any caller
+// but root.
+func (s *Server) beginCheck(w http.ResponseWriter, hideDetails bool, start func() (func(context.Context), time.Time, error)) {
+	run, started, err := start()
 	if hideDetails && err != nil && !errors.Is(err, engine.ErrBusy) {
 		var cooldown *engine.ErrCheckSoon
 		if !errors.As(err, &cooldown) {

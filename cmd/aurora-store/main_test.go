@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -531,7 +532,7 @@ func TestTheSocketsReadTheirCallerThroughTheCap(t *testing.T) {
 
 // TestProposerDialHelper is the child half of
 // TestTheProposerIsAnsweredOverARealSocket: with AURORA_TEST_DIAL set, it
-// asks that socket for the catalog and prints the answer's status.
+// asks that socket for each of proposerAsks and prints the answers' statuses.
 func TestProposerDialHelper(t *testing.T) {
 	sock := os.Getenv("AURORA_TEST_DIAL")
 	if sock == "" {
@@ -540,13 +541,48 @@ func TestProposerDialHelper(t *testing.T) {
 	c := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 	}}}
-	resp, err := c.Get("http://x/v1/catalog")
-	if err != nil {
-		fmt.Println("CODE=error", err)
-		return
+	fmt.Println("CODE=" + askAsProposer(c))
+}
+
+// proposerAsks are requests of the proposer's socket, and what an engine with
+// nothing saved answers its own caller: the routes for updates (#67) too. The
+// check is last, since it runs on after its answer.
+var proposerAsks = []struct {
+	method, path, body string
+	code               int
+}{
+	{"GET", "/v1/catalog", "", 200},
+	{"GET", "/v1/updates", "", 200},
+	{"POST", "/v1/updates/preview", `{"app":"sonarr"}`, 200},
+	{"POST", "/v1/updates/lookup", `{"app":"sonarr","id":"aaaaaaaaaaaa"}`, 200},
+	{"POST", "/v1/updates/apply", `{"app":"sonarr","id":"aaaaaaaaaaaa","pressed":1,"signature":"00"}`, 400},
+	{"POST", "/v1/updates/check", `{}`, 202},
+}
+
+// askAsProposer sends each of proposerAsks and returns the statuses, in order.
+func askAsProposer(c *http.Client) string {
+	var codes []string
+	for _, a := range proposerAsks {
+		req, err := http.NewRequest(a.method, "http://x"+a.path, strings.NewReader(a.body))
+		if err != nil {
+			return "error " + err.Error()
+		}
+		req.Close = true // a kept connection would hold one of the socket's four
+		resp, err := c.Do(req)
+		if err != nil {
+			return "error " + err.Error()
+		}
+		resp.Body.Close()
+		codes = append(codes, strconv.Itoa(resp.StatusCode))
 	}
-	resp.Body.Close()
-	fmt.Printf("CODE=%d\n", resp.StatusCode)
+	return strings.Join(codes, " ")
+}
+
+// noDocker is a runner whose every command fails.
+type noDocker struct{}
+
+func (noDocker) Run(context.Context, string, ...string) (string, error) {
+	return "", errors.New("no docker here")
 }
 
 // The proposer's socket as the engine starts it (startPropose: its folder
@@ -579,8 +615,9 @@ func TestTheProposerIsAnsweredOverARealSocket(t *testing.T) {
 	stackDir := filepath.Join(base, "stack")
 	must(os.MkdirAll(stackDir, 0o700))
 	must(os.WriteFile(filepath.Join(stackDir, ".env"), []byte("PUID=1\nPGID=1\nSTACK_TZ=UTC\nDOMAIN=example.org\nAPPDATA="+filepath.Join(base, "appdata")+"\n"), 0o600))
-	e := engine.New(stackDir, filepath.Join(base, "state"), nil, nil)
+	e := engine.New(stackDir, filepath.Join(base, "state"), noDocker{}, nil)
 	srv := &api.Server{Engine: e, Ctx: context.Background(), Logs: &api.LogBook{Dir: filepath.Join(base, "state/journal")}, Gate: &api.Gate{}, PageUID: 990}
+	defer srv.Wait() // the check it starts
 	sock := filepath.Join(d, "propose.sock")
 	uids := func(u int) func(string) (int, error) { return func(string) (int, error) { return u, nil } }
 	gids := func(string) (int, error) { return pgid, nil }
@@ -613,22 +650,24 @@ func TestTheProposerIsAnsweredOverARealSocket(t *testing.T) {
 		t.Fatalf("no answer from the child as %d:%d:\n%s", uid, gid, out)
 		return ""
 	}
-	if c := as(puid, pgid); c != "200" {
-		t.Errorf("as the proposer: %s", c)
+	var answered, refused []string
+	for _, a := range proposerAsks {
+		answered, refused = append(answered, strconv.Itoa(a.code)), append(refused, "403")
 	}
-	if c := as(4243, pgid); c != "403" {
+	// Another uid first, so a check it could start would show.
+	if c := as(4243, pgid); c != strings.Join(refused, " ") {
 		t.Errorf("as another uid in the proposer's group: %s", c)
+	}
+	if c := as(puid, pgid); c != strings.Join(answered, " ") {
+		t.Errorf("as the proposer: %s", c)
 	}
 	client := func(timeout time.Duration) *http.Client {
 		return &http.Client{Timeout: timeout, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		}}}
 	}
-	resp, err := client(5 * time.Second).Get("http://x/v1/catalog")
-	must(err)
-	resp.Body.Close()
-	if resp.StatusCode != 403 {
-		t.Errorf("as root: %d", resp.StatusCode)
+	if c := askAsProposer(client(5 * time.Second)); c != strings.Join(refused, " ") {
+		t.Errorf("as root: %s", c)
 	}
 
 	// The cap: four idle connections hold a fifth back until one closes.

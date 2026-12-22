@@ -130,7 +130,7 @@ type Engine struct {
 	// update's put-back then stops the entry's running containers first
 	// (settle).
 	recovering bool
-	umu        sync.Mutex // guards unsaved for OpByID, which runs without mu
+	umu        sync.Mutex // guards broken and unsaved for their readers without mu (OpByID, unfinished)
 	// The active update put-back's ID, read by status without the engine lock.
 	puttingBackUpdate atomic.Pointer[string]
 
@@ -142,6 +142,9 @@ type Engine struct {
 	// a check isn't an op, so it has no op log.
 	CheckLog func(line string)
 	checks   checkState
+	// lumiLogged holds each approval whose refusal is in the log
+	// (logLumiRefusal). Only a genuine approval adds one.
+	lumiLogged sync.Map
 	// freeSpace is the bytes free on the filesystem holding path (nil:
 	// statfs); ownerUID is whom rule 9 wants a project to belong to (0, root;
 	// tests set their own uid).
@@ -162,7 +165,9 @@ type Engine struct {
 	crash func(step string) bool
 	// crashUndo does the same just before a put-back runs an undo.
 	crashUndo func(u Undo) bool
-	failSave  func(op *Op) error
+	// lumiChecked runs between LumiUpdate's two looks at an approval.
+	lumiChecked func()
+	failSave    func(op *Op) error
 }
 
 // setUnsaved records an ending the journal couldn't save (called with mu held).
@@ -191,14 +196,28 @@ func (e *Engine) clearUnsaved() {
 // errCrash is the test seam's "the process died here".
 var errCrash = errors.New("simulated crash")
 
+// unfinishedOp is ready's refusal for an op not finished or put back.
+type unfinishedOp struct{ *Op }
+
+func (u *unfinishedOp) Error() string {
+	return fmt.Sprintf("operation %s (%s %s) wasn't finished or put back fully; see aurora-store status %s, then run aurora-store recover to put it back (or, once you've looked, aurora-store abandon %s)", u.ID, u.Kind, u.App, u.ID, u.ID)
+}
+
 // ready says whether a new op may start: the journal must hold no op that
 // wasn't finished or put back fully. Called with mu held.
-func (e *Engine) ready() error {
+func (e *Engine) ready() error { return e.unfinished() }
+
+// unfinished is ready's answer without the engine's lock, which may be out of
+// date by the time it's read: an op under way reads as unfinished.
+func (e *Engine) unfinished() error {
 	if e.stopping() {
 		return errNotNow
 	}
-	if e.broken != nil {
-		return fmt.Errorf("the journal couldn't record how the last operation ended (%v); fix that (disk space?), then run aurora-store recover to record it", e.broken)
+	e.umu.Lock()
+	broken := e.broken
+	e.umu.Unlock()
+	if broken != nil {
+		return fmt.Errorf("the journal couldn't record how the last operation ended (%v); fix that (disk space?), then run aurora-store recover to record it", broken)
 	}
 	ops, err := e.ops()
 	if err != nil {
@@ -207,7 +226,7 @@ func (e *Engine) ready() error {
 	for _, op := range ops {
 		switch op.State {
 		case "running", "rollback_failed":
-			return fmt.Errorf("operation %s (%s %s) wasn't finished or put back fully; see aurora-store status %s, then run aurora-store recover to put it back (or, once you've looked, aurora-store abandon %s)", op.ID, op.Kind, op.App, op.ID, op.ID)
+			return &unfinishedOp{op}
 		}
 	}
 	return nil

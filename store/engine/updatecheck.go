@@ -48,8 +48,8 @@ func (e *Engine) checkLog(format string, args ...any) {
 	}
 }
 
-// CheckNow starts a check a person asked for (the page, Lumi or the command
-// line): ErrBusy while an op or another check holds the engine's lock, an
+// CheckNow starts a check a person asked for (the page or the command line;
+// Lumi's go through LumiCheck): ErrBusy while an op or another check holds the engine's lock, an
 // *ErrCheckSoon within 15 minutes of the last one asked for that got past its
 // first reads (updates.json and the list: a check that fails there asks
 // nothing of a registry, so it spends no window), and ready()'s refusal while

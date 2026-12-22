@@ -359,10 +359,12 @@ func (u Updates) UpdateCount() int {
 
 // checkState is the check under way, read without the engine's lock.
 type checkState struct {
-	mu      sync.Mutex
-	started time.Time // zero: no check running
-	asked   time.Time // the last check a person asked for, for Check now's limit
-	n       uint64    // the number of the latest check started (endCheck's)
+	mu       sync.Mutex
+	started  time.Time // zero: no check running
+	asked    time.Time // the last check a person asked for, for Check now's limit
+	lumi     time.Time // when Lumi's last check ended, whatever became of it (LumiCheck)
+	lumiRuns bool      // one of Lumi's is under way
+	n        uint64    // the number of the latest check started (endCheck's)
 }
 
 func (e *Engine) updatesPath() string { return filepath.Join(e.StateDir, updatesFile) }
