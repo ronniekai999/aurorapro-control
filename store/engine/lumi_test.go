@@ -302,7 +302,9 @@ func TestLumiJunkNeverTakesTheLock(t *testing.T) {
 	e, d, _, _ := updateFixture(t)
 	sign := lumiSigner(t, e)
 	card, _ := e.LumiPreview("homepage")
-	now := e.Now().Unix()
+	at := e.Now()
+	e.Now = func() time.Time { return at } // the window's edges are to the second
+	now := at.Unix()
 	valid := sign(card, lumiTestOwner, "aaaaaaaaaaaa", now)
 	edit := func(f func(*LumiRequest)) LumiRequest {
 		r := valid
@@ -743,6 +745,17 @@ func TestLumiApprovalIsCheckedAgainUnderTheLock(t *testing.T) {
 			},
 			func() error { return e.writeUpdates(u) },
 		},
+		"an op left unfinished": {
+			func() error {
+				op, err := e.newOp("remove", "bazarr", catalog.Settings{}, Root)
+				if err != nil {
+					return err
+				}
+				op.State = "rollback_failed"
+				return e.save(op)
+			},
+			func() error { return os.RemoveAll(e.journalDir()) },
+		},
 		"its day's two started": {
 			func() error {
 				for i := range 2 {
@@ -776,7 +789,7 @@ func TestLumiApprovalIsCheckedAgainUnderTheLock(t *testing.T) {
 			}
 			op, err := e.LumiUpdate(t.Context(), req, 991, nil)
 			e.lumiChecked = nil
-			if !called || !errors.Is(err, errLumiDenied) || op.ID != "" {
+			if !called || err == nil || errors.Is(err, ErrBusy) || op.ID != "" {
 				t.Errorf("called %t: %q %v", called, op.ID, err)
 			}
 			if _, err := os.Stat(filepath.Join(e.StateDir, "lumi-press-"+req.ID)); !os.IsNotExist(err) {
@@ -893,8 +906,11 @@ func TestLumiRefusalLogReasons(t *testing.T) {
 	if err := e.save(op); err != nil {
 		t.Fatal(err)
 	}
-	if err := send(req); !errors.Is(err, ErrBusy) {
+	if err := send(req); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), op.ID) {
 		t.Errorf("beside an op under way: %v", err)
+	}
+	if _, _, err := e.LumiCheck(); err != ErrBusy {
+		t.Errorf("a check beside it, which the proposer reads whole: %v", err)
 	}
 	op.State = "rollback_failed"
 	if err := e.save(op); err != nil {
@@ -961,7 +977,10 @@ func TestLumiCheckWaitsFromTheEndOfItsLast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.checkUnlocked = func() { // the check's lock is gone, its marks aren't
+	e.checkUnlocked = func() {
+		// As the check ends: its lock and its mark are gone, and only
+		// Lumi's own is left.
+		e.endCheck(e.checks.n)
 		at = at.Add(checkNowEvery + time.Minute)
 		if _, _, err := e.LumiCheck(); !errors.Is(err, ErrBusy) {
 			t.Errorf("as it ends: %v", err)

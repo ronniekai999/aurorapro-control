@@ -62,8 +62,10 @@ uncertain POST /v1/updates/lookup returns only a matching Lumi operation ID
 for that app and approval. A missing ID can also mean a preflight is pending.
 
 A genuine approval refused before anything changes is in the engine's log once,
-as "approved through Lumi" with the reason, never with who approved it or the
-approval's ID (`journalctl -u aurora-store`). Genuine means signed for the
+or twice if the engine was busy first, as "approved through Lumi" with the
+reason, never with who approved it or the approval's ID (`journalctl -u
+aurora-store`). A "running" line beside an update that ran means the same
+approval was delivered twice at once. Genuine means signed for the
 update the Store's list offers now: when the list or the policy has changed
 since the card was made, the engine can't tell the press from a forged one and
 logs nothing. A used approval sent again isn't logged either.

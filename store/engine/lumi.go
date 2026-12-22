@@ -227,13 +227,14 @@ func (e *Engine) lumiStarts(req LumiRequest) error {
 	return nil
 }
 
-// lumiUnfinished is ready()'s answer before the lock is taken. An op under
-// way reads as busy, as the lock would have said.
+// lumiUnfinished is ready()'s answer before the lock is taken. An op the
+// journal has as running reads as busy, naming it for the log: it is most
+// likely under way.
 func (e *Engine) lumiUnfinished() error {
 	err := e.unfinished()
 	var op *unfinishedOp
 	if errors.As(err, &op) && op.State == "running" {
-		return ErrBusy
+		return fmt.Errorf("%w (operation %s hasn't ended)", ErrBusy, op.ID)
 	}
 	return err
 }
@@ -282,8 +283,9 @@ func (e *Engine) LumiUpdate(ctx context.Context, req LumiRequest, uid int, start
 // logLumiRefusal writes why an update the owner approved was refused, as
 // logRefusal does for root's and the page's: once per approval (and once more
 // if it was busy first), so one sent again doesn't fill the log. Not one used
-// already, whose update ran or was refused before. Never who approved it, nor
-// the approval's id.
+// already, whose update ran or was refused before; but one delivered twice at
+// the same moment can have a busy line beside the update that ran. Never who
+// approved it, nor the approval's id.
 func (e *Engine) logLumiRefusal(req LumiRequest, err error) {
 	if errors.Is(err, errLumiUsed) {
 		return
@@ -341,7 +343,9 @@ func (e *Engine) LumiCheck() (func(ctx context.Context), time.Time, error) {
 	if !last.IsZero() && now.Sub(last) < checkNowEvery {
 		return nil, time.Time{}, &ErrCheckSoon{Wait: checkNowEvery - now.Sub(last)}
 	}
-	if err := e.lumiUnfinished(); err != nil {
+	if err := e.lumiUnfinished(); errors.Is(err, ErrBusy) {
+		return nil, time.Time{}, ErrBusy // the API passes this one on whole
+	} else if err != nil {
 		return nil, time.Time{}, err
 	}
 	run, started, err := e.CheckNow()
