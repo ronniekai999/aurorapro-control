@@ -8,7 +8,8 @@ code is in the lumi repo, and here it brought
 `store/catalog/testdata/linuxserver-drafts.json` (step 2.1; any later refresh of
 LinuxServer's snapshot comes here too); its follow-ups are in ClickUp); container updates:
 `plans/pending/container-updates.md` (planned Dec 5; Phase 1 deployed Dec 8, 22:46 Indianapolis;
-the Store's programs through #68 are live since Dec 21; Phase 3's tools are in the lumi repo);
+the Store's programs through #68 are live since Dec 21;
+Phase 3's tools are in the lumi repo);
 LinuxServer's desktop apps as drafts: `plans/archive/desktop-drafts.md` (done: deployed
 Dec 6, Firefox and Chrome run and undone; step 2.1 is in the lumi repo; its follow-ups
 are in ClickUp);
@@ -49,9 +50,10 @@ entries stay outside this interface.
   #51 and #54 safety follow-ups), with one backup of the programs (`.bak-u14`) and one
   runbook (`docs/container-updates-deploy.md`, whose section 9 is the plumbing entries'
   first updates). Steps 2.1 (#58, the Updates tab), 2.2 (#68, the tile's count) and 3.1
-  (#67, the proposer's update routes), with #60 and the fixes between, are live since
-  #68's deploy (Dec 21; the `server/` section has the record). Phase 4's checks by hand
-  on the server (4.2, 4.3) aren't recorded yet.
+  (#67, the proposer's update routes), with #60 and the fixes between, are live:
+  2.2 since #68's deploy (Dec 21; the `server/` section has the record), the rest by then
+  at the latest. Phase 4's checks by hand on the server (ClickUp's 4.2, the Updates tab
+  and the card in a browser, and 4.3, Lumi's approvals) aren't recorded yet.
 - Each of Caddy, Tinyauth and wg-easy requires its own successful first update
   from the server as root (`aurora-store updates apply <name>`, runbook section 9).
   The engine checks the journal under the operation lock. Only an individual
@@ -222,11 +224,15 @@ entries stay outside this interface.
   it only when the `aurora-store-propose` user and group are there (install.sh makes
   them: a system user in its own group alone, and nobody else in that group) and the
   folder is tmpfiles' own (not a link, root's and that group's, 0750). It answers that
-  user's uid alone, never root (which has the main socket) or 65532, and five routes on
-  a positive list: the catalog (its App IDs and the names a draft can't take, none of
-  its text), what's installed (App IDs only), propose (recorded as Lumi's) and the
-  drafts list, plus the cached update list (app ID, state and time of the last
-  check only). Update checks and execution use the main socket. Every other route of the main socket,
+  user's uid alone, never root (which has the main socket) or 65532, and nine routes on
+  a positive list (`ProposeRoutes`): the catalog (its App IDs and the names a draft can't
+  take, none of its text), what's installed (App IDs only), propose (recorded as Lumi's)
+  and the drafts list; the cached update list (app IDs, states and the times of the last
+  and next check only); and, from container updates 3.1 (`docs/lumi-updates.md`), a check,
+  a preview, an apply of one entry, which needs the owner's signed approval and root's
+  policy file (`/var/lib/aurora-store/lumi-updates.json`; without it every apply is
+  refused, and whether the server has one isn't recorded), and a lookup of an approval's
+  op. No batch, and never Caddy, Tinyauth or wg-easy. Every other route of the main socket,
   and any other path or method, is refused there (`OPTIONS *` too). A HEAD of its four GET routes is answered as the GET,
   without the body. It has read and write timeouts and takes at most 4 connections at once
   (each connection's caller is still read with `SO_PEERCRED` through that cap; a failed
@@ -655,8 +661,8 @@ entries stay outside this interface.
   back on its own (`Op.Run` names its run). A run isn't journaled: its record (`{id,
   kind, state: running|done|stopped, started, ended, entries: [{entry, op, outcome,
   reason}]}`) is in `updates.json`'s `runs`, kept a week after it ends as its ops'
-  copies are, and `GET /v1/ops/{run id}` answers it on the main socket (not yet the
-  proposer's: Lumi starts no run before step 3.1). Its list is refused, nothing recorded,
+  copies are, and `GET /v1/ops/{run id}` answers it on the main socket (not the
+  proposer's: Lumi starts no run). Its list is refused, nothing recorded,
   unless each name has an App ID's shape (`catalog.ValidID`, as every entry's name has:
   a test pins it) and there are at most 64, so what its record keeps of the caller's
   text is bounded (a name off the list is recorded `skipped`). It holds the engine's one-op lock from
@@ -750,7 +756,7 @@ entries stay outside this interface.
   catalog app's route has neither. A draft installed before keeps its route until it's
   undone and a new draft of it is installed; no draft an older engine installed was
   still installed at desktop drafts 3.2's deploy (Dec 6) or since, and every draft the
-  live engine (container updates' Phase 1's, Dec 8, as 3.2's before it) installs gets the
+  live engine (#68's, Dec 21, as those since 3.2's before it) installs gets the
   check and the frame rule. Chrome's
   logged-in desktop page answered `SAMEORIGIN` with no `Content-Security-Policy` (Dec 7;
   Firefox's wasn't looked at).
@@ -846,15 +852,19 @@ entries stay outside this interface.
   check and a look at Homepage's tile and Uptime Kuma. Lumi was at its master #81
   (c90de56) when Ronnie checked it on the server; this deploy doesn't change Lumi, and
   when it reached #81 isn't recorded here. Dec 21, between 21:04 and 21:21 Indianapolis
-  (Dec 22, 02:04 to 02:21 UTC): #68's deploy, from `main` at its merge (49d52c0), over an
-  engine no older than #67's, with a script made for it (`/root/control-68.sh`, not in
-  this repo): the engine and page, and the Store tile with its Updates field. They carry
+  (Dec 22, 02:04 to 02:21 UTC; inferred from when the script was sent and when Ronnie
+  answered): #68's deploy, from `main` at its merge (49d52c0), over an
+  engine no older than #67's, with a script made for it (`control-68.sh`, not in
+  this repo): the engine and page. install.sh also adds the Updates field to the Store's
+  card, but only warns when it can't, and the script doesn't check that, so whether the
+  card has it isn't recorded. The programs carry
   every program change since Phase 1's deploy (#58, #60, #64, #65, #67, #68); when the
   earlier ones first reached the server isn't recorded here, nor are the dashboard's own
-  deploys (#61, #63 and #66, by `deploy/dashboard/install.sh`). Ronnie sent back the script's last line alone (`ALL GOOD. PR 68 is
+  deploys (#61, #63, #66 and #68's part of it, by `deploy/dashboard/install.sh`). Ronnie sent back the script's last line alone (`ALL GOOD. PR 68 is
   live.`), which it prints only when none of its checks fails: the programs are #68's
-  (by their sha256, or by words only they have), the three units are active and run
-  them, nothing is open, the engine started with no recovery problem, the page refuses a
+  (by their sha256, or by words only they have), the three units are active, and the engine and
+  page run them, nothing is open, the engine reported no recovery problem at its start
+  (if its log for that start was found; the script only notes it when it wasn't), the page refuses a
   request with no login and Caddy asks for one, the tile's public count is the saved
   list's, the proposer reads the list, `mcp-store check` passes (if that container
   runs), and Tinyauth answers. Its other lines (the count, which plumbing entries still
@@ -1002,13 +1012,21 @@ entries stay outside this interface.
     is the runbook's): those were the one rollback to desktop
     drafts 3.2's engine and page (`docs/container-updates-deploy.md`, "Rollback"), and
     whether they're still on the server isn't recorded, nor what the deploys between it
-    and #68's kept. The current rollback is #68's (Dec 21): `bash /root/control-68.sh
-    rollback`, as root, puts back the programs, units and Store source it replaced from
-    `/root/control-68/backup`. Keep both until the next deploy of the Store's programs.
+    and #68's kept. The current rollback is #68's (Dec 21): `bash control-68.sh rollback`,
+    as root from where the script was saved, puts back the programs, units and Store
+    source it replaced from `/root/control-68/backup`. Keep the script and that folder
+    until the next deploy of the Store's programs, which takes its own backup first, then
+    remove them together: the folder also has a copy of the page's settings, with the
+    forms' key (never print it).
     It refuses while an op is open, an Update all run is running, the journal can't be
-    read, or the live programs aren't the ones it installed. Behind it, the older engine
-    lacks the first-update guard (hold Update all again) and the tile's Updates field has
-    no number; it leaves `stack`, the route and the tile as they are. Desktop drafts
+    read, or the live programs aren't the ones it installed. It
+    leaves `stack`, the route and the tile as they are. Behind it, #67's engine lacks the
+    first-update guard (keep Caddy, Tinyauth and wg-easy out of Update all and the page's
+    Update and Try again), #68's checks of the journal, backups and restore folders
+    before a recovery and its refusal of a `--restore-again` under a newer op (so leave
+    any update that can wait), its extra Store page holds around unfinished Tinyauth ops,
+    and its hiding of server paths in the page's errors; and the card's Updates field, if
+    it has one, has no number. Desktop drafts
     3.2's engine can't put an update back or finish an apply-settings: run no rollback while
     an `update` op is running or `rollback_failed`, an `apply_settings` op is running,
     or an Update all run is open (check with the runbook's `store_idle`, defined in its
