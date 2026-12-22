@@ -210,10 +210,11 @@ entries stay outside this interface.
   all (on its own lifetime and bound;
   only a check that found local users only lets it run): an OAuth or LDAP setting, a
   config file, or no answer from Docker means 503 `page_off` for the page. Each op
-  records who started it (`engine.Who`): root, or the page with the Tinyauth name it
-  passed (1 to 64 letters, digits and `._@-`, refused otherwise), for the record only.
+  records who started it (`engine.Who`): root, the page with the Tinyauth name it
+  passed (1 to 64 letters, digits and `._@-`, refused otherwise), or, from container
+  updates 3.1, Lumi with its owner's Discord id and the approval's id, for the record only.
   No log line carries that name, and no page shows it (the Activity tab says only "Store
-  page" or "Command line"); `aurora-store status <op>` on the server is the one place
+  page", "Command line" or "Lumi"); `aurora-store status <op>` on the server is the one place
   it's shown. The name a Discard passes is kept in the draft's file alone
   (`discarded_by`, root's 0600), shown nowhere: no listing, page or log line has it.
 - The proposer's socket (Store drafts, step 1.5; D3), for Lumi's mcp-store:
@@ -228,11 +229,13 @@ entries stay outside this interface.
   a positive list (`ProposeRoutes`): the catalog (its App IDs and the names a draft can't
   take, none of its text), what's installed (App IDs only), propose (recorded as Lumi's)
   and the drafts list; the cached update list (app IDs and states, the last check's
-  time, when another may be asked for, and whether one is running or was partial); and, from container updates 3.1 (`docs/lumi-updates.md`), a check,
-  a preview, an apply of one entry, which needs the owner's signed approval and root's
+  time, when another may be asked for, and whether one is running or was partial); and,
+  from container updates 3.1 (`docs/lumi-updates.md`), a check, a preview, an apply of one
+  entry, which needs the owner's signed approval and root's
   policy file (`/var/lib/aurora-store/lumi-updates.json`; without it every apply is
   refused, and whether the server has one isn't recorded), and a lookup of an approval's
-  op. No batch, and never Caddy, Tinyauth or wg-easy. Every other route of the main socket,
+  op. No batch, and no preview
+  or apply of Caddy, Tinyauth or wg-easy. Every other route of the main socket,
   and any other path or method, is refused there (`OPTIONS *` too). A HEAD of its four GET routes is answered as the GET,
   without the body. It has read and write timeouts and takes at most 4 connections at once
   (each connection's caller is still read with `SO_PEERCRED` through that cap; a failed
@@ -360,7 +363,8 @@ entries stay outside this interface.
 - Container updates (`plans/pending/container-updates.md`), from step 1.1: the update
   check (nightly at 03:17 in Indianapolis, or `aurora-store updates check` or, from
   step 2.1, the Updates tab's Check now, over `POST /v1/updates/check`, at most every
-  15 minutes) changes no container. It holds the
+  15 minutes, or, from 3.1, Lumi's over the proposer's socket) changes no container. It
+  holds the
   engine's one-op lock while it runs, so an install, review, remove, discard, tile key,
   recover or abandon asked meanwhile answers busy (with nothing in Activity: a check isn't
   an op), and it doesn't
@@ -455,7 +459,8 @@ entries stay outside this interface.
   Updates tab).
 - Container updates, from step 1.2: an update is an op (kind `update`) of one entry, asked
   by root (`aurora-store updates apply <name>`) or, from step 2.1, the page's Updates tab,
-  over `POST /v1/updates/apply`, with the running image and candidate ids the caller read
+  over `POST /v1/updates/apply` (or, from 3.1, Lumi's signed approval over the proposer's
+  socket: `docs/lumi-updates.md`), with the running image and candidate ids the caller read
   from the update list. Caddy, Tinyauth, wg-easy
   and the monitoring entries update from step 1.3, with the probes below. Rule 4.1's
   checks (no container name or image reference Docker could read as the start of an id,
@@ -857,16 +862,19 @@ entries stay outside this interface.
   answered): #68's deploy, from `main` at its merge (49d52c0), over an
   engine no older than #67's, with a script made for it (`control-68.sh`, not in
   this repo): the engine and page. install.sh also adds the Updates field to the Store's
-  card, but only warns when it can't, and the script doesn't check that, so whether the
+  card, but only warns when it has to leave that file alone, and the script doesn't check
+  that, so whether the
   card has it isn't recorded. The programs carry
   every program change since Phase 1's deploy (#58, #60, #64, #65, #67, #68); when the
   earlier ones first reached the server isn't recorded here, nor are the dashboard's own
   deploys (#61, #63, #66 and #68's part of it, by `deploy/dashboard/install.sh`).
   Ronnie sent back the script's last line alone (`ALL GOOD. PR 68 is
   live.`), which it prints only when none of its checks fails: the programs are #68's
-  (by their sha256, or by words only they have), the three units are active, and the engine and
-  page run them, nothing is open, the engine reported no recovery problem at its start
-  (if its log for that start was found; the script only notes it when it wasn't), the page refuses a
+  (by their sha256, or by words only they have), the three units are active, and the running
+  engine and page are those programs, nothing is open, the engine reported no recovery
+  problem at its start
+  (if its log for that start was found; the script only notes it when it wasn't), the page
+  refuses a
   request with no login and Caddy asks for one, the tile's public count is the saved
   list's, the proposer reads the list, `mcp-store check` passes (if that container
   runs), and Tinyauth answers. Its other lines (the count, which plumbing entries still
@@ -1016,9 +1024,10 @@ entries stay outside this interface.
     whether they're still on the server isn't recorded, nor what the deploys between it
     and #68's kept. The current rollback is #68's (Dec 21): `bash control-68.sh rollback`,
     as root from where the script was saved, puts back the programs, units and Store
-    source it replaced from `/root/control-68/backup`. Keep the script and that folder
-    until the next deploy of the Store's programs, which takes its own backup first, then
-    remove them together: the folder also has a copy of the page's settings, with the
+    source it replaced from `/root/control-68/backup`. Keep the script and all of
+    `/root/control-68` until the next deploy of the Store's programs, which takes its own
+    backup first, then
+    remove them together: the backup has a copy of the page's settings, with the
     forms' key (never print it).
     It refuses while an op is open, an Update all run is running, the journal can't be
     read, or the live programs aren't the ones it installed. It

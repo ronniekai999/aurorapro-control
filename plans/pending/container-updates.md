@@ -1116,7 +1116,7 @@ engine can't put one back), then roll back as CLAUDE.md says.
 ## CLAUDE.md, as the steps change it
 
 Each step's PR updates the invariants it changes: what the page may ask and its routes (2.1);
-the proposer's positive list, now ten routes, and what it can change (3.1); `Who` (`lumi`);
+the proposer's positive list (nine routes as built: `docs/lumi-updates.md`), and what it can change (3.1); `Who` (`lumi`);
 the tile's counts (2.2); Activity; "On the server the engine writes only" (it now also pulls
 and tags images, stops and recreates the listed containers in their projects, restores
 database files with their owners and modes in the listed apps' settings folders, makes and
@@ -1178,7 +1178,7 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | An entry's op page before the Updates tab | Found from the op itself (its kind and entry), not the engine's update list (implementer's choice, Dec 8) | `GET /v1/updates` is root's until step 2.1, so the page can't read the list |
 | Update all's outcomes beyond the four | `not put back` for an update that ended `rollback_failed`, `left for recover` for one the engine stopped during (its next start puts it back), beside `done`, `put back`, `skipped` and `not reached` (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Neither is put back yet, and each needs its own next step |
 | An update whose end the journal couldn't record, in a run | The run stops there, the entry `done` with that reason, and recover records the end rather than putting it back; each entry also starts only when `ready()` lets a lone Update start (implementer's choice, Dec 8, from PR #55's review; for Ronnie's sign-off: it changes 1.4's criteria) | Going on would start updates with the journal broken, and a second unrecorded end would replace the first, so recover would put a finished update back |
-| A run on the proposer's socket | `GET /v1/ops/{run id}` answers on the main socket from 1.4, on the proposer's from step 3.1, when Lumi can start a run (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Lumi has no run to read before then, and the proposer's socket gains no route without a use |
+| A run on the proposer's socket | `GET /v1/ops/{run id}` answers on the main socket from 1.4, on the proposer's only once Lumi can start a run, which 3.1 as built can't (implementer's choice, Dec 8; for Ronnie's sign-off: it changes 1.4's criteria) | Lumi has no run to read before then, and the proposer's socket gains no route without a use |
 | The page's `opIDRE` and a run's id | `opIDRE` never takes a run's id: an app's op page answers one 404. Step 2.1's run view has its own route, `/updates/runs/<run id>` (implementer's choice, Dec 8 and 9; for Ronnie's sign-off: it changes 1.4's criteria) | A run has no app, and no page shows one before the Updates tab |
 | The nightly check during a run | Skipped, and once the run ends the list's note says the night's check was skipped (implementer's choice, Dec 8) | The run holds the lock; the next night's check reads what the run left |
 | Update all from the command line | Sends only the entries reading `update`, and names the `failed last time` ones it leaves out (implementer's choice, Dec 8; for Ronnie's sign-off: 1.4's criteria say the command line passes the list it reads, `failed last time` listed as skipped) | The engine would skip the rest anyway; the run's record lists what it was asked |
