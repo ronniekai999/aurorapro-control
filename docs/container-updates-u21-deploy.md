@@ -2,7 +2,7 @@
 
 > **Historical procedure.** Use [current release checks](rollout-checks.md) for new builds. Do not replay these installation, cleanup or rollback commands against a later release.
 
-**Not run yet.** Written Dec 10, 2026 (Ronnie's call that day: a small deploy of `main`, not waiting for step 2.2's tile). It deploys the Store's engine and page from `main` once this runbook's PR (#60) has merged (at #60's merge, or at #59's, the docs-only record, if that lands after it), which carries:
+**Superseded.** What it carries is live since #68's deploy (Dec 21, 2026) at the latest; whether these steps themselves ran isn't recorded. Written Dec 10, 2026 (Ronnie's call that day: a small deploy of `main`, not waiting for step 2.2's tile). It deploys the Store's engine and page from `main` once this runbook's PR (#60) has merged (at #60's merge, or at #59's, the docs-only record, if that lands after it), which carries:
 - **Tinyauth's health path** (`/api/healthz`, Tinyauth's from v4 on). Phase 1's engine asks v3's `/api/healthcheck`, which the live v5.2.0 answers `404`, so Caddy's and Tinyauth's first updates (Phase 1's runbook, section 9) are refused until this is live.
 - **Step 2.1, the Updates tab** (#58): the list on the Store page, Check now, Update, Update all and a run's page.
 

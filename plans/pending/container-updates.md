@@ -1208,8 +1208,9 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
   `/api/healthz` (Tinyauth's from v4 on, per its v3 to v4 guide); `/api/healthcheck`,
   which Tinyauth's API reference still listed on Dec 10, answered 404 on the live v5.2.0
   in Phase 1's step 0.6 probe before section 9.1, holding Caddy's and Tinyauth's first
-  updates until the fix's deploy (`docs/container-updates-u21-deploy.md`).
-- Step 2.2: the card's field label and how Homepage's `customapi` shows a third number.
+  updates until the fix's deploy (#60; live since #68's deploy, Dec 21, at the latest).
+- Step 2.2: the card's field label is `Updates` (#68). How Homepage's `customapi` shows a
+  third number is still to be looked at in a browser (4.2).
 - Step 1.2, desktop drafts: answered by Ronnie, Dec 6 (the decision log's row).
 - Step 1.3, how Caddy's validate tells a refused config from compose's own errors:
   answered by Ronnie, Dec 8 (the decision log's row).
@@ -1234,8 +1235,8 @@ drafts 3.2 (`plans/archive/desktop-drafts.md`).
 | 1.2c the deployed page names the new ops | merged (#51, Dec 8); deployed Dec 8 |
 | 1.3 plumbing and monitoring | merged (#54, Dec 8); deployed Dec 8 |
 | 1.4 update all | merged (#55, Dec 8); deployed Dec 8 |
-| 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); ships with the next deploy of the Store's programs |
-| 2.2 tile count | Implemented locally. Live page and tile verification remains in 4.2. |
-| 3.1 proposer routes | planned |
-| 3.2 Lumi's tools and card | planned (Lumi has a read-only `store.updates`, reading the cached list, since Lumi #80, offered only with `experience.admin_assist` on; whether the server's `lumi.yaml` turns it on isn't recorded) |
-| Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0 (the engine unit's start and the archive's commit): Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) to come, Caddy's and Tinyauth's after Tinyauth's health path fix (#60) is deployed. The Updates tab's and Lumi's deploys planned |
+| 2.1 Updates tab | merged (#58, Dec 9, after Phase 1's deploy); live (#68's deploy, Dec 21, at the latest) |
+| 2.2 tile count | merged (#68, Dec 21); deployed Dec 21, the public count matching the saved list. The card in a browser remains in 4.2. |
+| 3.1 proposer routes | merged (#67, Dec 17) as `docs/lumi-updates.md` has them; live (#68's deploy, Dec 21, at the latest) |
+| 3.2 Lumi's tools and card | merged (Lumi #97, Dec 17); its approvals on the server remain in 4.3 (before it, Lumi had a read-only `store.updates`, reading the cached list, since Lumi #80, offered only with `experience.admin_assist` on; whether the server's `lumi.yaml` turns it on isn't recorded) |
+| Deploys | Phase 1 deployed Dec 8 at 22:46 Indianapolis from 28389f0 (the engine unit's start and the archive's commit): Bazarr and Prowlarr updated, the nightly check ran; the plumbing entries' first updates (its section 9) not recorded yet. #68's merge (49d52c0) deployed Dec 21, between 21:04 and 21:21 Indianapolis, with every change to the Store's programs since Phase 1 (CLAUDE.md's `server/` section). 4.2's and 4.3's checks on the server to come |
