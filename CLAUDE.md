@@ -227,8 +227,8 @@ entries stay outside this interface.
   user's uid alone, never root (which has the main socket) or 65532, and nine routes on
   a positive list (`ProposeRoutes`): the catalog (its App IDs and the names a draft can't
   take, none of its text), what's installed (App IDs only), propose (recorded as Lumi's)
-  and the drafts list; the cached update list (app IDs, states and the times of the last
-  and next check only); and, from container updates 3.1 (`docs/lumi-updates.md`), a check,
+  and the drafts list; the cached update list (app IDs and states, the last check's
+  time, when another may be asked for, and whether one is running or was partial); and, from container updates 3.1 (`docs/lumi-updates.md`), a check,
   a preview, an apply of one entry, which needs the owner's signed approval and root's
   policy file (`/var/lib/aurora-store/lumi-updates.json`; without it every apply is
   refused, and whether the server has one isn't recorded), and a lookup of an approval's
@@ -836,7 +836,8 @@ entries stay outside this interface.
   Bazarr (the Store app, 22:49) and Prowlarr (the media app, 22:58) updated from the
   command line, both `done`, and its first nightly check ran on its own at 03:17
   Indianapolis on Dec 9; the plumbing entries' first updates (the runbook's section 9)
-  hadn't run when this was written (Dec 10). The deploy's outputs (steps 0 to 7) weren't sent back: what's known
+  hadn't run when this was written (Dec 10). The deploy's
+  outputs (steps 0 to 7) weren't sent back: what's known
   was read back on the server on Dec 10 (the archive's commit, the engine's start, the
   activity, the list's header, Caddy reading `update`, the candidates and rollback tags,
   `/root/u14-backup`'s six entries and the `.bak-u14` copies, and that the page has no
@@ -860,7 +861,8 @@ entries stay outside this interface.
   card has it isn't recorded. The programs carry
   every program change since Phase 1's deploy (#58, #60, #64, #65, #67, #68); when the
   earlier ones first reached the server isn't recorded here, nor are the dashboard's own
-  deploys (#61, #63, #66 and #68's part of it, by `deploy/dashboard/install.sh`). Ronnie sent back the script's last line alone (`ALL GOOD. PR 68 is
+  deploys (#61, #63, #66 and #68's part of it, by `deploy/dashboard/install.sh`).
+  Ronnie sent back the script's last line alone (`ALL GOOD. PR 68 is
   live.`), which it prints only when none of its checks fails: the programs are #68's
   (by their sha256, or by words only they have), the three units are active, and the engine and
   page run them, nothing is open, the engine reported no recovery problem at its start
