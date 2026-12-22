@@ -182,7 +182,7 @@ systemctl show aurora-store -p KillMode -p Restart -p TimeoutStopUSec
 ```
 
 It prints:
-- **`29.10.1`:** the Docker the real suite ran on (step 0.0).
+- **`29.10.2`:** the Docker CI's `real-docker` job runs the real suite on.
   - Another 29.x: stop, and send it. I run the suite on that version before you go on (implementer's choice). CLAUDE.md asks only for the same major version, but CI can pin the exact one.
   - Another major version: stop.
 - **`5.8.1`:** the compose version the dry-run guard's lines were pinned for. Anything else: stop. Every update, and every compose a put-back runs, would refuse until a PR pins that version's lines (section 11.6), so deploying gains nothing until then.
