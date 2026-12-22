@@ -10,6 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -289,4 +292,484 @@ func TestLumiRollingLimitCountsOnlySameAppLumiStarts(t *testing.T) {
 	if op, err := e.LumiUpdate(t.Context(), fresh, 991, nil); err != nil || op.State != "done" {
 		t.Fatalf("first start aged out: %s %v", op.State, err)
 	}
+}
+
+// Junk from the proposer must never reach for the engine's one-op lock: held
+// in a loop, it would answer root and the page "busy" (#67's review). With the
+// lock held here, a request that wants it reads ErrBusy, so any other answer
+// was given without it.
+func TestLumiJunkNeverTakesTheLock(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	now := e.Now().Unix()
+	valid := sign(card, lumiTestOwner, "aaaaaaaaaaaa", now)
+	edit := func(f func(*LumiRequest)) LumiRequest {
+		r := valid
+		f(&r)
+		return r
+	}
+	spent := sign(card, lumiTestOwner, "cccccccccccc", now)
+	if err := os.WriteFile(filepath.Join(e.StateDir, "lumi-press-"+spent.ID), []byte("homepage"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	junk := map[string]LumiRequest{
+		"no signature":     edit(func(r *LumiRequest) { r.Signature = "" }),
+		"garbage":          edit(func(r *LumiRequest) { r.Signature = strings.Repeat("ab", ed25519.SignatureSize) }),
+		"another approval": edit(func(r *LumiRequest) { r.ID = "bbbbbbbbbbbb" }),
+		"another app":      edit(func(r *LumiRequest) { r.App = "sonarr" }),
+		"another card":     sign(card+" ", lumiTestOwner, "bbbbbbbbbbbb", now),
+		"expired":          sign(card, lumiTestOwner, "bbbbbbbbbbbb", now-61),
+		"early":            sign(card, lumiTestOwner, "bbbbbbbbbbbb", now+6),
+		"already used":     spent,
+	}
+	e.mu.Lock()
+	for name, req := range junk {
+		if _, err := e.LumiUpdate(t.Context(), req, 991, nil); !errors.Is(err, errLumiDenied) {
+			t.Errorf("%s: reached for the lock (%v)", name, err)
+		}
+	}
+	if _, err := e.LumiUpdate(t.Context(), valid, 991, nil); !errors.Is(err, ErrBusy) {
+		t.Errorf("a genuine approval while an op runs: %v", err)
+	}
+	policy := filepath.Join(e.StateDir, "lumi-updates.json")
+	if err := os.Rename(policy, policy+".off"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.LumiUpdate(t.Context(), valid, 991, nil); !errors.Is(err, errLumiDenied) {
+		t.Errorf("approvals off: reached for the lock (%v)", err)
+	}
+	if err := os.Rename(policy+".off", policy); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Unlock()
+	neverChanged(t, d)
+	// Refused as busy, it is unspent, and still good inside its minute.
+	if op, err := e.LumiUpdate(t.Context(), valid, 991, nil); err != nil || op.State != "done" {
+		t.Fatalf("the same approval once idle: %s %v", op.State, err)
+	}
+}
+
+// The same for the proposer's checks: one inside the 15 minutes, or one the
+// journal rules out, is refused without the lock.
+func TestLumiCheckNeverTakesTheLockWhenRefused(t *testing.T) {
+	e, _, _, _ := updateFixture(t)
+	var soon *ErrCheckSoon
+
+	// An op not finished: refused before the lock.
+	op, err := e.newOp("remove", "bazarr", catalog.Settings{}, Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.State = "rollback_failed"
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	if _, _, err := e.LumiCheck(); err == nil || errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "wasn't finished") {
+		t.Errorf("with an op unfinished: %v", err)
+	}
+	e.mu.Unlock()
+	op.State = "abandoned"
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+
+	run, started, err := e.LumiCheck()
+	if err != nil || started.IsZero() {
+		t.Fatalf("the first check: %v", err)
+	}
+	if _, _, err := e.LumiCheck(); !errors.Is(err, ErrBusy) {
+		t.Errorf("while it runs: %v", err)
+	}
+	run(t.Context())
+	e.mu.Lock()
+	if _, _, err := e.LumiCheck(); !errors.As(err, &soon) || soon.Wait <= 14*time.Minute || soon.Wait > 15*time.Minute {
+		t.Errorf("inside the 15 minutes: %v", err)
+	}
+	e.mu.Unlock()
+
+	// A check the page or root asked for holds Lumi's back too.
+	later := e.Now().Add(checkNowEvery)
+	e.Now = func() time.Time { return later }
+	run, _, err = e.CheckNow()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t.Context())
+	e.mu.Lock()
+	if _, _, err := e.LumiCheck(); !errors.As(err, &soon) {
+		t.Errorf("after someone else's check: %v", err)
+	}
+	e.mu.Unlock()
+}
+
+// A check that fails at its first reads spends no window for a person, but
+// Lumi's own does: otherwise the proposer could start one after another, each
+// holding the lock.
+func TestLumiCheckThatFailsEarlyStillWaits(t *testing.T) {
+	e, _, _, _ := updateFixture(t)
+	if err := os.WriteFile(e.updatesPath(), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run, _, err := e.LumiCheck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t.Context())
+	if _, _, err := e.LumiCheck(); !errors.As(err, new(*ErrCheckSoon)) {
+		t.Errorf("Lumi again at once: %v", err)
+	}
+	run, _, err = e.CheckNow()
+	if err != nil {
+		t.Fatalf("a person's check after Lumi's failed one: %v", err)
+	}
+	run(t.Context())
+}
+
+// An approval the Store then refuses is in the engine's log with its reason,
+// once, and never with who approved it or the approval's id. Requests without
+// a genuine approval write nothing.
+func TestLumiRefusalIsLogged(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	var lines []string
+	e.Log = func(op, line string) {
+		if op != "" {
+			t.Errorf("logged to op %s: %s", op, line)
+		}
+		lines = append(lines, line)
+	}
+	expect := func(what, id, reason string) {
+		t.Helper()
+		if len(lines) != 1 || !strings.Contains(lines[0], "homepage") || !strings.Contains(lines[0], "Lumi") || !strings.Contains(lines[0], reason) {
+			t.Errorf("%s: %q", what, lines)
+		}
+		for _, l := range lines {
+			if strings.Contains(l, id) || strings.Contains(l, lumiTestOwner) {
+				t.Errorf("%s names the approval or its owner: %q", what, l)
+			}
+		}
+		lines = nil
+	}
+	now := e.Now().Unix()
+
+	junk := sign(card+" changed", lumiTestOwner, "999999999999", now)
+	if _, err := e.LumiUpdate(t.Context(), junk, 991, nil); err == nil || len(lines) != 0 {
+		t.Fatalf("junk: %v %q", err, lines)
+	}
+
+	// Refused by preflight: the candidate tag names another image.
+	tag := candidateTag("homepage")
+	d.images[tag] = iid("f")
+	req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", now)
+	_, err := e.LumiUpdate(t.Context(), req, 991, nil)
+	if err == nil {
+		t.Fatal("preflight passed")
+	}
+	expect("preflight", req.ID, err.Error())
+	if _, err := e.LumiUpdate(t.Context(), req, 991, nil); err == nil || len(lines) != 0 {
+		t.Errorf("the spent approval sent again: %v %q", err, lines)
+	}
+	d.images[tag] = iid("e")
+
+	// Refused because an earlier op wasn't finished; sent again, one line.
+	op, err := e.newOp("remove", "bazarr", catalog.Settings{}, Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.State = "rollback_failed"
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+	req = sign(card, lumiTestOwner, "bbbbbbbbbbbb", now)
+	for range 3 {
+		if got, err := e.LumiUpdate(t.Context(), req, 991, nil); err == nil || got.ID != "" {
+			t.Fatalf("updated beside an unfinished op: %+v", got)
+		}
+	}
+	expect("unfinished op", req.ID, "wasn't finished")
+	neverChanged(t, d)
+}
+
+// The policy decides whose approval counts, so it is read only as a small
+// plain file of root's alone, and never through a link.
+func TestLumiPolicyFileMustBeRootsAlone(t *testing.T) {
+	e, _, _, _ := updateFixture(t)
+	lumiSigner(t, e)
+	path := filepath.Join(e.StateDir, "lumi-updates.json")
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := func() bool { _, ok := e.LumiPreview("homepage"); return ok }
+	write := func(b []byte, mode os.FileMode) {
+		t.Helper()
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := func(k string) []byte { return fmt.Appendf(nil, `{"owner":"%s","public_key":"%s"}`, lumiTestOwner, k) }
+	for _, mode := range []os.FileMode{0600, 0400} {
+		if write(good, mode); !on() {
+			t.Fatalf("refused at %o", mode)
+		}
+	}
+	for _, mode := range []os.FileMode{0640, 0604, 0620, 0602, 0610, 0601, 0666} {
+		if write(good, mode); on() {
+			t.Errorf("accepted at %o", mode)
+		}
+	}
+	for name, b := range map[string][]byte{
+		"empty": nil, "null": []byte("null"), "junk after it": append(append([]byte{}, good...), '{'),
+		"no owner":        []byte(strings.Replace(string(good), lumiTestOwner, "", 1)),
+		"owner not an id": []byte(strings.Replace(string(good), lumiTestOwner, "ronnie", 1)),
+		"owner over long": []byte(strings.Replace(string(good), lumiTestOwner, strings.Repeat("1", 21), 1)),
+		"no key":          key(""),
+		"short key":       key(strings.Repeat("ab", ed25519.PublicKeySize-1)),
+		"long key":        key(strings.Repeat("ab", ed25519.PublicKeySize+1)),
+		"key not hex":     key(strings.Repeat("zz", ed25519.PublicKeySize)),
+		"over 4 KiB":      append(append([]byte{}, good...), strings.Repeat(" ", 4<<10)...),
+	} {
+		if write(b, 0600); on() {
+			t.Errorf("accepted: %s", name)
+		}
+	}
+	write(good, 0600)
+	e.ownerUID++
+	if on() {
+		t.Error("accepted another owner's file")
+	}
+	e.ownerUID--
+	elsewhere := filepath.Join(t.TempDir(), "policy.json")
+	if err := os.Rename(path, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, path); err != nil {
+		t.Fatal(err)
+	}
+	if on() {
+		t.Error("followed a link")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if on() { // and doesn't wait for a writer
+		t.Error("accepted an empty pipe")
+	}
+	// A reader left open keeps what's written waiting in the pipe.
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(fd)
+	if err := os.WriteFile(path, good, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if on() {
+		t.Error("accepted a pipe")
+	}
+	if write(good, 0600); !on() {
+		t.Fatal("the good policy again")
+	}
+}
+
+// One approval sent by many callers at once starts one op.
+func TestLumiConcurrentApprovalsStartOneOp(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
+	var wg sync.WaitGroup
+	var done, begun atomic.Int32
+	gate := make(chan struct{})
+	for range 16 {
+		wg.Go(func() {
+			<-gate
+			for range 20 {
+				if op, err := e.LumiUpdate(t.Context(), req, 991, func(string) { begun.Add(1) }); err == nil && op.State == "done" {
+					done.Add(1)
+				}
+			}
+		})
+	}
+	close(gate)
+	wg.Wait()
+	if ops := updateOps(t, e); done.Load() != 1 || begun.Load() != 1 || len(ops) != 1 || ops[0].State != "done" {
+		t.Fatalf("%d done, %d started, %d ops", done.Load(), begun.Load(), len(ops))
+	}
+	if d.container("homepage").id != iid("e") {
+		t.Fatal("not updated")
+	}
+}
+
+// An approval never starts an update beside an op that isn't finished or put
+// back, and isn't spent by the refusal.
+func TestLumiWaitsForAnUnfinishedOp(t *testing.T) {
+	for _, state := range []string{"running", "rollback_failed"} {
+		t.Run(state, func(t *testing.T) {
+			e, d, _, _ := updateFixture(t)
+			sign := lumiSigner(t, e)
+			card, _ := e.LumiPreview("homepage")
+			op, err := e.newOp("remove", "bazarr", catalog.Settings{}, Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			op.State = state
+			if err := e.save(op); err != nil {
+				t.Fatal(err)
+			}
+			req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
+			if got, err := e.LumiUpdate(t.Context(), req, 991, nil); err == nil || got.ID != "" {
+				t.Fatalf("started: %+v", got)
+			}
+			neverChanged(t, d)
+			if _, err := os.Stat(filepath.Join(e.StateDir, "lumi-press-"+req.ID)); !os.IsNotExist(err) {
+				t.Fatalf("spent: %v", err)
+			}
+			op.State = "abandoned"
+			if err := e.save(op); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := e.LumiUpdate(t.Context(), req, 991, nil); err != nil || got.State != "done" {
+				t.Fatalf("once settled: %s %v", got.State, err)
+			}
+		})
+	}
+}
+
+// The card is signed whole, so its first line binds the app's name. No card,
+// and so no approval, while a check is under way.
+func TestLumiCardNamesItsAppAndWaitsForChecks(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	if !strings.HasPrefix(card, "**Update homepage**\nContainers: homepage\n") {
+		t.Fatalf("card: %q", card)
+	}
+	req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
+	for _, app := range []string{"sonarr", "prowlarr", "caddy"} {
+		other := req
+		other.App = app
+		if _, err := e.LumiUpdate(t.Context(), other, 991, nil); !errors.Is(err, errLumiDenied) {
+			t.Errorf("homepage's approval for %s: %v", app, err)
+		}
+	}
+	e.checks.mu.Lock()
+	n := e.startCheck(e.Now())
+	e.checks.mu.Unlock()
+	if text, ok := e.LumiPreview("homepage"); ok || text != "" {
+		t.Error("offered during a check")
+	}
+	if _, err := e.LumiUpdate(t.Context(), req, 991, nil); !errors.Is(err, errLumiDenied) {
+		t.Errorf("approved during a check: %v", err)
+	}
+	e.endCheck(n)
+	neverChanged(t, d)
+	if op, err := e.LumiUpdate(t.Context(), req, 991, nil); err != nil || op.State != "done" {
+		t.Fatalf("after it: %s %v", op.State, err)
+	}
+}
+
+// Only Lumi's ops answer a lookup, no uid of root's or nobody's stands for the
+// proposer, and an op's log never says who approved it.
+func TestLumiOpsKeepWhoApprovedToTheirRecord(t *testing.T) {
+	e, _, _, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
+	for _, uid := range []int{0, -1} {
+		if _, err := e.LumiUpdate(t.Context(), req, uid, nil); !errors.Is(err, errLumiDenied) {
+			t.Errorf("as uid %d: %v", uid, err)
+		}
+	}
+	op, err := e.newOp("update", "homepage", catalog.Settings{}, Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op.State, op.By = "done", Who{Via: "page", UID: 990, Name: "someone", Approval: "bbbbbbbbbbbb"}
+	if err := e.save(op); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := e.LumiOperation("bbbbbbbbbbbb", "homepage"); err == nil && id != "" {
+		t.Errorf("a lookup answered with an op that isn't Lumi's: %s", id)
+	}
+	var lines []string
+	e.Log = func(_, line string) { lines = append(lines, line) }
+	if op, err := e.LumiUpdate(t.Context(), req, 991, nil); err != nil || op.State != "done" {
+		t.Fatalf("%s %v", op.State, err)
+	}
+	all := strings.Join(lines, "\n")
+	if !strings.Contains(all, "from Lumi") || strings.Contains(all, lumiTestOwner) || strings.Contains(all, req.ID) {
+		t.Errorf("the op's log: %q", all)
+	}
+}
+
+// What an approval rests on may change between LumiUpdate's look at it before
+// the lock and the one under it, which decides: refused, and still unspent.
+func TestLumiApprovalIsCheckedAgainUnderTheLock(t *testing.T) {
+	e, d, _, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	policy := filepath.Join(e.StateDir, "lumi-updates.json")
+	u, err := e.UpdateList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := e.Now()
+	for name, tc := range map[string]struct{ change, back func() error }{
+		"approvals turned off": {
+			func() error { return os.Rename(policy, policy+".off") },
+			func() error { return os.Rename(policy+".off", policy) },
+		},
+		"another candidate": {
+			func() error {
+				changed := u
+				changed.Entries = append([]EntryState(nil), u.Entries...)
+				for i := range changed.Entries {
+					changed.Entries[i].Candidate = iid("f")
+				}
+				return e.writeUpdates(changed)
+			},
+			func() error { return e.writeUpdates(u) },
+		},
+		"its minute over": {
+			func() error { e.Now = func() time.Time { return now.Add(2 * time.Minute) }; return nil },
+			func() error { e.Now = func() time.Time { return now }; return nil },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e.Now = func() time.Time { return now }
+			req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", now.Unix())
+			called := false
+			e.lumiChecked = func() {
+				called = true
+				if err := tc.change(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			op, err := e.LumiUpdate(t.Context(), req, 991, nil)
+			e.lumiChecked = nil
+			if !called || !errors.Is(err, errLumiDenied) || op.ID != "" {
+				t.Errorf("called %t: %q %v", called, op.ID, err)
+			}
+			if _, err := os.Stat(filepath.Join(e.StateDir, "lumi-press-"+req.ID)); !os.IsNotExist(err) {
+				t.Errorf("spent: %v", err)
+			}
+			if err := tc.back(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	neverChanged(t, d)
 }

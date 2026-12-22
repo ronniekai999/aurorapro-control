@@ -304,7 +304,7 @@ func (p *ProposeServer) check(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Return fixed states. Never forward a diagnostic from the engine.
-	p.Main.beginCheck(w, true)
+	p.Main.beginCheck(w, true, p.Main.Engine.LumiCheck)
 }
 
 func (p *ProposeServer) preview(w http.ResponseWriter, r *http.Request) {

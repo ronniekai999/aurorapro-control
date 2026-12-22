@@ -362,6 +362,7 @@ type checkState struct {
 	mu      sync.Mutex
 	started time.Time // zero: no check running
 	asked   time.Time // the last check a person asked for, for Check now's limit
+	lumi    time.Time // the last check Lumi started, whatever became of it (LumiCheck)
 	n       uint64    // the number of the latest check started (endCheck's)
 }
 
