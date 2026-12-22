@@ -876,8 +876,8 @@ entries stay outside this interface.
   engine no older than #67's, with a script made for it (`control-68.sh`, not in
   this repo): the engine and page. install.sh also adds the Updates field to the Store's
   card, but only warns when it has to leave that file alone, and the script doesn't check
-  that, so whether the
-  card has it isn't recorded. The programs carry
+  that; the
+  card showed it, with its count, in a browser on Dec 22. The programs carry
   every program change since Phase 1's deploy (#58, #60, #64, #65, #67, #68); when the
   earlier ones first reached the server isn't recorded here, nor are the dashboard's own
   deploys (#61, #63, #66 and #68's part of it, by `deploy/dashboard/install.sh`).
@@ -890,9 +890,9 @@ entries stay outside this interface.
   refuses a
   request with no login and Caddy asks for one, the tile's public count is the saved
   list's, the proposer reads the list, `mcp-store check` passes (if that container
-  runs), and Tinyauth answers. Its other lines (the count, which plumbing entries still
-  need their first update, any note), the card in Homepage and the Updates tab in a
-  browser aren't recorded. `stack`, the units and the page's route are the same in #67's
+  runs), and Tinyauth answers. Its `verify`, run again later on Dec 22, named all three
+  plumbing entries as still needing their first update; the count and any note aren't
+  recorded. The Updates tab and the card were seen in a desktop browser that day. `stack`, the units and the page's route are the same in #67's
   and #68's source. Dec 22, between 04:15 and 04:44 Indianapolis (09:15 to 09:44 UTC;
   the script's earliest time, and when Ronnie answered): #70's deploy, from `main` at its
   merge (29ee548), over #68's exact programs (by their sha256), with its own script
@@ -901,7 +901,7 @@ entries stay outside this interface.
   check, and had no other objection), found nothing open of 64 recorded operations,
   no policy file for Lumi's approvals, `stack` and the Store's route as this repo has
   them, Compose 5.8.1, and Docker at 29.10.2 (29.10.1 before). The
-  `docs/nosuid-mounts.md` check, run after that Docker upgrade and before the deploy, was
+  `docs/nosuid-mounts.md` check, run once Docker already read 29.10.2 and before the deploy, was
   clean over 35 containers. Of the install, Ronnie sent back the last line alone (`ALL
   GOOD. PR 70 is live.`), which says what #68's did, for #70's programs. The live
   Caddyfile is also edited in place by `install-phase1.sh` and `install-aurora-hud.sh`;
@@ -1052,14 +1052,14 @@ entries stay outside this interface.
     backup first, then
     remove them together: the backup has a copy of the page's settings, with the
     forms' key (never print it). `/root/control-68` and its script are the deploy
-    before's: they can go (whether they have isn't recorded), and until then use neither
-    (its `verify` takes #70's programs for #68's).
-    It refuses while an op is open, an Update all run is running, the journal can't be
+    before's, its backup with the same settings and key: they can go (whether they have
+    isn't recorded), and until then use neither (its `verify` takes #70's programs for
+    #68's). `control-70.sh rollback` refuses while an op is open, an Update all run is running, the journal can't be
     read, or the live programs aren't the ones it installed. It
     leaves `stack`, the route and the tile as they are. Behind it, #68's engine takes the
     one-op lock before it looks at Lumi's requests (junk sent in a loop answers root and
-    the page "busy"), logs no refused approval, and reads a policy file that isn't root's
-    alone. Desktop drafts
+    the page "busy"), logs no refused approval, reads a policy file that isn't root's
+    alone, and has no wait of Lumi's own between its checks. Desktop drafts
     3.2's engine can't put an update back or finish an apply-settings: run no rollback while
     an `update` op is running or `rollback_failed`, an `apply_settings` op is running,
     or an Update all run is open (check with the runbook's `store_idle`, defined in its
