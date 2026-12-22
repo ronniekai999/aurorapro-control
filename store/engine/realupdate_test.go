@@ -41,7 +41,7 @@ import (
 // through bindfs, a sized tmpfs) skips when it can't make one, unless
 // STORE_REAL_ALL is set, as CI sets it: then it fails.
 //
-// CI's real-docker job runs them on Docker 29.10.1, the server's. On a
+// CI's real-docker job runs them on Docker 29.10.2, the server's. On a
 // scratch daemon of your own (as root, in a throwaway VM or container, with
 // Go, the docker CLI, and compose 5.8.1 and buildx as CLI plugins in
 // /tmp/dk/cfg/cli-plugins):
