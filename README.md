@@ -41,7 +41,8 @@ Aurora activity widgets, local icons and Store shortcut for Homepage.
   the catalog's App IDs and the names a draft can't take, what's installed (App IDs only),
   the drafts list, a proposal (recorded as Lumi's) and the cached update list
   (app ID, state and check timing). Lumi 2.2 can request a throttled scan,
-  preview one eligible entry and submit a signed owner approval. See
+  preview one eligible entry, submit a signed owner approval and check the
+  outcome using that approval and app ID. See
   [the deployment notes](docs/lumi-updates.md). The page and CLI use the main
   socket. `deploy/install.sh` makes
   the user and group and the tmpfiles entry for the socket's folder.

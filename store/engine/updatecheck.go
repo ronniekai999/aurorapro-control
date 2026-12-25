@@ -269,7 +269,7 @@ func (e *Engine) check(ctx context.Context, asked string, read func()) error {
 		e.checkLog("update check: %s: %s", ent.Name, s.State)
 		u.Entries = append(u.Entries, s)
 	}
-	e.setImageDates(ctx, u.Entries)
+	e.setImageMetadata(ctx, u.Entries)
 	if e.stopping() { // a stop during the last entry or date lookup
 		return cutShort()
 	}
@@ -279,40 +279,67 @@ func (e *Engine) check(ctx context.Context, asked string, read func()) error {
 	return e.writeUpdates(u)
 }
 
-// setImageDates reads optional display metadata in one bounded inspection.
-// Only immutable IDs from the checked entries are passed to Docker. A
-// missing image or date doesn't affect update eligibility.
-func (e *Engine) setImageDates(ctx context.Context, entries []EntryState) {
-	args := []string{"image", "inspect", "--format", "{{.Id}} {{json .Created}}", "--"}
-	dates := map[string]time.Time{}
+// Read only the version label, JSON-quoted to keep each image on its own
+// line. Limit the output one character beyond the accepted size, so a
+// truncated label can never pass validation.
+const imageMetadataFormat = `{{.Id}} {{json .Created}} {{with index .Config "Labels"}}{{with index . "org.opencontainers.image.version"}}{{json (printf "%.65s" .)}}{{end}}{{end}}`
+
+var imageVersionRE = regexp.MustCompile(`^v?[0-9]{1,10}(\.[0-9]{1,10}){1,3}(-(ls|r|rc|alpha|beta|build|p)[.-]?[0-9]{1,10}){0,2}$`)
+
+// A version is untrusted display data. Accept only dotted numbers with
+// common package suffixes. Reject free text, markup and mutable tag names.
+func imageVersion(s string) string {
+	if len(s) <= 64 && imageVersionRE.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
+// setImageMetadata reads optional display metadata in one bounded
+// inspection at scan time. Nothing runs on preview or authorization.
+func (e *Engine) setImageMetadata(ctx context.Context, entries []EntryState) {
+	args := []string{"image", "inspect", "--format", imageMetadataFormat, "--"}
+	type metadata struct {
+		date    time.Time
+		version string
+	}
+	images := map[string]metadata{}
 	for _, entry := range entries {
 		for _, id := range []string{entry.Running, entry.Candidate} {
-			if _, seen := dates[id]; !seen && digestRE.MatchString(id) {
+			if _, seen := images[id]; !seen && digestRE.MatchString(id) {
 				args = append(args, id)
-				dates[id] = time.Time{}
+				images[id] = metadata{}
 			}
 		}
 	}
-	if len(dates) == 0 {
+	if len(images) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	// Docker can return dates for the images it found alongside an error
-	// for a missing ID. Accept only rows matching an ID we asked for.
-	out, _ := e.Run.Run(ctx, "docker", args...)
+	// Docker may return useful rows on stdout even when one ID was missing.
+	out, _ := e.stdout(ctx, "docker", args...)
 	for _, line := range strings.Split(out, "\n") {
 		id, value, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if _, asked := dates[id]; asked {
-			var date time.Time
-			if json.Unmarshal([]byte(value), &date) == nil {
-				dates[id] = date
-			}
+		if _, asked := images[id]; !asked {
+			continue
 		}
+		date, label, _ := strings.Cut(value, " ")
+		var row metadata
+		var version string
+		if json.Unmarshal([]byte(date), &row.date) != nil {
+			row.date = time.Time{}
+		}
+		if json.Unmarshal([]byte(label), &version) == nil {
+			row.version = imageVersion(version)
+		}
+		images[id] = row
 	}
 	for i := range entries {
 		entry := &entries[i]
-		entry.RunningCreated, entry.CandidateCreated = dates[entry.Running], dates[entry.Candidate]
+		old, next := images[entry.Running], images[entry.Candidate]
+		entry.RunningCreated, entry.CandidateCreated = old.date, next.date
+		entry.RunningImageVersion, entry.CandidateImageVersion = old.version, next.version
 	}
 }
 

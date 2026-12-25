@@ -1103,6 +1103,8 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 			continue
 		}
 		dates := map[string]time.Time{s.Running: s.RunningCreated, s.Candidate: s.CandidateCreated}
+		versions := map[string]string{s.Running: s.RunningImageVersion, s.Candidate: s.CandidateImageVersion}
+		delete(versions, "")
 		switch state {
 		case StateCurrent:
 			s.State, s.Reason, s.Running = StateCurrent, "", run.Candidate
@@ -1132,6 +1134,7 @@ func (e *Engine) setEntryAfter(op *Op, state string) error {
 			}
 		}
 		s.RunningCreated, s.CandidateCreated = dates[s.Running], dates[s.Candidate]
+		s.RunningImageVersion, s.CandidateImageVersion = versions[s.Running], versions[s.Candidate]
 		return e.writeUpdates(u)
 	}
 	return nil

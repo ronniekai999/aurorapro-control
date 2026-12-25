@@ -556,7 +556,7 @@ func TestProposerUpdateBodiesAndLookup(t *testing.T) {
 		t.Fatalf("unexpected operation: %s", got)
 	}
 
-	// Only an operation ID crosses the socket, even if the journal has more.
+	// Only the operation ID and fixed states cross the socket.
 	const op = "20261207T081700000000000-update-sonarr"
 	dir := filepath.Join(e.StateDir, "journal", op)
 	if err := mkdirAll(dir); err != nil {
@@ -566,10 +566,24 @@ func TestProposerUpdateBodiesAndLookup(t *testing.T) {
 	if err := writeFile(filepath.Join(dir, "op.json"), []byte(record)); err != nil {
 		t.Fatal(err)
 	}
-	if got := post("lookup", lookup, 200); got != `{"op":"`+op+`"}` {
+	if got := post("lookup", lookup, 200); got != `{"op":"`+op+`","state":"rolled_back"}` {
 		t.Fatalf("lookup: %s", got)
 	}
 	post("lookup", map[string]string{"app": "radarr", "id": id}, 400)
+	for _, tc := range []struct{ state, phase, want string }{
+		{"rolled_back", "probing", `,"phase":"probing"`},
+		{"abandoned", "stopping", `,"phase":"stopping"`},
+		{"done", "probing", ""},
+		{"rolled_back", "private details", ""},
+	} {
+		row := strings.Replace(record, `"state":"rolled_back"`, `"state":"`+tc.state+`","update":{"phase":"`+tc.phase+`","reason":"private"}`, 1)
+		if err := writeFile(filepath.Join(dir, "op.json"), []byte(row)); err != nil {
+			t.Fatal(err)
+		}
+		if got := post("lookup", lookup, 200); got != `{"op":"`+op+`","state":"`+tc.state+`"`+tc.want+`}` {
+			t.Fatalf("lookup state %s phase %s: %s", tc.state, tc.phase, got)
+		}
+	}
 	if err := writeFile(filepath.Join(dir, "op.json"), []byte("{")); err != nil {
 		t.Fatal(err)
 	}

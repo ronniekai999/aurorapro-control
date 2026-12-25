@@ -40,6 +40,7 @@ func datedUpdateFixture(t *testing.T) (e *Engine, d *updDocker, p *updProbe, old
 	reg.digests[ref] = dg("b")
 	d.pulls["example.com/homepage@"+dg("b")] = iid("e")
 	d.created = map[string]string{oldID: runningBuilt, iid("e"): candidateBuilt}
+	d.imageLabels = map[string]string{oldID: "v1.2.3", iid("e"): "1.2.4-ls331"}
 	if err := e.NightlyCheck(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +71,8 @@ func TestADoneUpdateGivesTheRunningImageTheCandidatesDate(t *testing.T) {
 		t.Fatalf("update: %v (%s)", err, op.State)
 	}
 	after := stateOf(t, e, "homepage")
-	if after.Running != iid("e") || !after.RunningCreated.Equal(built(t, candidateBuilt)) || !after.CandidateCreated.IsZero() {
+	if after.RunningImageVersion != "1.2.4-ls331" || after.CandidateImageVersion != "" ||
+		after.Running != iid("e") || !after.RunningCreated.Equal(built(t, candidateBuilt)) || !after.CandidateCreated.IsZero() {
 		t.Errorf("the list after it: running %s built %v, candidate built %v", after.Running, after.RunningCreated, after.CandidateCreated)
 	}
 }
@@ -89,7 +91,8 @@ func TestAPutBackKeepsBothDatesWhereTheyWere(t *testing.T) {
 		t.Fatalf("update: %v (%s)", err, op.State)
 	}
 	after := stateOf(t, e, "homepage")
-	if after.Running != oldID || !after.RunningCreated.Equal(built(t, runningBuilt)) ||
+	if after.RunningImageVersion != "v1.2.3" || after.CandidateImageVersion != "1.2.4-ls331" ||
+		after.Running != oldID || !after.RunningCreated.Equal(built(t, runningBuilt)) ||
 		after.Candidate != iid("e") || !after.CandidateCreated.Equal(built(t, candidateBuilt)) {
 		t.Errorf("the list after it: %+v", after)
 	}
@@ -110,5 +113,18 @@ func TestApplySettingsRereadsTheRunningImagesDate(t *testing.T) {
 	}
 	if after := stateOf(t, e, "homepage"); !after.RunningCreated.Equal(built(t, runningBuilt)) {
 		t.Errorf("the list after it: running built %v", after.RunningCreated)
+	}
+}
+
+func TestOnlyBoundedImageVersionsAreDisplayed(t *testing.T) {
+	for _, v := range []string{"1.2", "v3.4.5", "2026.12.31.4-ls3", "3.4.5-rc.1-ls2"} {
+		if imageVersion(v) != v {
+			t.Errorf("dropped %q", v)
+		}
+	}
+	for _, v := range []string{"latest", "1.2\n", "1.2\n3.4", "1.2\t", "1.2-r<@1>", "1.2-rc-3`", "1.2-ls3 ", "1000000000.1000000000.1000000000.1000000000-build1000000000-build1000000000"} {
+		if imageVersion(v) != "" {
+			t.Errorf("accepted %q", v)
+		}
 	}
 }

@@ -93,9 +93,18 @@ func imageDate(t time.Time) string {
 	return t.UTC().Format("2006-01-02 15:04 UTC")
 }
 
+func lumiImageLine(title, id, label string, built time.Time) string {
+	version := ""
+	if v := imageVersion(label); v != "" {
+		version = " · image version `" + v + "`"
+	}
+	return fmt.Sprintf("**%s**%s · build %s\n`%s`", title, version, imageDate(built), id)
+}
+
 // Render the exact content the verifier must have received from Discord.
-// No registry, compose or diagnostic text enters the approval. checking says
-// a check is under way, when nothing may be offered or approved.
+// Validate display versions again when reading a saved scan. No free-form
+// labels, compose or diagnostic text may reach an approval. The checking
+// flag blocks both previews and approvals during a scan.
 func (e *Engine) lumiCard(name string) (card string, st EntryState, checking bool, err error) {
 	u, err := e.UpdateList()
 	if err != nil || u.Checked.IsZero() || u.Note != "" {
@@ -119,7 +128,7 @@ func (e *Engine) lumiCard(name string) (card string, st EntryState, checking boo
 			return "", st, false, errLumiDenied
 		}
 	}
-	note := "Service will pause during replacement. The Store checks health and attempts rollback if startup fails."
+	note := "The service will pause during replacement. The Store checks health and attempts rollback if startup fails."
 	if name == "autokuma" {
 		note += " If AutoKuma deletes monitors, rollback cannot restore their monitor history."
 	}
@@ -130,13 +139,24 @@ func (e *Engine) lumiCard(name string) (card string, st EntryState, checking boo
 		note += " Check for active streams before approving."
 	}
 	if name == "sabnzbd" {
-		note += " Check active downloads before approving."
+		note += " Wait for downloads, repairs, unpacking and imports to finish before approving."
 	}
-	card = fmt.Sprintf("**Update %s**\nContainers: %s\nChecked %s\nRunning (%s)\n%s\nCandidate (%s)\n%s\n%s\nApproval expires in 10 minutes.", name, strings.Join(ent.Services, ", "), imageDate(u.Checked), imageDate(st.RunningCreated), st.Running, imageDate(st.CandidateCreated), st.Candidate, note)
+	card = fmt.Sprintf("**Update %s**\nContainers: %s\nChecked %s\n\n%s\n\n%s\n\n**Before approving**\n%s\n\nApproval expires in 10 minutes.",
+		name, strings.Join(ent.Services, ", "), imageDate(u.Checked),
+		lumiImageLine("Running", st.Running, st.RunningImageVersion, st.RunningCreated),
+		lumiImageLine("Candidate", st.Candidate, st.CandidateImageVersion, st.CandidateCreated), note)
+	if len(card) > 2000 {
+		return "", st, false, errLumiDenied
+	}
 	return card, st, u.Checking, nil
 }
 
 func (e *Engine) LumiPreview(name string) (string, bool) {
+	// A running update can still have its old candidate in the saved scan.
+	// Hide it until the journal settles. A press rechecks under the lock.
+	if e.lumiUnfinished() != nil {
+		return "", false
+	}
 	card, _, checking, err := e.lumiCard(name)
 	if err != nil || checking {
 		return "", false
@@ -145,23 +165,64 @@ func (e *Engine) LumiPreview(name string) (string, bool) {
 	return card, err == nil
 }
 
+// LumiResult is the entire journal projection allowed on the proposer
+// socket. Phase is the last recorded update stage, never a diagnosis.
+type LumiResult struct {
+	Op    string `json:"op"`
+	State string `json:"state,omitempty"`
+	Phase string `json:"phase,omitempty"`
+}
+
 func (e *Engine) LumiOperation(id, app string) (string, error) {
+	r, err := e.LumiLookup(id, app)
+	return r.Op, err
+}
+
+var (
+	lumiOpTime   = regexp.MustCompile(`^[0-9]{8}T[0-9]{15}$`)
+	lumiOpSuffix = regexp.MustCompile(`^-(?:[2-9]|[1-9][0-9]{1,2}|1000)$`)
+)
+
+// newOp can append a collision counter after the exact app ID.
+func lumiOperationID(id, app string) bool {
+	stamp, target, found := strings.Cut(id, "-update-")
+	suffix, match := strings.CutPrefix(target, app)
+	return found && match && lumiOpTime.MatchString(stamp) && (suffix == "" || lumiOpSuffix.MatchString(suffix))
+}
+
+// LumiLookup reads one saved operation by approval and app, even if the
+// policy was subsequently disabled. Never send an error, owner or log.
+func (e *Engine) LumiLookup(id, app string) (LumiResult, error) {
 	if !lumiID.MatchString(id) || !catalog.ValidID(app) {
-		return "", errLumiDenied
+		return LumiResult{}, errLumiDenied
 	}
 	ops, err := e.ops()
 	if err != nil {
-		return "", err
+		return LumiResult{}, err
 	}
+	var result LumiResult
 	for _, op := range ops {
-		if op.By.Via == "lumi" && op.By.Approval == id {
-			if op.Kind != "update" || op.App != app {
-				return "", errLumiDenied
+		if op.By.Via != "lumi" || op.By.Approval != id {
+			continue
+		}
+		if result.Op != "" || op.Kind != "update" || op.App != app || op.By.Check() != nil || !lumiOperationID(op.ID, app) {
+			return LumiResult{}, errLumiDenied
+		}
+		result.Op = op.ID
+		switch op.State {
+		case "done", "running":
+			result.State = op.State
+		case "rolled_back", "rollback_failed", "abandoned":
+			result.State = op.State
+			if op.Update != nil {
+				switch op.Update.Phase {
+				case phaseTagged, phaseStopping, phaseCopying, phaseRecreating, phaseProbing:
+					result.Phase = op.Update.Phase
+				}
 			}
-			return op.ID, nil
 		}
 	}
-	return "", nil
+	return result, nil
 }
 
 func (e *Engine) lumiMarker(id string) string {

@@ -284,6 +284,9 @@ type EntryState struct {
 	Digest           string    `json:"digest,omitempty"`
 	RunningCreated   time.Time `json:"running_created,omitzero"`
 	CandidateCreated time.Time `json:"candidate_created,omitzero"`
+	// Display-only OCI image versions, never the result of querying an app.
+	RunningImageVersion   string `json:"running_image_version,omitempty"`
+	CandidateImageVersion string `json:"candidate_image_version,omitempty"`
 	// FirstUpdateRequired is derived from the journal in UpdateList only.
 	// The entry still shows the scan's state and candidate for root.
 	FirstUpdateRequired bool `json:"first_update_required,omitempty"`
