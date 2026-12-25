@@ -15,6 +15,20 @@ GET /v1/updates includes checking, partial and check_again when applicable.
 POST /v1/updates/preview takes an app ID and returns a fixed card and whether
 approval is configured. The Store generates the text from its saved scan
 and inventory, including grouped services and both exact image IDs.
+A running operation or unresolved rollback failure hides new approval
+cards until the journal is clear. Existing operation lookups still work.
+
+Each scan also reads the optional OCI label `org.opencontainers.image.version`
+from the local images in the same inspection that reads their build dates.
+Only short numeric versions with recognized suffixes appear on the card.
+The publisher supplies this label. The running application may report a
+different version. The Store still uses the full immutable image IDs to
+identify the update. Older scans and missing or unsuitable labels leave
+the build dates and IDs visible. A missing date is shown as unknown.
+
+Cancel pending cards before upgrading the Store. Request a fresh card
+afterward because the Store compares the signed message with the exact
+text it would display now. Preview and approval perform no extra Docker inspection for labels.
 
 ## Enable execution
 
@@ -56,10 +70,25 @@ per rolling day. It does this before it takes the update lock, so requests
 that won't start an update can't keep the page or the CLI out, and again under
 it. Then it consumes the ID durably before preflight. The small lumi-press-ID
 records survive restarts and failed preflights. The engine rechecks live
-images and applies its existing backup, recreate, health and recovery rules. A 202 gives an operation ID. Read
-Store Activity or `aurora-store status OP` for the outcome. If delivery is
-uncertain POST /v1/updates/lookup returns only a matching Lumi operation ID
-for that app and approval. A missing ID can also mean a preflight is pending.
+images and applies its existing backup, recreate, health and recovery rules.
+
+## Track a single approval
+
+An HTTP 202 response gives the accepted operation ID. Check Store Activity
+or `aurora-store status OP` for the outcome. Lumi can also read
+`POST /v1/updates/lookup` using the original app and approval ID, even
+if approvals have since been disabled. It never needs to resubmit a press.
+
+A match returns `op` and the recorded `state` of `running`, `done`,
+`rolled_back`, `rollback_failed` or `abandoned`. The last three may also
+include the last recorded `phase` of `tagged`, `stopping`, `copying`,
+`recreating` or `probing`. The engine records a stage before attempting
+it, so this field alone cannot identify the cause of a failure. Owner
+details, approval IDs, raw logs and error text stay private.
+
+An empty `op` can mean that preflight is still pending. Older Stores
+may return only `op`. Neither response confirms completion. Check Store
+Activity before deciding whether to request another card.
 
 A genuine approval refused before anything changes is in the engine's log once,
 or twice if the engine was busy first, as "approved through Lumi" with the

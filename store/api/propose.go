@@ -323,12 +323,12 @@ func (p *ProposeServer) lookup(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("invalid request"))
 		return
 	}
-	id, err := p.Main.Engine.LumiOperation(approval, app)
+	result, err := p.Main.Engine.LumiLookup(approval, app)
 	if err != nil {
 		fail(w, 400, errors.New("lookup unavailable"))
 		return
 	}
-	reply(w, 200, Started{Op: id})
+	reply(w, 200, result)
 }
 
 func (p *ProposeServer) apply(w http.ResponseWriter, r *http.Request) {

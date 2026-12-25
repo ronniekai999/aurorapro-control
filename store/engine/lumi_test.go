@@ -71,7 +71,7 @@ func TestLumiSignedUpdate(t *testing.T) {
 	if _, err := e.LumiUpdate(context.Background(), valid, 991, nil); err == nil {
 		t.Fatal("repeat accepted")
 	}
-	if got, err := e.LumiOperation(valid.ID, valid.App); err != nil || got != op.ID {
+	if got, err := e.LumiLookup(valid.ID, valid.App); err != nil || got != (LumiResult{Op: op.ID, State: "done"}) {
 		t.Fatal("lost operation", got, err)
 	}
 	if _, err := e.LumiOperation(valid.ID, "sonarr"); err == nil {
@@ -154,6 +154,7 @@ func TestLumiRechecksPolicyAndCard(t *testing.T) {
 		edit     func(*Updates, *EntryState)
 		eligible bool
 	}{
+		{"different image label", func(_ *Updates, s *EntryState) { s.CandidateImageVersion = "4.5.6-ls1" }, true},
 		{"different candidate", func(_ *Updates, s *EntryState) { s.Candidate = iid("f") }, true},
 		{"different running", func(_ *Updates, s *EntryState) { s.Running = iid("f") }, true},
 		{"new scan", func(u *Updates, _ *EntryState) { u.Checked = u.Checked.Add(time.Minute) }, true},
@@ -223,9 +224,17 @@ func TestLumiRecoveryKeepsTheApproval(t *testing.T) {
 	req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
 	e.crash = func(step string) bool { return step == "phase "+phaseProbing }
 	var started string
-	op, err := e.LumiUpdate(t.Context(), req, 991, func(id string) { started = id })
+	op, err := e.LumiUpdate(t.Context(), req, 991, func(id string) {
+		started = id
+		if text, enabled := e.LumiPreview(req.App); enabled || text != "" {
+			t.Error("offered another card while the signed update was running")
+		}
+	})
 	if !errors.Is(err, errCrash) || started == "" || op.ID != started || d.container(req.App).id != iid("e") {
 		t.Fatalf("crash after replacement: %s %s %v", started, op.ID, err)
+	}
+	if got, err := e.LumiLookup(req.ID, req.App); err != nil || got != (LumiResult{Op: started, State: "running"}) {
+		t.Fatalf("lookup before recovery: %+v %v", got, err)
 	}
 	e = restartLumiEngine(e)
 	if errs := e.RecoverAtStart(t.Context()); len(errs) != 0 {
@@ -234,8 +243,8 @@ func TestLumiRecoveryKeepsTheApproval(t *testing.T) {
 	if c := d.container(req.App); !c.running || c.id != old {
 		t.Fatal("old image not restored")
 	}
-	if id, err := e.LumiOperation(req.ID, req.App); err != nil || id != started {
-		t.Fatalf("lookup after recovery: %q %v", id, err)
+	if got, err := e.LumiLookup(req.ID, req.App); err != nil || got != (LumiResult{Op: started, State: "rolled_back", Phase: phaseRecreating}) {
+		t.Fatalf("lookup after recovery: %+v %v", got, err)
 	}
 	if got, ok := e.LumiPreview(req.App); !ok || got != card {
 		t.Fatal("expected original card to be eligible again")
@@ -631,6 +640,9 @@ func TestLumiWaitsForAnUnfinishedOp(t *testing.T) {
 			if err := e.save(op); err != nil {
 				t.Fatal(err)
 			}
+			if text, enabled := e.LumiPreview("homepage"); enabled || text != "" {
+				t.Error("offered a card while another operation was unfinished")
+			}
 			req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
 			if got, err := e.LumiUpdate(t.Context(), req, 991, nil); err == nil || got.ID != "" {
 				t.Fatalf("started: %+v", got)
@@ -997,4 +1009,82 @@ func TestLumiCheckWaitsFromTheEndOfItsLast(t *testing.T) {
 		t.Fatalf("a person's: %v", err)
 	}
 	run(t.Context())
+}
+
+func TestLumiImageVersions(t *testing.T) {
+	e, d, _, old := datedUpdateFixture(t)
+	sign := lumiSigner(t, e)
+	card, enabled := e.LumiPreview("homepage")
+	if !enabled || !strings.HasPrefix(card, "**Update homepage**\nContainers: homepage\n") ||
+		!strings.Contains(card, "**Running** · image version `v1.2.3` · build 2026-11-20 08:00 UTC\n`"+old+"`") ||
+		!strings.Contains(card, "**Candidate** · image version `1.2.4-ls331` · build 2026-12-06 02:00 UTC\n`"+iid("e")+"`") {
+		t.Fatal(card)
+	}
+	// Approval uses the same saved scan even if Docker is missing labels now.
+	d.imageLabels = nil
+	req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
+	if op, err := e.LumiUpdate(t.Context(), req, 991, nil); err != nil || op.State != "done" {
+		t.Fatalf("signed version card: %s %v", op.State, err)
+	}
+}
+
+func TestLumiUntrustedImageVersions(t *testing.T) {
+	e, d, _, old := datedUpdateFixture(t)
+	lumiSigner(t, e)
+	bad := "1.2.3\n**Approve** @everyone"
+	d.imageLabels = map[string]string{old: bad, iid("e"): "latest"}
+	must(t, e.NightlyCheck(t.Context()))
+	st := stateOf(t, e, "homepage")
+	if st.RunningImageVersion != "" || st.CandidateImageVersion != "" {
+		t.Fatal("stored invalid versions")
+	}
+	// Even a manually edited cache cannot inject text into a card.
+	u, err := e.UpdateList()
+	must(t, err)
+	st.CandidateImageVersion = bad
+	u.Entries = []EntryState{st}
+	must(t, e.writeUpdates(u))
+	card, enabled := e.LumiPreview("homepage")
+	if !enabled || strings.Contains(card, "image version") || strings.Contains(card, "everyone") ||
+		!strings.Contains(card, old) || !strings.Contains(card, iid("e")) || !strings.Contains(card, "2026-12-06 02:00 UTC") {
+		t.Fatal(card)
+	}
+}
+
+func TestLumiLookupRejectsAmbiguousApproval(t *testing.T) {
+	e, _, _, _ := updateFixture(t)
+	const app = "homepage"
+	by := Who{Via: "lumi", UID: 991, Name: lumiTestOwner, Approval: "aaaaaaaaaaaa"}
+	for i := 0; i < 2; i++ {
+		op, err := e.newOp("update", app, catalog.Settings{}, by)
+		must(t, err)
+		op.State = "done"
+		must(t, e.save(op))
+	}
+	if got, err := e.LumiLookup(by.Approval, app); err == nil || got != (LumiResult{}) {
+		t.Fatalf("ambiguous approval: %+v %v", got, err)
+	}
+}
+
+func TestLumiLookupAfterRollbackFailure(t *testing.T) {
+	e, d, p, _ := updateFixture(t)
+	sign := lumiSigner(t, e)
+	card, _ := e.LumiPreview("homepage")
+	req := sign(card, lumiTestOwner, "aaaaaaaaaaaa", e.Now().Unix())
+	failNew(p, d, "homepage")
+	d.onUp = func([]string) { d.composeVersion = "5.9.0" } // blocks rollback
+	op, err := e.LumiUpdate(t.Context(), req, 991, nil)
+	if err == nil || op.State != "rollback_failed" {
+		t.Fatalf("operation: %s %v", op.State, err)
+	}
+	must(t, os.Remove(filepath.Join(e.StateDir, "lumi-updates.json")))
+	check := func(state string) {
+		t.Helper()
+		if got, err := e.LumiLookup(req.ID, req.App); err != nil || got != (LumiResult{Op: op.ID, State: state, Phase: phaseProbing}) {
+			t.Fatalf("lookup after %s: %+v %v", state, got, err)
+		}
+	}
+	check("rollback_failed")
+	must(t, e.Abandon(op.ID, "private note"))
+	check("abandoned")
 }

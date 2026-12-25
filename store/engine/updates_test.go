@@ -117,7 +117,8 @@ type updDocker struct {
 	// created: image id -> its Created date (RFC 3339), for the dates the
 	// check reads with one image inspect (step 2.1). An id not listed
 	// answers as Docker does for a missing image: no row, and an error.
-	created map[string]string
+	created     map[string]string
+	imageLabels map[string]string // immutable image ID -> OCI version label
 }
 
 type tempContainer struct {
@@ -131,6 +132,9 @@ type tempContainer struct {
 // there, and compose's warnings go to stderr.
 func (d *updDocker) Output(ctx context.Context, name string, args ...string) (string, error) {
 	out, err := d.Run(ctx, name, args...)
+	if len(args) > 3 && args[3] == imageMetadataFormat {
+		return out, err // partial stdout if an image was missing
+	}
 	if err != nil {
 		return "", err
 	}
@@ -210,12 +214,13 @@ func (d *updDocker) run(ctx context.Context, name string, args ...string) (strin
 		}
 		j := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 		return fmt.Sprintf("%s %s %s %s %s\n", j("/"+last), j(c.image), j(c.id), j(c.running), j(c.hash)), nil
-	case args[0] == "image" && args[1] == "inspect" && args[3] == "{{.Id}} {{json .Created}}":
+	case args[0] == "image" && args[1] == "inspect" && args[3] == imageMetadataFormat:
 		var rows []string
 		var err error
 		for _, id := range args[slices.Index(args, "--")+1:] {
 			if c, ok := d.created[id]; ok {
-				rows = append(rows, id+" "+strconv.Quote(c))
+				label, _ := json.Marshal(d.imageLabels[id])
+				rows = append(rows, id+" "+strconv.Quote(c)+" "+string(label))
 			} else {
 				err = errors.New("exit 1")
 			}
@@ -3025,7 +3030,7 @@ type imageDateRunner struct {
 
 func (r imageDateRunner) Run(_ context.Context, name string, args ...string) (string, error) {
 	r.t.Helper()
-	want := []string{"image", "inspect", "--format", "{{.Id}} {{json .Created}}", "--", r.image, r.missing}
+	want := []string{"image", "inspect", "--format", imageMetadataFormat, "--", r.image, r.missing}
 	if name != "docker" || strings.Join(args, " ") != strings.Join(want, " ") {
 		r.t.Fatalf("date lookup: %s %q", name, args)
 	}
@@ -3040,7 +3045,7 @@ func TestImageDatesUseOnlyImmutableIDsAndAllowMissingImages(t *testing.T) {
 		{Running: image, Candidate: missing},
 		{Running: "latest", Candidate: image},
 	}
-	e.setImageDates(context.Background(), entries)
+	e.setImageMetadata(context.Background(), entries)
 	want, err := time.Parse(time.RFC3339Nano, "2026-12-06T00:00:00.123Z")
 	if err != nil {
 		t.Fatal(err)
